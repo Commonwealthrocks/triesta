@@ -1,5 +1,5 @@
 // ls.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -275,8 +275,7 @@ static void print_usage(void)
         {"-1", "list one file per line"},
         {"-F, /F", "append indicator (/ for dirs, * for exec, @ for links)"},
         {"-R, -r, /s", "list subdirectories recursively"},
-        {"-h, --help, /?, /h", "display this help and exit"}
-    };
+        {"-h, --help, /?, /h", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"ls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -333,34 +332,34 @@ int main(int argc, char **argv)
             {
                 switch (arg[k])
                 {
-                    case 'a':
-                        opts.is_show_all_ = true;
-                        break;
-                    case 'A':
-                        opts.is_almost_all_ = true;
-                        break;
-                    case 'l':
-                    case 'L':
-                        opts.is_long_ = true;
-                        break;
-                    case 'n':
-                        opts.is_numeric_ = true;
-                        opts.is_long_ = true;
-                        break;
-                    case '1':
-                        opts.is_one_per_line_ = true;
-                        break;
-                    case 'F':
-                        opts.is_classify_ = true;
-                        break;
-                    case 's':
-                    case 'r':
-                    case 'R':
-                        opts.is_recursive_ = true;
-                        break;
-                    default:
-                        is_unknown = true;
-                        break;
+                case 'a':
+                    opts.is_show_all_ = true;
+                    break;
+                case 'A':
+                    opts.is_almost_all_ = true;
+                    break;
+                case 'l':
+                case 'L':
+                    opts.is_long_ = true;
+                    break;
+                case 'n':
+                    opts.is_numeric_ = true;
+                    opts.is_long_ = true;
+                    break;
+                case '1':
+                    opts.is_one_per_line_ = true;
+                    break;
+                case 'F':
+                    opts.is_classify_ = true;
+                    break;
+                case 's':
+                case 'r':
+                case 'R':
+                    opts.is_recursive_ = true;
+                    break;
+                default:
+                    is_unknown = true;
+                    break;
                 }
             }
             if (!is_unknown)
@@ -371,7 +370,7 @@ int main(int argc, char **argv)
     }
     if (num_paths == 0)
     {
-        if (!getcwd(cwd_buf, sizeof(cwd_buf)))
+        if (!__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
         {
             cwd_buf[0] = '.';
             cwd_buf[1] = '\0';
@@ -389,7 +388,7 @@ int main(int argc, char **argv)
         const char *path = paths[p];
         if (path[0] == '.' && path[1] == '\0' && num_paths == 1 && !opts.is_recursive_)
         {
-            if (getcwd(cwd_buf, sizeof(cwd_buf)))
+            if (__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
                 path = cwd_buf;
         }
         struct stat st;
