@@ -125,8 +125,6 @@ static int ext2__node_truncate(struct vfs_node *node, u64 new_sz_64)
     ic->is_dirty_ = true;
     custody__update_ino(fh->fs_, fh->ino_, &ic->inode_);
     node->size_ = ic->inode_.i_size_;
-    if (node->position_ > node->size_)
-        node->position_ = node->size_;
     spin_unlock_irqrestore(lk, flags);
     return 0;
 }
@@ -201,6 +199,35 @@ static int ext2__node_fchown(struct vfs_node *node, u32 uid, u32 gid)
     node->gid_ = ic->inode_.i_gid_;
     node->mtime_ = ic->inode_.i_mtime_;
     spin_unlock_irqrestore(lk, flags);
+    return 0;
+}
+static int ext2__node_stat(struct vfs_node *node, struct stat *out_st)
+{
+    if (!node || !node->ptr_ || !out_st)
+        return -err_badf;
+    struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    smp_spinlock_t *lk = fh->fs_ ? &fh->fs_->lock_ : &ext2_lock__;
+    irq_flags_t flags;
+    spin_lock_irqsave(lk, &flags);
+    struct ext2_incore_inode *ic = fh->ic_;
+    if (!ic)
+    {
+        spin_unlock_irqrestore(lk, flags);
+        return -err_badf;
+    }
+    struct ext2_inode in = ic->inode_;
+    u32 ino = fh->ino_;
+    u32 dev = fh->fs_ ? (u32)(fh->fs_->drive_ + 1) : 1U;
+    spin_unlock_irqrestore(lk, flags);
+    out_st->size_ = in.i_size_;
+    out_st->is_dir_ = ((in.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFDIR) ? 1 : 0;
+    out_st->mode_ = in.i_mode_;
+    out_st->uid_ = in.i_uid_;
+    out_st->gid_ = in.i_gid_;
+    out_st->mtime_ = in.i_mtime_;
+    out_st->st_dev_ = dev;
+    out_st->st_ino_ = ino;
+    out_st->st_nlink_ = in.i_links_count_;
     return 0;
 }
 static void ext2__node_close(struct vfs_node *node)
@@ -342,11 +369,14 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
     u32 ino = 0;
     struct ext2_inode inode;
-    bool follow_last = !(flags & O_NOFOLLOW);
+    bool is_excl = ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL));
+    bool follow_last = !(flags & O_NOFOLLOW) && !is_excl;
     bool is_unveil_needed = (cur_task && cur_task->is_ring3_ && cur_task->is_unveil_active_);
     char resolved[256];
     resolved[0] = '\0';
     int resolve_res = ext2__resolve_path_ex(fs, path, follow_last, 0, &ino, &inode, is_unveil_needed ? resolved : 0, is_unveil_needed ? (int)sizeof(resolved) : 0);
+    if (resolve_res == 0 && is_excl)
+        return -err_exist;
     if (resolve_res == 0 && (flags & O_NOFOLLOW) &&
         (inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFLNK)
         return -err_loop;
@@ -493,6 +523,7 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
     node->truncate_ = ext2__node_truncate;
     node->fchmod_ = ext2__node_fchmod;
     node->fchown_ = ext2__node_fchown;
+    node->stat_ = ext2__node_stat;
     node->ptr_ = fh;
     *out_node = node;
     return 0;
@@ -1119,6 +1150,7 @@ static int ext2__stat__(struct vfs_mount *mount, const char *path, struct stat *
     out_st->mtime_ = inode.i_mtime_;
     out_st->st_dev_ = (u32)(fs->drive_ + 1);
     out_st->st_ino_ = ino;
+    out_st->st_nlink_ = inode.i_links_count_;
     return 0;
 }
 // locked ->
@@ -1140,6 +1172,7 @@ static int ext2__lstat__(struct vfs_mount *mount, const char *path, struct stat 
     out_st->mtime_ = inode.i_mtime_;
     out_st->st_dev_ = (u32)(fs->drive_ + 1);
     out_st->st_ino_ = ino;
+    out_st->st_nlink_ = inode.i_links_count_;
     return 0;
 }
 // locked ->
@@ -1154,7 +1187,7 @@ static int ext2__link__(struct vfs_mount *mount, const char *old_path, const cha
     if (ores != 0)
         return ores;
     if ((target_inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFDIR)
-        return -err_isdir;
+        return -err_perm;
     if (target_inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
         return -err_perm;
     char new_parent[256];
