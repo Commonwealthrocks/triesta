@@ -1,5 +1,5 @@
 // ext2_internal.h
-// last updated: 06/12/2026
+// last updated: 09/12/2026
 #pragma once
 #include "ext2.h"
 #include "core/task.h"
@@ -35,12 +35,15 @@ int ext2__write_blk(struct ext2_fs_info *fs, u32 blk_num, const u8 *buf);
 int ext2__read_inode(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *out_inode);
 int ext2__write_inode(struct ext2_fs_info *fs, u32 ino, const struct ext2_inode *in_inode);
 u32 ext2__fetch_blk_lba(struct ext2_fs_info *fs, struct ext2_inode *inode, u32 blk_idx);
+void ext2__flush_meta_locked(struct ext2_fs_info *fs);
+u32 ext2__alloc_blk_ex(struct ext2_fs_info *fs, bool should_zero);
 u32 ext2__alloc_blk(struct ext2_fs_info *fs);
 void ext2__free_blk(struct ext2_fs_info *fs, u32 blk_num);
 u32 ext2__alloc_inode(struct ext2_fs_info *fs, bool is_dir);
 void ext2__free_inode(struct ext2_fs_info *fs, u32 ino, bool is_dir);
 void ext2__inode_trunc(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode);
 void ext2__inode_trunc_to(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u32 new_sz);
+u32 ext2__inode_fetch_or_alloc_blk_ex(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u32 blk_idx, bool should_zero_data, bool should_write_inode);
 u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u32 blk_idx);
 int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64 off, u32 count, u8 *out_buf);
 int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u64 off, u32 count, const u8 *buf);
