@@ -1,5 +1,5 @@
 // kill.c
-// last updated: 24/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -36,9 +36,9 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if ((strcmp(argv[i], "/pid") == 0 || strcmp(argv[i], "/PID") == 0) && i + 1 < argc)
+        if (cmd__match_slash_ci(argv[i], "pid") && i + 1 < argc)
             pid = atoi(argv[++i]);
-        else if (strcmp(argv[i], "/f") == 0 || strcmp(argv[i], "/F") == 0 || strcmp(argv[i], "-9") == 0 || strcmp(argv[i], "-f") == 0)
+        else if (cmd__match_slash_ci(argv[i], "f") || strcmp(argv[i], "-9") == 0 || strcmp(argv[i], "-f") == 0)
             sig = SIGKILL;
         else if (argv[i][0] == '-' && argv[i][1] >= '0' && argv[i][1] <= '9')
             sig = atoi(&argv[i][1]);
