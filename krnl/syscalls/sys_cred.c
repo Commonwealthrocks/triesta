@@ -1,5 +1,5 @@
 // sys_cred.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -7,6 +7,7 @@
 #include "core/task.h"
 #include "fs/vfs.h"
 #include "fs/path_handler.h"
+#include "security/sandbox.h"
 #include "dlib/string.h"
 extern struct task *task_queue__;
 extern smp_spinlock_t global_task_lock__;
@@ -130,6 +131,9 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!cur_task)
         return (u64)-err_perm;
     int new_uid = (int)arg1;
+    if (new_uid < 0)
+        return (u64)-err_inval;
+    int prev_euid = cur_task->euid_;
     if (cur_task->euid_ != 0)
     {
         if (new_uid == cur_task->uid_ || new_uid == cur_task->suid_)
@@ -140,8 +144,9 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
                 strncpy(cur_task->username_, "root", 31);
                 cur_task->username_[31] = '\0';
             }
-            cur_task->is_posix_allowed_ =
-                (cur_task->euid_ == 0 || cur_task->is_posix_allowed_) ? 1 : 0;
+            cur_task->is_posix_allowed_ = (cur_task->euid_ == 0)
+                                              ? 1
+                                              : ((prev_euid == 0) ? 0 : cur_task->is_posix_allowed_);
             return 0;
         }
         return (u64)-err_perm;
@@ -158,8 +163,9 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
     cur_task->uid_ = new_uid;
     cur_task->euid_ = new_uid;
     cur_task->suid_ = new_uid;
-    cur_task->is_posix_allowed_ =
-        (cur_task->euid_ == 0 || cur_task->is_posix_allowed_) ? 1 : 0;
+    cur_task->is_posix_allowed_ = (cur_task->euid_ == 0)
+                                      ? 1
+                                      : ((prev_euid == 0) ? 0 : cur_task->is_posix_allowed_);
     return 0;
 }
 u64 sys_getuser_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -226,6 +232,9 @@ u64 sys_setresuid_handler(u64 arg1, u64 arg2, u64 arg3)
     int ruid = (int)arg1;
     int euid = (int)arg2;
     int suid = (int)arg3;
+    if (ruid < -1 || euid < -1 || suid < -1)
+        return (u64)-err_inval;
+    int prev_euid = cur_task->euid_;
     if (cur_task->euid_ != 0)
     {
         if (ruid != -1 && ruid != cur_task->uid_ &&
@@ -248,8 +257,9 @@ u64 sys_setresuid_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     if (suid != -1)
         cur_task->suid_ = suid;
-    cur_task->is_posix_allowed_ =
-        (cur_task->euid_ == 0 || cur_task->is_posix_allowed_) ? 1 : 0;
+    cur_task->is_posix_allowed_ = (cur_task->euid_ == 0)
+                                      ? 1
+                                      : ((prev_euid == 0) ? 0 : cur_task->is_posix_allowed_);
     return 0;
 }
 u64 sys_setresgid_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -424,40 +434,20 @@ u64 sys_chroot_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!cur_task || cur_task->euid_ != 0)
         return (u64)-err_perm;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize slen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (slen < 0)
+        return (u64)slen;
+    if (!is_unveil_ok(cur_task, kpath, UNVEIL_READ))
+        return (u64)-err_acces;
     struct stat st;
     int sres = vfs__stat(kpath, &st);
     if (sres != 0)
         return (u64)sres;
     if (!st.is_dir_)
         return (u64)-err_notdir;
-    char rel[256];
-    path__norm_full(kpath, vfs__fetch_cur_cwd(), rel, (int)sizeof(rel));
-    if (cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
-    {
-        char joined[256];
-        int rlen = (int)strlen(cur_task->root_dir_);
-        while (rlen > 1 && cur_task->root_dir_[rlen - 1] == '/')
-            rlen--;
-        int i = 0;
-        for (; i < rlen && i < 254; i++)
-            joined[i] = cur_task->root_dir_[i];
-        if (rel[0] != '/' || rel[1] != '\0')
-        {
-            if (rel[0] != '/' && i < 254)
-                joined[i++] = '/';
-            int j = 0;
-            while (rel[j] && i < 255)
-                joined[i++] = rel[j++];
-        }
-        joined[i] = '\0';
-        strncpy(cur_task->root_dir_, joined, 255);
-    }
-    else
-    {
-        strncpy(cur_task->root_dir_, rel, 255);
-    }
+    char new_root[256];
+    vfs__norm_task_path(kpath, vfs__fetch_cur_cwd(), new_root, (int)sizeof(new_root));
+    strncpy(cur_task->root_dir_, new_root, 255);
     cur_task->root_dir_[255] = '\0';
     return 0;
 }
