@@ -1,5 +1,5 @@
 // devpts.c
-// last updated: 18/11/2026
+// last updated: 29/11/2026
 #include "devpts.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -121,7 +121,7 @@ static int devpts__stat(struct vfs_mount *mount, const char *path, struct stat *
     {
         out_st->is_dir_ = 1;
         out_st->size_ = 0;
-        out_st->mode_ = 0755;
+        out_st->mode_ = 0040755;
         out_st->uid_ = 0;
         out_st->gid_ = 0;
         out_st->mtime_ = 0;
