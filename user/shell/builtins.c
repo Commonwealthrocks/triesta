@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -14,7 +14,7 @@ static int builtin__chdir(const char *target)
     bool has_old = (getcwd(old_cwd, sizeof(old_cwd)) != NULL);
     if (chdir(target) != 0)
     {
-        fprintf(stderr, "%s\n\n", shell__win_err_msg(errno, true));
+        fprintf(stderr, "cd: %s: %s\n", target, strerror(errno));
         return 1;
     }
     if (has_old)
@@ -118,15 +118,15 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         }
     }
     char drv_label[12];
-    if (!shell_posix_mode__ && is_drive_switch_cmd(input, drv_label, sizeof(drv_label)))
+    if (is_drive_switch_cmd(input, drv_label, sizeof(drv_label)))
     {
         char old_cwd[256];
         bool has_old = (getcwd(old_cwd, sizeof(old_cwd)) != NULL);
         char target[16];
-        snprintf(target, sizeof(target), "%s\\", drv_label);
+        snprintf(target, sizeof(target), "%s/", drv_label);
         if (chdir(target) != 0)
         {
-            fprintf(stderr, "the system cannot find the drive specified.\n\n");
+            fprintf(stderr, "cd: %s: drive not found\n", drv_label);
             *out_exit_code = 1;
         }
         else
@@ -146,7 +146,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (is_help_flag(arg))
         {
             static const char *const usage[] = {"cls", "clear"};
-            static const struct cmd_opt_doc opts[] = {{"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_opt_doc opts[] = {{"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"cls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -162,32 +162,8 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     }
     if (strcmp(input, "cd") == 0 || strcmp(input, "chdir") == 0)
     {
-        if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
-        {
-            const char *home = getenv("HOME");
-            *out_exit_code = (home && home[0]) ? builtin__chdir(home) : 0;
-            return true;
-        }
-        char cwd[256];
-        if (cmd__fmt_cwd(cwd, sizeof(cwd)))
-            printf("%s\n", cwd);
-        cmd__tty_gap();
-        *out_exit_code = 0;
-        return true;
-    }
-    if (strcmp(input, "cd..") == 0 || strcmp(input, "chdir..") == 0)
-    {
-        *out_exit_code = builtin__chdir("..");
-        return true;
-    }
-    if (strcmp(input, "cd\\") == 0)
-    {
-        *out_exit_code = builtin__chdir("\\");
-        return true;
-    }
-    if (strcmp(input, "cd/") == 0)
-    {
-        *out_exit_code = builtin__chdir("/");
+        const char *home = getenv("HOME");
+        *out_exit_code = (home && home[0]) ? builtin__chdir(home) : 0;
         return true;
     }
     if (has_prefix(input, "cd ") || has_prefix(input, "chdir "))
@@ -200,7 +176,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             static const char *const usage[] = {"cd [path | -]", "chdir [path | -]"};
             static const struct cmd_opt_doc opts[] = {
                 {"-", "switch back to previous working directory"},
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"cd", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -240,18 +216,17 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         {
             const char *home = getenv("HOME");
             if (!home || !*home)
-                home = "C:\\Users\\User";
+                home = "/Users/Common";
             if (path[1] == '\0')
                 snprintf(target_buf, sizeof(target_buf), "%s", home);
-            else if (path[1] == '/' || path[1] == '\\')
+            else if (path[1] == '/')
                 snprintf(target_buf, sizeof(target_buf), "%s%s", home, path + 1);
             else
                 snprintf(target_buf, sizeof(target_buf), "%s", path);
             path = target_buf;
         }
         int plen = (int)strlen(path);
-        while (plen > 1 &&
-               (path[plen - 1] == '/' || path[plen - 1] == '\\'))
+        while (plen > 1 && path[plen - 1] == '/')
         {
             if (plen == 3 && path[1] == ':')
                 break;
@@ -268,7 +243,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (is_help_flag(arg))
         {
             static const char *const usage[] = {"exit [code]", "quit [code]"};
-            static const struct cmd_opt_doc opts[] = {{"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_opt_doc opts[] = {{"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"exit", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -324,7 +299,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             }
             else
             {
-                fprintf(stderr, "the syntax of the command is incorrect.\n\n");
+                fprintf(stderr, "sh: exit: %s: numeric argument required\n", arg);
                 *out_exit_code = 2;
                 return true;
             }
@@ -339,20 +314,19 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         has_prefix(input, "shutdown ") ||
         strcmp(input, "reboot") == 0 || has_prefix(input, "reboot "))
     {
-        if ((cmd__allow_slash_flags() && strstr(input, "/?")) || strstr(input, "-h") ||
-            strstr(input, "--help"))
+        if (strstr(input, "-h") || strstr(input, "--help"))
         {
             static const char *const usage[] = {"shutdown [options]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-s, /s, --poweroff", "power off the system"},
-                {"-r, /r, --reboot", "reboot the system"},
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-s, --poweroff", "power off the system"},
+                {"-r, --reboot", "reboot the system"},
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"shutdown", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
-        bool is_reboot = has_prefix(input, "reboot") || (cmd__allow_slash_flags() && strstr(input, "/r") != NULL) || strstr(input, "-r") != NULL;
+        bool is_reboot = has_prefix(input, "reboot") || strstr(input, "-r") != NULL;
         printf(is_reboot ? "restarting TriestaOS...\n" : "shutting down TriestaOS...\n");
         if (cmd__request_power_state(is_reboot) < 0)
         {
@@ -566,7 +540,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             static const char *const export_usage[] = {"export [NAME=VALUE ...]"};
             static const char *const set_usage[] = {"set [-e | +e | NAME=VALUE]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             struct cmd_help_spec spec = {
                 is_export ? "export" : "set",
                 is_export ? export_usage : set_usage,
@@ -629,7 +603,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                     }
                     continue;
                 }
-                else if ((is_export || !shell_posix_mode__) && is_ident_start(av[k][0]) && strchr(av[k], '=') != NULL)
+                else if (is_export && is_ident_start(av[k][0]) && strchr(av[k], '=') != NULL)
                 {
                     if (!builtin__set_env_assign(av[k]))
                         assign_rc = 1;
@@ -982,7 +956,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         {
             static const char *const usage[] = {"unset <NAME...>"};
             static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"unset", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -1016,7 +990,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             static const struct cmd_opt_doc opts[] = {
                 {"-p", "display mask as reusable command"},
                 {"-S", "display mask symbolically"},
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"umask", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -1064,12 +1038,11 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     }
     if (strcmp(input, "jobs") == 0 || has_prefix(input, "jobs "))
     {
-        if ((cmd__allow_slash_flags() && strstr(input, "/?")) || strstr(input, "-h") ||
-            strstr(input, "--help"))
+        if (strstr(input, "-h") || strstr(input, "--help"))
         {
             static const char *const usage[] = {"jobs"};
             static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"jobs", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -1082,12 +1055,11 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     }
     if (strcmp(input, "wait") == 0 || has_prefix(input, "wait "))
     {
-        if ((cmd__allow_slash_flags() && strstr(input, "/?")) || strstr(input, "-h") ||
-            strstr(input, "--help"))
+        if (strstr(input, "-h") || strstr(input, "--help"))
         {
             static const char *const usage[] = {"wait [%job | pid]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"wait", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -1104,18 +1076,15 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         *out_exit_code = jobs__wait(jid);
         return true;
     }
-    if (strcmp(input, "fg") == 0 || has_prefix(input, "fg ") ||
-        strcmp(input, "bg") == 0 || has_prefix(input, "bg "))
+    if (strcmp(input, "fg") == 0 || has_prefix(input, "fg ") || strcmp(input, "bg") == 0 || has_prefix(input, "bg "))
     {
         bool is_bg = (input[0] == 'b');
         const char *name = is_bg ? "bg" : "fg";
-        if ((cmd__allow_slash_flags() && strstr(input, "/?")) || strstr(input, "-h") ||
-            strstr(input, "--help"))
+        if (strstr(input, "-h") || strstr(input, "--help"))
         {
             const char *usage_s = is_bg ? "bg [%job | pid]" : "fg [%job | pid]";
             const char *const usage[] = {usage_s};
-            static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_opt_doc opts[] = {{"-h, --help", "display this help and exit"}};
             struct cmd_help_spec spec = {name, usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -1205,14 +1174,14 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         {
             static const char *const usage[] = {"history [options]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-c, /c", "clear saved command history"},
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-c", "clear saved command history"},
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"history", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
-        if (strcmp(arg, "-c") == 0 || cmd__match_slash_ci(arg, "c"))
+        if (strcmp(arg, "-c") == 0)
         {
             hist__clear();
             *out_exit_code = 0;
@@ -1234,7 +1203,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         {
             static const char *const usage[] = {"alias [name | name=value]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"alias", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -1297,14 +1266,14 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         {
             static const char *const usage[] = {"unalias <name | -a>"};
             static const struct cmd_opt_doc opts[] = {
-                {"-a, /a", "remove all alias definitions"},
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-a", "remove all alias definitions"},
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"unalias", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
-        if (strcmp(arg, "-a") == 0 || cmd__match_slash_ci(arg, "a"))
+        if (strcmp(arg, "-a") == 0)
         {
             alias__unset_all();
             *out_exit_code = 0;
@@ -1328,14 +1297,14 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         {
             static const char *const usage[] = {"dirs [-c]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-c, /c", "clear the directory stack"},
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-c", "clear the directory stack"},
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"dirs", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
-        if (strcmp(arg, "-c") == 0 || cmd__match_slash_ci(arg, "c"))
+        if (strcmp(arg, "-c") == 0)
         {
             dir_stack_cnt__ = 0;
             *out_exit_code = 0;
@@ -1359,7 +1328,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         {
             static const char *const usage[] = {"pushd [dir]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"pushd", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -1428,7 +1397,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         {
             static const char *const usage[] = {"popd"};
             static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"popd", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -1468,7 +1437,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         {
             static const char *const usage[] = {"source <script>", ". <script>", "call <script>"};
             static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"source", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = (*arg == '\0') ? 1 : 0;
@@ -1495,7 +1464,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (is_help_flag(arg))
         {
             static const char *const usage[] = {"reload"};
-            static const struct cmd_opt_doc opts[] = {{"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_opt_doc opts[] = {{"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"reload", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
