@@ -1,6 +1,7 @@
 // sound.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "sound.h"
+#include "arch/tsc.h"
 #include "core/io.h"
 #include "core/task.h"
 #include "dlib/string.h"
@@ -9,7 +10,6 @@
 #define PIT_CH2_DATA 0x42
 #define PIT_COMMAND 0x43
 #define SPEAKER_PORT 0x61
-extern volatile u64 timer_ticks__;
 struct note_freq
 {
     const char *name_;
@@ -50,11 +50,9 @@ static void sound__wait_ms(u32 ms)
 {
     if (ms > 5000U)
         ms = 5000U;
-    u64 ticks = ((u64)ms + 9ULL) / 10ULL;
-    if (ticks == 0)
-        ticks = 1;
-    u64 start = timer_ticks__;
-    while ((timer_ticks__ - start) < ticks)
+    u64 start_us = tsc__fetch_us();
+    u64 dur_us = (u64)ms * 1000ULL;
+    while ((tsc__fetch_us() - start_us) < dur_us)
     {
         if (cur_task && task__pending_unblocked(cur_task))
             break;
