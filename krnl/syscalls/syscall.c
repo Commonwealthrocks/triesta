@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 05/12/2026
+// last updated: 12/12/2026
 #include "syscalls/syscall.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
@@ -140,6 +140,16 @@ extern u64 sys_umount_handler(u64, u64, u64);
 extern u64 sys_setpgid_handler(u64, u64, u64);
 extern u64 sys_getpgid_handler(u64, u64, u64);
 extern u64 sys_posix_ctrl_handler(u64, u64, u64);
+extern u64 sys_tgkill_handler(u64, u64, u64);
+extern u64 sys_sigpending_handler(u64, u64, u64);
+extern u64 sys_flock_handler(u64, u64, u64);
+extern u64 sys_eventfd_handler(u64, u64, u64);
+extern u64 sys_timerfd_create_handler(u64, u64, u64);
+extern u64 sys_timerfd_settime_handler(u64, u64, u64);
+extern u64 sys_timerfd_gettime_handler(u64, u64, u64);
+extern u64 sys_epoll_create_handler(u64, u64, u64);
+extern u64 sys_epoll_ctl_handler(u64, u64, u64);
+extern u64 sys_epoll_wait_handler(u64, u64, u64);
 void syscall__reg(int num, syscall_fn handler)
 {
     if (num >= 0 && num < 256)
@@ -272,6 +282,16 @@ void syscall__init(void)
     syscall__reg(SYS_READLINK, sys_readlink_handler);
     syscall__reg(SYS_LSTAT, sys_lstat_handler);
     syscall__reg(SYS_POSIX_CTRL, sys_posix_ctrl_handler);
+    syscall__reg(SYS_TGKILL, sys_tgkill_handler);
+    syscall__reg(SYS_SIGPENDING, sys_sigpending_handler);
+    syscall__reg(SYS_FLOCK, sys_flock_handler);
+    syscall__reg(SYS_EVENTFD, sys_eventfd_handler);
+    syscall__reg(SYS_TIMERFD_CREATE, sys_timerfd_create_handler);
+    syscall__reg(SYS_TIMERFD_SETTIME, sys_timerfd_settime_handler);
+    syscall__reg(SYS_TIMERFD_GETTIME, sys_timerfd_gettime_handler);
+    syscall__reg(SYS_EPOLL_CREATE, sys_epoll_create_handler);
+    syscall__reg(SYS_EPOLL_CTL, sys_epoll_ctl_handler);
+    syscall__reg(SYS_EPOLL_WAIT, sys_epoll_wait_handler);
     syscall__reg(SYS_TIN_HANDLE_CLOSE, sys_tin__handle_close);
     syscall__reg(SYS_TIN_HANDLE_DUP, sys_tin__handle_dup);
     syscall__reg(SYS_TIN_HANDLE_INFO, sys_tin__handle_info);
@@ -417,7 +437,8 @@ u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *
             (sys_num == SYS_READ || sys_num == SYS_WRITE ||
              sys_num == SYS_WAITPID || sys_num == SYS_ACCEPT ||
              sys_num == SYS_CONNECT || sys_num == SYS_RECVFROM ||
-             sys_num == SYS_SENDTO);
+             sys_num == SYS_SENDTO || sys_num == SYS_SENDMSG ||
+             sys_num == SYS_RECVMSG);
     }
     if (!is_pledge_ok(cur_task, sys_num) ||
         (sys_num == SYS_IOCTL && !is_ioctl_pledge_ok(cur_task, arg2)))
