@@ -1,5 +1,5 @@
 // task.h
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -100,6 +100,7 @@ struct task
     u32 tin_blob_len_;
     u32 tin_argc_;
     u32 tin_envc_;
+    volatile u32 wake_seq_;
     struct task *next_;
     struct task *global_next_;
 };
