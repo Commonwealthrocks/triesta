@@ -321,14 +321,19 @@ struct task_vm *task_vm__create(u64 cr3, int tgid, u64 heap_end, u64 mmap_end)
     vm->mmap_end_ = mmap_end;
     return vm;
 }
+static int send_sig_core(struct task *task, int signum, bool is_global_locked, bool is_async);
 void task_vm__release(struct task *t)
 {
     if (!t)
         return;
+    irq_flags_t gflags;
+    spin_lock_irqsave(&global_task_lock__, &gflags);
     struct task_vm *vm = t->vm_;
     if (vm)
-    {
         t->vm_ = 0;
+    spin_unlock_irqrestore(&global_task_lock__, gflags);
+    if (vm)
+    {
         if (t == cur_task && t->is_ring3_ && vm->cr3_ && vmm__fetch_pml4() == (u64 *)vm->cr3_)
             vmm__set_pml4(kern_pml4__);
         t->cr3_ = (u64)kern_pml4__;
@@ -594,8 +599,8 @@ void task__terminate_cur(int exit_code, int exit_signal)
     loop__cleanup_task(cur_task->pid_);
     task_vm__release(cur_task);
     struct task *parent = 0;
-    irq_flags_t pflags;
-    spin_lock_irqsave(&global_task_lock__, &pflags);
+    __asm__ __volatile__("cli" ::: "memory");
+    smp__lock(&global_task_lock__);
     if (fg_task__ == cur_task)
         fg_task__ = 0;
     if (kbd_wait_task__ == cur_task)
@@ -613,14 +618,15 @@ void task__terminate_cur(int exit_code, int exit_signal)
         if (is_nocldwait)
             cur_task->is_auto_reap_ = true;
         if (p_handlers[17] != (void (*)(int))1)
-            task__send_sig(parent, 17);
+            send_sig_core(parent, 17, true, false);
     }
-    spin_unlock_irqrestore(&global_task_lock__, pflags);
+    if (!is_thread)
+        task__unblock_all_locked__();
+    smp__unlock(&global_task_lock__);
     if (!is_thread)
     {
         extern struct wait_queue waitpid_wq;
         wq__wake_all(&waitpid_wq);
-        task__unblock_all();
     }
     smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
     while (1)
