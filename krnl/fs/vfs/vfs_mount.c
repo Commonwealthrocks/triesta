@@ -1,5 +1,5 @@
 // vfs_mount.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -529,6 +529,9 @@ static int resolve_blk_drive_name(const char *dev_name)
 }
 int vfs__mount_blkdev_ex(const char *dev_name, const char *mount_point, const char *fs_type, u32 mnt_flags)
 {
+    if (cur_task && cur_task->is_ring3_ &&
+        (cur_task->is_unveil_active_ || (cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')))
+        return -err_perm;
     if (!mount_point || !mount_point[0])
         return -err_inval;
     if (mnt_flags & MNT_REMOUNT)
@@ -665,7 +668,7 @@ int vfs__mount_blkdev_ex(const char *dev_name, const char *mount_point, const ch
         if (!is_bind_drive)
         {
             struct stat st;
-            if (vfs__stat(safe_mp, &st) != 0)
+            if (vfs__stat_abs(safe_mp, &st) != 0)
                 return -err_noent;
             if (!st.is_dir_)
                 return -err_notdir;
@@ -725,6 +728,9 @@ int vfs__mount_blkdev(const char *dev_name, const char *mount_point, const char 
 }
 int vfs__unmount(const char *mount_point)
 {
+    if (cur_task && cur_task->is_ring3_ &&
+        (cur_task->is_unveil_active_ || (cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')))
+        return -err_perm;
     if (!mount_point || !mount_point[0])
         return -err_inval;
     char safe_mp[256];
