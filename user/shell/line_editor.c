@@ -1,6 +1,8 @@
 // line_editor.c
-// last updated: 17/12/2026
+// last updated: 20/12/2026
 #include "shell.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -13,9 +15,16 @@ static int raw_ungetc__ = -1;
 void shell__restore_termios(void)
 {
     if (isatty(1))
-        write(1, "\033[?2004l", 8);
+    {
+        const char *rst = "\033[?1000l\033[?1002l\033[?1003l\033[?1004l\033[?1006l\033[?2004l\033[?25h\033>";
+        write(1, rst, (usize)strlen(rst));
+    }
     if (!isatty(0))
         return;
+    int fl = fcntl(0, F_GETFL);
+    if (fl >= 0 && (fl & O_NONBLOCK))
+        fcntl(0, F_SETFL, fl & ~O_NONBLOCK);
+    tcflow(0, TCOON);
     struct termios t;
     if (tcgetattr(0, &t) != 0)
         return;
@@ -23,8 +32,17 @@ void shell__restore_termios(void)
     t.c_oflag = OPOST | ONLCR;
     t.c_cflag = CS8 | CREAD;
     t.c_lflag = ICANON | ECHO | ECHOE | ECHOK | ISIG | IEXTEN;
+    t.c_cc[VINTR] = 3;
+    t.c_cc[VQUIT] = 28;
+    t.c_cc[VERASE] = 127;
+    t.c_cc[VKILL] = 21;
+    t.c_cc[VEOF] = 4;
     t.c_cc[VMIN] = 1;
     t.c_cc[VTIME] = 0;
+    t.c_cc[VSTART] = 17;
+    t.c_cc[VSTOP] = 19;
+    t.c_cc[VWERASE] = 23;
+    t.c_cc[VSUSP] = 26;
     tcsetattr(0, TCSANOW, &t);
 }
 static void fetch_term_winsize(int *out_rows, int *out_cols)
@@ -70,7 +88,7 @@ void shell__probe_winsize(void)
         return;
     struct termios raw = orig_term;
     raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ECHOE | ECHOK | ISIG);
-    raw.c_iflag &= ~(tcflag_t)(ICRNL);
+    raw.c_iflag &= ~(tcflag_t)(ICRNL | IXON);
     raw.c_cc[VMIN] = 0;
     raw.c_cc[VTIME] = 0;
     if (tcsetattr(0, TCSANOW, &raw) != 0)
@@ -169,11 +187,57 @@ static int editor__read_raw_byte(void)
         return (u8)probe_pushback__[probe_pb_head__++];
     probe_pb_head__ = 0;
     probe_pb_tail__ = 0;
-    u8 ch = 0;
-    int r = read(0, &ch, 1);
-    if (r <= 0)
+    for (;;)
+    {
+        u8 ch = 0;
+        int r = read(0, &ch, 1);
+        if (r > 0)
+            return (int)ch;
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r < 0 && errno == EAGAIN)
+        {
+            int fl = fcntl(0, F_GETFL);
+            if (fl >= 0 && (fl & O_NONBLOCK))
+            {
+                fcntl(0, F_SETFL, fl & ~O_NONBLOCK);
+                continue;
+            }
+        }
         return -1;
-    return (int)ch;
+    }
+}
+static int editor__read_raw_byte_timeout(int timeout_ms)
+{
+    if (raw_ungetc__ >= 0 || probe_pb_head__ < probe_pb_tail__)
+        return editor__read_raw_byte();
+    struct pollfd pfd;
+    pfd.fd = 0;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int pr = poll(&pfd, 1, timeout_ms);
+    if (pr <= 0 || !(pfd.revents & POLLIN))
+        return -2;
+    return editor__read_raw_byte();
+}
+static void editor__drain_st_seq(void)
+{
+    bool is_prev_esc = false;
+    for (int i = 0; i < 256; i++)
+    {
+        int ch = editor__read_raw_byte_timeout(40);
+        if (ch < 0 || ch == '\007')
+            break;
+        if (is_prev_esc)
+        {
+            if (ch == '\\')
+                break;
+            is_prev_esc = (ch == '\033');
+            continue;
+        }
+        if (ch == '\033')
+            is_prev_esc = true;
+    }
 }
 static char kill_buf__[2048];
 static int editor__append_fmt(char *out, int n, usize cap, const char *fmt, int arg)
@@ -581,18 +645,32 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
     prev_cursor_row__ = 0;
     ac__reset();
     struct termios orig_term;
+    struct termios raw;
     bool has_tty = isatty(0) && tcgetattr(0, &orig_term) == 0;
     if (has_tty)
     {
-        struct termios raw = orig_term;
+        raw = orig_term;
         raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ECHOE | ECHOK | ISIG);
-        raw.c_iflag &= ~(tcflag_t)(ICRNL);
+        raw.c_iflag &= ~(tcflag_t)(ICRNL | IXON);
         raw.c_cc[VMIN] = 1;
         raw.c_cc[VTIME] = 0;
+        tcflow(0, TCOON);
         tcsetattr(0, TCSANOW, &raw);
     }
     for (;;)
     {
+        if (has_tty)
+        {
+            struct termios cur_t;
+            if (tcgetattr(0, &cur_t) == 0 &&
+                ((cur_t.c_lflag & (ICANON | ECHO | ISIG)) != 0 ||
+                 (cur_t.c_iflag & (ICRNL | IXON)) != 0 ||
+                 cur_t.c_cc[VMIN] != 1))
+            {
+                tcflow(0, TCOON);
+                tcsetattr(0, TCSANOW, &raw);
+            }
+        }
         int key = editor__read_raw_byte();
         if (key < 0)
         {
@@ -753,6 +831,17 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
                     shell__redraw_line(out_buf, len, cursor, cwd_buf);
                 }
             }
+            else if (next == 'P' || next == ']' || next == '_' || next == '^' || next == 'X')
+            {
+                editor__drain_st_seq();
+            }
+            else if (next == '(' || next == ')' || next == '*' || next == '+')
+            {
+                (void)editor__read_raw_byte_timeout(40);
+            }
+            else if (next == '\\')
+            {
+            }
             else if (next == '[')
             {
                 char params[32];
@@ -760,12 +849,11 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
                 char term = 0;
                 while (plen < 31)
                 {
-                    int bkey = editor__read_raw_byte();
+                    int bkey = editor__read_raw_byte_timeout(50);
                     if (bkey < 0)
                         break;
                     char ch = (char)bkey;
-                    if ((ch >= 'A' && ch <= 'Z') ||
-                        (ch >= 'a' && ch <= 'z') || ch == '~')
+                    if (ch >= 0x40 && ch <= 0x7E)
                     {
                         term = ch;
                         break;
