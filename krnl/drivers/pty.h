@@ -1,5 +1,5 @@
 // pty.h
-// last updated: 18/11/2026
+// last updated: 01/12/2026
 #pragma once
 #include "types.h"
 #include "fs/vfs.h"
@@ -22,6 +22,7 @@ struct pty_pair
     struct termios term_;
     int master_refs_;
     int slave_refs_;
+    bool is_locked_;
     int fg_pid_;
     u32 owner_uid_;
     struct wait_queue slave_wait_;
@@ -30,7 +31,9 @@ struct pty_pair
 };
 void pty__init(void);
 int mk_pty(int *out_master_fd, int *out_slave_fd);
+int pty__alloc_ptmx(struct vfs_node **out_master_node);
 bool is_pty_active(int id);
+bool is_pty_slave_unlocked(int id);
 struct pty_pair *pty__fetch_by_id(int id);
 struct vfs_node *mk_pty_slave_node(int id);
 i16 pty__poll_events(struct vfs_node *node, i16 events);
