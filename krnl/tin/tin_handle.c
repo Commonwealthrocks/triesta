@@ -1,5 +1,5 @@
 // tin_handle.c
-// last updated: 20/11/2026
+// last updated: 13/12/2026
 #include "tin/tin_handle.h"
 #ifdef TIN_HOST_TEST
 #include <errno.h>
@@ -227,7 +227,7 @@ int hnd__alloc(struct hnd_table *tbl, struct tin_kobj *obj, tin_rights rights, u
 }
 int hnd__get(struct hnd_table *tbl, tin_handle h, u32 want_kind, tin_rights need_rights, struct tin_kobj **out_obj, tin_rights *out_rights, u32 *out_flags)
 {
-    if (!out_obj)
+    if (!tbl || !out_obj)
         return -err_inval;
     *out_obj = 0;
     hnd_irq_t f;
