@@ -1,7 +1,8 @@
 // pthread.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -917,10 +918,52 @@ int pthread_detach(pthread_t thread)
     pthread_mutex_unlock(&reap_lock__);
     return 0;
 }
+#define PTHREAD_CANCEL_SIG 30
+static pthread_once_t cancel_sig_once__ = PTHREAD_ONCE_INIT;
+static void cancel_sig_handler(int sig)
+{
+    (void)sig;
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    if (__atomic_load_n(&tcb->cancel_pending_, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&tcb->cancel_state_, __ATOMIC_ACQUIRE) == PTHREAD_CANCEL_ENABLE &&
+        __atomic_load_n(&tcb->cancel_type_, __ATOMIC_ACQUIRE) == PTHREAD_CANCEL_ASYNCHRONOUS)
+    {
+        pthread_exit(PTHREAD_CANCELED);
+    }
+}
+static void init_cancel_signal(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = cancel_sig_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(PTHREAD_CANCEL_SIG, &sa, NULL);
+}
 int pthread_cancel(pthread_t thread)
 {
-    (void)thread;
-    return ENOSYS;
+    if (!thread)
+        return ESRCH;
+    struct __triesta_tcb *tcb = (struct __triesta_tcb *)(uintptr_t)thread;
+    if (tcb->stack_map_base_ && __atomic_load_n(&tcb->join_futex_, __ATOMIC_ACQUIRE) == 0)
+        return ESRCH;
+    __atomic_store_n(&tcb->cancel_pending_, 1, __ATOMIC_RELEASE);
+    if (tcb == __libc_cur_tcb())
+    {
+        if (__atomic_load_n(&tcb->cancel_state_, __ATOMIC_ACQUIRE) == PTHREAD_CANCEL_ENABLE &&
+            __atomic_load_n(&tcb->cancel_type_, __ATOMIC_ACQUIRE) == PTHREAD_CANCEL_ASYNCHRONOUS)
+            pthread_exit(PTHREAD_CANCELED);
+        return 0;
+    }
+    pthread_once(&cancel_sig_once__, init_cancel_signal);
+    int tid = __atomic_load_n(&tcb->tid_, __ATOMIC_ACQUIRE);
+    int tgid = (int)syscall0(SYS_GETPID);
+    if (tid <= 0)
+        tid = tgid;
+    i64 rc = syscall3(SYS_TGKILL, (i64)tgid, (i64)tid, (i64)PTHREAD_CANCEL_SIG);
+    if (rc < 0 && rc != -ESRCH)
+        return (int)(-rc);
+    return 0;
 }
 int pthread_kill(pthread_t thread, int sig)
 {
@@ -944,8 +987,12 @@ int pthread_setcancelstate(int state, int *oldstate)
         return EINVAL;
     struct __triesta_tcb *tcb = __libc_cur_tcb();
     if (oldstate)
-        *oldstate = tcb->cancel_state_;
-    tcb->cancel_state_ = state;
+        *oldstate = __atomic_load_n(&tcb->cancel_state_, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&tcb->cancel_state_, state, __ATOMIC_RELEASE);
+    if (state == PTHREAD_CANCEL_ENABLE &&
+        __atomic_load_n(&tcb->cancel_pending_, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&tcb->cancel_type_, __ATOMIC_ACQUIRE) == PTHREAD_CANCEL_ASYNCHRONOUS)
+        pthread_exit(PTHREAD_CANCELED);
     return 0;
 }
 int pthread_setcanceltype(int type, int *oldtype)
@@ -954,12 +1001,20 @@ int pthread_setcanceltype(int type, int *oldtype)
         return EINVAL;
     struct __triesta_tcb *tcb = __libc_cur_tcb();
     if (oldtype)
-        *oldtype = tcb->cancel_type_;
-    tcb->cancel_type_ = type;
+        *oldtype = __atomic_load_n(&tcb->cancel_type_, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&tcb->cancel_type_, type, __ATOMIC_RELEASE);
+    if (type == PTHREAD_CANCEL_ASYNCHRONOUS &&
+        __atomic_load_n(&tcb->cancel_pending_, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&tcb->cancel_state_, __ATOMIC_ACQUIRE) == PTHREAD_CANCEL_ENABLE)
+        pthread_exit(PTHREAD_CANCELED);
     return 0;
 }
 void pthread_testcancel(void)
 {
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    if (__atomic_load_n(&tcb->cancel_pending_, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&tcb->cancel_state_, __ATOMIC_ACQUIRE) == PTHREAD_CANCEL_ENABLE)
+        pthread_exit(PTHREAD_CANCELED);
 }
 #define MAX_ATFORK_HANDLERS 128
 struct pthread_atfork_entry
