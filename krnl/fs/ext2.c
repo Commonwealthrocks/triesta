@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -543,7 +543,7 @@ static int ext2__mkdir__(struct vfs_mount *mount, const char *path, u32 mode)
     struct ext2_inode new_inode;
     memset(&new_inode, 0, sizeof(new_inode));
     u32 um = (cur_task && cur_task->is_ring3_) ? (u32)(cur_task->umask_ & 0777U) : 022U;
-    u32 dir_mode = ((mode ? (mode & 0777U) : 0777U) & ~um) & 0777U;
+    u32 dir_mode = ((mode & 0777U) & ~um) & 0777U;
     new_inode.i_mode_ = (u16)(EXT2_S_IFDIR | dir_mode);
     new_inode.i_uid_ = cur_task ? (u16)cur_task->euid_ : 0;
     new_inode.i_gid_ = cur_task ? (u16)cur_task->gid_ : 0;
