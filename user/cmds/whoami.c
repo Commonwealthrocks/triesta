@@ -1,5 +1,5 @@
 // whoami.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
@@ -9,9 +9,11 @@ int main(int argc, char **argv)
 {
     if (argc > 1 && is_help_flag(argv[1]))
     {
-        printf("Usage: whoami [options]\n\n");
-        printf("Options:\n");
-        printf("  -h, /?, --help  Show this help message\n\n");
+        static const char *const usage[] = {"whoami [options]"};
+        static const struct cmd_opt_doc opts[] = {
+            {"-h, --help, /?, /h", "display this help and exit"}};
+        static const struct cmd_help_spec spec = {"whoami", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+        cmd__print_help(&spec);
         return 0;
     }
     char username[32] = {0};
@@ -20,8 +22,9 @@ int main(int argc, char **argv)
     else
     {
         cmd__uid_to_name((u32)geteuid(), username, sizeof(username));
-        printf("%s\n\n", username);
+        printf("%s\n", username);
     }
+    cmd__tty_gap();
     return 0;
 }
 
