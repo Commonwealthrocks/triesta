@@ -1,10 +1,11 @@
 // sandbox.c
-// last updated: 23/12/2026
+// last updated: 25/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "core/serial.h"
 #include "dlib/string.h"
+#include "drivers/terminal.h"
 #include "fs/vfs.h"
 #include "mm/heap.h"
 #include "posix/errno.h"
@@ -358,6 +359,7 @@ bool is_ioctl_pledge_ok(struct task *task, u64 req)
     case TIOCGPGRP:
     case FBIOGET_VSCREENINFO:
     case FBIOGET_FSCREENINFO:
+    case TIOCGCONSOLE:
     case FIONREAD:
     case FIONBIO:
         if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_UNIX))
@@ -385,6 +387,7 @@ bool is_ioctl_pledge_ok(struct task *task, u64 req)
     case LOOP_SET_FD:
     case LOOP_CLR_FD:
     case LOOP_SET_FILE:
+    case TIOCSCONSOLE:
         if (task->pledge_flags_ & PLEDGE_CONFIG)
             return true;
         break;
