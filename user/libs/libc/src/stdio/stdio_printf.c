@@ -61,12 +61,17 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
             int width = 0;
             if (*format == '*')
             {
-                width = va_arg(args, int);
-                if (width < 0)
+                int w = va_arg(args, int);
+                if (w < 0)
                 {
                     left_align = 1;
                     zero_pad = 0;
-                    width = -width;
+                    u32 aw = (u32)(-(i64)w);
+                    width = (aw > 1048576U) ? 1048576 : (int)aw;
+                }
+                else
+                {
+                    width = (w > 1048576) ? 1048576 : w;
                 }
                 format++;
             }
@@ -74,7 +79,12 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
             {
                 while (*format >= '0' && *format <= '9')
                 {
-                    width = width * 10 + (*format - '0');
+                    if (width < 1048576)
+                    {
+                        width = width * 10 + (*format - '0');
+                        if (width > 1048576)
+                            width = 1048576;
+                    }
                     format++;
                 }
             }
@@ -92,13 +102,22 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                         has_prec = 0;
                         prec = 0;
                     }
+                    else if (prec > 1048576)
+                    {
+                        prec = 1048576;
+                    }
                     format++;
                 }
                 else
                 {
                     while (*format >= '0' && *format <= '9')
                     {
-                        prec = prec * 10 + (*format - '0');
+                        if (prec < 1048576)
+                        {
+                            prec = prec * 10 + (*format - '0');
+                            if (prec > 1048576)
+                                prec = 1048576;
+                        }
                         format++;
                     }
                 }
