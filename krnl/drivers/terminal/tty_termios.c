@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -340,25 +340,34 @@ void term__serial_puts(const char *s)
         return;
     bool do_onlcr = is_console_onlcr();
     char prev = 0;
+    int poll_cnt = 0;
     while (*s)
     {
         irq_flags_t flags;
         spin_lock_irqsave(&serial_lock__, &flags);
+        serial__wait_thre_unlocked__();
         int burst = 0;
         while (*s && burst < 16)
         {
             if (do_onlcr && *s == '\n' && prev != '\r')
             {
-                serial__putc_unlocked__('\r');
+                outb(0x3F8, '\r');
                 burst++;
+                if (burst >= 16)
+                {
+                    prev = '\r';
+                    break;
+                }
             }
             prev = *s;
-            serial__putc_unlocked__(*s++);
+            outb(0x3F8, (u8)(*s++));
             burst++;
         }
         spin_unlock_irqrestore(&serial_lock__, flags);
-        console__poll_serial();
+        if ((++poll_cnt & 3) == 0)
+            console__poll_serial();
     }
+    console__poll_serial();
 }
 
 // end
