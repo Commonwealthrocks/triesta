@@ -1,5 +1,5 @@
 // tcp.h
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #pragma once
 #include "types.h"
 #include "net/ipv4.h"
@@ -54,5 +54,6 @@ int tcp__sock_fetch_addr(int idx, u32 gen, bool is_peer, u32 *out_ip, u16 *out_p
 int tcp__sock_fetch_so_error(int idx, u32 gen, bool should_clear);
 int tcp__sock_rx_avail(int idx, u32 gen);
 bool is_tcp_port_busy(u16 port);
+bool is_tcp_port_busy_ip(u32 local_ip, u16 port);
 
 // end
