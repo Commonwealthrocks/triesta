@@ -98,7 +98,7 @@ void mfree_shared_cache_entry(struct shared_lib_cache_entry *entry)
         mfree_kern(entry->jmprel_buf_);
     mfree_kern(entry);
 }
-struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_path, const struct stat *st, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, const struct loaded_shared_lib *lib_tmpl, const u64 *needed_offsets, int num_needed)
+struct shared_lib_cache_entry *mk_shared_cache_entry(struct vfs_node *node, const char *found_path, const struct stat *st, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, const struct loaded_shared_lib *lib_tmpl, const u64 *needed_offsets, int num_needed)
 {
     struct cached_lib_page *pages = (struct cached_lib_page *)malloc_kern(
         sizeof(struct cached_lib_page) * MAX_CACHED_LIB_PAGES);
@@ -218,18 +218,19 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_p
             file_size = phdr->p_memsz_;
         if (file_size == 0)
             continue;
-        vfs__seek(fd, (int)phdr->p_offset_);
+        u64 file_off = phdr->p_offset_;
         u64 remaining = file_size;
         u64 cur_rel = phdr->p_vaddr_;
         while (remaining > 0)
         {
             u64 want = remaining > chunk_cap ? chunk_cap : remaining;
-            int r = vfs__read(fd, chunk_buf, (int)want);
+            int r = vfs__node_pread(node, file_off, chunk_buf, (int)want);
             if (r <= 0)
             {
                 has_io_err = true;
                 break;
             }
+            file_off += (u64)r;
             int off = 0;
             while (off < r)
             {
@@ -502,7 +503,7 @@ struct shared_lib_cache_entry *elf__grp_shared_cache(const char *path, const str
             e->ino_ == st->st_ino_ &&
             e->size_ == st->size_ &&
             e->mtime_ == st->mtime_ &&
-            strcmp(e->path_, path) == 0)
+            is_elf_case_eq(e->path_, path))
         {
             e->pin_count_++;
             e->last_use_ = ++shared_lib_use_seq__;
@@ -526,7 +527,7 @@ struct shared_lib_cache_entry *elf__add_shared_cache(struct shared_lib_cache_ent
             e->ino_ == st->st_ino_ &&
             e->size_ == st->size_ &&
             e->mtime_ == st->mtime_ &&
-            strcmp(e->path_, cand->path_) == 0)
+            is_elf_case_eq(e->path_, cand->path_))
         {
             e->pin_count_++;
             e->last_use_ = ++shared_lib_use_seq__;
@@ -622,7 +623,7 @@ void elf__dyn_cache_inval_path(const char *path)
         struct shared_lib_cache_entry *e = shared_lib_cache__[i];
         if (!e)
             continue;
-        if (strcmp(e->path_, path) == 0)
+        if (is_elf_case_eq(e->path_, path))
         {
             e->is_valid_ = false;
             shared_lib_cache__[i] = 0;
