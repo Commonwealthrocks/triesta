@@ -1,0 +1,187 @@
+#!/bin/sh
+## images.sh
+## last updated: 18/11/2026
+set -eu
+mode="${1:?usage: images.sh <ext2|fat32>}"
+obj_dir="${OBJ_DIR:-binary_files}"
+mk_ext2() {
+    stg=$(mktemp -d /tmp/triesta_staging.XXXXXX)
+    trap 'rm -rf "$stg"' EXIT
+    for d in \
+        System/Commands System/Process System/Drivers System/Server/ssh \
+        System/Server/ssh-empty System/IPC System/Configuration System/Help System/Tin32b \
+        System/Libraries/libc/include System/Libraries/libc/lib \
+        System/Libraries/cryptography/include/mbedtls System/Libraries/cryptography/include/psa \
+        System/Libraries/cryptography/lib System/Libraries/cryptography/src/argon2id \
+        System/Libraries/cryptography/src/blake2b System/Libraries/cryptography/src/mbedtls \
+        System/Libraries/cryptography/src/wrapper System/Libraries/zlib/include \
+        System/Libraries/zlib/lib System/Libraries/zlib/src \
+        System/Libraries/ncurses/include/ncursesw System/Libraries/ncurses/lib \
+        System/Libraries/ncurses/terminfo System/Libraries/nano/nano \
+        System/Libraries/curl/include/curl System/Libraries/curl/lib \
+        System/POSIX/Include/ncursesw System/POSIX/Include/curl \
+        System/POSIX/Lib System/POSIX/Target Users/Common/Desktop Users/Guest/Desktop
+    do
+        mkdir -p "$stg/$d"
+    done
+    cp -r base_fs/system/configuration/* "$stg/System/Configuration/"
+    cp -r base_fs/system/help/* "$stg/System/Help/"
+    cp -r base_fs/system/tin32b/* "$stg/System/Tin32b/"
+    cp user/libs/libc/include/triesta.h user/libs/libc/include/tin32b.h "$stg/System/Tin32b/"
+    cp "$obj_dir/asi.elf" "$stg/System/asi.elf"
+    cp "$obj_dir/init.elf" "$stg/System/init.elf"
+    cp "$obj_dir/shell.elf" "$stg/System/shell.elf"
+    cp "$obj_dir/shell.elf" "$stg/System/Commands/sh"
+    cp "$obj_dir/telnetd.elf" "$stg/System/Server/telnetd.elf"
+    cp $OPENSSH_SERVER_ELFS "$stg/System/Server/"
+    cp base_fs/system/server/ssh/* "$stg/System/Server/ssh/"
+    cp "$SSH_HOST_ED25519" "$SSH_HOST_ED25519.pub" "$SSH_HOST_ECDSA" "$SSH_HOST_ECDSA.pub" "$stg/System/Server/ssh/"
+    cp $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS "$stg/System/Commands/"
+    cp pkgs/nano/syntax/*.nanorc "$stg/System/Libraries/nano/nano/"
+    cp -r user/libs/libc/include/* "$stg/System/Libraries/libc/include/"
+    cp "$LIBC_SO" "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" \
+       "$obj_dir/libc/crt0.o" "$obj_dir/libc/crti.o" "$obj_dir/libc/crtn.o" \
+       "$stg/System/Libraries/libc/lib/"
+    ln -f "$stg/System/Libraries/libc/lib/libc.so" "$stg/System/Libraries/libc.so"
+    cp -alf "$stg/System/Libraries/libc/include/"* "$stg/System/POSIX/Include/"
+    cp -alf "$stg/System/Libraries/libc/lib/"* "$stg/System/POSIX/Lib/"
+    cp $NCURSES_PUB_HDRS "$stg/System/Libraries/ncurses/include/"
+    for h in $NCURSES_PUB_HDRS; do
+        bn=$(basename "$h")
+        ln -f "$stg/System/Libraries/ncurses/include/$bn" "$stg/System/Libraries/ncurses/include/ncursesw/$bn"
+        ln -f "$stg/System/Libraries/ncurses/include/$bn" "$stg/System/POSIX/Include/$bn"
+        ln -f "$stg/System/Libraries/ncurses/include/$bn" "$stg/System/POSIX/Include/ncursesw/$bn"
+    done
+    cp "$LIBNCURSES_A" "$LIBNCURSES_SO" "$LIBPANEL_A" "$LIBPANEL_SO" \
+       "$LIBMENU_A" "$LIBMENU_SO" "$LIBFORM_A" "$LIBFORM_SO" "$stg/System/Libraries/ncurses/lib/"
+    for alias in libncurses libcurses libtinfo; do
+        ln -f "$stg/System/Libraries/ncurses/lib/libncursesw.a" "$stg/System/Libraries/ncurses/lib/$alias.a"
+        [ "$alias" != "libcurses" ] && ln -f "$stg/System/Libraries/ncurses/lib/libncursesw.so" "$stg/System/Libraries/ncurses/lib/$alias.so"
+    done
+    for sub in panel menu form; do
+        ln -f "$stg/System/Libraries/ncurses/lib/lib${sub}w.a" "$stg/System/Libraries/ncurses/lib/lib$sub.a"
+        ln -f "$stg/System/Libraries/ncurses/lib/lib${sub}w.so" "$stg/System/Libraries/ncurses/lib/lib$sub.so"
+    done
+    cp -a pkgs/ncurses/terminfo/* "$stg/System/Libraries/ncurses/terminfo/"
+    cp -alf "$stg/System/Libraries/ncurses/lib/"* "$stg/System/POSIX/Lib/"
+    cp "$LIBCRYPTO_A" "$LIBCRYPTO_SO" $CRYPTO_PKG_A $CRYPTO_PKG_SO "$stg/System/Libraries/cryptography/lib/"
+    for so in libcrypto.so libargon2id.so libblake2b.so libmbedcrypto.so libmbedx509.so libmbedtls.so; do
+        ln -f "$stg/System/Libraries/cryptography/lib/$so" "$stg/System/Libraries/$so"
+    done
+    cp -r user/libs/libcrypto/include/* "$stg/System/Libraries/cryptography/include/"
+    cp pkgs/argon2id/include/argon2.h pkgs/blake2b/ref/blake2.h pkgs/mbedtls/triesta_mbedtls_config.h \
+       "$stg/System/Libraries/cryptography/include/"
+    cp -r pkgs/mbedtls/include/mbedtls/* "$stg/System/Libraries/cryptography/include/mbedtls/"
+    cp -r pkgs/mbedtls/include/psa/* "$stg/System/Libraries/cryptography/include/psa/"
+    cp -r user/libs/libcrypto/src/* "$stg/System/Libraries/cryptography/src/wrapper/"
+    cp -r pkgs/argon2id/src/* "$stg/System/Libraries/cryptography/src/argon2id/"
+    cp -r pkgs/blake2b/ref/* "$stg/System/Libraries/cryptography/src/blake2b/"
+    cp -r pkgs/mbedtls/library/* "$stg/System/Libraries/cryptography/src/mbedtls/"
+    cp -alf "$stg/System/Libraries/cryptography/include/"* "$stg/System/POSIX/Include/"
+    cp -alf "$stg/System/Libraries/cryptography/lib/"* "$stg/System/POSIX/Lib/"
+    cp pkgs/zlib/zlib.h pkgs/zlib/zconf.h "$stg/System/Libraries/zlib/include/"
+    cp "$LIBZ_A" "$LIBZ_SO" "$stg/System/Libraries/zlib/lib/"
+    cp -a pkgs/zlib/* "$stg/System/Libraries/zlib/src/"
+    ln -f "$stg/System/Libraries/zlib/lib/libz.so" "$stg/System/Libraries/libz.so"
+    cp -alf "$stg/System/Libraries/zlib/include/"* "$stg/System/POSIX/Include/"
+    cp -alf "$stg/System/Libraries/zlib/lib/"* "$stg/System/POSIX/Lib/"
+    cp $CURL_PUB_HDRS "$stg/System/Libraries/curl/include/curl/"
+    cp "$LIBCURL_A" "$LIBCURL_SO" "$stg/System/Libraries/curl/lib/"
+    ln -f "$stg/System/Libraries/curl/lib/libcurl.so" "$stg/System/Libraries/libcurl.so"
+    cp -alf "$stg/System/Libraries/curl/include/curl/"* "$stg/System/POSIX/Include/curl/"
+    cp -alf "$stg/System/Libraries/curl/lib/"* "$stg/System/POSIX/Lib/"
+    if [ -f "$HOME/triesta-toolchain/build/make/make" ]; then
+        cp "$HOME/triesta-toolchain/build/make/make" "$stg/System/Commands/make.elf"
+    fi
+    if [ -d "$HOME/triesta-toolchain/target-pkg/usr" ]; then
+        mkdir -p "$stg/System/Libraries/gcc/include" "$stg/System/Libraries/gcc/lib" \
+                 "$stg/System/Libraries/gcc/libexec" "$stg/System/Libraries/gcc/target"
+        cp -a "$HOME/triesta-toolchain/target-pkg/usr/bin/"* "$stg/System/Commands/"
+        cp -a "$HOME/triesta-toolchain/target-pkg/usr/include/"* "$stg/System/Libraries/gcc/include/"
+        cp -a "$HOME/triesta-toolchain/target-pkg/usr/lib/"* "$stg/System/Libraries/gcc/lib/"
+        cp -a "$HOME/triesta-toolchain/target-pkg/usr/libexec/"* "$stg/System/Libraries/gcc/libexec/"
+        cp -a "$HOME/triesta-toolchain/target-pkg/usr/x86_64-pc-triesta" "$stg/System/Libraries/gcc/target/x86_64-pc-triesta"
+        for tool in ar as ld ld.bfd nm objcopy objdump ranlib readelf strip; do
+            if [ -f "$stg/System/Commands/$tool" ] && [ -f "$stg/System/Libraries/gcc/target/x86_64-pc-triesta/bin/$tool" ]; then
+                ln -f "$stg/System/Commands/$tool" "$stg/System/Libraries/gcc/target/x86_64-pc-triesta/bin/$tool"
+            fi
+        done
+        cp -alf "$stg/System/Libraries/gcc/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/gcc/lib/"* "$stg/System/POSIX/Lib/"
+        cp -alf "$stg/System/Libraries/gcc/libexec" "$stg/System/POSIX/Libexec"
+        cp -alf "$stg/System/Libraries/gcc/target/x86_64-pc-triesta" "$stg/System/POSIX/Target/"
+    fi
+    chown -R 0:0 "$stg"
+    chown -R 1000:1000 "$stg/Users/Common"
+    chown -R 1001:1001 "$stg/Users/Guest"
+    chmod -R 755 "$stg/System"
+    chmod 644 "$stg/System/Configuration/"*.ini "$stg/System/Configuration/"*.conf \
+              "$stg/System/Configuration/nanorc" "$stg/System/Configuration/certs.pem"
+    chmod 755 "$stg/System/Configuration/"*.sh "$stg/System/Configuration/"*.bat
+    chmod 4755 "$stg/System/Commands/su.elf" "$stg/System/Commands/passwd.elf" "$stg/System/Commands/krnl.elf"
+    chmod 600 "$stg/System/Configuration/users.ini" \
+              "$stg/System/Server/ssh/ssh_host_ed25519_key" "$stg/System/Server/ssh/ssh_host_ecdsa_key"
+    chmod 644 "$stg/System/Server/ssh/sshd_config" "$stg/System/Server/ssh/ssh_config" "$stg/System/Server/ssh/"*.pub
+    chmod 700 "$stg/System/Server/ssh-empty" "$stg/Users/Common" "$stg/Users/Guest"
+    rm -f rootfs.ext2
+    /usr/sbin/mke2fs -F -t ext2 -b 4096 -d "$stg" rootfs.ext2 512M
+}
+mk_fat32() {
+    rm -f fat32.img
+    dd if=/dev/zero of=fat32.img bs=1M count=64 status=none
+    mformat -i fat32.img -F ::
+    for d in \
+        System System/Commands System/Process System/Reserved System/Drivers \
+        System/Server System/Server/ssh System/Server/ssh-empty System/IPC \
+        System/Configuration System/Help System/Tin32b System/Libraries \
+        System/Libraries/libc System/Libraries/libc/lib \
+        System/Libraries/cryptography System/Libraries/cryptography/include System/Libraries/cryptography/lib \
+        System/Libraries/zlib System/Libraries/zlib/include System/Libraries/zlib/lib \
+        System/Libraries/ncurses System/Libraries/ncurses/include System/Libraries/ncurses/lib \
+        System/Libraries/ncurses/terminfo System/Libraries/nano System/Libraries/nano/nano \
+        System/POSIX System/POSIX/Include System/POSIX/Include/curl System/POSIX/Lib \
+        Users Users/Common Users/Common/Desktop Users/Guest Users/Guest/Desktop
+    do
+        mmd -i fat32.img "::/$d"
+    done
+    mcopy -i fat32.img "$obj_dir/asi.elf" "$obj_dir/init.elf" "$obj_dir/shell.elf" ::/System/
+    mcopy -i fat32.img "$obj_dir/telnetd.elf" $OPENSSH_SERVER_ELFS ::/System/Server/
+    mcopy -i fat32.img base_fs/system/server/ssh/sshd_config base_fs/system/server/ssh/ssh_config ::/System/Server/ssh/
+    mcopy -i fat32.img $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS ::/System/Commands/
+    mcopy -i fat32.img pkgs/nano/syntax/*.nanorc ::/System/Libraries/nano/nano/
+    mcopy -o -i fat32.img base_fs/system/tin32b/* user/libs/libc/include/triesta.h user/libs/libc/include/tin32b.h ::/System/Tin32b/
+    mcopy -i fat32.img base_fs/system/configuration/* ::/System/Configuration/
+    mcopy -i fat32.img base_fs/system/help/*.txt ::/System/Help/
+    mcopy -i fat32.img "$LIBC_SO" ::/System/Libraries/libc/lib/libc.so
+    mcopy -i fat32.img "$LIBC_SO" "$LIBCRYPTO_SO" $CRYPTO_PKG_SO "$LIBZ_SO" "$LIBCURL_SO" ::/System/Libraries/
+    mcopy -i fat32.img "$LIBCRYPTO_A" "$LIBCRYPTO_SO" $CRYPTO_PKG_A $CRYPTO_PKG_SO ::/System/Libraries/cryptography/lib/
+    mcopy -s -i fat32.img user/libs/libcrypto/include/* pkgs/argon2id/include/argon2.h pkgs/blake2b/ref/blake2.h \
+       pkgs/mbedtls/triesta_mbedtls_config.h pkgs/mbedtls/include/mbedtls pkgs/mbedtls/include/psa ::/System/Libraries/cryptography/include/
+    mcopy -i fat32.img "$LIBZ_A" "$LIBZ_SO" ::/System/Libraries/zlib/lib/
+    mcopy -i fat32.img pkgs/zlib/zlib.h pkgs/zlib/zconf.h ::/System/Libraries/zlib/include/
+    mcopy -i fat32.img "$LIBNCURSES_A" "$LIBNCURSES_SO" ::/System/Libraries/ncurses/lib/
+    mcopy -i fat32.img "$LIBNCURSES_A" ::/System/Libraries/ncurses/lib/libncurses.a
+    mcopy -i fat32.img "$LIBNCURSES_SO" ::/System/Libraries/ncurses/lib/libncurses.so
+    mcopy -i fat32.img $NCURSES_PUB_HDRS ::/System/Libraries/ncurses/include/
+    mcopy -s -i fat32.img pkgs/ncurses/terminfo/* ::/System/Libraries/ncurses/terminfo/
+    mcopy -i fat32.img \
+       "$LIBC_A" "$LIBM_A" "$LIBPTHREAD_A" "$obj_dir/libc/crt0.o" "$obj_dir/libc/crti.o" "$obj_dir/libc/crtn.o" \
+       "$LIBZ_A" "$LIBZ_SO" "$LIBCURL_A" "$LIBCURL_SO" \
+       "$LIBNCURSES_A" "$LIBNCURSES_SO" "$LIBCRYPTO_A" "$LIBCRYPTO_SO" $CRYPTO_PKG_A $CRYPTO_PKG_SO ::/System/POSIX/Lib/
+    mcopy -i fat32.img "$LIBNCURSES_A" ::/System/POSIX/Lib/libncurses.a
+    mcopy -i fat32.img "$LIBNCURSES_A" ::/System/POSIX/Lib/libcurses.a
+    mcopy -i fat32.img "$LIBNCURSES_SO" ::/System/POSIX/Lib/libncurses.so
+    mcopy -s -i fat32.img \
+       pkgs/zlib/zlib.h pkgs/zlib/zconf.h $NCURSES_PUB_HDRS user/libs/libcrypto/include/* \
+       pkgs/argon2id/include/argon2.h pkgs/blake2b/ref/blake2.h pkgs/mbedtls/triesta_mbedtls_config.h \
+       pkgs/mbedtls/include/mbedtls pkgs/mbedtls/include/psa ::/System/POSIX/Include/
+    mcopy -i fat32.img $CURL_PUB_HDRS ::/System/POSIX/Include/curl/
+}
+case "$mode" in
+    ext2) fakeroot sh "$0" _do_ext2 ;;
+    _do_ext2) mk_ext2 ;;
+    fat32) mk_fat32 ;;
+    *) echo "images.sh: unknown mode '$mode'" >&2; exit 1 ;;
+esac
+
+## end
