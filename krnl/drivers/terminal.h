@@ -1,5 +1,5 @@
 // terminal.h
-// last updated: 07/12/2026
+// last updated: 16/12/2026
 #pragma once
 #include "types.h"
 struct termios;
@@ -9,6 +9,7 @@ void term__set_title(const char *title);
 void term__clear(void);
 void term__print_char(char c);
 void term__print(const char *str);
+void term__scroll_view(int delta_lines);
 void term__handle_key(char c);
 int console__tcgets(struct termios *out_dst);
 int console__tcsets(const struct termios *src);
