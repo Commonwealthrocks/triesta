@@ -45,6 +45,18 @@ static const char *fetch_classify_suffix(bool is_dir, u32 mode, bool is_classify
         return "*";
     return "";
 }
+static const char *fetch_entry_color(bool is_dir, u32 mode, bool use_color)
+{
+    if (!use_color)
+        return "";
+    if (S_ISLNK(mode))
+        return "\033[36m";
+    if (is_dir || S_ISDIR(mode))
+        return "\033[1;34m";
+    if (mode & 0111U)
+        return "\033[32m";
+    return "";
+}
 static int cmp_dirent_name(const void *a, const void *b)
 {
     const struct tin_dirent *da = (const struct tin_dirent *)a;
@@ -113,6 +125,9 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
         cmd__uid_to_name(uid, owner_str, sizeof(owner_str));
         cmd__gid_to_name(gid, group_str, sizeof(group_str));
     }
+    bool use_color = (isatty(1) != 0);
+    const char *col = fetch_entry_color(entry_is_dir, mode, use_color);
+    const char *rst = (col[0] != '\0') ? "\033[0m" : "";
     const char *suf = fetch_classify_suffix(entry_is_dir, mode, opts->is_classify_);
     if (S_ISLNK(mode))
     {
@@ -121,34 +136,38 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
         if (tlen < 0)
             tlen = 0;
         target[tlen] = '\0';
-        printf("%s %s %2d %-8s %-8s %8u %s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, size, name, suf, target);
+        printf("%s %s %2d %-8s %-8s %8u %s%s%s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, size, col, name, rst, suf, target);
     }
     else
-        printf("%s %s %2d %-8s %-8s %8u %s%s\n", mode_str, flags_str, entry_is_dir ? 2 : 1, owner_str, group_str, size, name, suf);
+        printf("%s %s %2d %-8s %-8s %8u %s%s%s%s\n", mode_str, flags_str, entry_is_dir ? 2 : 1, owner_str, group_str, size, col, name, rst, suf);
 }
 static void print_name_grid(const char *dir_path, const struct tin_dirent *entries, int count, const struct ls_opts *opts)
 {
     if (count <= 0)
         return;
+    bool use_color = (isatty(1) != 0);
     static char items__[128][272];
+    static u32 modes__[128];
     usize max_w = 0;
     for (int i = 0; i < count; i++)
     {
-        const char *suf = "";
-        if (opts->is_classify_)
-        {
-            u32 mode = resolve_entry_mode(dir_path, entries[i].name, entries[i].is_dir != 0);
-            suf = fetch_classify_suffix(entries[i].is_dir != 0, mode, true);
-        }
+        bool is_d = (entries[i].is_dir != 0);
+        u32 mode = (opts->is_classify_ || use_color) ? resolve_entry_mode(dir_path, entries[i].name, is_d) : (is_d ? 0755U : 0644U);
+        modes__[i] = mode;
+        const char *suf = fetch_classify_suffix(is_d, mode, opts->is_classify_);
         snprintf(items__[i], sizeof(items__[i]), "%s%s", entries[i].name, suf);
         usize len = strlen(items__[i]);
         if (len > max_w)
             max_w = len;
     }
-    if (opts->is_one_per_line_ || !isatty(1))
+    if (opts->is_one_per_line_ || !use_color)
     {
         for (int i = 0; i < count; i++)
-            printf("%s\n", items__[i]);
+        {
+            const char *col = fetch_entry_color(entries[i].is_dir != 0, modes__[i], use_color);
+            const char *rst = (col[0] != '\0') ? "\033[0m" : "";
+            printf("%s%s%s\n", col, items__[i], rst);
+        }
         return;
     }
     usize col_w = max_w + 2;
@@ -164,11 +183,18 @@ static void print_name_grid(const char *dir_path, const struct tin_dirent *entri
             int idx = c * nrows + r;
             if (idx >= count)
                 break;
+            const char *col = fetch_entry_color(entries[idx].is_dir != 0, modes__[idx], use_color);
+            const char *rst = (col[0] != '\0') ? "\033[0m" : "";
             bool is_row_end = ((c + 1) * nrows + r >= count) || (c + 1 == ncols);
+            printf("%s%s%s", col, items__[idx], rst);
             if (is_row_end)
-                printf("%s\n", items__[idx]);
+                putchar('\n');
             else
-                printf("%-*s", (int)col_w, items__[idx]);
+            {
+                usize vis_len = strlen(items__[idx]);
+                for (usize s = vis_len; s < col_w; s++)
+                    putchar(' ');
+            }
         }
     }
 }
