@@ -67,6 +67,14 @@ extern "C"
 #define SYS_TIN_NET_UDP_OPEN 218
 #define SYS_TIN_NET_UDP_SENDTO 219
 #define SYS_TIN_NET_UDP_RECVFROM 220
+#define SYS_TIN_MEM_MAP 221
+#define SYS_TIN_MEM_UNMAP 222
+#define SYS_TIN_MEM_PROTECT 223
+#define SYS_TIN_SHM_CREATE 224
+#define SYS_TIN_SHM_SEAL 225
+#define SYS_TIN_FUTEX_WAIT 226
+#define SYS_TIN_FUTEX_WAKE 227
+#define SYS_TIN_SYS_INFO 228
     static inline i64 tin_raw_call3(i64 num, i64 arg1, i64 arg2, i64 arg3)
     {
         i64 ret;
