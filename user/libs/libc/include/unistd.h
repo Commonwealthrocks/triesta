@@ -1,5 +1,5 @@
 // unistd.h
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #pragma once
 #define _POSIX_VERSION 200809L
 #define _POSIX_THREADS 200809L
@@ -156,6 +156,7 @@ extern "C"
         unsigned char is_dir;
     };
     int triesta_readdir(const char *path, struct tin_dirent *entries, int max_entries);
+    int triesta_readdir_off(const char *path, unsigned long long offset, struct tin_dirent *entries, int max_entries);
 #ifdef __cplusplus
 }
 #endif
