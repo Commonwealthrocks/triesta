@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -7,6 +7,7 @@
 #include "core/serial.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
+#include "tin/tin_obj.h"
 #include "posix/errno.h"
 static struct pty_pair ptys__[MAX_PTYS];
 static smp_spinlock_t pty_tbl_lock__ = SMP_SPINLOCK_INIT;
@@ -181,6 +182,11 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
     case TIOCSCTTY:
         if (node->is_pty_ == 2 && cur_task)
         {
+            if (cur_task->is_ring3_ && cur_task->euid_ != 0 && cur_task->sid_ != cur_task->pid_)
+            {
+                spin_unlock_irqrestore(&pty->lock__, flags);
+                return -err_perm;
+            }
             cur_task->ctty_pty_id_ = pty->id_;
             if (pty->fg_pid_ <= 0)
                 pty->fg_pid_ = cur_task->pid_;
@@ -245,6 +251,11 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
     case TIOCSPTLCK:
+        if (node->is_pty_ != 1)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return -err_notty;
+        }
         if (!arg)
         {
             spin_unlock_irqrestore(&pty->lock__, flags);
@@ -555,6 +566,8 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
             wq__wake_all(&pty->master_wait_);
     }
     spin_unlock_irqrestore(&pty->lock__, flags);
+    if (written > 0)
+        tin_wait__pulse(0);
     return (int)written;
 }
 static void pty__master_close(struct vfs_node *node)
@@ -576,6 +589,7 @@ static void pty__master_close(struct vfs_node *node)
         pty->is_used_ = false;
     spin_unlock_irqrestore(&pty->lock__, flags);
     spin_unlock_irqrestore(&pty_tbl_lock__, tflags);
+    tin_wait__pulse(0);
     if (hup_pgrp > 1)
     {
         if (task__send_sig_pgrp(hup_pgrp, 1) < 0)
@@ -789,6 +803,8 @@ static int pty__slave_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
     if (written > 0)
         wq__wake_all(&pty->master_wait_);
     spin_unlock_irqrestore(&pty->lock__, flags);
+    if (written > 0)
+        tin_wait__pulse(0);
     return (int)written;
 }
 static void pty__slave_close(struct vfs_node *node)
@@ -807,6 +823,7 @@ static void pty__slave_close(struct vfs_node *node)
         pty->is_used_ = false;
     spin_unlock_irqrestore(&pty->lock__, flags);
     spin_unlock_irqrestore(&pty_tbl_lock__, tflags);
+    tin_wait__pulse(0);
 }
 static struct pty_pair *pty__alloc_slot(int init_slave_refs, bool is_locked)
 {
@@ -942,7 +959,9 @@ struct vfs_node *mk_pty_slave_node(int id)
     irq_flags_t pflags;
     spin_lock_irqsave(&pty->lock__, &pflags);
     if (!pty->is_used_ || pty->is_locked_ ||
-        (pty->slave_refs_ <= 0 && pty->master_refs_ <= 0))
+        (pty->slave_refs_ <= 0 && pty->master_refs_ <= 0) ||
+        (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
+         (u32)cur_task->euid_ != pty->owner_uid_))
     {
         spin_unlock_irqrestore(&pty->lock__, pflags);
         spin_unlock_irqrestore(&pty_tbl_lock__, tflags);
