@@ -1,5 +1,5 @@
 // ps.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,15 +41,15 @@ int main(int argc, char **argv)
         cmd__err("ps", "could not access /System/Process/tasks filesystem");
         return 1;
     }
-    char buf[4096];
-    int bytes = read(fd, buf, sizeof(buf) - 1);
+    usize bytes = 0;
+    char *buf = cmd__read_all_fd(fd, &bytes);
     close(fd);
-    if (bytes <= 0)
+    if (!buf || bytes == 0)
     {
+        free(buf);
         cmd__info("ps", "no active tasks found");
         return 0;
     }
-    buf[bytes] = '\0';
     printf(" PID   PPID  USER      STATE     RING  COMMAND\n");
     printf(" ----  ----  --------  --------  ----  ------------------\n");
     char *line = buf;
@@ -79,6 +79,7 @@ int main(int argc, char **argv)
             break;
         line = eol + 1;
     }
+    free(buf);
     printf("\n");
     return 0;
 }
