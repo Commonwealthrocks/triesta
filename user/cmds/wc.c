@@ -1,5 +1,5 @@
 // wc.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -71,7 +71,12 @@ static void count_stream(int fd, const char *label, bool show_l, bool show_w, bo
 int main(int argc, char **argv)
 {
     bool show_l = false, show_w = false, show_c = false;
-    const char *files[256];
+    const char **files = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!files)
+    {
+        cmd__err_errno("wc", ENOMEM, "out of memory");
+        return 1;
+    }
     int nfiles = 0;
     bool end_opts = false;
     for (int i = 1; i < argc; i++)
@@ -110,10 +115,10 @@ int main(int argc, char **argv)
                     break;
                 }
             }
-            if (!ok && nfiles < 256)
+            if (!ok)
                 files[nfiles++] = arg;
         }
-        else if (nfiles < 256)
+        else
         {
             files[nfiles++] = arg;
         }
