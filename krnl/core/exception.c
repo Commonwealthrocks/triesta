@@ -7,7 +7,6 @@
 #include "core/io.h"
 #include "mm/vmm.h"
 #include "mm/pmm.h"
-#include "mm/pmm.h"
 #include "fs/vfs.h"
 #include "mm/heap.h"
 #include "core/serial.h"
@@ -81,8 +80,25 @@ void exception_handler(struct exc_regs *regs)
         bool is_handled = false;
         if ((regs->err_code_ & 2) && cr2 >= 0x400000000ULL && cr2 < 0x8000000000ULL)
         {
-            if (vmm__handle_cow((u64 *)cur_task->cr3_, cr2))
-                is_handled = true;
+            for (int cow_try = 0; cow_try < 6 && !is_handled; cow_try++)
+            {
+                if (vmm__handle_cow((u64 *)cur_task->cr3_, cr2))
+                {
+                    is_handled = true;
+                    break;
+                }
+                if (!should_sti || pmm__fetch_free_pages() >= 128ULL)
+                    break;
+                if (pmm__reclaim_now(64) > 0)
+                    continue;
+                int victim = task__oom_kill_largest();
+                if (victim > 0 && victim != cur_task->tgid_)
+                {
+                    task__sleep(10);
+                    continue;
+                }
+                break;
+            }
         }
         if (!is_handled)
         {
@@ -93,7 +109,7 @@ void exception_handler(struct exc_regs *regs)
             {
                 bool is_exec_fault = (regs->err_code_ & 16) != 0;
                 bool is_wr_fault = (regs->err_code_ & 2) != 0;
-                for (int pf_try = 0; pf_try < 2 && !is_handled; pf_try++)
+                for (int pf_try = 0; pf_try < 6 && !is_handled; pf_try++)
                 {
                     if ((is_stack || is_heap) && !is_exec_fault)
                     {
@@ -105,11 +121,16 @@ void exception_handler(struct exc_regs *regs)
                         if (mmap__try_fault_vma(cur_task->vm_, (u64 *)cur_task->cr3_, cr2, is_wr_fault, is_exec_fault))
                             is_handled = true;
                     }
-                    if (!is_handled && pf_try == 0 && should_sti && pmm__fetch_free_pages() < 64ULL)
+                    if (!is_handled && should_sti && pmm__fetch_free_pages() < 128ULL)
                     {
                         if (pmm__reclaim_now(64) > 0)
                             continue;
-                        task__oom_kill_largest();
+                        int victim = task__oom_kill_largest();
+                        if (victim > 0 && victim != cur_task->tgid_)
+                        {
+                            task__sleep(10);
+                            continue;
+                        }
                     }
                     break;
                 }
@@ -136,28 +157,23 @@ void exception_handler(struct exc_regs *regs)
         if ((regs->rflags_ & 0x200ULL) != 0 && regs->exc_num_ != 2 && regs->exc_num_ != 8 && regs->exc_num_ != 18)
             __asm__ __volatile__("sti" ::: "memory");
         int sig = 11;
-        bool is_oom_killed = false;
         if (cur_task)
         {
-            if ((cur_task->pending_signals_ & (1U << 9)) != 0 ||
-                (cur_task->vm_ && (__atomic_load_n(&cur_task->vm_->shared_pending_signals_, __ATOMIC_ACQUIRE) & (1U << 9)) != 0))
+            if ((cur_task->pending_signals_ & (1U << 9)) != 0 || (cur_task->vm_ && (__atomic_load_n(&cur_task->vm_->shared_pending_signals_, __ATOMIC_ACQUIRE) & (1U << 9)) != 0))
             {
-                sig = 9;
-                is_oom_killed = true;
+                task__terminate_cur(128 + 9, 9);
+                return;
             }
         }
-        if (!is_oom_killed)
-        {
-            if (regs->exc_num_ == 0 || regs->exc_num_ == 16 || regs->exc_num_ == 19)
-                sig = 8;
-            else if (regs->exc_num_ == 6)
-                sig = 4;
-            else if (regs->exc_num_ == 1 || regs->exc_num_ == 3)
-                sig = 5;
-            else if (regs->exc_num_ == 4 || regs->exc_num_ == 5 || regs->exc_num_ == 7)
-                sig = 7;
-        }
-        if (cur_task && !is_oom_killed)
+        if (regs->exc_num_ == 0 || regs->exc_num_ == 16 || regs->exc_num_ == 19)
+            sig = 8;
+        else if (regs->exc_num_ == 6)
+            sig = 4;
+        else if (regs->exc_num_ == 1 || regs->exc_num_ == 3)
+            sig = 5;
+        else if (regs->exc_num_ == 4 || regs->exc_num_ == 5 || regs->exc_num_ == 7)
+            sig = 7;
+        if (cur_task)
         {
             void (**handlers)(int) = task__sig_handlers(cur_task);
             bool is_blocked = ((cur_task->blocked_signals_ & (1U << sig)) != 0);
