@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -195,21 +195,17 @@ u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
         {
             cur_task->pledge_flags_ &= new_flags;
         }
-        if (cur_task->has_exec_pledge_)
-            cur_task->exec_pledge_flags_ &= cur_task->pledge_flags_;
     }
     if (user_exec)
     {
         if (!cur_task->has_exec_pledge_)
         {
             cur_task->has_exec_pledge_ = true;
-            cur_task->exec_pledge_flags_ = cur_task->is_pledge_active_ ? (new_exec & cur_task->pledge_flags_) : new_exec;
+            cur_task->exec_pledge_flags_ = new_exec;
         }
         else
         {
             cur_task->exec_pledge_flags_ &= new_exec;
-            if (cur_task->is_pledge_active_)
-                cur_task->exec_pledge_flags_ &= cur_task->pledge_flags_;
         }
     }
     task__sync_tgid_sandbox(cur_task);
@@ -658,6 +654,10 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_ACCEPT:
     case SYS_ACCEPT4:
     case SYS_CONNECT:
+        if (task->pledge_flags_ & (PLEDGE_INET | PLEDGE_UNIX))
+            return true;
+        req = PLEDGE_UNIX;
+        break;
     case SYS_SOCKETPAIR:
     case SYS_SENDTO:
     case SYS_RECVFROM:
@@ -668,9 +668,9 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_GETSOCKOPT:
     case SYS_GETSOCKNAME:
     case SYS_GETPEERNAME:
-        if (task->pledge_flags_ & (PLEDGE_INET | PLEDGE_UNIX))
+        if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_INET | PLEDGE_UNIX))
             return true;
-        req = PLEDGE_UNIX;
+        req = PLEDGE_STDIO;
         break;
     case SYS_SHM_CREATE:
     case SYS_SHM_MAP:
