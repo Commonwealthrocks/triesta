@@ -1,5 +1,5 @@
 // smp.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "smp.h"
 #include "apic.h"
 #include "acpi.h"
@@ -27,7 +27,7 @@ int smp__fetch_cpu_id(void)
         return id;
     if (!is_apic_enabled())
         return 0;
-    u32 lapic_id = (lapic__fetch(LAPIC_ID) >> 24) & 0xFF;
+    u32 lapic_id = lapic__fetch_id();
     for (int i = 0; i < MAX_CPUS; i++)
     {
         if (smp_cpus__[i].lapic_id_ == (i32)lapic_id)
@@ -155,18 +155,18 @@ static int smp__boot_ap(int cpu_id, int apic_id)
     mb->entry_fn_ = (u64)smp__ap_main;
     mb->is_ap_ready_ = 0;
     mb->pml4_ = 0x1000;
-    lapic__set(LAPIC_ICR_HIGH, (u32)(apic_id << 24));
-    lapic__set(LAPIC_ICR_LOW, 0x00004500);
+    lapic__send_icr((u32)apic_id, 0x00004500U);
     io_delay_ms(10);
-    lapic__set(LAPIC_ICR_LOW, 0x00008500);
-    io_delay_ms(1);
-    lapic__set(LAPIC_ICR_HIGH, (u32)(apic_id << 24));
-    lapic__set(LAPIC_ICR_LOW, 0x00004600 | 0x70);
+    if (!is_x2apic_enabled())
+    {
+        lapic__send_icr((u32)apic_id, 0x00008500U);
+        io_delay_ms(1);
+    }
+    lapic__send_icr((u32)apic_id, 0x00004600U | 0x70U);
     io_delay_ms(1);
     if (!mb->is_ap_ready_)
     {
-        lapic__set(LAPIC_ICR_HIGH, (u32)(apic_id << 24));
-        lapic__set(LAPIC_ICR_LOW, 0x00004600 | 0x70);
+        lapic__send_icr((u32)apic_id, 0x00004600U | 0x70U);
         io_delay_ms(1);
     }
     int timeout = 500000;
@@ -184,7 +184,7 @@ void smp__init(void)
     serial__puts("kernel: SMP: initializing...\n");
     int bsp_apic_id = 0;
     if (is_apic_enabled())
-        bsp_apic_id = (int)((lapic__fetch(LAPIC_ID) >> 24) & 0xFF);
+        bsp_apic_id = (int)lapic__fetch_id();
     memset(smp_cpus__, 0, sizeof(smp_cpus__));
     smp_cpus__[0].cpu_id_ = 0;
     smp_cpus__[0].lapic_id_ = bsp_apic_id;
@@ -253,13 +253,12 @@ void smp__send_ipi(int target_cpu_id, u8 vector)
     spin_lock_irqsave(&ipi_lock__, &flags);
     if (target_cpu_id == smp__fetch_cpu_id())
     {
-        lapic__set(LAPIC_ICR_LOW, 0x00044000U | vector);
+        lapic__send_icr(0U, 0x00044000U | vector);
         spin_unlock_irqrestore(&ipi_lock__, flags);
         return;
     }
     int lapic_id = smp_cpus__[target_cpu_id].lapic_id_;
-    lapic__set(LAPIC_ICR_HIGH, (u32)(lapic_id << 24));
-    lapic__set(LAPIC_ICR_LOW, 0x00004000U | vector);
+    lapic__send_icr((u32)lapic_id, 0x00004000U | vector);
     spin_unlock_irqrestore(&ipi_lock__, flags);
 }
 void preempt__disable(void)
@@ -285,7 +284,7 @@ void smp__broadcast_ipi(u8 vector, int include_self)
     irq_flags_t flags;
     spin_lock_irqsave(&ipi_lock__, &flags);
     u32 shorthand = include_self ? 0x00084000U : 0x000C4000U;
-    lapic__set(LAPIC_ICR_LOW, shorthand | vector);
+    lapic__send_icr(0U, shorthand | vector);
     spin_unlock_irqrestore(&ipi_lock__, flags);
 }
 void smp__tlb_ack(void)
