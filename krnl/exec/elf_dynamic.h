@@ -22,6 +22,9 @@ struct elf_init_fini_info
     int num_finis_;
     struct elf_dl_obj_info dl_objs_[MAX_DL_OBJS];
     int num_dl_objs_;
+    bool has_note_profile_;
+    u32 note_profile_;
+    u8 rand_bytes_[16];
 };
 struct loaded_shared_lib
 {
