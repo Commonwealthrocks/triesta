@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -59,9 +59,11 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)child->pid_;
     struct task *prev_fg = fg_task__;
     fg_task__ = child;
+    int child_exit_code = 0;
     while (1)
     {
-        bool is_found = false;
+        bool is_live = false;
+        bool is_dead = false;
         irq_flags_t flags;
         spin_lock_irqsave(&global_task_lock__, &flags);
         if (task_queue__)
@@ -69,40 +71,54 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
             struct task *curr = task_queue__;
             do
             {
-                if (curr == child && curr->state_ != _task_dead)
-                    is_found = true;
-                curr = curr->global_next_;
-            } while (curr != task_queue__ && !is_found);
-        }
-        if (!is_found)
-        {
-            spin_unlock_irqrestore(&global_task_lock__, flags);
-            bool is_still_running = false;
-            int total_cpus = smp__fetch_total_cpus();
-            for (int c = 0; c < total_cpus; c++)
-            {
-                struct per_cpu *cpu = smp__fetch_cpu(c);
-                if (cpu && cpu->run_task_ == child)
+                if (curr == child)
                 {
-                    is_still_running = true;
+                    if (curr->state_ == _task_dead)
+                        is_dead = true;
+                    else
+                        is_live = true;
                     break;
                 }
-            }
-            if (is_still_running)
+                curr = curr->global_next_;
+            } while (curr != task_queue__);
+        }
+        if (!is_live)
+        {
+            if (is_dead)
             {
-                smp__send_ipi(child->assigned_cpu_, IPI_RESCHEDULE);
-                task__sleep(5);
-                continue;
+                bool is_still_running = false;
+                int total_cpus = smp__fetch_total_cpus();
+                for (int c = 0; c < total_cpus; c++)
+                {
+                    struct per_cpu *cpu = smp__fetch_cpu(c);
+                    if (cpu && cpu->run_task_ == child)
+                    {
+                        is_still_running = true;
+                        break;
+                    }
+                }
+                if (is_still_running)
+                {
+                    spin_unlock_irqrestore(&global_task_lock__, flags);
+                    smp__send_ipi(child->assigned_cpu_, IPI_RESCHEDULE);
+                    task__sleep(5);
+                    continue;
+                }
+                task__unlink_locked(child);
+                child_exit_code = child->exit_code_ & 0xFF;
+                spin_unlock_irqrestore(&global_task_lock__, flags);
+                fg_task__ = (prev_fg && prev_fg != child) ? prev_fg : 0;
+                rm_task_unlinked(child);
+                return (u64)child_exit_code;
             }
+            spin_unlock_irqrestore(&global_task_lock__, flags);
             break;
         }
         wq__sleep_unlock(&waitpid_wq, &global_task_lock__, &flags);
         spin_unlock_irqrestore(&global_task_lock__, flags);
     }
     fg_task__ = (prev_fg && prev_fg != child) ? prev_fg : 0;
-    int child_exit_code = child->exit_code_ & 0xFF;
-    rm_task(child);
-    return (u64)child_exit_code;
+    return 0;
 }
 u64 sys_kill_handler(u64 arg1, u64 arg2, u64 arg3)
 {
