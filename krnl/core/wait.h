@@ -1,5 +1,5 @@
 // wait.h
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -30,6 +30,7 @@ void wq__wake_one(struct wait_queue *wq);
 void wq__wake_all(struct wait_queue *wq);
 void kmutex__init(struct kmutex *m);
 void kmutex__lock(struct kmutex *m);
+bool kmutex__trylock(struct kmutex *m);
 void kmutex__unlock(struct kmutex *m);
 
 // end
