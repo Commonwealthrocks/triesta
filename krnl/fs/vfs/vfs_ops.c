@@ -1,7 +1,8 @@
 // vfs_ops.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
+#include "core/io.h"
 #include "dlib/string.h"
 #include "drivers/bcache.h"
 #include "fs/ext2.h"
@@ -9,6 +10,63 @@
 #include "mm/heap.h"
 #include "mm/page_cache.h"
 #include "exec/elf.h"
+extern volatile u64 timer_ticks__;
+static smp_spinlock_t vfs_cmos_lock__ = SMP_SPINLOCK_INIT;
+static bool has_vfs_time__ = false;
+static u32 vfs_unix_base__ = 0;
+static u64 vfs_tick_base__ = 0;
+static u32 vfs_cmos_read(u8 reg)
+{
+    outb(0x70, reg);
+    return inb(0x71);
+}
+static u32 vfs_read_cmos_unix_time(void)
+{
+    while (vfs_cmos_read(0x0A) & 0x80)
+        ;
+    u32 sec = vfs_cmos_read(0x00);
+    u32 min = vfs_cmos_read(0x02);
+    u32 hr = vfs_cmos_read(0x04);
+    u32 day = vfs_cmos_read(0x07);
+    u32 mon = vfs_cmos_read(0x08);
+    u32 yr = vfs_cmos_read(0x09);
+    u32 stb = vfs_cmos_read(0x0B);
+    if (!(stb & 0x04))
+    {
+        sec = (sec & 0x0F) + ((sec >> 4) * 10);
+        min = (min & 0x0F) + ((min >> 4) * 10);
+        hr = ((hr & 0x0F) + (((hr & 0x70) >> 4) * 10)) | (hr & 0x80);
+        day = (day & 0x0F) + ((day >> 4) * 10);
+        mon = (mon & 0x0F) + ((mon >> 4) * 10);
+        yr = (yr & 0x0F) + ((yr >> 4) * 10);
+    }
+    if (!(stb & 0x02) && (hr & 0x80))
+        hr = ((hr & 0x7F) + 12) % 24;
+    yr += 2000;
+    if (mon < 1 || mon > 12 || day < 1 || day > 31)
+        return (u32)(timer_ticks__ / 250);
+    static const u32 mdays[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    u32 y = yr;
+    u32 leap_days = (y - 1969) / 4 - (y - 1901) / 100 + (y - 1601) / 400;
+    u32 is_leap = (((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)) && (mon > 2)) ? 1U : 0U;
+    u32 days = (y - 1970) * 365 + leap_days + mdays[mon - 1] + (day - 1) + is_leap;
+    return days * 86400U + hr * 3600U + min * 60U + sec;
+}
+u32 vfs__fetch_unix_time(void)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&vfs_cmos_lock__, &flags);
+    u64 now_ticks = timer_ticks__;
+    if (!has_vfs_time__ || (now_ticks - vfs_tick_base__) >= (250ULL * 60ULL))
+    {
+        vfs_unix_base__ = vfs_read_cmos_unix_time();
+        vfs_tick_base__ = now_ticks;
+        has_vfs_time__ = true;
+    }
+    u32 res = vfs_unix_base__ + (u32)((now_ticks - vfs_tick_base__) / 250ULL);
+    spin_unlock_irqrestore(&vfs_cmos_lock__, flags);
+    return res;
+}
 static char cur_cwd__[256] = "/Users/Common";
 char *vfs__fetch_cur_cwd(void)
 {
@@ -429,12 +487,12 @@ int vfs__ftruncate(int fd, u64 length)
         vfs__rel_node(node);
         return -err_rofs;
     }
-    if (length > 0x7FFFFFFFULL || !node->truncate_)
+    if (!node->truncate_)
     {
         vfs__rel_node(node);
         return -err_inval;
     }
-    int res = node->truncate_(node, (u32)length);
+    int res = node->truncate_(node, length);
     if (res == 0 && node->inode_)
     {
         page_cache__truncate(node->dev_, node->inode_, length);
