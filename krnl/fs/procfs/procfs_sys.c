@@ -252,7 +252,7 @@ char *proc__gen_current(u32 *out_len)
             strcat(buf, "Kernel stack:0x");
             strcat(buf, num);
             strcat(buf, "\n");
-            proc__itoa((u32)cur_task->heap_end_, num, 16);
+            proc__itoa((u32)task__heap_end(cur_task), num, 16);
             strcat(buf, "Heap break:  0x");
             strcat(buf, num);
             strcat(buf, "\n");
@@ -261,7 +261,7 @@ char *proc__gen_current(u32 *out_len)
         {
             strcat(buf, "PML4 (CR3):  [redacted]\n");
             strcat(buf, "Kernel stack:[redacted]\n");
-            proc__itoa((u32)cur_task->heap_end_, num, 16);
+            proc__itoa((u32)task__heap_end(cur_task), num, 16);
             strcat(buf, "Heap break:  0x");
             strcat(buf, num);
             strcat(buf, "\n");
