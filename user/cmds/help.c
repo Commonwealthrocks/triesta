@@ -1,5 +1,5 @@
 // help.c
-// last updated: 12/12/2026
+// last updated: 23/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -96,27 +96,36 @@ static void print_overview(void)
     printf("  mv (ren/move) move or rename entries        rm (del)      remove files or directories\n");
     printf("  mkdir (md)    create directories            touch         create file or update times\n");
     printf("  which         locate command in PATH        df            show disk space usage\n");
-    printf("  chkdsk        check filesystem integrity    ln            create links\n\n");
+    printf("  du            estimate file space usage     dd            convert and copy a file\n");
+    printf("  sync          flush filesystem buffers      chkdsk        check filesystem integrity\n");
+    printf("  ln            create links\n\n");
     printf("permissions, flags, and identity:\n");
-    printf("  stat          inspect file mode and flags   attrib        view/edit flags (+R +I +A +H)\n");
+    printf("  stat          inspect file mode and flags   attrib        view / edit flags (+R +I +A +H)\n");
     printf("  chmod         change permissions and flags  chown         change file owner and group\n");
     printf("  umask         get/set creation mode mask    id            show UID, GID, and user info\n");
-    printf("  whoami        show effective user name      amievil       check privilege elevation\n");
-    printf("  su            switch user session           krnl          execute command as root\n");
-    printf("  passwd        change account password       useradd       create user account\n");
-    printf("  userdel       delete user account\n\n");
+    printf("  groups        print group memberships       whoami        show effective user name\n");
+    printf("  amievil       check privilege elevation     su            switch user session\n");
+    printf("  krnl          execute command as root       passwd        change account password\n");
+    printf("  useradd       create user account           userdel       delete user account\n\n");
     printf("text and viewing:\n");
     printf("  cat (type)    print file contents           head          output first lines of input\n");
     printf("  tail          output last lines of input    grep          search text lines by pattern\n");
-    printf("  wc            count lines, words, bytes     tee           split stdout to files\n\n");
+    printf("  wc            count lines, words, bytes     tee           split stdout to files\n");
+    printf("  seq           print a sequence of numbers   paste         merge lines of files\n");
+    printf("  rev           reverse lines characterwise   yes           output a string repeatedly\n");
+    printf("  base64        encode or decode base64       hexdump       display data in hex and ASCII\n");
+    printf("  sha256sum     compute/check SHA-256 hashes\n\n");
     printf("processes, system, and network:\n");
     printf("  ps            list running processes        kill          send signal / terminate PID\n");
-    printf("  service       manage system services        uname         print kernel and machine info\n");
-    printf("  cpuinfo       display CPU features (lscpu)  sysinfo       system hardware and memory card\n");
-    printf("  date          show system date and RTC time time          show time or benchmark command\n");
-    printf("  sleep         delay for duration            env           run with modified environment\n");
-    printf("  ipconfig      network interface config      host          DNS hostname lookup\n");
-    printf("  fetch         HTTP/HTTPS transfer           shutdown      power off or reboot system\n\n");
+    printf("  timeout       run command with time limit   service       manage system services\n");
+    printf("  uname         print kernel and machine info arch          print machine architecture\n");
+    printf("  nproc         print available CPU count     cpuinfo       display CPU features (lscpu)\n");
+    printf("  free          display system memory usage   uptime        show how long system ran\n");
+    printf("  sysinfo       system hardware and memory    date          show system date and RTC time\n");
+    printf("  time          show time or benchmark cmd    sleep         delay for duration\n");
+    printf("  env           run with modified environment ipconfig      network interface config\n");
+    printf("  host          DNS hostname lookup           fetch         HTTP/HTTPS transfer\n");
+    printf("  shutdown      power off or reboot system\n\n");
     printf("shell builtins and aliases:\n");
     printf("  cd / pwd      change or print working dir   pushd / popd  navigate directory stack\n");
     printf("  dirs          show directory stack          export / set  manage environment variables\n");
@@ -138,8 +147,7 @@ int main(int argc, char **argv)
         static const char *const usage[] = {
             "help [command]",
             "man [command]"};
-        static const struct cmd_opt_doc opts[] = {
-            {"-h, --help", "display this help and exit"}};
+        static const struct cmd_opt_doc opts[] = {{"-h, --help", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"help", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
         return 0;
