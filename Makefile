@@ -318,7 +318,7 @@ help:
 	@echo "  rebuild-os   clean-os + all"
 	@echo "  rebuild-pkgs clean-pkgs + pkgs"
 ALL_OS_DEP_FILES = $(patsubst %.o,%.d,$(KRNL_OBJS) $(BOOT_OBJS) \
-	$(LIBC_OBJS) $(LIBC_SO_OBJS) $(CRT_OBJS) \
+	$(LIBC_OBJS) $(LIBC_SO_OBJS) $(CRT_OBJS) $(LIBTIN32B_OBJS) $(OBJ_DIR)/tin_crt0.o \
 	$(LIBCRYPTO_OBJS) $(LIBCRYPTO_PIC_OBJS) \
 	$(EDIT_SUB_OBJS) $(SHELL_OBJS) $(TELNETD_OBJS)) \
 	$(OBJ_DIR)/user_asi.d $(OBJ_DIR)/cmds/edit.d \
