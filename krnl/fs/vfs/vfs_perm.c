@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 14/12/2026
+// last updated: 20/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -17,13 +17,17 @@ static bool is_dev_public_writable(const char *dev_name)
     }
     return false;
 }
-static bool has_stat_perm(const struct stat *st, u32 req)
+static bool has_stat_perm_ex(const struct stat *st, u32 req, bool is_real_id)
 {
-    if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
+    if (!cur_task || !cur_task->is_ring3_)
         return true;
-    if (cur_task->euid_ >= 0 && (u32)cur_task->euid_ == st->uid_)
+    int uid = is_real_id ? cur_task->uid_ : cur_task->euid_;
+    int gid = is_real_id ? cur_task->gid_ : cur_task->egid_;
+    if (uid == 0)
+        return true;
+    if (uid >= 0 && (u32)uid == st->uid_)
         return (((st->mode_ >> 6) & req) == req);
-    if (cur_task->egid_ == (int)st->gid_ || cur_task->gid_ == (int)st->gid_)
+    if (gid == (int)st->gid_ || (!is_real_id && cur_task->gid_ == (int)st->gid_))
         return (((st->mode_ >> 3) & req) == req);
     for (int gi = 0; gi < cur_task->ngroups_ && gi < 16; gi++)
     {
@@ -31,6 +35,10 @@ static bool has_stat_perm(const struct stat *st, u32 req)
             return (((st->mode_ >> 3) & req) == req);
     }
     return ((st->mode_ & req) == req);
+}
+static bool has_stat_perm(const struct stat *st, u32 req)
+{
+    return has_stat_perm_ex(st, req, false);
 }
 static int check_users_home_perm(const char *sub, u32 dir_req, u32 sub_req)
 {
@@ -111,9 +119,11 @@ int vfs__check_dac_write(const char *safe_path)
     }
     return -err_acces;
 }
-int vfs__access_abs(const char *safe_path, int mode)
+static int check_access_abs(const char *safe_path, int mode, bool is_real_id, bool is_need_dir)
 {
     if (!safe_path || safe_path[0] != '/')
+        return -err_inval;
+    if ((mode & ~7) != 0)
         return -err_inval;
     const char *rel = 0;
     struct vfs_mount *m = vfs__resolve_mount_ref(safe_path, &rel);
@@ -130,13 +140,16 @@ int vfs__access_abs(const char *safe_path, int mode)
     vfs__mount_dec_ref(m);
     if (res != 0)
         return res;
+    if (is_need_dir && !st.is_dir_)
+        return -err_notdir;
     if (mode == 0)
         return 0;
     if ((mode & 2) && (mflags & MNT_RDONLY))
         return -err_rofs;
     if ((mode & 1) && !st.is_dir_ && (mflags & MNT_NOEXEC))
         return -err_acces;
-    if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
+    int chk_uid = cur_task ? (is_real_id ? cur_task->uid_ : cur_task->euid_) : 0;
+    if (!cur_task || !cur_task->is_ring3_ || chk_uid == 0)
     {
         if ((mode & 1) && !st.is_dir_ && !(st.mode_ & 0111))
             return -err_acces;
@@ -149,17 +162,27 @@ int vfs__access_abs(const char *safe_path, int mode)
         req |= 2;
     if (mode & 1)
         req |= 1;
-    return has_stat_perm(&st, req) ? 0 : -err_acces;
+    return has_stat_perm_ex(&st, req, is_real_id) ? 0 : -err_acces;
+}
+int vfs__access_abs(const char *safe_path, int mode)
+{
+    return check_access_abs(safe_path, mode, false, false);
 }
 int vfs__access(const char *path, int mode)
 {
     if (!path)
         return -err_inval;
+    if (path[0] == '\0')
+        return -err_noent;
+    if ((mode & ~7) != 0)
+        return -err_inval;
+    usize plen = strlen(path);
+    bool is_need_dir = (plen > 1 && path[plen - 1] == '/' && !(plen == 3 && path[1] == ':'));
     char safe_path[256];
     int cres = vfs__resolve_canon(path, true, safe_path, (int)sizeof(safe_path));
     if (cres < 0)
         return cres;
-    return vfs__access_abs(safe_path, mode);
+    return check_access_abs(safe_path, mode, true, is_need_dir);
 }
 
 // end
