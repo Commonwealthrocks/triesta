@@ -272,6 +272,72 @@ mk_rootfs() {
         [ -f "$flex_pkg/include/FlexLexer.h" ] && cp -a "$flex_pkg/include/FlexLexer.h" "$stg/System/Libraries/flex/include/" && cp -alf "$stg/System/Libraries/flex/include/FlexLexer.h" "$stg/System/POSIX/Include/"
         [ -f "$flex_pkg/lib/libfl.a" ] && cp -a "$flex_pkg/lib/libfl.a" "$stg/System/Libraries/flex/lib/" && cp -alf "$stg/System/Libraries/flex/lib/libfl.a" "$stg/System/POSIX/Lib/"
     fi
+    bz2_pkg="$OBJ_DIR/pkgs/bzip2/usr"
+    if [ -f "$bz2_pkg/bin/bzip2" ]; then
+        cp "$bz2_pkg/bin/bzip2" "$stg/System/Commands/bzip2"
+        ln -f "$stg/System/Commands/bzip2" "$stg/System/Commands/bunzip2"
+        ln -f "$stg/System/Commands/bzip2" "$stg/System/Commands/bzcat"
+        [ -f "$bz2_pkg/bin/bzip2recover" ] && cp "$bz2_pkg/bin/bzip2recover" "$stg/System/Commands/bzip2recover"
+        mkdir -p "$stg/System/Libraries/bzip2/include" "$stg/System/Libraries/bzip2/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        cp -a "$bz2_pkg/include/bzlib.h" "$stg/System/Libraries/bzip2/include/"
+        cp -a "$bz2_pkg/lib/libbz2.a" "$stg/System/Libraries/bzip2/lib/"
+        cp -alf "$stg/System/Libraries/bzip2/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/bzip2/lib/"* "$stg/System/POSIX/Lib/"
+        [ -f "$bz2_pkg/lib/pkgconfig/bzip2.pc" ] && cp -a "$bz2_pkg/lib/pkgconfig/bzip2.pc" "$stg/System/POSIX/Lib/pkgconfig/"
+    fi
+    zstd_pkg="$OBJ_DIR/pkgs/zstd/usr"
+    if [ -f "$zstd_pkg/bin/zstd" ]; then
+        cp "$zstd_pkg/bin/zstd" "$stg/System/Commands/zstd"
+        ln -f "$stg/System/Commands/zstd" "$stg/System/Commands/unzstd"
+        ln -f "$stg/System/Commands/zstd" "$stg/System/Commands/zstdcat"
+        mkdir -p "$stg/System/Libraries/zstd/include" "$stg/System/Libraries/zstd/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        cp -a "$zstd_pkg/include/"*.h "$stg/System/Libraries/zstd/include/"
+        cp -a "$zstd_pkg/lib/libzstd.a" "$stg/System/Libraries/zstd/lib/"
+        cp -alf "$stg/System/Libraries/zstd/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/zstd/lib/"* "$stg/System/POSIX/Lib/"
+        [ -f "$zstd_pkg/lib/pkgconfig/libzstd.pc" ] && cp -a "$zstd_pkg/lib/pkgconfig/libzstd.pc" "$stg/System/POSIX/Lib/pkgconfig/"
+    fi
+    ffi_pkg="$OBJ_DIR/pkgs/libffi/usr"
+    if [ -f "$ffi_pkg/lib/libffi.a" ]; then
+        mkdir -p "$stg/System/Libraries/libffi/include" "$stg/System/Libraries/libffi/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        cp -a "$ffi_pkg/include/"*.h "$stg/System/Libraries/libffi/include/"
+        cp -a "$ffi_pkg/lib/libffi.a" "$stg/System/Libraries/libffi/lib/"
+        cp -alf "$stg/System/Libraries/libffi/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/libffi/lib/"* "$stg/System/POSIX/Lib/"
+        [ -f "$ffi_pkg/lib/pkgconfig/libffi.pc" ] && cp -a "$ffi_pkg/lib/pkgconfig/libffi.pc" "$stg/System/POSIX/Lib/pkgconfig/"
+    fi
+    expat_pkg="$OBJ_DIR/pkgs/expat/usr"
+    if [ -f "$expat_pkg/lib/libexpat.a" ]; then
+        [ -f "$expat_pkg/bin/xmlwf" ] && cp "$expat_pkg/bin/xmlwf" "$stg/System/Commands/xmlwf"
+        mkdir -p "$stg/System/Libraries/expat/include" "$stg/System/Libraries/expat/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        cp -a "$expat_pkg/include/"*.h "$stg/System/Libraries/expat/include/"
+        cp -a "$expat_pkg/lib/libexpat.a" "$stg/System/Libraries/expat/lib/"
+        cp -alf "$stg/System/Libraries/expat/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/expat/lib/"* "$stg/System/POSIX/Lib/"
+        [ -f "$expat_pkg/lib/pkgconfig/expat.pc" ] && cp -a "$expat_pkg/lib/pkgconfig/expat.pc" "$stg/System/POSIX/Lib/pkgconfig/"
+    fi
+    pcre2_pkg="$OBJ_DIR/pkgs/pcre2/usr"
+    if [ -f "$pcre2_pkg/lib/libpcre2-8.a" ]; then
+        for cli in pcre2grep pcre2test pcre2-config; do
+            [ -f "$pcre2_pkg/bin/$cli" ] && cp "$pcre2_pkg/bin/$cli" "$stg/System/Commands/$cli"
+        done
+        mkdir -p "$stg/System/Libraries/pcre2/include" "$stg/System/Libraries/pcre2/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        cp -a "$pcre2_pkg/include/"*.h "$stg/System/Libraries/pcre2/include/"
+        cp -a "$pcre2_pkg/lib/"libpcre2*.a "$stg/System/Libraries/pcre2/lib/"
+        cp -alf "$stg/System/Libraries/pcre2/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/pcre2/lib/"* "$stg/System/POSIX/Lib/"
+        cp -a "$pcre2_pkg/lib/pkgconfig/"*.pc "$stg/System/POSIX/Lib/pkgconfig/" 2>/dev/null || true
+    fi
+    sql_pkg="$OBJ_DIR/pkgs/sqlite3/usr"
+    if [ -f "$sql_pkg/lib/libsqlite3.a" ]; then
+        [ -f "$sql_pkg/bin/sqlite3" ] && cp "$sql_pkg/bin/sqlite3" "$stg/System/Commands/sqlite3"
+        mkdir -p "$stg/System/Libraries/sqlite3/include" "$stg/System/Libraries/sqlite3/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        cp -a "$sql_pkg/include/"*.h "$stg/System/Libraries/sqlite3/include/"
+        cp -a "$sql_pkg/lib/libsqlite3.a" "$stg/System/Libraries/sqlite3/lib/"
+        cp -alf "$stg/System/Libraries/sqlite3/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/sqlite3/lib/"* "$stg/System/POSIX/Lib/"
+        [ -f "$sql_pkg/lib/pkgconfig/sqlite3.pc" ] && cp -a "$sql_pkg/lib/pkgconfig/sqlite3.pc" "$stg/System/POSIX/Lib/pkgconfig/"
+    fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
         mkdir -p "$stg/System/Libraries/cmake/bin" "$stg/System/Libraries/cmake/share" "$stg/System/POSIX/Share"
