@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 26/11/2026
+// last updated: 29/11/2026
 #include "keyboard.h"
 #include "core/io.h"
 #include "core/task.h"
@@ -64,6 +64,36 @@ static char kbd__filter_in_char__(char sc, bool *out_drop)
 bool is_serial_console(void)
 {
     return is_serial_active__ != 0;
+}
+static bool has_console_sigint_target(void)
+{
+    int fg_pgid = console__fetch_fg_pgrp();
+    if (fg_pgid > 1 && task__pgrp_accepts_sig(fg_pgid, 2))
+        return true;
+    return fg_task__ && fg_task__->state_ != _task_dead && fg_task__->sig_handlers_[2] != (void (*)(int))1;
+}
+static bool kbd__try_console_sigint(bool flush_video)
+{
+    int target_pgid = console__fetch_fg_pgrp();
+    if (target_pgid > 1 && !task__pgrp_accepts_sig(target_pgid, 2))
+        target_pgid = 0;
+    if (target_pgid <= 1 && fg_task__ && fg_task__->state_ != _task_dead &&
+        fg_task__->sig_handlers_[2] != (void (*)(int))1)
+    {
+        target_pgid = (fg_task__->pgid_ > 1) ? fg_task__->pgid_ : fg_task__->pid_;
+    }
+    if (target_pgid <= 1)
+        return false;
+    if (is_console_echo())
+    {
+        term__print("^C\n");
+        if (flush_video)
+            video__flush();
+    }
+    if (task__send_sig_pgrp(target_pgid, 2) < 0 &&
+        fg_task__ && fg_task__->state_ != _task_dead)
+        task__kill(fg_task__);
+    return true;
 }
 // locked: caller holds kbd_lock__ ->
 static void kbd__push__(char c)
@@ -220,21 +250,8 @@ void kbd__handle_hid_boot(const u8 report[8])
             c = kbd__filter_in_char__(c, &drop);
             if (!drop && c)
             {
-                if (c == 3 && is_console_sig() && fg_task__ && fg_task__->state_ != _task_dead)
-                {
-                    if (fg_task__->sig_handlers_[2] != 0 && fg_task__->sig_handlers_[2] != (void (*)(int))1)
-                        task__send_sig(fg_task__, 2);
-                    else if (fg_task__->sig_handlers_[2] != (void (*)(int))1)
-                    {
-                        if (is_console_echo())
-                        {
-                            term__print("^C\n");
-                            video__flush();
-                        }
-                        task__kill(fg_task__);
-                    }
+                if (c == 3 && is_console_sig() && kbd__try_console_sigint(true))
                     continue;
-                }
                 irq_flags_t kflags;
                 spin_lock_irqsave(&kbd_lock__, &kflags);
                 kbd__push__(c);
@@ -326,34 +343,11 @@ void kbd__irq(void)
             c = kbd__filter_in_char__(c, &drop);
             if (drop)
                 c = 0;
-            if (c == 3 && is_console_sig())
+            if (c == 3 && is_console_sig() && kbd__try_console_sigint(true))
             {
-                if (fg_task__ && fg_task__->state_ != _task_dead)
-                {
-                    if (fg_task__->sig_handlers_[2] == (void (*)(int))1)
-                    {
-                        // SIG_IGN lets literal 0x03 through
-                    }
-                    else if (fg_task__->sig_handlers_[2] != 0)
-                    {
-                        task__send_sig(fg_task__, 2);
-                        is_ext_key__ = false;
-                        outb(0x20, 0x20);
-                        return;
-                    }
-                    else
-                    {
-                        if (is_console_echo())
-                        {
-                            term__print("^C\n");
-                            video__flush();
-                        }
-                        task__kill(fg_task__);
-                        is_ext_key__ = false;
-                        outb(0x20, 0x20);
-                        return;
-                    }
-                }
+                is_ext_key__ = false;
+                outb(0x20, 0x20);
+                return;
             }
             if (c)
             {
@@ -405,14 +399,10 @@ void console__poll_serial(void)
         sc = kbd__filter_in_char__(sc, &drop);
         if (drop)
             continue;
-        if (sc == 3 && is_console_sig())
+        if (sc == 3 && is_console_sig() && has_console_sigint_target())
         {
-            if (fg_task__ && fg_task__->state_ != _task_dead &&
-                fg_task__->sig_handlers_[2] != (void (*)(int))1)
-            {
-                trig_sigint = true;
-                continue;
-            }
+            trig_sigint = true;
+            continue;
         }
         irq_flags_t kflags;
         spin_lock_irqsave(&kbd_lock__, &kflags);
@@ -422,20 +412,8 @@ void console__poll_serial(void)
     }
     smp__unlock(&serial_rx_lock__);
     irq_restore(rx_flags);
-    if (trig_sigint && fg_task__ && fg_task__->state_ != _task_dead)
-    {
-        if (fg_task__->sig_handlers_[2] != 0 &&
-            fg_task__->sig_handlers_[2] != (void (*)(int))1)
-        {
-            task__send_sig(fg_task__, 2);
-        }
-        else if (fg_task__->sig_handlers_[2] != (void (*)(int))1)
-        {
-            if (is_console_echo())
-                term__print("^C\n");
-            task__kill(fg_task__);
-        }
-    }
+    if (trig_sigint)
+        kbd__try_console_sigint(false);
 }
 void serial__irq4(void)
 {
