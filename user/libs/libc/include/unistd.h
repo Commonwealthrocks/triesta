@@ -1,5 +1,5 @@
 // unistd.h
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #pragma once
 #define _POSIX_VERSION 200809L
 #include <stdint.h>
@@ -74,10 +74,12 @@ extern "C"
     int ftruncate(int fd, unsigned long long length);
     int truncate(const char *path, off_t length);
     void sync(void);
+    int fsync(int fd);
+    int fdatasync(int fd);
     int stat(const char *path, struct stat *st);
     int getargs(char *buf, int size);
     unsigned long long uptime(void);
-    unsigned int sleep(unsigned int ms);
+    unsigned int sleep(unsigned int seconds);
     int usleep(useconds_t usec);
     unsigned int alarm(unsigned int seconds);
     void yield(void);
@@ -109,7 +111,7 @@ extern "C"
 #define WNOHANG 1
 #endif
     int waitpid(int pid, int *status, int options);
-    int ioctl(int fd, unsigned long request, void *arg);
+    int ioctl(int fd, unsigned long request, ...);
     int pledge(const char *promises, const char *execpromises);
     int unveil(const char *path, const char *permissions);
     gid_t getgid(void);
