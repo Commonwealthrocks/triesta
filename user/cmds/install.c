@@ -1,5 +1,5 @@
 // install.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -11,7 +11,7 @@
 #include "cmd_common.h"
 static int mk_parents(const char *path, mode_t mode)
 {
-    char tmp[1024];
+    char tmp[PATH_MAX];
     usize len = strlen(path);
     if (len >= sizeof(tmp))
         return -1;
@@ -85,7 +85,12 @@ int main(int argc, char **argv)
     bool is_verbose = false;
     mode_t mode = 0755;
     const char *target_dir = NULL;
-    const char *args[256];
+    const char **args = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!args)
+    {
+        cmd__err_errno("install", ENOMEM, "out of memory");
+        return 1;
+    }
     int nargs = 0;
     bool end_opts = false;
     for (int i = 1; i < argc; i++)
@@ -142,8 +147,7 @@ int main(int argc, char **argv)
             }
             continue;
         }
-        if (nargs < 256)
-            args[nargs++] = a;
+        args[nargs++] = a;
     }
     if (is_dir_mode)
     {
@@ -158,6 +162,7 @@ int main(int argc, char **argv)
             else if (is_verbose)
                 printf("install: created directory '%s'\n", args[i]);
         }
+        free(args);
         return ret;
     }
     if (target_dir)
@@ -166,15 +171,17 @@ int main(int argc, char **argv)
         int ret = 0;
         for (int i = 0; i < nargs; i++)
         {
-            char dst[1024];
+            char dst[PATH_MAX];
             cmd__join_path(dst, sizeof(dst), target_dir, path_base(args[i]));
             if (install_file(args[i], dst, mode, is_verbose) != 0)
                 ret = 1;
         }
+        free(args);
         return ret;
     }
     if (nargs < 2)
     {
+        free(args);
         cmd__usage_err("install", "missing file operand");
         return 1;
     }
@@ -184,12 +191,13 @@ int main(int argc, char **argv)
     if (nargs > 2 && !dst_is_dir)
     {
         cmd__err("install", "target '%s' is not a directory", dst);
+        free(args);
         return 1;
     }
     int ret = 0;
     for (int i = 0; i < nargs - 1; i++)
     {
-        char full[1024];
+        char full[PATH_MAX];
         const char *out_path = dst;
         if (dst_is_dir)
         {
@@ -209,6 +217,7 @@ int main(int argc, char **argv)
         if (install_file(args[i], out_path, mode, is_verbose) != 0)
             ret = 1;
     }
+    free(args);
     return ret;
 }
 
