@@ -170,6 +170,9 @@ static bool is_elf_trusted_sys_bin(const char *safe_exec_path, struct stat *out_
         return false;
     if (!is_elf_ancestors_trusted(safe_exec_path))
         return false;
+    struct stat lst;
+    if (vfs__lstat(safe_exec_path, &lst) != 0 || (lst.mode_ & 0xF000U) == 0xA000U)
+        return false;
     return is_elf_root_safe_node(safe_exec_path, false, out_st);
 }
 #define OZ_MAX_RULES 256
