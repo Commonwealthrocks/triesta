@@ -965,6 +965,26 @@ bool is_vfs_path_valid(const char *path)
     }
     return true;
 }
+bool is_vfs_blk_mounted(int drive)
+{
+    if (drive < 0)
+        return false;
+    bool is_hit = false;
+    irq_flags_t f;
+    spin_lock_irqsave(&vfs_mount_lock__, &f);
+    for (int i = 0; i < MAX_MOUNTS; i++)
+    {
+        if (!mount_table__[i].is_used_ || mount_table__[i].drive_ < 0)
+            continue;
+        if (is_blk_overlapping(mount_table__[i].drive_, drive))
+        {
+            is_hit = true;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&vfs_mount_lock__, f);
+    return is_hit;
+}
 void vfs__flush_block_mounts(void)
 {
     int drives[MAX_MOUNTS];
