@@ -10,7 +10,7 @@ CORPUS_DIR="$OUT_DIR/corpus"
 CRASH_DIR="$OUT_DIR/crashes"
 LOG_DIR="$OUT_DIR/logs"
 PID_DIR="$OUT_DIR/pids"
-TARGETS="fuzz_path fuzz_ini fuzz_net fuzz_elf fuzz_malloc"
+TARGETS="fuzz_path fuzz_ini fuzz_net fuzz_elf fuzz_malloc fuzz_perm fuzz_libc"
 FUZZ_RUNS="${FUZZ_RUNS:-2000000}"
 FUZZ_REPORT_EVERY="${FUZZ_REPORT_EVERY:-500000}"
 FUZZ_MAX_LEN="${FUZZ_MAX_LEN:-2048}"
@@ -24,6 +24,9 @@ prep_dirs() {
     if [ ! -f "$CORPUS_DIR/fuzz_ini/posix.ini" ] && [ -f "$ROOT_DIR/base_fs/system/configuration/posix.ini" ]; then
         printf '\x01' > "$CORPUS_DIR/fuzz_ini/posix.ini"
         cat "$ROOT_DIR/base_fs/system/configuration/posix.ini" >> "$CORPUS_DIR/fuzz_ini/posix.ini"
+    fi
+    if [ ! -f "$CORPUS_DIR/fuzz_perm/seed_basic" ]; then
+        printf '\x01\x01\x05\x20[subsystem]\nenabled=true\nrequire_hash=false\n\x00\x05stdio\x01\x0d/Users/Common\x02rw\x02\x0e/Users/Common2\x03\x00\x00\x00' > "$CORPUS_DIR/fuzz_perm/seed_basic"
     fi
     if [ ! -f "$CORPUS_DIR/fuzz_path/seed_win" ]; then
         printf '\x00\x0e/Users/CommonC:\\System\\Help' > "$CORPUS_DIR/fuzz_path/seed_win"
@@ -56,6 +59,32 @@ mk_all() {
         -x c -include fuzz/fuzz_malloc_defs.h -Ifuzz/malloc_shim \
         user/libs/libc/src/stdlib/malloc.c \
         -o "$BIN_DIR/fuzz_malloc"
+    "$CC_FUZZ" $COMMON_FLAGS \
+        fuzz/fuzz_perm.c fuzz/fuzz_stubs.c \
+        krnl/security/sandbox.c krnl/fs/vfs/vfs_perm.c \
+        krnl/syscalls/sys_cred.c krnl/exec/elf_security.c \
+        krnl/dlib/ini.c krnl/fs/path_handler.c \
+        -o "$BIN_DIR/fuzz_perm"
+    mkdir -p "$OUT_DIR/obj_libc"
+    for lc_src in \
+        user/libs/libc/src/stdio/stdio_printf.c \
+        user/libs/libc/src/stdio/stdio_scanf.c \
+        user/libs/libc/src/stdlib/strtol.c \
+        user/libs/libc/src/fnmatch.c \
+        user/libs/libc/src/stdlib/stdlib_misc.c; do
+        lc_obj="$OUT_DIR/obj_libc/$(basename "$lc_src" .c).o"
+        "$CC_FUZZ" -c -std=gnu17 -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all \
+            -D_LIBC_STAT_COMPAT_IMPL \
+            -Wall -Wextra -Wno-unused-parameter -Ifuzz \
+            -include fuzz/fuzz_libc_defs.h -Iuser/libs/libc/include -Iuser/libs/libc/src/stdio \
+            "$lc_src" -o "$lc_obj"
+    done
+    "$CC_FUZZ" -std=gnu17 -O1 -g -fno-omit-frame-pointer \
+        -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+        -Wall -Wextra -Wno-unused-parameter -Ifuzz \
+        fuzz/fuzz_libc.c "$OUT_DIR"/obj_libc/*.o \
+        -o "$BIN_DIR/fuzz_libc"
 }
 run_one_fg() {
     t="$1"
