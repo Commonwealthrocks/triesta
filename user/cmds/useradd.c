@@ -1,5 +1,5 @@
 // useradd.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -13,9 +13,9 @@ static void print_help(void)
 {
     static const char *const usage[] = {"useradd [options] <username>"};
     static const struct cmd_opt_doc opts[] = {
-        {"-u, /u <UID>", "specify numerical user ID (default: auto)"},
-        {"-r, /r <role>", "specify user role ('user' or 'admin')"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-u <UID>", "specify numerical user ID (default: auto)"},
+        {"-r <role>", "specify user role ('user' or 'admin')"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"useradd", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -70,7 +70,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if ((strcmp(argv[i], "-u") == 0 || cmd__match_slash_ci(argv[i], "u")) && i + 1 < argc)
+        if (strcmp(argv[i], "-u") == 0 && i + 1 < argc)
         {
             char *endp = NULL;
             long v = strtol(argv[++i], &endp, 10);
@@ -81,7 +81,7 @@ int main(int argc, char **argv)
             }
             custom_uid = (int)v;
         }
-        else if ((strcmp(argv[i], "-r") == 0 || cmd__match_slash_ci(argv[i], "r")) && i + 1 < argc)
+        else if (strcmp(argv[i], "-r") == 0 && i + 1 < argc)
             role = argv[++i];
         else if (!is_switch_or_flag(argv[i]))
             username = argv[i];
