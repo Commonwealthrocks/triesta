@@ -1464,7 +1464,7 @@ static int fat32__vfs_open_node(struct vfs_mount *mount, const char *path, int f
     kmutex__unlock(&fs->lock_);
     return res;
 }
-static int fat32__vfs_readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+static int fat32__vfs_readdir_off(struct vfs_mount *mount, const char *path, u64 offset, struct vfs_dirent *entries, int max_entries)
 {
     if (!mount || !mount->fs_data_)
         return -err_nodev;
@@ -1478,7 +1478,7 @@ static int fat32__vfs_readdir(struct vfs_mount *mount, const char *path, struct 
         return -err_nomem;
     struct fat32_fs_info *fs = (struct fat32_fs_info *)mount->fs_data_;
     kmutex__lock(&fs->lock_);
-    int count = fat32__list_dir__(fs, path, fat_entries, max_entries);
+    int count = fat32__list_dir_off__(fs, path, offset, fat_entries, max_entries);
     kmutex__unlock(&fs->lock_);
     if (count > 0)
     {
@@ -1497,6 +1497,10 @@ static int fat32__vfs_readdir(struct vfs_mount *mount, const char *path, struct 
     }
     mfree_kern(fat_entries);
     return count;
+}
+static int fat32__vfs_readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+{
+    return fat32__vfs_readdir_off(mount, path, 0, entries, max_entries);
 }
 static int fat32__vfs_mkdir(struct vfs_mount *mount, const char *path)
 {
@@ -1591,6 +1595,7 @@ struct vfs_fs_ops fat32_fs_ops__ =
     .sync_ = fat32__vfs_sync,
     .open_node_ = fat32__vfs_open_node,
     .readdir_ = fat32__vfs_readdir,
+    .readdir_off_ = fat32__vfs_readdir_off,
     .mkdir_ = fat32__vfs_mkdir,
     .unlink_ = fat32__vfs_unlink,
     .rename_ = fat32__vfs_rename,
