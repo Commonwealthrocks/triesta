@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -140,7 +140,7 @@ i64 vfs__seek2(int fd, i64 off, int whence);
 struct vfs_node *vfs__open_node_detached(const char *path, int flags);
 struct vfs_node *vfs__get_fd(int fd);
 void vfs__rel_node(struct vfs_node *node);
-void vfs__close(int fd);
+int vfs__close(int fd);
 int vfs__create(const char *path);
 int vfs__dup2(int oldfd, int newfd);
 int vfs__dup_min(int oldfd, int minfd, int cloexec);
@@ -154,7 +154,7 @@ int vfs__ioctl(int fd, u64 req, void *arg);
 int vfs__readdir(const char *path, struct vfs_dirent *out_entries, int max_entries);
 int vfs__chdir(const char *path);
 const char *vfs__getcwd(void);
-void vfs__norm_task_path(const char *in_path, const char *cwd, char *out_path, int out_sz);
+int vfs__norm_task_path(const char *in_path, const char *cwd, char *out_path, int out_sz);
 struct vfs_mount *vfs__resolve_mount(const char *path, const char **out_rel_path);
 struct vfs_mount *vfs__resolve_mount_ref(const char *path, const char **out_rel_path);
 void vfs__mount_dec_ref(struct vfs_mount *m);
@@ -179,6 +179,7 @@ int vfs__utime(const char *path, u32 atime, u32 mtime);
 int vfs__access(const char *path, int mode);
 void vfs__sync(void);
 int vfs__stat(const char *path, struct stat *out_st);
+int vfs__stat_abs(const char *safe_path, struct stat *out_st);
 int vfs__lstat(const char *path, struct stat *out_st);
 int vfs__link(const char *old_path, const char *new_path);
 int vfs__symlink(const char *target, const char *link_path);
