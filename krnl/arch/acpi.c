@@ -129,7 +129,9 @@ static void acpi_inspect_sdt(const struct acpi_sdt_hdr *hdr, const struct acpi_f
 {
     if (!hdr)
         return;
-    if (!madt__ && memcmp(hdr->sig_, "APIC", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+    if (!madt__ && memcmp(hdr->sig_, "APIC", 4) == 0 &&
+        hdr->len_ >= sizeof(struct acpi_madt) &&
+        is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
         madt__ = (const struct acpi_madt *)hdr;
     else if (out_fadt && !*out_fadt && memcmp(hdr->sig_, "FACP", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
         *out_fadt = (const struct acpi_fadt *)hdr;
@@ -137,9 +139,7 @@ static void acpi_inspect_sdt(const struct acpi_sdt_hdr *hdr, const struct acpi_f
         acpi_parse_hpet(hdr);
     else if (mcfg_cnt__ == 0 && memcmp(hdr->sig_, "MCFG", 4) == 0)
         acpi_parse_mcfg(hdr);
-    else if (memcmp(hdr->sig_, "VGIA", 4) == 0 &&
-             hdr->len_ >= sizeof(struct acpi_sdt_hdr) + 8 &&
-             is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+    else if (memcmp(hdr->sig_, "VGIA", 4) == 0 && hdr->len_ >= sizeof(struct acpi_sdt_hdr) + 8 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
         vmgenid_phys_base__ = *(const u64 *)((const u8 *)hdr + sizeof(struct acpi_sdt_hdr));
 }
 int acpi__init(void)
@@ -151,7 +151,7 @@ int acpi__init(void)
     rsdp__ = grp_rsdp();
     if (!rsdp__)
     {
-        serial__puts("kernel: ACPI: RSDP not found, using single-core LAPIC\n");
+        serial__puts("kernel: ACPI: RSDP not found; using single core LAPIC\n");
         smp_cpu_cnt__ = 1;
         smp_cpus__[0].acpi_id_ = 0;
         smp_cpus__[0].apic_id_ = 0;
@@ -169,7 +169,15 @@ int acpi__init(void)
     serial__putc('0' + rsdp__->rev_);
     serial__puts(")\n");
     const struct acpi_fadt *fadt = 0;
-    if (rsdp__->rev_ >= 2 && rsdp__->xsdt_addr_ != 0)
+    bool is_xsdt_ok = false;
+    if (rsdp__->rev_ >= 2 && rsdp__->xsdt_addr_ != 0 &&
+        rsdp__->len_ >= sizeof(struct acpi_rsdp) && rsdp__->len_ <= 4096U)
+    {
+        const u8 *rsdp_ext = (const u8 *)acpi_map_phys(rsdp_phys__, (u64)rsdp__->len_);
+        if (rsdp_ext && is_checksum_ok(rsdp_ext, (int)rsdp__->len_))
+            is_xsdt_ok = true;
+    }
+    if (is_xsdt_ok)
     {
         const struct acpi_sdt_hdr *xsdt = acpi_map_table(rsdp__->xsdt_addr_);
         if (xsdt && memcmp(xsdt->sig_, "XSDT", 4) == 0 &&
@@ -411,7 +419,7 @@ static void acpi_parse_fadt(const struct acpi_fadt *fadt)
     }
     u64 dsdt_phys = (fadt->hdr_.len_ >= 148U && fadt->x_dsdt_addr_ != 0) ? fadt->x_dsdt_addr_ : (u64)fadt->dsdt_addr_;
     const struct acpi_sdt_hdr *dsdt = acpi_map_table(dsdt_phys);
-    if (!dsdt || memcmp(dsdt->sig_, "DSDT", 4) != 0 || dsdt->len_ <= sizeof(struct acpi_sdt_hdr))
+    if (!dsdt || memcmp(dsdt->sig_, "DSDT", 4) != 0 || dsdt->len_ <= sizeof(struct acpi_sdt_hdr) || !is_checksum_ok((const u8 *)dsdt, (int)dsdt->len_))
         return;
     const u8 *aml = (const u8 *)dsdt + sizeof(struct acpi_sdt_hdr);
     u32 aml_len = dsdt->len_ - (u32)sizeof(struct acpi_sdt_hdr);
