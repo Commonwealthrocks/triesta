@@ -1,5 +1,5 @@
 // chkdsk.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,11 +89,11 @@ int main(int argc, char **argv)
     }
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "/f") == 0 || strcmp(argv[i], "/F") == 0 || strcmp(argv[i], "-f") == 0)
+        if (cmd__match_slash_ci(argv[i], "f") || strcmp(argv[i], "-f") == 0)
             is_fix = true;
-        else if (strcmp(argv[i], "/v") == 0 || strcmp(argv[i], "/V") == 0 || strcmp(argv[i], "-v") == 0)
+        else if (cmd__match_slash_ci(argv[i], "v") || strcmp(argv[i], "-v") == 0)
             is_verbose__ = true;
-        else if (strcmp(argv[i], "/r") == 0 || strcmp(argv[i], "/R") == 0 || strcmp(argv[i], "-r") == 0)
+        else if (cmd__match_slash_ci(argv[i], "r") || strcmp(argv[i], "-r") == 0)
         {
             is_surface = true;
             is_fix = true;
