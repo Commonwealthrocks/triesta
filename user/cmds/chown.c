@@ -1,5 +1,5 @@
 // chown.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,10 +59,10 @@ static int apply_chown(const char *path, u32 target_uid, u32 target_gid, bool is
     if (is_recursive && st.is_dir && !cmd__is_drives_root_dir(path) &&
         cmd__walk_enter(&chown_guard__, path, false))
     {
-        struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
+        int count = 0;
+        struct tin_dirent *entries = cmd__alloc_readdir("chown", path, 1024, &count, &ret);
         if (entries)
         {
-            int count = triesta_readdir(path, entries, 1024);
             for (int i = 0; i < count; i++)
             {
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0 || strcmp(entries[i].name, "lost+found") == 0)
