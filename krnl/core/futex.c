@@ -27,7 +27,7 @@ extern volatile u64 timer_ticks__;
 static void futex__key(u64 cr3, u64 uaddr, u64 *out_space, u64 *out_off)
 {
     u64 *pte = vmm__fetch_pte((u64 *)cr3, uaddr & ~0xFFFULL);
-    if (pte && (*pte & PAGE_PRESENT))
+    if (pte && (*pte & PAGE_PRESENT) && (*pte & PAGE_SHARED))
     {
         *out_space = (*pte & PTE_ADDR_MASK);
         *out_off = (uaddr & 0xFFFULL);
@@ -63,16 +63,26 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
     u64 cr3 = cur_task->cr3_;
     u64 key_space = 0;
     u64 key_off = 0;
-    futex__key(cr3, uaddr, &key_space, &key_off);
-    struct futex_bucket *b = &futex_buckets__[futex__hash(key_space, key_off)];
+    struct futex_bucket *b = 0;
     struct futex_waiter waiter;
+    irq_flags_t flags;
+    for (;;)
+    {
+        futex__key(cr3, uaddr, &key_space, &key_off);
+        b = &futex_buckets__[futex__hash(key_space, key_off)];
+        spin_lock_irqsave(&b->lock__, &flags);
+        u64 cur_space = 0;
+        u64 cur_off = 0;
+        futex__key(cr3, uaddr, &cur_space, &cur_off);
+        if (cur_space == key_space && cur_off == key_off)
+            break;
+        spin_unlock_irqrestore(&b->lock__, flags);
+    }
     waiter.key_space_ = key_space;
     waiter.key_off_ = key_off;
     waiter.task_ = cur_task;
     waiter.woken_ = false;
     waiter.next_ = 0;
-    irq_flags_t flags;
-    spin_lock_irqsave(&b->lock__, &flags);
     u64 *pte = vmm__fetch_pte((u64 *)cr3, uaddr & ~0xFFFULL);
     if (!pte || !(*pte & PAGE_PRESENT) || !(*pte & PAGE_USER))
     {
