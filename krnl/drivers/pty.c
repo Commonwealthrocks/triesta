@@ -1,5 +1,4 @@
 // pty.c
-// last updated: 21/12/2026
 // last updated: 23/12/2026
 #include "pty.h"
 #include "mm/heap.h"
@@ -310,16 +309,10 @@ static int pty__master_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
             return -err_intr;
         }
     }
-    u32 cnt = 0;
-    while (cnt < sz)
     int avail = pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_);
     u32 cnt = ((u32)avail < sz) ? (u32)avail : sz;
     if (cnt > 0)
     {
-        u8 c;
-        if (!pty__ring_pop(pty->s2m_buf_, &pty->s2m_head_, pty->s2m_tail_, &c))
-            break;
-        buf[cnt++] = c;
         u32 first = (u32)(PTY_BUFFER_SIZE - pty->s2m_head_);
         if (first > cnt)
             first = cnt;
@@ -332,8 +325,6 @@ static int pty__master_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
     }
     spin_unlock_irqrestore(&pty->lock__, flags);
     if (cnt > 0)
-        wq__wake_all(&pty->slave_wait_);
-    spin_unlock_irqrestore(&pty->lock__, flags);
         poll__notify();
     return (int)cnt;
 }
@@ -786,20 +777,10 @@ static int pty__slave_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
         return -err_io;
     }
     u32 written = 0;
-    for (u32 i = 0; i < sz; i++)
     bool has_onlcr = ((pty->term_.c_oflag & (OPOST | ONLCR)) == (OPOST | ONLCR));
     if (!has_onlcr)
     {
-        if (pty->master_refs_ <= 0)
         while (written < sz)
-        {
-            spin_unlock_irqrestore(&pty->lock__, flags);
-            return written > 0 ? (int)written : -err_io;
-        }
-        u8 c = buf[i];
-        bool do_onlcr = (c == '\n') && ((pty->term_.c_oflag & (OPOST | ONLCR)) == (OPOST | ONLCR));
-        int need = do_onlcr ? 2 : 1;
-        while (pty__ring_free(pty->s2m_head_, pty->s2m_tail_) < need)
         {
             if (pty->master_refs_ <= 0)
             {
@@ -811,12 +792,9 @@ static int pty__slave_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
                 }
                 return written > 0 ? (int)written : -err_io;
             }
-            if (node->flags_ & O_NONBLOCK)
             int free_sp = pty__ring_free(pty->s2m_head_, pty->s2m_tail_);
             if (free_sp <= 0)
             {
-                spin_unlock_irqrestore(&pty->lock__, flags);
-                return written > 0 ? (int)written : -err_again;
                 if (node->flags_ & O_NONBLOCK)
                 {
                     spin_unlock_irqrestore(&pty->lock__, flags);
@@ -836,9 +814,6 @@ static int pty__slave_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
                 }
                 continue;
             }
-            wq__wake_all(&pty->master_wait_);
-            wq__sleep_unlock(&pty->slave_wait_, &pty->lock__, &flags);
-            if (cur_task && task__pending_unblocked(cur_task))
             u32 take = sz - written;
             if (take > (u32)free_sp)
                 take = (u32)free_sp;
@@ -860,7 +835,11 @@ static int pty__slave_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
             if (pty->master_refs_ <= 0)
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
-                return written > 0 ? (int)written : -err_intr;
+                if (written > 0)
+                {
+                    poll__notify();
+                    tin_wait__pulse(0);
+                }
                 return written > 0 ? (int)written : -err_io;
             }
             u8 c = buf[i];
@@ -892,11 +871,6 @@ static int pty__slave_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
                 break;
             written++;
         }
-        if (do_onlcr)
-            pty__ring_push(pty->s2m_buf_, &pty->s2m_tail_, pty->s2m_head_, '\r');
-        if (!pty__ring_push(pty->s2m_buf_, &pty->s2m_tail_, pty->s2m_head_, c))
-            break;
-        written++;
     }
     if (written > 0)
         wq__wake_all(&pty->master_wait_);
