@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -522,14 +522,14 @@ static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs
     if (ext2__check_perm(&dir_inode, O_RDONLY, cur_task) != 0)
         return -err_acces;
     u32 dir_sz = dir_inode.i_size_;
-    u32 off = 0;
+    u64 off = 0;
     int count = 0;
     u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
     if (!block_buf)
         return -err_nomem;
-    while (off < dir_sz && count < max_entries)
+    while (off < (u64)dir_sz && count < max_entries)
     {
-        u32 block_idx = off / fs->blk_sz_;
+        u32 block_idx = (u32)(off / (u64)fs->blk_sz_);
         u32 phys_blk = ext2__fetch_blk_lba(fs, &dir_inode, block_idx);
         if (phys_blk == 0)
         {
@@ -542,7 +542,7 @@ static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs
             return count;
         }
         u32 in_block = 0;
-        while (in_block + 8U <= fs->blk_sz_ && (off + in_block) < dir_sz && count < max_entries)
+        while (in_block + 8U <= fs->blk_sz_ && (off + (u64)in_block) < (u64)dir_sz && count < max_entries)
         {
             struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
             if (entry->rec_len_ < 8U || in_block + entry->rec_len_ > fs->blk_sz_)
@@ -696,7 +696,8 @@ static int ext2__unlink__(struct vfs_mount *mount, const char *path)
         if (cur_task->euid_ != parent_inode.i_uid_ && cur_task->euid_ != target_inode.i_uid_)
             return -err_acces;
     }
-    if (target_type == EXT2_FT_DIR)
+    bool is_dir = (target_inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFDIR;
+    if (is_dir)
     {
         if (!is_ext2_dir_empty(fs, &target_inode))
             return -err_notempty;
@@ -707,7 +708,9 @@ static int ext2__unlink__(struct vfs_mount *mount, const char *path)
     }
     if (ext2__dir_rm_entry(fs, parent_ino, &parent_inode, name) != 0)
         return -err_io;
-    if (target_inode.i_links_count_ > 0)
+    if (is_dir)
+        target_inode.i_links_count_ = 0;
+    else if (target_inode.i_links_count_ > 0)
         target_inode.i_links_count_--;
     struct ext2_incore_inode *live = ext2__find_incore__(fs, target_ino);
     if (target_inode.i_links_count_ == 0)
@@ -721,7 +724,7 @@ static int ext2__unlink__(struct vfs_mount *mount, const char *path)
         else
         {
             ext2__inode_trunc(fs, target_ino, &target_inode);
-            ext2__free_inode(fs, target_ino, target_type == EXT2_FT_DIR);
+            ext2__free_inode(fs, target_ino, is_dir);
         }
     }
     else
