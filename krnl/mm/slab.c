@@ -1,5 +1,5 @@
 // slab.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "slab.h"
 #include "pmm.h"
 #include "core/lock.h"
@@ -100,6 +100,8 @@ void *malloc_slab(u64 size)
         return 0;
     if (size > SLAB_MAX_SIZE)
     {
+        if (size > (128ULL * 1024ULL * 1024ULL))
+            return 0;
         u64 total = sizeof(struct large_alloc_hdr) + size;
         int pages = (int)((total + PAGE_SIZE - 1) / PAGE_SIZE);
         irq_flags_t flags = irq_save();
@@ -137,13 +139,29 @@ void *malloc_slab(u64 size)
         }
         else
         {
-            slab = mk_slab__(cache);
-            if (!slab)
-            {
-                spin_unlock_irqrestore(&slab_lock__, flags);
+            // drop slab_lock__ before PMM allocation in case bcache__shrink recurses into mfree_slab
+            spin_unlock_irqrestore(&slab_lock__, flags);
+            struct slab_hdr *fresh = mk_slab__(cache);
+            if (!fresh)
                 return 0;
+            spin_lock_irqsave(&slab_lock__, &flags);
+            if (cache->partial_)
+            {
+                mk_slab_node__(&cache->empty_, fresh);
+                slab = cache->partial_;
             }
-            mk_slab_node__(&cache->partial_, slab);
+            else if (cache->empty_)
+            {
+                mk_slab_node__(&cache->empty_, fresh);
+                slab = cache->empty_;
+                rm_slab_node__(&cache->empty_, slab);
+                mk_slab_node__(&cache->partial_, slab);
+            }
+            else
+            {
+                slab = fresh;
+                mk_slab_node__(&cache->partial_, slab);
+            }
         }
     }
     void *obj = slab->free_list_;
@@ -195,7 +213,7 @@ void mfree_slab(void *ptr)
         if (ptr == slab->free_list_)
             goto out;
         void *walk = slab->free_list_;
-        for (int depth = 0; walk && depth < 16; depth++)
+        for (u32 depth = 0; walk && depth <= cache->cap_per_page_; depth++)
         {
             if (walk == ptr)
                 goto out;
@@ -234,7 +252,7 @@ void mfree_slab(void *ptr)
     {
         struct large_alloc_hdr *lhdr = (struct large_alloc_hdr *)page_addr;
         int pages = (int)lhdr->page_cnt_;
-        if (pages > 0 && pages <= 16384)
+        if (pages > 0 && pages <= 32768)
         {
             lhdr->magic_ = 0;
             pmm__mfree_pages((void *)page_addr, pages);
