@@ -216,6 +216,35 @@ static int ext4__node_fchown(struct vfs_node *node, u32 uid, u32 gid)
     spin_unlock_irqrestore(lk, flags);
     return 0;
 }
+static int ext4__node_stat(struct vfs_node *node, struct stat *out_st)
+{
+    if (!node || !node->ptr_ || !out_st)
+        return -err_badf;
+    struct ext4_file_handle *fh = (struct ext4_file_handle *)node->ptr_;
+    smp_spinlock_t *lk = fh->fs_ ? &fh->fs_->lock_ : &ext4_lock__;
+    irq_flags_t flags;
+    spin_lock_irqsave(lk, &flags);
+    struct ext4_incore_inode *ic = fh->ic_;
+    if (!ic)
+    {
+        spin_unlock_irqrestore(lk, flags);
+        return -err_badf;
+    }
+    struct ext4_inode in = ic->inode_;
+    u32 ino = fh->ino_;
+    u32 dev = fh->fs_ ? (u32)fh->fs_->drive_ : 1U;
+    spin_unlock_irqrestore(lk, flags);
+    out_st->size_ = ext4__inode_size(&in);
+    out_st->is_dir_ = ((in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR) ? 1 : 0;
+    out_st->mode_ = in.i_mode_;
+    out_st->uid_ = ext4__inode_uid(&in);
+    out_st->gid_ = ext4__inode_gid(&in);
+    out_st->mtime_ = in.i_mtime_;
+    out_st->st_dev_ = dev;
+    out_st->st_ino_ = ino;
+    out_st->st_nlink_ = in.i_links_count_;
+    return 0;
+}
 static void ext4__node_close(struct vfs_node *node)
 {
     if (!node || !node->ptr_)
@@ -679,6 +708,7 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
     node->truncate_ = ext4__node_truncate;
     node->fchmod_ = ext4__node_fchmod;
     node->fchown_ = ext4__node_fchown;
+    node->stat_ = ext4__node_stat;
     node->refcount_ = 1;
     node->mount_ = mount;
     node->ptr_ = fh;
@@ -810,7 +840,9 @@ static int ext4__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode)
         return -err_nospc;
     }
     struct ext4_inode nin;
-    ext4_init_new_inode(fs, &nin, new_ino, (u16)(EXT4_S_IFDIR | (mode & 07777U)), true);
+    u32 um = (cur_task && cur_task->is_ring3_) ? (cur_task->umask_ & 0777U) : 022U;
+    u32 dmode = (mode & 07777U) & ~um;
+    ext4_init_new_inode(fs, &nin, new_ino, (u16)(EXT4_S_IFDIR | dmode), true);
     nin.i_links_count_ = 2U;
     u64 dir_pblk = 0;
     if (ext4__map_blk_alloc(fs, new_ino, &nin, 0, &dir_pblk) != 0 || dir_pblk == 0)
@@ -1167,7 +1199,7 @@ static int ext4__stat_common(struct vfs_mount *mount, const char *path, bool fol
     if (ic)
         in = ic->inode_;
     spin_unlock_irqrestore(&ext4_icache_lock__, icf);
-    out_st->size_ = ext4_stat_size32(&in);
+    out_st->size_ = ext4__inode_size(&in);
     out_st->is_dir_ = ((in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR) ? 1 : 0;
     out_st->mode_ = in.i_mode_;
     out_st->uid_ = ext4__inode_uid(&in);
@@ -1175,6 +1207,7 @@ static int ext4__stat_common(struct vfs_mount *mount, const char *path, bool fol
     out_st->mtime_ = in.i_mtime_;
     out_st->st_dev_ = (u32)fs->drive_;
     out_st->st_ino_ = ino;
+    out_st->st_nlink_ = in.i_links_count_;
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
@@ -1411,7 +1444,7 @@ static int ext4__link(struct vfs_mount *mount, const char *old_path, const char 
     if (tin.i_links_count_ >= 65000U)
     {
         spin_unlock_irqrestore(lk, ifl);
-        return -err_nospc;
+        return -err_mlink;
     }
     u32 exist_ino = 0, parent_ino = EXT4_ROOT_INO;
     char name[256];
@@ -1469,7 +1502,9 @@ static int ext4__symlink(struct vfs_mount *mount, const char *target, const char
     if (fs->is_ro_forced_ || (mount->flags_ & MNT_RDONLY))
         return -err_rofs;
     usize tlen = strlen(target);
-    if (tlen == 0 || tlen >= 256U)
+    if (tlen == 0)
+        return -err_noent;
+    if (tlen >= 256U)
         return -err_nametoolong;
     smp_spinlock_t *lk = ext4_mnt_lock(mount);
     irq_flags_t ifl;
