@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -294,6 +294,7 @@ bool is_ioctl_pledge_ok(struct task *task, u64 req)
     case TCSETS:
     case TCSETSW:
     case TCSETSF:
+    case TCXONC:
     case TCFLSH:
     case TIOCGWINSZ:
     case TIOCGPGRP:
