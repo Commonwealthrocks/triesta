@@ -1,5 +1,5 @@
 // netdb.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include <sys/socket.h>
 struct hostent
@@ -37,6 +37,7 @@ struct addrinfo
 #define EAI_NONAME -2
 #define EAI_AGAIN -3
 #define EAI_FAIL -4
+#define EAI_NODATA -5
 #define EAI_FAMILY -6
 #define EAI_SOCKTYPE -7
 #define EAI_SERVICE -8
