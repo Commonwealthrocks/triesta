@@ -284,17 +284,75 @@ static char *grp_re_match(const char *pat, const char *line, bool is_nocase, boo
     }
     return NULL;
 }
-static int grep_fd(int fd, const char *filename, const char *const *terms, int num_terms, bool is_nocase, bool is_fixed, bool is_ere, bool should_show_ln, bool is_invert, bool is_count_only, bool is_quiet, bool is_files_only, bool is_only_match, bool should_show_fn)
+static bool is_grep_word_char(char c)
+{
+    u8 ch = (u8)c;
+    return isalnum(ch) || ch == '_';
+}
+static char *grp_match_one(const char *line, const char *term, bool is_nocase, bool is_fixed, bool is_ere, bool is_word, int *out_len)
+{
+    const char *cur = line;
+    for (;;)
+    {
+        char *m = NULL;
+        int ml = 0;
+        if (is_fixed)
+        {
+            m = is_nocase ? grp_casestr(cur, term) : strstr(cur, term);
+            if (m)
+                ml = (int)strlen(term);
+        }
+        else
+            m = grp_re_match(term, cur, is_nocase, is_ere, &ml);
+        if (!m)
+            return NULL;
+        if (!is_word)
+        {
+            *out_len = ml;
+            return m;
+        }
+        bool is_left_ok = (m == line) || !is_grep_word_char(m[-1]);
+        bool is_right_ok = (m[ml] == '\0') || !is_grep_word_char(m[ml]);
+        if (is_left_ok && is_right_ok)
+        {
+            *out_len = ml;
+            return m;
+        }
+        if (*m == '\0')
+            return NULL;
+        cur = m + 1;
+    }
+}
+struct grep_ctx_line
+{
+    char *text_;
+    int line_num_;
+};
+static void print_grep_prefix(const char *filename, int line_num, char sep, bool should_show_fn, bool should_show_ln, bool is_color)
+{
+    if (should_show_fn && filename)
+        printf(is_color ? "\033[35m%s\033[0m%c" : "%s%c", filename, sep);
+    if (should_show_ln)
+        printf(is_color ? "\033[36m%d%c\033[0m" : "%d%c", line_num, sep);
+}
+static int grep_fd(int fd, const char *filename, const char *const *terms, int num_terms, bool is_nocase, bool is_fixed, bool is_ere, bool is_word, bool should_show_ln, bool is_invert, bool is_count_only, bool is_quiet, bool is_files_only, bool is_only_match, bool should_show_fn, int before_ctx, int after_ctx)
 {
     FILE *fp = (fd == 0) ? stdin : fdopen(fd, "r");
     if (!fp)
         return 0;
     bool is_color = (isatty(1) != 0);
+    struct grep_ctx_line *ring = NULL;
+    int ring_head = 0;
+    int ring_cnt = 0;
+    if (before_ctx > 0 && !is_count_only && !is_quiet && !is_files_only)
+        ring = (struct grep_ctx_line *)calloc((usize)before_ctx, sizeof(*ring));
     char *line = NULL;
     size_t cap = 0;
     ssize_t len;
     int line_num = 1;
     int matches_found = 0;
+    int after_rem = 0;
+    int last_printed_ln = 0;
     while ((len = getline(&line, &cap, fp)) > 0)
     {
         if (len > 0 && line[len - 1] == '\n')
@@ -305,17 +363,7 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
         int match_len = 0;
         for (int t = 0; t < num_terms; t++)
         {
-            char *m = NULL;
-            if (is_fixed)
-            {
-                m = is_nocase ? grp_casestr(line, terms[t]) : strstr(line, terms[t]);
-                if (m)
-                    match_len = (int)strlen(terms[t]);
-            }
-            else
-            {
-                m = grp_re_match(terms[t], line, is_nocase, is_ere, &match_len);
-            }
+            char *m = grp_match_one(line, terms[t], is_nocase, is_fixed, is_ere, is_word, &match_len);
             if (m)
             {
                 match = m;
@@ -335,6 +383,30 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
                 printf("%s\n", filename ? filename : "(standard input)");
                 break;
             }
+            if (!is_count_only && ring && ring_cnt > 0)
+            {
+                int first_idx = (ring_head - ring_cnt + before_ctx) % before_ctx;
+                if (last_printed_ln > 0 && ring[first_idx].line_num_ > last_printed_ln + 1)
+                    printf("--\n");
+                for (int r = 0; r < ring_cnt; r++)
+                {
+                    int idx = (first_idx + r) % before_ctx;
+                    if (ring[idx].text_ && ring[idx].line_num_ > last_printed_ln)
+                    {
+                        print_grep_prefix(filename, ring[idx].line_num_, '-', should_show_fn, should_show_ln, is_color);
+                        printf("%s\n", ring[idx].text_);
+                        last_printed_ln = ring[idx].line_num_;
+                    }
+                    free(ring[idx].text_);
+                    ring[idx].text_ = NULL;
+                }
+                ring_cnt = 0;
+            }
+            else if (!is_count_only && (before_ctx > 0 || after_ctx > 0) &&
+                     last_printed_ln > 0 && line_num > last_printed_ln + 1)
+            {
+                printf("--\n");
+            }
             if (!is_count_only && is_only_match && !is_invert)
             {
                 const char *cur = line;
@@ -345,15 +417,7 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
                     for (int t = 0; t < num_terms; t++)
                     {
                         int ml = 0;
-                        char *m = NULL;
-                        if (is_fixed)
-                        {
-                            m = is_nocase ? grp_casestr(cur, terms[t]) : strstr(cur, terms[t]);
-                            if (m)
-                                ml = (int)strlen(terms[t]);
-                        }
-                        else
-                            m = grp_re_match(terms[t], cur, is_nocase, is_ere, &ml);
+                        char *m = grp_match_one(cur, terms[t], is_nocase, is_fixed, is_ere, is_word, &ml);
                         if (m && (!bm || m < bm))
                         {
                             bm = m;
@@ -364,10 +428,7 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
                         break;
                     if (blen > 0)
                     {
-                        if (should_show_fn && filename)
-                            printf(is_color ? "\033[35m%s\033[0m:" : "%s:", filename);
-                        if (should_show_ln)
-                            printf(is_color ? "\033[36m%d:\033[0m" : "%d:", line_num);
+                        print_grep_prefix(filename, line_num, ':', should_show_fn, should_show_ln, is_color);
                         fwrite(bm, 1, (usize)blen, stdout);
                         putchar('\n');
                         cur = bm + blen;
@@ -375,13 +436,11 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
                     else
                         cur = bm + 1;
                 }
+                last_printed_ln = line_num;
             }
             else if (!is_count_only)
             {
-                if (should_show_fn && filename)
-                    printf(is_color ? "\033[35m%s\033[0m:" : "%s:", filename);
-                if (should_show_ln)
-                    printf(is_color ? "\033[36m%d:\033[0m" : "%d:", line_num);
+                print_grep_prefix(filename, line_num, ':', should_show_fn, should_show_ln, is_color);
                 if (is_color && !is_invert && match && match_len > 0)
                 {
                     fwrite(line, 1, (usize)(match - line), stdout);
@@ -391,9 +450,36 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
                 }
                 else
                     printf("%s\n", line);
+                last_printed_ln = line_num;
+            }
+            after_rem = after_ctx;
+        }
+        else if (!is_count_only && !is_quiet && !is_files_only)
+        {
+            if (after_rem > 0)
+            {
+                print_grep_prefix(filename, line_num, '-', should_show_fn, should_show_ln, is_color);
+                printf("%s\n", line);
+                last_printed_ln = line_num;
+                after_rem--;
+            }
+            else if (ring)
+            {
+                free(ring[ring_head].text_);
+                ring[ring_head].text_ = strdup(line);
+                ring[ring_head].line_num_ = line_num;
+                ring_head = (ring_head + 1) % before_ctx;
+                if (ring_cnt < before_ctx)
+                    ring_cnt++;
             }
         }
         line_num++;
+    }
+    if (ring)
+    {
+        for (int i = 0; i < before_ctx; i++)
+            free(ring[i].text_);
+        free(ring);
     }
     free(line);
     if (fd != 0)
@@ -407,6 +493,7 @@ struct grep_cfg
     bool is_nocase_;
     bool is_fixed_;
     bool is_ere_;
+    bool is_word_;
     bool should_show_ln_;
     bool is_invert_;
     bool is_count_only_;
@@ -416,6 +503,8 @@ struct grep_cfg
     bool is_recursive_;
     bool is_suppress_;
     bool should_show_fn_;
+    int before_ctx_;
+    int after_ctx_;
 };
 static struct cmd_dir_guard grep_guard__;
 static int grep_path(const char *path, const struct grep_cfg *cfg, bool is_root, bool *out_had_err)
@@ -470,7 +559,7 @@ static int grep_path(const char *path, const struct grep_cfg *cfg, bool is_root,
         *out_had_err = true;
         return 0;
     }
-    int m = grep_fd(fd, path, cfg->terms_, cfg->num_terms_, cfg->is_nocase_, cfg->is_fixed_, cfg->is_ere_, cfg->should_show_ln_, cfg->is_invert_, cfg->is_count_only_, cfg->is_quiet_, cfg->is_files_only_, cfg->is_only_match_, cfg->should_show_fn_);
+    int m = grep_fd(fd, path, cfg->terms_, cfg->num_terms_, cfg->is_nocase_, cfg->is_fixed_, cfg->is_ere_, cfg->is_word_, cfg->should_show_ln_, cfg->is_invert_, cfg->is_count_only_, cfg->is_quiet_, cfg->is_files_only_, cfg->is_only_match_, cfg->should_show_fn_, cfg->before_ctx_, cfg->after_ctx_);
     if (cfg->is_count_only_ && !cfg->is_quiet_ && !cfg->is_files_only_)
     {
         if (cfg->should_show_fn_)
@@ -484,6 +573,7 @@ int main(int argc, char **argv)
     bool is_nocase = false;
     bool is_fixed = false;
     bool is_ere = false;
+    bool is_word = false;
     bool show_line_num = false;
     bool is_invert = false;
     bool is_count_only = false;
@@ -493,6 +583,8 @@ int main(int argc, char **argv)
     bool is_recursive = false;
     bool is_suppress = false;
     int force_filename = 0;
+    int before_ctx = 0;
+    int after_ctx = 0;
     bool end_opts = false;
     usize arg_cap = (usize)(argc > 1 ? argc : 1);
     const char **terms = (const char **)malloc(sizeof(char *) * arg_cap);
@@ -525,6 +617,10 @@ int main(int argc, char **argv)
                     {"-q", "quiet; exit immediately with 0 if any match is found"},
                     {"-l", "print only names of files with selected lines"},
                     {"-o", "print only matching non-empty parts of each line"},
+                    {"-w", "match only whole words"},
+                    {"-A <num>", "print num lines of trailing context"},
+                    {"-B <num>", "print num lines of leading context"},
+                    {"-C <num>", "print num lines of output context"},
                     {"-r, -R", "recursively search directories"},
                     {"-h, -H", "suppress or force filename prefix"},
                     {"-e <pat>", "use pattern for matching"},
@@ -538,61 +634,94 @@ int main(int argc, char **argv)
                 terms[num_terms++] = argv[++i];
                 continue;
             }
+            if ((strcmp(argv[i], "-A") == 0 || strcmp(argv[i], "-B") == 0 || strcmp(argv[i], "-C") == 0) && i + 1 < argc)
+            {
+                int val = atoi(argv[++i]);
+                if (val < 0)
+                    val = 0;
+                if (val > 4096)
+                    val = 4096;
+                if (argv[i - 1][1] == 'A' || argv[i - 1][1] == 'C')
+                    after_ctx = val;
+                if (argv[i - 1][1] == 'B' || argv[i - 1][1] == 'C')
+                    before_ctx = val;
+                continue;
+            }
             if (argv[i][0] == '-' && argv[i][1] != '\0' && argv[i][1] != '-')
             {
                 bool ok = true;
                 for (int j = 1; argv[i][j]; j++)
                 {
                     char c = argv[i][j];
-                    if (c == 'i' || c == 'n' || c == 'v' || c == 'c' || c == 'q' || c == 'l' || c == 'o' || c == 'r' || c == 'R' || c == 'h' || c == 'H' || c == 'F' || c == 'E' || c == 's' || c == 'a')
+                    if (c == 'i' || c == 'n' || c == 'v' || c == 'c' || c == 'q' || c == 'l' || c == 'o' || c == 'r' || c == 'R' || c == 'h' || c == 'H' || c == 'F' || c == 'E' || c == 's' || c == 'a' || c == 'w')
                         continue;
-                    if (c == 'e')
+                    if (c == 'e' || c == 'A' || c == 'B' || c == 'C')
                         break;
                     ok = false;
                     break;
                 }
-                if (ok)
+                if (!ok)
                 {
-                    for (int j = 1; argv[i][j]; j++)
-                    {
-                        char c = argv[i][j];
-                        if (c == 'i')
-                            is_nocase = true;
-                        else if (c == 'n')
-                            show_line_num = true;
-                        else if (c == 'v')
-                            is_invert = true;
-                        else if (c == 'c')
-                            is_count_only = true;
-                        else if (c == 'q')
-                            is_quiet = true;
-                        else if (c == 'l')
-                            is_files_only = true;
-                        else if (c == 'o')
-                            is_only_match = true;
-                        else if (c == 'r' || c == 'R')
-                            is_recursive = true;
-                        else if (c == 's')
-                            is_suppress = true;
-                        else if (c == 'h')
-                            force_filename = -1;
-                        else if (c == 'H')
-                            force_filename = 1;
-                        else if (c == 'F')
-                            is_fixed = true;
-                        else if (c == 'E')
-                            is_ere = true;
-                        else if (c == 'e')
-                        {
-                            if (argv[i][j + 1])
-                                terms[num_terms++] = &argv[i][j + 1];
-                            else if (i + 1 < argc)
-                                terms[num_terms++] = argv[++i];
-                            break;
-                        }
-                    }
-                    continue;
+                    cmd__err("grep", "invalid option '%s'", argv[i]);
+                    free(terms);
+                    free(filenames);
+                    return 2;
                 }
+                for (int j = 1; argv[i][j]; j++)
+                {
+                    char c = argv[i][j];
+                    if (c == 'i')
+                        is_nocase = true;
+                    else if (c == 'n')
+                        show_line_num = true;
+                    else if (c == 'v')
+                        is_invert = true;
+                    else if (c == 'c')
+                        is_count_only = true;
+                    else if (c == 'q')
+                        is_quiet = true;
+                    else if (c == 'l')
+                        is_files_only = true;
+                    else if (c == 'o')
+                        is_only_match = true;
+                    else if (c == 'w')
+                        is_word = true;
+                    else if (c == 'r' || c == 'R')
+                        is_recursive = true;
+                    else if (c == 's')
+                        is_suppress = true;
+                    else if (c == 'h')
+                        force_filename = -1;
+                    else if (c == 'H')
+                        force_filename = 1;
+                    else if (c == 'F')
+                        is_fixed = true;
+                    else if (c == 'E')
+                        is_ere = true;
+                    else if (c == 'e')
+                    {
+                        if (argv[i][j + 1])
+                            terms[num_terms++] = &argv[i][j + 1];
+                        else if (i + 1 < argc)
+                            terms[num_terms++] = argv[++i];
+                        break;
+                    }
+                    else if (c == 'A' || c == 'B' || c == 'C')
+                    {
+                        const char *num_s = argv[i][j + 1] ? &argv[i][j + 1] : ((i + 1 < argc) ? argv[++i] : "0");
+                        int val = atoi(num_s);
+                        if (val < 0)
+                            val = 0;
+                        if (val > 4096)
+                            val = 4096;
+                        if (c == 'A' || c == 'C')
+                            after_ctx = val;
+                        if (c == 'B' || c == 'C')
+                            before_ctx = val;
+                        break;
+                    }
+                }
+                continue;
             }
         }
         if (num_terms == 0)
@@ -611,14 +740,14 @@ int main(int argc, char **argv)
         filenames[num_files++] = ".";
     if (num_files == 0)
     {
-        total_matches = grep_fd(0, NULL, terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, is_only_match, false);
+        total_matches = grep_fd(0, NULL, terms, num_terms, is_nocase, is_fixed, is_ere, is_word, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, is_only_match, false, before_ctx, after_ctx);
         if (is_count_only && !is_quiet && !is_files_only)
             printf("%d\n", total_matches);
     }
     else
     {
         bool show_fn = (force_filename > 0) || (force_filename == 0 && (num_files > 1 || is_recursive));
-        struct grep_cfg cfg = {terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, is_only_match, is_recursive, is_suppress, show_fn};
+        struct grep_cfg cfg = {terms, num_terms, is_nocase, is_fixed, is_ere, is_word, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, is_only_match, is_recursive, is_suppress, show_fn, before_ctx, after_ctx};
         cmd__walk_init(&grep_guard__);
         for (int i = 0; i < num_files; i++)
         {
