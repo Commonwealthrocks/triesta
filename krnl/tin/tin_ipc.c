@@ -1,5 +1,5 @@
 // tin_ipc.c
-// last updated: 30/11/2026
+// last updated: 12/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "core/wait.h"
@@ -496,7 +496,7 @@ u64 sys_tin__chan_send(u64 arg1, u64 arg2, u64 arg3)
             tin_kobj__unref(obj);
             return (u64)-err_again;
         }
-        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        if (cur_task && task__pending_unblocked(cur_task))
         {
             spin_unlock_irqrestore(&c->lock__, f);
             free_chan_msg_contents(&msg);
@@ -561,7 +561,7 @@ u64 sys_tin__chan_recv(u64 arg1, u64 arg2, u64 arg3)
             tin_kobj__unref(obj);
             return (u64)-err_again;
         }
-        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        if (cur_task && task__pending_unblocked(cur_task))
         {
             spin_unlock_irqrestore(&c->lock__, f);
             tin_kobj__unref(obj);
@@ -735,7 +735,7 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
             final_rc = -err_timedout;
             break;
         }
-        if (cur_task && ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) || __atomic_load_n(&cur_task->wake_seq_, __ATOMIC_ACQUIRE) != start_wake))
+        if (cur_task && (task__pending_unblocked(cur_task) || __atomic_load_n(&cur_task->wake_seq_, __ATOMIC_ACQUIRE) != start_wake))
         {
             final_rc = -err_intr;
             break;
@@ -764,7 +764,7 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
         while (cur_task->state_ == (use_timer ? _task_sleeping : _task_waiting) &&
                (!use_timer || timer_ticks__ < cur_task->wake_tick_))
         {
-            if ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) ||
+            if (task__pending_unblocked(cur_task) ||
                 __atomic_load_n(&cur_task->wake_seq_, __ATOMIC_ACQUIRE) != start_wake)
             {
                 cur_task->state_ = _task_running;
