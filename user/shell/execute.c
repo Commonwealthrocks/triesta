@@ -131,23 +131,39 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
         return -err_again;
     if (pid == 0)
     {
+        setpgid(0, 0);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGTSTP, SIG_DFL);
+        signal(SIGTTIN, SIG_DFL);
+        signal(SIGTTOU, SIG_DFL);
+        if (!is_bg && isatty(0))
+            tcsetpgrp(0, getpid());
         execve(path, argv, environ);
         int saved_err = errno;
         fprintf(stderr, "shell: '%s': %s\n\n", path, shell__win_err_msg(saved_err, false));
         _exit((saved_err == EACCES || saved_err == ENOEXEC) ? 126 : 127);
     }
+    setpgid(pid, pid);
     if (is_bg)
     {
         jobs__add(pid, input);
         return 0;
     }
+    int shell_pgrp = getpgrp();
+    if (isatty(0))
+        tcsetpgrp(0, pid);
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0)
+    int wr = waitpid(pid, &status, WUNTRACED);
+    if (isatty(0) && shell_pgrp > 0)
+        tcsetpgrp(0, shell_pgrp);
+    if (wr < 0)
         return -err_io;
     if (WIFEXITED(status))
         return WEXITSTATUS(status);
     if (WIFSIGNALED(status))
         return 128 + WTERMSIG(status);
+    if (WIFSTOPPED(status))
+        return 128 + WSTOPSIG(status);
     return status;
 }
 static const char *exec__map_alias(const char *cmd)
@@ -264,8 +280,8 @@ int shell__exec_one_ex(char *input, bool is_bg)
         strcmp(cmd, "win") == 0)
     {
         printf("TriestaOS is operating as a pure headless OS\n");
-        printf("Graphical desktop components have been retired\n");
-        printf("Type 'help' to list available command-line tools\n\n");
+        printf("graphical desktop components have been retired\n");
+        printf("Type 'help' to list available CLI tools\n\n");
         return 0;
     }
     if (has_sep)
