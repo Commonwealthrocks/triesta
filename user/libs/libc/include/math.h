@@ -1,5 +1,5 @@
 // math.h
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #pragma once
 #ifdef __cplusplus
 extern "C"
@@ -38,6 +38,12 @@ extern "C"
 #define signbit(x) __signbit_d((double)(x))
 #define fpclassify(x) __fpclassify_d((double)(x))
 #define isnormal(x) (fpclassify(x) == FP_NORMAL)
+#define isgreater(x, y) __builtin_isgreater((x), (y))
+#define isgreaterequal(x, y) __builtin_isgreaterequal((x), (y))
+#define isless(x, y) __builtin_isless((x), (y))
+#define islessequal(x, y) __builtin_islessequal((x), (y))
+#define islessgreater(x, y) __builtin_islessgreater((x), (y))
+#define isunordered(x, y) __builtin_isunordered((x), (y))
     double fabs(double x);
     double floor(double x);
     double ceil(double x);
