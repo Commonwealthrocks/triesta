@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -76,6 +76,12 @@ void exception_handler(struct exc_regs *regs)
                 return;
         }
     }
+    if (regs->exc_num_ == 14 && (regs->cs_ & 3) == 0 && cur_task && cur_task->uaccess_recover_rip_)
+    {
+        regs->rip_ = cur_task->uaccess_recover_rip_;
+        cur_task->uaccess_recover_rip_ = 0;
+        return;
+    }
     // in a ring3 fault; you'd want to kill the process running while
     // keeping the kernel alive; this proved to be harder than expected
     if ((regs->cs_ & 3) == 3)
@@ -136,16 +142,17 @@ void exception_handler(struct exc_regs *regs)
                 sig = 5;
             else if (regs->exc_num_ == 4 || regs->exc_num_ == 5 || regs->exc_num_ == 7)
                 sig = 7;
-            if (sig != 11 && cur_task->sig_handlers_[sig] != 0 &&
-                cur_task->sig_handlers_[sig] != (void (*)(int))1)
+            if (sig != 11)
             {
-                if (sig__deliver_frame(cur_task, (u64 *)regs, 2, sig, cur_task->sig_handlers_[sig]) != 0)
+                if (cur_task->sig_handlers_[sig] != 0 &&
+                    cur_task->sig_handlers_[sig] != (void (*)(int))1 &&
+                    sig__deliver_frame(cur_task, (u64 *)regs, 2, sig, cur_task->sig_handlers_[sig]) != 0)
                     return;
             }
-            if (cur_task->sig_handlers_[11] != 0 &&
-                cur_task->sig_handlers_[11] != (void (*)(int))1 &&
-                regs->rip_ >= 0x400000000ULL &&
-                regs->rsp_ >= 0x400000000ULL && regs->rsp_ < 0x8000000000ULL)
+            else if (cur_task->sig_handlers_[11] != 0 &&
+                     cur_task->sig_handlers_[11] != (void (*)(int))1 &&
+                     regs->rip_ >= 0x400000000ULL &&
+                     regs->rsp_ >= 0x400000000ULL && regs->rsp_ < 0x8000000000ULL)
             {
                 if (sig__deliver_frame(cur_task, (u64 *)regs, 2, 11, cur_task->sig_handlers_[11]) != 0)
                     return;
