@@ -1,5 +1,5 @@
 // rm.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -147,20 +147,20 @@ int main(int argc, char **argv)
             {
                 static const char *const usage[] = {"rm [options] <file | dir> [targets...]"};
                 static const struct cmd_opt_doc opts[] = {
-                    {"-r, -R, --recursive, /s, /r", "remove directories and contents recursively"},
-                    {"-f, --force, /f, /F", "ignore nonexistent files and never prompt"},
+                    {"-r, -R, --recursive", "remove directories and contents recursively"},
+                    {"-f, --force", "ignore nonexistent files and never prompt"},
                     {"-v, --verbose", "explain what is being done"},
-                    {"-h, --help, /?, /h", "display this help and exit"}};
+                    {"-h, --help", "display this help and exit"}};
                 static const struct cmd_help_spec spec = {"rm", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
                 cmd__print_help(&spec);
                 return 0;
             }
-            if (strcmp(a, "--recursive") == 0 || cmd__match_slash_ci(a, "s") || cmd__match_slash_ci(a, "r"))
+            if (strcmp(a, "--recursive") == 0)
             {
                 is_recursive = true;
                 continue;
             }
-            if (strcmp(a, "--force") == 0 || cmd__match_slash_ci(a, "f"))
+            if (strcmp(a, "--force") == 0)
             {
                 is_force = true;
                 continue;
