@@ -1,7 +1,8 @@
 // stdlib.h
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
 #ifndef alloca
 #define alloca(size) __builtin_alloca(size)
 #endif
@@ -62,6 +63,9 @@ extern "C"
     lldiv_t lldiv(long long numer, long long denom);
     int rand(void);
     void srand(unsigned int seed);
+    uint32_t arc4random(void);
+    void arc4random_buf(void *buf, size_t nbytes);
+    uint32_t arc4random_uniform(uint32_t upper_bound);
     int mblen(const char *s, size_t n);
     int mbtowc(wchar_t *pwc, const char *s, size_t n);
     int wctomb(char *s, wchar_t wc);
