@@ -1,5 +1,5 @@
 // task.h
-// last updated: 24/11/2026
+// last updated: 28/11/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -75,6 +75,9 @@ struct task
     u32 blocked_signals_;
     int sig_depth_;
     u64 *syscall_frame_;
+    u64 sigret_rcx_;
+    u64 sigret_r11_;
+    bool is_sigret_iretq_;
     bool is_pledge_active_;
     u32 pledge_flags_;
     bool is_unveil_active_;
