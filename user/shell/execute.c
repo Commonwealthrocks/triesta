@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -113,6 +113,28 @@ int shell__split_argv(const char *input, char *out_storage, usize storage_sz, ch
     }
     out_argv[argc] = NULL;
     return argc;
+}
+static bool is_exec_drive_colon(const char *entry_start, const char *colon_pos)
+{
+    if (!entry_start || !colon_pos || *colon_pos != ':')
+        return false;
+    usize idx = (usize)(colon_pos - entry_start);
+    if (idx == 1)
+    {
+        char c = entry_start[0];
+        bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        return is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+    }
+    if (idx >= 3 && entry_start[0] == '_')
+    {
+        usize k = 1;
+        while (k + 1 < idx && entry_start[k] >= '0' && entry_start[k] <= '9')
+            k++;
+        char c = entry_start[idx - 1];
+        bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        return k == idx - 1 && is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+    }
+    return false;
 }
 static int exec__run_binary(const char *path, const char *input, bool is_bg)
 {
@@ -400,8 +422,12 @@ bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
         if (*dir == '\0')
             break;
         char *next = dir;
-        while (*next && *next != ';' && *next != ':')
+        while (*next && *next != ';')
+        {
+            if (*next == ':' && !is_exec_drive_colon(dir, next))
+                break;
             next++;
+        }
         char save = *next;
         *next = '\0';
         usize dlen = strlen(dir);
@@ -590,8 +616,12 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
         if (*dir == '\0')
             break;
         char *next = dir;
-        while (*next && *next != ';' && *next != ':')
+        while (*next && *next != ';')
+        {
+            if (*next == ':' && !is_exec_drive_colon(dir, next))
+                break;
             next++;
+        }
         char save = *next;
         *next = '\0';
         usize dlen = strlen(dir);
