@@ -1,5 +1,5 @@
 // sock_unix.c
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #include "sock_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -348,6 +348,8 @@ int unix__bind(struct krnl_socket *ks, const char *sun_path, usize path_len)
     if (!marker)
         return -err_acces;
     vfs__rel_node(marker);
+    u32 smode = 0777U & ~(cur_task ? (cur_task->umask_ & 0777U) : 0022U);
+    (void)vfs__chmod(safe_path, 0140000U | smode);
     struct unix_listener *ul = (struct unix_listener *)malloc_kern(sizeof(struct unix_listener));
     if (!ul)
     {
@@ -433,6 +435,8 @@ int unix__connect(struct krnl_socket *ks, const char *sun_path, usize path_len, 
     struct stat st;
     if (vfs__stat(safe_path, &st) != 0)
         return -err_noent;
+    if (cur_task && cur_task->is_ring3_ && vfs__access_abs(safe_path, 2) != 0)
+        return -err_acces;
     struct unix_listener *ul = 0;
     irq_flags_t rflags;
     spin_lock_irqsave(&unix_reg_lock__, &rflags);
