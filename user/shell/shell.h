@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -17,7 +17,6 @@ extern int shell_history_cnt__;
 extern int shell_last_exit__;
 extern bool has_shell_exit__;
 extern int shell_exit_code__;
-extern bool shell_posix_mode__;
 extern bool is_shell_interactive__;
 extern bool shell_errexit__;
 extern bool is_shell_nounset__;
@@ -36,9 +35,7 @@ extern bool has_shell_cmdsub__;
 extern int shell_cmdsub_rc__;
 extern int shell_lineno__;
 extern int shell_root_pid__;
-extern enum cmd_path_divisor shell_path_div__;
 extern enum cmd_path_display shell_path_disp__;
-bool shell__set_path_divisor(const char *val);
 bool shell__set_path_display(const char *val);
 enum cmd_path_display shell__eff_path_display(void);
 void shell__sync_path_policy_env(void);
@@ -139,42 +136,11 @@ int shell__exec_replace(int argc, char **argv);
 #include "jobs.h"
 static inline bool is_shell_path_sep(char c)
 {
-    if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
-        return c == '/';
-    if (shell_path_div__ == CMD_DIV_BACKSLASH)
-        return c == '\\';
-    return c == '/' || c == '\\';
+    return c == '/';
 }
 static inline bool is_shell_escape_char(char c)
 {
-    if ((shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH) && c != '\0')
-        return true;
-    return c == '"' || c == '\'' || c == '`' || c == '\\' || c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '(' || c == ')' || c == '$' || c == '*' || c == '?';
-}
-static inline const char *shell__win_err_msg(int err, bool is_path)
-{
-    int e = (err < 0) ? -err : err;
-    switch (e)
-    {
-    case ENOENT:
-        return is_path ? "the system cannot find the path specified" : "the system cannot find the file specified";
-    case ENOTDIR:
-        return "the directory name is invalid";
-    case EACCES:
-    case EPERM:
-    case EISDIR:
-        return "access is denied";
-    case EEXIST:
-        return "the file exists";
-    case ENOSPC:
-        return "there is not enough space on the disk";
-    case EROFS:
-        return "the media is write protected";
-    case ENAMETOOLONG:
-        return "the filename or extension is too long";
-    default:
-        return strerror(e);
-    }
+    return c != '\0';
 }
 
 // end
