@@ -169,6 +169,8 @@ static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
     struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)ctx_ptr;
     if (!ctx || !buf)
         return -err_inval;
+    if (lba + (u64)cnt < lba || lba + (u64)cnt > ctx->sectors_ || lba + (u64)cnt > (1ULL << 48))
+        return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ctx->lock_, &flags);
     u64 dma_limit = ctx->has_64a_ ? 0x1000000000ULL : 0x100000000ULL;
@@ -180,8 +182,7 @@ static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
             chunk = 128U;
         u32 bytes = chunk * 512U;
         u8 *dst = buf + (usize)done * 512U;
-        bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) &&
-                          ((u64)dst + (u64)bytes <= dma_limit);
+        bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst + (u64)bytes <= dma_limit);
         u64 dma_phys = can_direct ? (u64)dst : (u64)ctx->dma_buf_;
         int rc = ahci_exec_cmd__(ctx, 0x25, lba + done, (u16)chunk, false, true, dma_phys, bytes);
         if (rc != 0)
@@ -200,6 +201,8 @@ static int ahci__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
 {
     struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)ctx_ptr;
     if (!ctx || !buf)
+        return -err_inval;
+    if (lba + (u64)cnt < lba || lba + (u64)cnt > ctx->sectors_ || lba + (u64)cnt > (1ULL << 48))
         return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ctx->lock_, &flags);
