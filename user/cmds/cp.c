@@ -1,5 +1,5 @@
 // cp.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,8 +11,8 @@
 #ifndef O_RDONLY
 #define O_RDONLY 0x0000
 #define O_WRONLY 0x0001
-#define O_CREAT  0x0040
-#define O_TRUNC  0x0200
+#define O_CREAT 0x0040
+#define O_TRUNC 0x0200
 #endif
 static int copy_file(const char *src, const char *dst, bool is_verbose)
 {
@@ -24,20 +24,20 @@ static int copy_file(const char *src, const char *dst, bool is_verbose)
     int fd_src = open(src, O_RDONLY);
     if (fd_src < 0)
     {
-        printf("\033[31mcp:\033[0m cannot open source file '%s': %s.\n\n", src, strerror(errno));
+        cmd__err_errno_line("cp", errno, "cannot open source file '%s'", src);
         return -err_io;
     }
     int fd_dst = open(dst, O_WRONLY | O_CREAT | O_TRUNC, (int)(dst_mode & 0777U));
     if (fd_dst < 0)
     {
-        printf("\033[31mcp:\033[0m cannot open or create destination file '%s': %s.\n\n", dst, strerror(errno));
+        cmd__err_errno_line("cp", errno, "cannot open or create destination file '%s'", dst);
         close(fd_src);
         return -err_io;
     }
     u8 *buf = (u8 *)malloc(4096);
     if (!buf)
     {
-        printf("\033[31mcp:\033[0m out of memory.\n\n");
+        cmd__err_line("cp", "out of memory");
         close(fd_src);
         close(fd_dst);
         return -err_nomem;
@@ -49,7 +49,7 @@ static int copy_file(const char *src, const char *dst, bool is_verbose)
         int bytes_written = write(fd_dst, buf, bytes_read);
         if (bytes_written < 0)
         {
-            printf("\033[31mcp:\033[0m failed to write to destination '%s': %s.\n\n", dst, strerror(errno));
+            cmd__err_errno_line("cp", errno, "failed to write to destination '%s'", dst);
             free(buf);
             close(fd_src);
             close(fd_dst);
@@ -63,7 +63,7 @@ static int copy_file(const char *src, const char *dst, bool is_verbose)
     close(fd_src);
     close(fd_dst);
     if (is_verbose)
-        printf("copied '%s' -> '%s' (%d bytes)\n\n", src, dst, total_copied);
+        cmd__info_line("cp", "copied '%s' -> '%s' (%d bytes)", src, dst, total_copied);
     return total_copied;
 }
 static int copy_entry(const char *src, const char *dst, bool is_recursive, bool is_verbose)
@@ -71,21 +71,21 @@ static int copy_entry(const char *src, const char *dst, bool is_recursive, bool 
     struct stat st;
     if (stat(src, &st) != 0)
     {
-        printf("\033[31mcp:\033[0m cannot stat '%s': %s.\n\n", src, strerror(errno));
+        cmd__err_errno_line("cp", errno, "cannot stat '%s'", src);
         return 1;
     }
     if (!st.is_dir)
         return (copy_file(src, dst, is_verbose) >= 0) ? 0 : 1;
     if (!is_recursive)
     {
-        printf("cp: omitting directory '%s' (use -r or /s for recursive copy)\n\n", src);
+        cmd__err_line("cp", "omitting directory '%s' (use -r or /s for recursive copy)", src);
         return 1;
     }
     if (stat(dst, &st) == 0)
     {
         if (!st.is_dir)
         {
-            printf("\033[31mcp:\033[0m cannot overwrite non-directory '%s' with directory '%s'.\n\n", dst, src);
+            cmd__err_line("cp", "cannot overwrite non-directory '%s' with directory '%s'", dst, src);
             return 1;
         }
     }
@@ -93,17 +93,17 @@ static int copy_entry(const char *src, const char *dst, bool is_recursive, bool 
     {
         if (mkdir(dst, 0755) != 0)
         {
-            printf("\033[31mcp:\033[0m failed to create directory '%s': %s.\n\n", dst, strerror(errno));
+            cmd__err_errno_line("cp", errno, "failed to create directory '%s'", dst);
             return 1;
         }
         if (is_verbose)
-            printf("created directory '%s'\n\n", dst);
+            cmd__info_line("cp", "created directory '%s'", dst);
     }
     struct tin_dirent entries[64];
     int count = triesta_readdir(src, entries, 64);
     if (count < 0)
     {
-        printf("\033[31mcp:\033[0m failed to read directory '%s': %s.\n\n", src, strerror(errno));
+        cmd__err_errno_line("cp", errno, "failed to read directory '%s'", src);
         return 1;
     }
     char src_path[256];
@@ -147,12 +147,14 @@ int main(int argc, char **argv)
             is_force = true;
         else if (is_help_flag(argv[i]))
         {
-            printf("usage: cp [options] <source...> <destination>\n\n");
-            printf("Options:\n");
-            printf("  -r, /s, /r      Copy directories recursively\n");
-            printf("  -v, /v          Explain what is being done\n");
-            printf("  -y, /y, -f, /f  Overwrite existing files without prompting\n");
-            printf("  -h, /?, --help  Show this help message\n\n");
+            static const char *const usage[] = {"cp [options] <source...> <destination>"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-r, -R, /s, /r", "copy directories recursively"},
+                {"-v, /v, /V", "explain what is being done"},
+                {"-y, /y, -f, /f", "overwrite existing files without prompting"},
+                {"-h, --help, /?, /h", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"cp", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             return 0;
         }
         else if (num_targets < 128)
@@ -160,8 +162,7 @@ int main(int argc, char **argv)
     }
     if (num_targets < 2)
     {
-        printf("Usage: cp [-r | /s] [-v | /v] [-y | /y] <source...> <destination>\n");
-        printf("copy one or more files to another location.\n\n");
+        cmd__usage_err("cp", "missing file operand");
         return 1;
     }
     (void)is_force;
@@ -170,7 +171,7 @@ int main(int argc, char **argv)
     bool is_dst_dir = (stat(dst, &st_dst) == 0 && st_dst.is_dir);
     if (num_targets > 2 && !is_dst_dir)
     {
-        printf("\033[31mcp:\033[0m target '%s' is not a directory.\n\n", dst);
+        cmd__err("cp", "target '%s' is not a directory", dst);
         return 1;
     }
     int errs = 0;
@@ -187,9 +188,10 @@ int main(int argc, char **argv)
     }
     if (errs == 0)
     {
-        printf("\033[32mcp:\033[0m copy complete\n\n");
+        cmd__info("cp", "copy complete");
         return 0;
     }
+    fprintf(stderr, "\n");
     return 1;
 }
 
