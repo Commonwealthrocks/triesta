@@ -1,5 +1,5 @@
 // awk.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
@@ -7,11 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cmd_common.h"
-
 #define AWK_MAX_RULES 64
-#define AWK_MAX_VARS 256
+#define AWK_MAX_VARS 2048
 #define AWK_MAX_FIELDS 256
-
 struct awk_val
 {
     bool is_num_;
@@ -27,7 +25,7 @@ struct awk_var
 };
 struct awk_rule
 {
-    int kind_; // 0=normal, 1=BEGIN, 2=END
+    int kind_;
     char *pat_;
     char *body_;
 };
@@ -45,8 +43,9 @@ struct awk_vm
     bool exiting_;
     int exit_code_;
     bool next_rec_;
+    bool is_loop_break_;
+    bool is_loop_cont_;
 };
-
 static struct awk_val val_str(const char *s)
 {
     struct awk_val v;
@@ -90,7 +89,6 @@ static bool val_truthy(const struct awk_val *v)
         return v->num_ != 0.0;
     return v->str_ && v->str_[0] != '\0' && strcmp(v->str_, "0") != 0;
 }
-
 static struct awk_var *find_var(struct awk_vm *vm, const char *name, const char *key, bool create)
 {
     struct awk_var *free_slot = NULL;
@@ -173,49 +171,333 @@ static void set_var(struct awk_vm *vm, const char *name, const char *key, struct
     val_free(&v->val_);
     v->val_ = nv;
 }
-
-static bool regex_match_at(const char *pat, const char *txt)
+static const char *ere_match_alt(const char *p, const char *pend, const char *s);
+static int ere_atom_len(const char *p, const char *pend)
 {
-    if (*pat == '\0')
-        return true;
-    if (pat[0] == '$' && pat[1] == '\0')
-        return *txt == '\0';
-    if (pat[1] == '*')
+    if (p >= pend)
+        return 0;
+    if (*p == '\\' && p + 1 < pend)
+        return 2;
+    if (*p == '[')
     {
-        const char *t = txt;
-        do
+        const char *q = p + 1;
+        if (q < pend && *q == '^')
+            q++;
+        if (q < pend && *q == ']')
+            q++;
+        while (q < pend && *q != ']')
         {
-            if (regex_match_at(pat + 2, t))
-                return true;
-        } while (*t && (*pat == '.' || *t == *pat) && (t++, 1));
-        return false;
+            if (*q == '\\' && q + 1 < pend)
+                q += 2;
+            else
+                q++;
+        }
+        if (q < pend && *q == ']')
+            return (int)((q + 1) - p);
+        return 1;
     }
-    if (pat[0] == '\\' && pat[1])
+    if (*p == '(')
     {
-        if (*txt == pat[1])
-            return regex_match_at(pat + 2, txt + 1);
-        return false;
+        int d = 1;
+        const char *q = p + 1;
+        while (q < pend && d > 0)
+        {
+            if (*q == '\\' && q + 1 < pend)
+                q += 2;
+            else if (*q == '[')
+            {
+                q++;
+                if (q < pend && *q == '^')
+                    q++;
+                if (q < pend && *q == ']')
+                    q++;
+                while (q < pend && *q != ']')
+                    q++;
+                if (q < pend)
+                    q++;
+            }
+            else if (*q == '(')
+            {
+                d++;
+                q++;
+            }
+            else if (*q == ')')
+            {
+                d--;
+                q++;
+            }
+            else
+                q++;
+        }
+        return (int)(q - p);
     }
-    if (*txt && (*pat == '.' || *pat == *txt))
-        return regex_match_at(pat + 1, txt + 1);
-    return false;
+    return 1;
+}
+static bool is_ere_class_match(const char *p, int len, char ch)
+{
+    if (ch == '\0')
+        return false;
+    int i = 1;
+    bool is_neg = false;
+    if (i < len - 1 && p[i] == '^')
+    {
+        is_neg = true;
+        i++;
+    }
+    bool is_hit = false;
+    while (i < len - 1)
+    {
+        char c1 = p[i];
+        if (c1 == '\\' && i + 1 < len - 1)
+        {
+            i++;
+            char esc = p[i];
+            c1 = (esc == 't') ? '\t' : (esc == 'n') ? '\n'
+                                   : (esc == 'r')   ? '\r'
+                                                    : esc;
+        }
+        if (i + 2 < len - 1 && p[i + 1] == '-')
+        {
+            int j = i + 2;
+            char c2 = p[j];
+            if (c2 == '\\' && j + 1 < len - 1)
+            {
+                j++;
+                char esc = p[j];
+                c2 = (esc == 't') ? '\t' : (esc == 'n') ? '\n'
+                                       : (esc == 'r')   ? '\r'
+                                                        : esc;
+            }
+            if ((u8)ch >= (u8)c1 && (u8)ch <= (u8)c2)
+                is_hit = true;
+            i = j + 1;
+        }
+        else
+        {
+            if (ch == c1)
+                is_hit = true;
+            i++;
+        }
+    }
+    return is_neg ? !is_hit : is_hit;
+}
+static bool is_ere_single_match(const char *p, int len, char ch)
+{
+    if (ch == '\0')
+        return false;
+    if (len == 1 && *p == '.')
+        return true;
+    if (*p == '\\' && len == 2)
+    {
+        char c = p[1];
+        if (c == 't')
+            c = '\t';
+        else if (c == 'n')
+            c = '\n';
+        else if (c == 'r')
+            c = '\r';
+        return ch == c;
+    }
+    if (*p == '[' && len >= 2 && p[len - 1] == ']')
+        return is_ere_class_match(p, len, ch);
+    return ch == *p;
+}
+static const char *ere_match_seq(const char *p, const char *pend, const char *s)
+{
+    if (p >= pend)
+        return s;
+    if (*p == '$' && p + 1 == pend)
+        return (*s == '\0') ? s : NULL;
+    int alen = ere_atom_len(p, pend);
+    if (alen <= 0)
+        return s;
+    const char *after = p + alen;
+    char q = (after < pend && (*after == '*' || *after == '+' || *after == '?')) ? *after : 0;
+    const char *rest = q ? (after + 1) : after;
+    if (*p == '(' && alen >= 2 && p[alen - 1] == ')')
+    {
+        const char *gstart = p + 1;
+        const char *gend = p + alen - 1;
+        if (!q)
+        {
+            const char *cur = gstart;
+            while (cur <= gend)
+            {
+                const char *bar = cur;
+                int d = 0;
+                while (bar < gend)
+                {
+                    if (*bar == '\\' && bar + 1 < gend)
+                        bar += 2;
+                    else if (*bar == '[')
+                    {
+                        bar++;
+                        if (bar < gend && *bar == '^')
+                            bar++;
+                        if (bar < gend && *bar == ']')
+                            bar++;
+                        while (bar < gend && *bar != ']')
+                            bar++;
+                        if (bar < gend)
+                            bar++;
+                    }
+                    else if (*bar == '(')
+                    {
+                        d++;
+                        bar++;
+                    }
+                    else if (*bar == ')')
+                    {
+                        d--;
+                        bar++;
+                    }
+                    else if (*bar == '|' && d == 0)
+                        break;
+                    else
+                        bar++;
+                }
+                const char *mid = ere_match_seq(cur, bar, s);
+                if (mid)
+                {
+                    const char *fin = ere_match_seq(rest, pend, mid);
+                    if (fin)
+                        return fin;
+                }
+                if (bar >= gend)
+                    break;
+                cur = bar + 1;
+            }
+            return NULL;
+        }
+        if (q == '?')
+        {
+            const char *mid = ere_match_alt(gstart, gend, s);
+            if (mid)
+            {
+                const char *fin = ere_match_seq(rest, pend, mid);
+                if (fin)
+                    return fin;
+            }
+            return ere_match_seq(rest, pend, s);
+        }
+        // '*' or '+' on a group
+        const char *pos = s;
+        int cnt = 0;
+        const char *stack[256];
+        stack[0] = s;
+        while (cnt < 255)
+        {
+            const char *nxt = ere_match_alt(gstart, gend, pos);
+            if (!nxt || nxt == pos)
+                break;
+            pos = nxt;
+            stack[++cnt] = pos;
+        }
+        int min_c = (q == '+') ? 1 : 0;
+        for (int k = cnt; k >= min_c; k--)
+        {
+            const char *fin = ere_match_seq(rest, pend, stack[k]);
+            if (fin)
+                return fin;
+        }
+        return NULL;
+    }
+    if (q == '*' || q == '+')
+    {
+        const char *scan = s;
+        while (*scan && is_ere_single_match(p, alen, *scan))
+            scan++;
+        const char *min_s = (q == '+') ? (s + 1) : s;
+        if (q == '+' && scan < min_s)
+            return NULL;
+        while (scan >= min_s)
+        {
+            const char *fin = ere_match_seq(rest, pend, scan);
+            if (fin)
+                return fin;
+            if (scan == min_s)
+                break;
+            scan--;
+        }
+        return NULL;
+    }
+    if (q == '?')
+    {
+        if (*s && is_ere_single_match(p, alen, *s))
+        {
+            const char *fin = ere_match_seq(rest, pend, s + 1);
+            if (fin)
+                return fin;
+        }
+        return ere_match_seq(rest, pend, s);
+    }
+    if (*s && is_ere_single_match(p, alen, *s))
+        return ere_match_seq(rest, pend, s + 1);
+    return NULL;
+}
+static const char *ere_match_alt(const char *p, const char *pend, const char *s)
+{
+    const char *cur = p;
+    while (cur <= pend)
+    {
+        const char *bar = cur;
+        int d = 0;
+        while (bar < pend)
+        {
+            if (*bar == '\\' && bar + 1 < pend)
+                bar += 2;
+            else if (*bar == '[')
+            {
+                bar++;
+                if (bar < pend && *bar == '^')
+                    bar++;
+                if (bar < pend && *bar == ']')
+                    bar++;
+                while (bar < pend && *bar != ']')
+                    bar++;
+                if (bar < pend)
+                    bar++;
+            }
+            else if (*bar == '(')
+            {
+                d++;
+                bar++;
+            }
+            else if (*bar == ')')
+            {
+                d--;
+                bar++;
+            }
+            else if (*bar == '|' && d == 0)
+                break;
+            else
+                bar++;
+        }
+        const char *res = ere_match_seq(cur, bar, s);
+        if (res)
+            return res;
+        if (bar >= pend)
+            break;
+        cur = bar + 1;
+    }
+    return NULL;
 }
 static bool regex_search(const char *pat, const char *txt)
 {
     if (!pat || !txt)
         return false;
+    usize plen = strlen(pat);
     if (pat[0] == '^')
-        return regex_match_at(pat + 1, txt);
+        return ere_match_alt(pat + 1, pat + plen, txt) != NULL;
     for (const char *p = txt;; p++)
     {
-        if (regex_match_at(pat, p))
+        if (ere_match_alt(pat, pat + plen, p) != NULL)
             return true;
         if (*p == '\0')
             break;
     }
     return false;
 }
-
 static void split_fields(struct awk_vm *vm, const char *line)
 {
     for (int i = 0; i < vm->nf_; i++)
@@ -273,15 +555,47 @@ static const char *get_field(const struct awk_vm *vm, int idx)
         return vm->fields_[idx - 1];
     return "";
 }
-
+static bool is_kw_match(const char *p, const char *kw)
+{
+    usize klen = strlen(kw);
+    return strncmp(p, kw, klen) == 0 && !isalnum((u8)p[klen]) && p[klen] != '_';
+}
+static void skip_horiz_ws(const char **p)
+{
+    for (;;)
+    {
+        while (**p == ' ' || **p == '\t')
+            (*p)++;
+        if ((*p)[0] == '\\' && (*p)[1] == '\n')
+        {
+            (*p) += 2;
+            continue;
+        }
+        break;
+    }
+}
 static void skip_ws(const char **p)
 {
-    while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r')
-        (*p)++;
+    for (;;)
+    {
+        while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r')
+            (*p)++;
+        if ((*p)[0] == '\\' && (*p)[1] == '\n')
+        {
+            (*p) += 2;
+            continue;
+        }
+        if (**p == '#')
+        {
+            while (**p && **p != '\n')
+                (*p)++;
+            continue;
+        }
+        break;
+    }
 }
 static struct awk_val eval_expr(struct awk_vm *vm, const char **p);
 static void exec_block(struct awk_vm *vm, const char **p);
-
 static char *parse_quoted(const char **p, char q)
 {
     (*p)++;
@@ -301,6 +615,19 @@ static char *parse_quoted(const char **p, char q)
                 ch = '\t';
             else if (esc == 'r')
                 ch = '\r';
+            else if (q == '/' && esc != '/')
+            {
+                if (len + 3 >= cap)
+                {
+                    cap *= 2;
+                    char *nb = (char *)realloc(out, cap);
+                    if (!nb)
+                        break;
+                    out = nb;
+                }
+                out[len++] = '\\';
+                ch = esc;
+            }
             else
                 ch = esc;
         }
@@ -319,7 +646,6 @@ static char *parse_quoted(const char **p, char q)
     out[len] = '\0';
     return out;
 }
-
 static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
 {
     skip_ws(p);
@@ -365,23 +691,116 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
     {
         char ident[64];
         int n = 0;
-        while ((isalnum((unsigned char)**p) || **p == '_') && n < 63)
+        while ((isalnum((u8)**p) || **p == '_') && n < 63)
             ident[n++] = *(*p)++;
         ident[n] = '\0';
-        skip_ws(p);
+        skip_horiz_ws(p);
         if (**p == '(')
         {
             (*p)++;
+            if (strcmp(ident, "split") == 0)
+            {
+                struct awk_val sv = eval_expr(vm, p);
+                skip_ws(p);
+                if (**p == ',')
+                    (*p)++;
+                skip_ws(p);
+                char arr_name[64];
+                int an = 0;
+                while ((isalnum((u8)**p) || **p == '_') && an < 63)
+                    arr_name[an++] = *(*p)++;
+                arr_name[an] = '\0';
+                skip_ws(p);
+                char sep_buf[64];
+                snprintf(sep_buf, sizeof(sep_buf), "%s", vm->fs_);
+                if (**p == ',')
+                {
+                    (*p)++;
+                    struct awk_val fv = eval_expr(vm, p);
+                    snprintf(sep_buf, sizeof(sep_buf), "%s", val_as_str(&fv));
+                    val_free(&fv);
+                }
+                skip_ws(p);
+                if (**p == ')')
+                    (*p)++;
+                for (int vi = 0; vi < AWK_MAX_VARS; vi++)
+                {
+                    if (vm->vars_[vi].used_ && vm->vars_[vi].arr_key_ && strcmp(vm->vars_[vi].name_, arr_name) == 0)
+                    {
+                        free(vm->vars_[vi].arr_key_);
+                        val_free(&vm->vars_[vi].val_);
+                        vm->vars_[vi].arr_key_ = NULL;
+                        vm->vars_[vi].used_ = false;
+                    }
+                }
+                const char *src = val_as_str(&sv);
+                int count = 0;
+                usize seplen = strlen(sep_buf);
+                if (src[0] != '\0')
+                {
+                    if (strcmp(sep_buf, " ") == 0)
+                    {
+                        const char *q = src;
+                        while (*q)
+                        {
+                            while (*q == ' ' || *q == '\t' || *q == '\n')
+                                q++;
+                            if (!*q)
+                                break;
+                            const char *st = q;
+                            while (*q && *q != ' ' && *q != '\t' && *q != '\n')
+                                q++;
+                            char *tok = (char *)malloc((usize)(q - st) + 1);
+                            if (tok)
+                            {
+                                memcpy(tok, st, (usize)(q - st));
+                                tok[q - st] = '\0';
+                                char kbuf[16];
+                                snprintf(kbuf, sizeof(kbuf), "%d", ++count);
+                                set_var(vm, arr_name, kbuf, val_str(tok));
+                                free(tok);
+                            }
+                        }
+                    }
+                    else if (seplen > 0)
+                    {
+                        const char *q = src;
+                        for (;;)
+                        {
+                            const char *m = strstr(q, sep_buf);
+                            usize flen = m ? (usize)(m - q) : strlen(q);
+                            char *tok = (char *)malloc(flen + 1);
+                            if (tok)
+                            {
+                                memcpy(tok, q, flen);
+                                tok[flen] = '\0';
+                                char kbuf[16];
+                                snprintf(kbuf, sizeof(kbuf), "%d", ++count);
+                                set_var(vm, arr_name, kbuf, val_str(tok));
+                                free(tok);
+                            }
+                            if (!m)
+                                break;
+                            q = m + seplen;
+                        }
+                    }
+                }
+                val_free(&sv);
+                return val_num((double)count);
+            }
             struct awk_val args[8];
             int nargs = 0;
             skip_ws(p);
             while (**p && **p != ')' && nargs < 8)
             {
+                const char *ab = *p;
                 args[nargs++] = eval_expr(vm, p);
                 skip_ws(p);
                 if (**p == ',')
                     (*p)++;
                 skip_ws(p);
+                if (*p == ab)
+                    break;
             }
             if (**p == ')')
                 (*p)++;
@@ -461,10 +880,11 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
             if (**p == ']')
                 (*p)++;
         }
-        skip_ws(p);
+        skip_horiz_ws(p);
         if ((*p)[0] == '=' && (*p)[1] != '=')
         {
             (*p)++;
+            skip_ws(p);
             struct awk_val rv = eval_expr(vm, p);
             set_var(vm, ident, key, rv.is_num_ ? val_num(rv.num_) : val_str(rv.str_));
             free(key);
@@ -474,6 +894,7 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
         {
             char op = (*p)[0];
             (*p) += 2;
+            skip_ws(p);
             struct awk_val cur = get_var(vm, ident, key);
             struct awk_val rhs = eval_expr(vm, p);
             double a = val_as_num(&cur), b = val_as_num(&rhs);
@@ -503,10 +924,38 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
     }
     return val_str("");
 }
-
 static struct awk_val eval_unary(struct awk_vm *vm, const char **p)
 {
     skip_ws(p);
+    if (((*p)[0] == '+' && (*p)[1] == '+') || ((*p)[0] == '-' && (*p)[1] == '-'))
+    {
+        double delta = ((*p)[0] == '+') ? 1.0 : -1.0;
+        (*p) += 2;
+        skip_ws(p);
+        char ident[64];
+        int n = 0;
+        while ((isalnum((u8)**p) || **p == '_') && n < 63)
+            ident[n++] = *(*p)++;
+        ident[n] = '\0';
+        char *key = NULL;
+        skip_horiz_ws(p);
+        if (**p == '[')
+        {
+            (*p)++;
+            struct awk_val kv = eval_expr(vm, p);
+            key = strdup(val_as_str(&kv));
+            val_free(&kv);
+            skip_ws(p);
+            if (**p == ']')
+                (*p)++;
+        }
+        struct awk_val cur = get_var(vm, ident, key);
+        double nv = val_as_num(&cur) + delta;
+        val_free(&cur);
+        set_var(vm, ident, key, val_num(nv));
+        free(key);
+        return val_num(nv);
+    }
     if (**p == '!')
     {
         (*p)++;
@@ -538,11 +987,12 @@ static struct awk_val eval_mul(struct awk_vm *vm, const char **p)
     struct awk_val v = eval_unary(vm, p);
     for (;;)
     {
-        skip_ws(p);
+        skip_horiz_ws(p);
         char op = **p;
         if (op != '*' && op != '/' && op != '%')
             break;
         (*p)++;
+        skip_ws(p);
         struct awk_val r = eval_unary(vm, p);
         double a = val_as_num(&v), b = val_as_num(&r);
         val_free(&v);
@@ -561,11 +1011,12 @@ static struct awk_val eval_add(struct awk_vm *vm, const char **p)
     struct awk_val v = eval_mul(vm, p);
     for (;;)
     {
-        skip_ws(p);
+        skip_horiz_ws(p);
         char op = **p;
         if (op != '+' && op != '-')
             break;
         (*p)++;
+        skip_ws(p);
         struct awk_val r = eval_mul(vm, p);
         double a = val_as_num(&v), b = val_as_num(&r);
         val_free(&v);
@@ -579,14 +1030,22 @@ static struct awk_val eval_concat(struct awk_vm *vm, const char **p)
     struct awk_val v = eval_add(vm, p);
     for (;;)
     {
-        skip_ws(p);
+        skip_horiz_ws(p);
         char c = **p;
-        if (c == '\0' || strchr(";,)}]=<>!&|?:+-*/%", c) ||
-            (c == '\\' && ((*p)[1] == '\n' || (*p)[1] == '\0')))
+        if (c == '\0' || c == '\n' || c == '\r' || c == '#' || c == '{' ||
+            strchr(";,)}]=<>!&|?:+-/%*", c))
             break;
         if (c == '~' || (c == '!' && (*p)[1] == '~'))
             break;
+        if (is_kw_match(*p, "in") || is_kw_match(*p, "else"))
+            break;
+        const char *before = *p;
         struct awk_val r = eval_add(vm, p);
+        if (*p == before)
+        {
+            val_free(&r);
+            break;
+        }
         const char *s1 = val_as_str(&v);
         const char *s2 = val_as_str(&r);
         char *buf = (char *)malloc(strlen(s1) + strlen(s2) + 1);
@@ -607,7 +1066,21 @@ static struct awk_val eval_rel(struct awk_vm *vm, const char **p)
     struct awk_val v = eval_concat(vm, p);
     for (;;)
     {
-        skip_ws(p);
+        skip_horiz_ws(p);
+        if (is_kw_match(*p, "in"))
+        {
+            (*p) += 2;
+            skip_ws(p);
+            char arr_name[64];
+            int an = 0;
+            while ((isalnum((u8)**p) || **p == '_') && an < 63)
+                arr_name[an++] = *(*p)++;
+            arr_name[an] = '\0';
+            bool is_found = find_var(vm, arr_name, val_as_str(&v), false) != NULL;
+            val_free(&v);
+            v = val_num(is_found ? 1.0 : 0.0);
+            continue;
+        }
         if ((*p)[0] == '~' || ((*p)[0] == '!' && (*p)[1] == '~'))
         {
             bool neg = ((*p)[0] == '!');
@@ -638,6 +1111,7 @@ static struct awk_val eval_rel(struct awk_vm *vm, const char **p)
         if (!op)
             break;
         (*p) += (op <= 4) ? 2 : 1;
+        skip_ws(p);
         struct awk_val r = eval_concat(vm, p);
         int cmp;
         if (v.is_num_ && r.is_num_)
@@ -660,10 +1134,11 @@ static struct awk_val eval_and(struct awk_vm *vm, const char **p)
     struct awk_val v = eval_rel(vm, p);
     for (;;)
     {
-        skip_ws(p);
+        skip_horiz_ws(p);
         if ((*p)[0] == '&' && (*p)[1] == '&')
         {
             (*p) += 2;
+            skip_ws(p);
             struct awk_val r = eval_rel(vm, p);
             bool b = val_truthy(&v) && val_truthy(&r);
             val_free(&v);
@@ -680,10 +1155,11 @@ static struct awk_val eval_expr(struct awk_vm *vm, const char **p)
     struct awk_val v = eval_and(vm, p);
     for (;;)
     {
-        skip_ws(p);
+        skip_horiz_ws(p);
         if ((*p)[0] == '|' && (*p)[1] == '|')
         {
             (*p) += 2;
+            skip_ws(p);
             struct awk_val r = eval_and(vm, p);
             bool b = val_truthy(&v) || val_truthy(&r);
             val_free(&v);
@@ -693,14 +1169,18 @@ static struct awk_val eval_expr(struct awk_vm *vm, const char **p)
         else
             break;
     }
-    skip_ws(p);
+    skip_horiz_ws(p);
     if (**p == '?')
     {
         (*p)++;
+        skip_ws(p);
         struct awk_val tv = eval_expr(vm, p);
         skip_ws(p);
         if (**p == ':')
+        {
             (*p)++;
+            skip_ws(p);
+        }
         struct awk_val fv = eval_expr(vm, p);
         bool c = val_truthy(&v);
         val_free(&v);
@@ -714,7 +1194,6 @@ static struct awk_val eval_expr(struct awk_vm *vm, const char **p)
     }
     return v;
 }
-
 static void skip_stmt_block(const char **p)
 {
     skip_ws(p);
@@ -732,6 +1211,11 @@ static void skip_stmt_block(const char **p)
                     (*p)++;
                 else if (c == q)
                     q = 0;
+            }
+            else if (c == '#')
+            {
+                while (**p && **p != '\n')
+                    (*p)++;
             }
             else if (c == '"' || c == '\'')
                 q = c;
@@ -753,22 +1237,20 @@ static void skip_stmt_block(const char **p)
             else if (c == q)
                 q = 0;
         }
+        else if (c == '#')
+        {
+            while (**p && **p != '\n')
+                (*p)++;
+        }
         else if (c == '"' || c == '\'')
             q = c;
     }
     if (**p == ';')
         (*p)++;
 }
-
-static bool match_kw(const char *p, const char *kw)
-{
-    usize klen = strlen(kw);
-    return strncmp(p, kw, klen) == 0 && !isalnum((unsigned char)p[klen]) && p[klen] != '_';
-}
-
 static void exec_stmt(struct awk_vm *vm, const char **p)
 {
-    if (vm->exiting_ || vm->next_rec_)
+    if (vm->exiting_ || vm->next_rec_ || vm->is_loop_break_ || vm->is_loop_cont_)
         return;
     skip_ws(p);
     while (**p == ';' || **p == '#')
@@ -787,7 +1269,7 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
         exec_block(vm, p);
         return;
     }
-    if (match_kw(*p, "print"))
+    if (is_kw_match(*p, "print"))
     {
         (*p) += 5;
         while (**p == ' ' || **p == '\t')
@@ -822,7 +1304,7 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
             (*p)++;
         return;
     }
-    if (match_kw(*p, "printf"))
+    if (is_kw_match(*p, "printf"))
     {
         (*p) += 6;
         struct awk_val fmtv = eval_expr(vm, p);
@@ -879,7 +1361,7 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
             (*p)++;
         return;
     }
-    if (match_kw(*p, "if"))
+    if (is_kw_match(*p, "if"))
     {
         (*p) += 2;
         skip_ws(p);
@@ -896,7 +1378,7 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
         else
             skip_stmt_block(p);
         skip_ws(p);
-        if (match_kw(*p, "else"))
+        if (is_kw_match(*p, "else"))
         {
             (*p) += 4;
             if (!ok)
@@ -906,7 +1388,137 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
         }
         return;
     }
-    if (match_kw(*p, "while"))
+    if (is_kw_match(*p, "for"))
+    {
+        (*p) += 3;
+        skip_ws(p);
+        if (**p == '(')
+            (*p)++;
+        skip_ws(p);
+        // check for `for (var in arr)` form before C-style `for (a; b; c)`
+        const char *probe = *p;
+        char iter_var[64];
+        int ivn = 0;
+        while ((isalnum((u8)*probe) || *probe == '_') && ivn < 63)
+            iter_var[ivn++] = *probe++;
+        iter_var[ivn] = '\0';
+        skip_ws(&probe);
+        if (ivn > 0 && is_kw_match(probe, "in"))
+        {
+            probe += 2;
+            skip_ws(&probe);
+            char arr_name[64];
+            int arn = 0;
+            while ((isalnum((u8)*probe) || *probe == '_') && arn < 63)
+                arr_name[arn++] = *probe++;
+            arr_name[arn] = '\0';
+            skip_ws(&probe);
+            if (*probe == ')')
+                probe++;
+            const char *body_p = probe;
+            char **keys = (char **)malloc(AWK_MAX_VARS * sizeof(char *));
+            int nkeys = 0;
+            if (keys)
+            {
+                for (int vi = 0; vi < AWK_MAX_VARS; vi++)
+                {
+                    if (vm->vars_[vi].used_ && vm->vars_[vi].arr_key_ &&
+                        strcmp(vm->vars_[vi].name_, arr_name) == 0)
+                        keys[nkeys++] = strdup(vm->vars_[vi].arr_key_);
+                }
+                for (int ki = 0; ki < nkeys; ki++)
+                {
+                    if (vm->exiting_ || vm->next_rec_)
+                        break;
+                    set_var(vm, iter_var, NULL, val_str(keys[ki] ? keys[ki] : ""));
+                    const char *bp = body_p;
+                    exec_stmt(vm, &bp);
+                    if (vm->is_loop_break_)
+                    {
+                        vm->is_loop_break_ = false;
+                        break;
+                    }
+                    vm->is_loop_cont_ = false;
+                }
+                for (int ki = 0; ki < nkeys; ki++)
+                    free(keys[ki]);
+                free(keys);
+            }
+            *p = body_p;
+            skip_stmt_block(p);
+            return;
+        }
+        if (**p && **p != ';')
+        {
+            struct awk_val iv = eval_expr(vm, p);
+            val_free(&iv);
+        }
+        skip_ws(p);
+        if (**p == ';')
+            (*p)++;
+        skip_ws(p);
+        const char *cond_p = *p;
+        int pd = 0;
+        while (**p && !(pd == 0 && (**p == ';' || **p == ')')))
+        {
+            if (**p == '(')
+                pd++;
+            else if (**p == ')' && pd > 0)
+                pd--;
+            (*p)++;
+        }
+        if (**p == ';')
+            (*p)++;
+        skip_ws(p);
+        const char *step_p = *p;
+        pd = 0;
+        while (**p && !(pd == 0 && **p == ')'))
+        {
+            if (**p == '(')
+                pd++;
+            else if (**p == ')' && pd > 0)
+                pd--;
+            (*p)++;
+        }
+        if (**p == ')')
+            (*p)++;
+        const char *body_p = *p;
+        for (int iter = 0; iter < 1000000; iter++)
+        {
+            bool is_ok = true;
+            const char *cp = cond_p;
+            skip_ws(&cp);
+            if (*cp && *cp != ';')
+            {
+                struct awk_val cv = eval_expr(vm, &cp);
+                is_ok = val_truthy(&cv);
+                val_free(&cv);
+            }
+            if (!is_ok || vm->exiting_ || vm->next_rec_)
+                break;
+            const char *bp = body_p;
+            exec_stmt(vm, &bp);
+            if (vm->exiting_ || vm->next_rec_)
+                break;
+            if (vm->is_loop_break_)
+            {
+                vm->is_loop_break_ = false;
+                break;
+            }
+            vm->is_loop_cont_ = false;
+            const char *sp = step_p;
+            skip_ws(&sp);
+            if (*sp && *sp != ')')
+            {
+                struct awk_val sv = eval_expr(vm, &sp);
+                val_free(&sv);
+            }
+        }
+        *p = body_p;
+        skip_stmt_block(p);
+        return;
+    }
+    if (is_kw_match(*p, "while"))
     {
         (*p) += 5;
         skip_ws(p);
@@ -922,16 +1534,41 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
                 (*p)++;
             bool ok = val_truthy(&cond);
             val_free(&cond);
+            const char *body_p = *p;
             if (!ok || vm->exiting_ || vm->next_rec_)
             {
                 skip_stmt_block(p);
                 break;
             }
             exec_stmt(vm, p);
+            if (vm->is_loop_break_)
+            {
+                vm->is_loop_break_ = false;
+                *p = body_p;
+                skip_stmt_block(p);
+                break;
+            }
+            vm->is_loop_cont_ = false;
         }
         return;
     }
-    if (match_kw(*p, "next"))
+    if (is_kw_match(*p, "break"))
+    {
+        (*p) += 5;
+        vm->is_loop_break_ = true;
+        if (**p == ';')
+            (*p)++;
+        return;
+    }
+    if (is_kw_match(*p, "continue"))
+    {
+        (*p) += 8;
+        vm->is_loop_cont_ = true;
+        if (**p == ';')
+            (*p)++;
+        return;
+    }
+    if (is_kw_match(*p, "next"))
     {
         (*p) += 4;
         vm->next_rec_ = true;
@@ -939,7 +1576,7 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
             (*p)++;
         return;
     }
-    if (match_kw(*p, "exit"))
+    if (is_kw_match(*p, "exit"))
     {
         (*p) += 4;
         while (**p == ' ' || **p == '\t')
@@ -960,15 +1597,17 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
     if (**p == ';')
         (*p)++;
 }
-
 static void exec_block(struct awk_vm *vm, const char **p)
 {
     skip_ws(p);
     if (**p == '{')
         (*p)++;
-    while (**p && **p != '}' && !vm->exiting_ && !vm->next_rec_)
+    while (**p && **p != '}' && !vm->exiting_ && !vm->next_rec_ && !vm->is_loop_break_ && !vm->is_loop_cont_)
     {
+        const char *before = *p;
         exec_stmt(vm, p);
+        if (*p == before && **p && **p != '}')
+            (*p)++;
         skip_ws(p);
         while (**p == ';')
         {
@@ -979,7 +1618,6 @@ static void exec_block(struct awk_vm *vm, const char **p)
     if (**p == '}')
         (*p)++;
 }
-
 static int parse_program(const char *prog, struct awk_rule *rules)
 {
     int nr = 0;
@@ -1000,12 +1638,12 @@ static int parse_program(const char *prog, struct awk_rule *rules)
             break;
         struct awk_rule *r = &rules[nr++];
         memset(r, 0, sizeof(*r));
-        if (match_kw(p, "BEGIN"))
+        if (is_kw_match(p, "BEGIN"))
         {
             r->kind_ = 1;
             p += 5;
         }
-        else if (match_kw(p, "END"))
+        else if (is_kw_match(p, "END"))
         {
             r->kind_ = 2;
             p += 3;
@@ -1055,7 +1693,6 @@ static int parse_program(const char *prog, struct awk_rule *rules)
     }
     return nr;
 }
-
 static void run_rules_pass(struct awk_vm *vm, struct awk_rule *rules, int nrules, int kind)
 {
     for (int i = 0; i < nrules && !vm->exiting_ && !vm->next_rec_; i++)
@@ -1075,7 +1712,6 @@ static void run_rules_pass(struct awk_vm *vm, struct awk_rule *rules, int nrules
         exec_block(vm, &bp);
     }
 }
-
 int main(int argc, char **argv)
 {
     struct awk_vm *vm = (struct awk_vm *)calloc(1, sizeof(struct awk_vm));
