@@ -1,5 +1,5 @@
 // usb_internal.h
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #pragma once
 #include "drivers/xhci.h"
 #include "core/lock.h"
@@ -18,6 +18,7 @@
 #define XHCI_TRB_CFG_EP 12U
 #define XHCI_TRB_EVAL_CTX 13U
 #define XHCI_TRB_RESET_EP 14U
+#define XHCI_TRB_STOP_EP 15U
 #define XHCI_TRB_SET_TR_DEQ 16U
 #define XHCI_TRB_XFER_EVT 32U
 #define XHCI_TRB_CMD_EVT 33U
@@ -104,6 +105,7 @@ struct xhci_usb_dev
     u64 sectors_512_;
     u32 sect_sz_;
     int blk_drive_;
+    u32 gen_;
     u8 *msc_dma_;
     u32 cbw_tag_;
     // hub fields
@@ -129,7 +131,7 @@ struct xhci_ctrl
     struct xhci_erst_ent *erst_;
     u32 evt_deq_;
     u8 evt_ccs_;
-    volatile u32 hotplug_mask_;
+    volatile u64 hotplug_mask_[4];
     u64 last_hub_poll_us_;
     int deferred_unreg_[XHCI_MAX_DEVS];
     int deferred_unreg_cnt_;
@@ -163,6 +165,7 @@ bool xhci__wait_evt(struct xhci_ctrl *c, u32 want_type, u8 want_slot, u8 want_ep
 u8 xhci__enable_slot(struct xhci_ctrl *c);
 void xhci__disable_slot(struct xhci_ctrl *c, u8 slot_id);
 bool xhci__reset_ep(struct xhci_ctrl *c, u8 slot_id, u8 dci, struct xhci_ring *r);
+bool xhci__stop_ep(struct xhci_ctrl *c, u8 slot_id, u8 dci, struct xhci_ring *r);
 void xhci__setup_ep_ctx(volatile u32 *ep, u8 ep_type, u16 mps, u32 interval, u64 ring_phys, u16 avg_trb);
 bool xhci__ctrl_xfer(struct xhci_usb_dev *d, u8 req_type, u8 req, u16 val, u16 idx, u16 len, void *data, bool dir_in);
 bool xhci__bulk_xfer(struct xhci_usb_dev *d, bool is_in, void *buf, u32 len, u8 *out_cc, u32 *out_actual);
@@ -172,7 +175,7 @@ bool usb__attach_device(struct xhci_ctrl *c, u8 root_port, u8 port, u8 speed, u8
 void usb__detach_port(struct xhci_ctrl *c, u8 root_port, u8 parent_hub_slot, u8 port);
 // usb hid
 bool usb_hid__attach(struct xhci_usb_dev *d, u8 if_num, u8 dci, u16 mps, u8 interval);
-void usb_hid__on_xfer(struct xhci_usb_dev *d, u8 cc);
+void usb_hid__on_xfer(struct xhci_usb_dev *d, u8 cc, u32 residual);
 void usb_hid__rearm(struct xhci_usb_dev *d);
 void usb_hid__poll_housekeeping(struct xhci_ctrl *c);
 // usb msc
