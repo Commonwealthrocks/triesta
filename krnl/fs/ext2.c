@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -1219,6 +1219,31 @@ static void ext2__unmount(struct vfs_mount *mount)
     mount->fs_data_ = 0;
     spin_unlock_irqrestore(&ext2_lock__, lflags);
 }
+static int ext2__statvfs(struct vfs_mount *mount, u64 *out_bsize, u64 *out_blocks, u64 *out_bfree, u64 *out_bavail, u64 *out_files, u64 *out_ffree)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_nodev;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u64 bfree = fs->sb_.s_free_blocks_count_;
+    u64 rblks = fs->sb_.s_r_blocks_count_;
+    u64 bavail = (bfree > rblks) ? (bfree - rblks) : 0;
+    if (out_bsize)
+        *out_bsize = fs->blk_sz_;
+    if (out_blocks)
+        *out_blocks = fs->sb_.s_blocks_count_;
+    if (out_bfree)
+        *out_bfree = bfree;
+    if (out_bavail)
+        *out_bavail = bavail;
+    if (out_files)
+        *out_files = fs->sb_.s_inodes_count_;
+    if (out_ffree)
+        *out_ffree = fs->sb_.s_free_inodes_count_;
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return 0;
+}
 struct vfs_fs_ops ext2_fs_ops__ =
     {
         .name_ = "ext2",
@@ -1239,6 +1264,7 @@ struct vfs_fs_ops ext2_fs_ops__ =
         .link_ = ext2__link,
         .symlink_ = ext2__symlink,
         .readlink_ = ext2__readlink,
-        .lstat_ = ext2__lstat};
+        .lstat_ = ext2__lstat,
+        .statvfs_ = ext2__statvfs};
 
 // end
