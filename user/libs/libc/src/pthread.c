@@ -1,5 +1,5 @@
 // pthread.c
-// last updated: 29/11/2026
+// last updated: 09/12/2026
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -9,12 +9,22 @@
 #include <sys/syscall.h>
 #include <triesta_types.h>
 #include "tcb.h"
+extern void __libc_malloc_atfork_prepare(void);
+extern void __libc_malloc_atfork_parent(void);
+extern void __libc_malloc_atfork_child(void);
+extern void __libc_stdio_atfork_prepare(void);
+extern void __libc_stdio_atfork_parent(void);
+extern void __libc_stdio_atfork_child(void);
+extern void __libc_env_atfork_prepare(void);
+extern void __libc_env_atfork_parent(void);
+extern void __libc_env_atfork_child(void);
 #define PTHREAD_DEFAULT_STACK (512UL * 1024UL)
 #define PTHREAD_GUARD_SIZE 4096UL
 #define FUTEX_ARG2(op, val) (((i64)(i32)(val) << 32) | (i64)(u32)(op))
 struct pthread_key_slot
 {
     bool is_in_use_;
+    u32 gen_;
     void (*destructor_)(void *);
 };
 static struct pthread_key_slot keys__[TRIESTA_MAX_PTHREAD_KEYS];
@@ -95,6 +105,8 @@ int pthread_mutexattr_init(pthread_mutexattr_t *attr)
     if (!attr)
         return EINVAL;
     attr->type = PTHREAD_MUTEX_DEFAULT;
+    attr->pshared = PTHREAD_PROCESS_PRIVATE;
+    attr->protocol = PTHREAD_PRIO_NONE;
     return 0;
 }
 int pthread_mutexattr_destroy(pthread_mutexattr_t *attr)
@@ -114,6 +126,34 @@ int pthread_mutexattr_gettype(const pthread_mutexattr_t *attr, int *type)
     if (!attr || !type)
         return EINVAL;
     *type = attr->type;
+    return 0;
+}
+int pthread_mutexattr_setpshared(pthread_mutexattr_t *attr, int pshared)
+{
+    if (!attr || (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED))
+        return EINVAL;
+    attr->pshared = pshared;
+    return 0;
+}
+int pthread_mutexattr_getpshared(const pthread_mutexattr_t *attr, int *pshared)
+{
+    if (!attr || !pshared)
+        return EINVAL;
+    *pshared = attr->pshared;
+    return 0;
+}
+int pthread_mutexattr_setprotocol(pthread_mutexattr_t *attr, int protocol)
+{
+    if (!attr || (protocol != PTHREAD_PRIO_NONE && protocol != PTHREAD_PRIO_INHERIT && protocol != PTHREAD_PRIO_PROTECT))
+        return EINVAL;
+    attr->protocol = protocol;
+    return 0;
+}
+int pthread_mutexattr_getprotocol(const pthread_mutexattr_t *attr, int *protocol)
+{
+    if (!attr || !protocol)
+        return EINVAL;
+    *protocol = attr->protocol;
     return 0;
 }
 int pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr)
@@ -139,7 +179,9 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
     if (!mutex)
         return EINVAL;
     pthread_t self = pthread_self();
-    if (mutex->locked && mutex->owner == self)
+    if (mutex->type != PTHREAD_MUTEX_NORMAL &&
+        __atomic_load_n(&mutex->locked, __ATOMIC_ACQUIRE) != 0 &&
+        __atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) == self)
     {
         if (mutex->type == PTHREAD_MUTEX_RECURSIVE)
         {
@@ -160,7 +202,7 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
             c = __atomic_exchange_n(&mutex->locked, 2, __ATOMIC_ACQUIRE);
         }
     }
-    mutex->owner = self;
+    __atomic_store_n(&mutex->owner, self, __ATOMIC_RELAXED);
     mutex->recursive_depth = 1;
     return 0;
 }
@@ -169,14 +211,16 @@ int pthread_mutex_trylock(pthread_mutex_t *mutex)
     if (!mutex)
         return EINVAL;
     pthread_t self = pthread_self();
-    if (mutex->type == PTHREAD_MUTEX_RECURSIVE && mutex->locked && mutex->owner == self)
+    if (mutex->type == PTHREAD_MUTEX_RECURSIVE &&
+        __atomic_load_n(&mutex->locked, __ATOMIC_ACQUIRE) != 0 &&
+        __atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) == self)
     {
         mutex->recursive_depth++;
         return 0;
     }
     if (__sync_val_compare_and_swap(&mutex->locked, 0, 1) == 0)
     {
-        mutex->owner = self;
+        __atomic_store_n(&mutex->owner, self, __ATOMIC_RELAXED);
         mutex->recursive_depth = 1;
         return 0;
     }
@@ -186,7 +230,10 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex)
 {
     if (!mutex)
         return EINVAL;
-    if (mutex->type == PTHREAD_MUTEX_ERRORCHECK && mutex->owner != pthread_self())
+    pthread_t self = pthread_self();
+    if ((mutex->type == PTHREAD_MUTEX_ERRORCHECK || mutex->type == PTHREAD_MUTEX_RECURSIVE) &&
+        (__atomic_load_n(&mutex->locked, __ATOMIC_ACQUIRE) == 0 ||
+         __atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) != self))
         return EPERM;
     if (mutex->type == PTHREAD_MUTEX_RECURSIVE && mutex->recursive_depth > 1)
     {
@@ -194,7 +241,7 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex)
         return 0;
     }
     mutex->recursive_depth = 0;
-    mutex->owner = 0;
+    __atomic_store_n(&mutex->owner, 0, __ATOMIC_RELAXED);
     if (__atomic_exchange_n(&mutex->locked, 0, __ATOMIC_RELEASE) > 1)
         futex_wake_raw(&mutex->locked, 1);
     return 0;
@@ -229,6 +276,10 @@ int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex)
     if (!cond || !mutex)
         return EINVAL;
     int seq = __atomic_load_n(&cond->seq, __ATOMIC_ACQUIRE);
+    int saved_depth = mutex->recursive_depth;
+    if (saved_depth < 1)
+        saved_depth = 1;
+    mutex->recursive_depth = 1;
     pthread_mutex_unlock(mutex);
     while (__atomic_load_n(&cond->seq, __ATOMIC_ACQUIRE) == seq)
     {
@@ -237,6 +288,7 @@ int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex)
             break;
     }
     pthread_mutex_lock(mutex);
+    mutex->recursive_depth = saved_depth;
     return 0;
 }
 int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *abstime)
@@ -246,6 +298,10 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const s
     if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000L)
         return EINVAL;
     int seq = __atomic_load_n(&cond->seq, __ATOMIC_ACQUIRE);
+    int saved_depth = mutex->recursive_depth;
+    if (saved_depth < 1)
+        saved_depth = 1;
+    mutex->recursive_depth = 1;
     pthread_mutex_unlock(mutex);
     int rc = 0;
     for (;;)
@@ -271,10 +327,13 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const s
             rc = ETIMEDOUT;
             break;
         }
-        u64 wait_ns = (sec_diff > 3600) ? (3600ULL * 1000000000ULL) : ((u64)sec_diff * 1000000000ULL + (u64)nsec_diff);
+        bool is_capped = (sec_diff > 3600);
+        u64 wait_ns = is_capped ? (3600ULL * 1000000000ULL) : ((u64)sec_diff * 1000000000ULL + (u64)nsec_diff);
         int fr = futex_wait_raw(&cond->seq, seq, wait_ns);
         if (fr == ETIMEDOUT)
         {
+            if (is_capped)
+                continue;
             rc = ETIMEDOUT;
             break;
         }
@@ -282,6 +341,7 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const s
             break;
     }
     pthread_mutex_lock(mutex);
+    mutex->recursive_depth = saved_depth;
     return rc;
 }
 int pthread_cond_signal(pthread_cond_t *cond)
@@ -391,12 +451,158 @@ int pthread_condattr_getclock(const pthread_condattr_t *attr, clockid_t *clock_i
     *clock_id = (clockid_t)((attr->pshared >> 8) & 0xFF);
     return 0;
 }
+int pthread_condattr_setpshared(pthread_condattr_t *attr, int pshared)
+{
+    if (!attr || (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED))
+        return EINVAL;
+    attr->pshared = (attr->pshared & ~0xFF) | (pshared & 0xFF);
+    return 0;
+}
+int pthread_condattr_getpshared(const pthread_condattr_t *attr, int *pshared)
+{
+    if (!attr || !pshared)
+        return EINVAL;
+    *pshared = attr->pshared & 0xFF;
+    return 0;
+}
+int pthread_rwlockattr_init(pthread_rwlockattr_t *attr)
+{
+    if (!attr)
+        return EINVAL;
+    attr->pshared = PTHREAD_PROCESS_PRIVATE;
+    return 0;
+}
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t *attr)
+{
+    if (!attr)
+        return EINVAL;
+    return 0;
+}
+int pthread_rwlockattr_setpshared(pthread_rwlockattr_t *attr, int pshared)
+{
+    if (!attr || (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED))
+        return EINVAL;
+    attr->pshared = pshared;
+    return 0;
+}
+int pthread_rwlockattr_getpshared(const pthread_rwlockattr_t *attr, int *pshared)
+{
+    if (!attr || !pshared)
+        return EINVAL;
+    *pshared = attr->pshared;
+    return 0;
+}
+int pthread_spin_init(pthread_spinlock_t *lock, int pshared)
+{
+    (void)pshared;
+    if (!lock)
+        return EINVAL;
+    __atomic_store_n(lock, 0, __ATOMIC_RELAXED);
+    return 0;
+}
+int pthread_spin_destroy(pthread_spinlock_t *lock)
+{
+    if (!lock)
+        return EINVAL;
+    return 0;
+}
+int pthread_spin_lock(pthread_spinlock_t *lock)
+{
+    if (!lock)
+        return EINVAL;
+    while (__atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE) != 0)
+        while (__atomic_load_n(lock, __ATOMIC_RELAXED) != 0)
+            __asm__ __volatile__("pause");
+    return 0;
+}
+int pthread_spin_trylock(pthread_spinlock_t *lock)
+{
+    if (!lock)
+        return EINVAL;
+    if (__atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE) == 0)
+        return 0;
+    return EBUSY;
+}
+int pthread_spin_unlock(pthread_spinlock_t *lock)
+{
+    if (!lock)
+        return EINVAL;
+    __atomic_store_n(lock, 0, __ATOMIC_RELEASE);
+    return 0;
+}
+int pthread_barrierattr_init(pthread_barrierattr_t *attr)
+{
+    if (!attr)
+        return EINVAL;
+    attr->pshared = PTHREAD_PROCESS_PRIVATE;
+    return 0;
+}
+int pthread_barrierattr_destroy(pthread_barrierattr_t *attr)
+{
+    if (!attr)
+        return EINVAL;
+    return 0;
+}
+int pthread_barrierattr_setpshared(pthread_barrierattr_t *attr, int pshared)
+{
+    if (!attr || (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED))
+        return EINVAL;
+    attr->pshared = pshared;
+    return 0;
+}
+int pthread_barrierattr_getpshared(const pthread_barrierattr_t *attr, int *pshared)
+{
+    if (!attr || !pshared)
+        return EINVAL;
+    *pshared = attr->pshared;
+    return 0;
+}
+int pthread_barrier_init(pthread_barrier_t *barrier, const pthread_barrierattr_t *attr, unsigned count)
+{
+    (void)attr;
+    if (!barrier || count == 0 || count > 0x7FFFFFFFU)
+        return EINVAL;
+    barrier->count = (int)count;
+    barrier->waiting = 0;
+    barrier->phase = 0;
+    barrier->lock = 0;
+    return 0;
+}
+int pthread_barrier_destroy(pthread_barrier_t *barrier)
+{
+    if (!barrier)
+        return EINVAL;
+    if (__atomic_load_n(&barrier->waiting, __ATOMIC_ACQUIRE) != 0)
+        return EBUSY;
+    return 0;
+}
+int pthread_barrier_wait(pthread_barrier_t *barrier)
+{
+    if (!barrier || barrier->count <= 0)
+        return EINVAL;
+    pthread_spin_lock(&barrier->lock);
+    int phase = barrier->phase;
+    barrier->waiting++;
+    if (barrier->waiting >= barrier->count)
+    {
+        barrier->waiting = 0;
+        __atomic_store_n(&barrier->phase, phase + 1, __ATOMIC_RELEASE);
+        pthread_spin_unlock(&barrier->lock);
+        futex_wake_raw(&barrier->phase, 0x7FFFFFFF);
+        return PTHREAD_BARRIER_SERIAL_THREAD;
+    }
+    pthread_spin_unlock(&barrier->lock);
+    while (__atomic_load_n(&barrier->phase, __ATOMIC_ACQUIRE) == phase)
+        futex_wait_raw(&barrier->phase, phase, 0);
+    return 0;
+}
 int pthread_attr_init(pthread_attr_t *attr)
 {
     if (!attr)
         return EINVAL;
     attr->detachstate = PTHREAD_CREATE_JOINABLE;
     attr->stacksize = PTHREAD_DEFAULT_STACK;
+    attr->guardsize = PTHREAD_GUARD_SIZE;
     return 0;
 }
 int pthread_attr_destroy(pthread_attr_t *attr)
@@ -433,6 +639,20 @@ int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *stacksize)
     *stacksize = attr->stacksize;
     return 0;
 }
+int pthread_attr_setguardsize(pthread_attr_t *attr, size_t guardsize)
+{
+    if (!attr)
+        return EINVAL;
+    attr->guardsize = guardsize;
+    return 0;
+}
+int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *guardsize)
+{
+    if (!attr || !guardsize)
+        return EINVAL;
+    *guardsize = attr->guardsize;
+    return 0;
+}
 int pthread_rwlock_unlock(pthread_rwlock_t *rwlock)
 {
     if (!rwlock)
@@ -460,8 +680,12 @@ int pthread_key_create(pthread_key_t *key, void (*destructor)(void *))
     {
         if (!keys__[i].is_in_use_)
         {
-            keys__[i].is_in_use_ = true;
+            u32 next_gen = keys__[i].gen_ + 1U;
+            if (next_gen == 0U)
+                next_gen = 1U;
+            keys__[i].gen_ = next_gen;
             keys__[i].destructor_ = destructor;
+            __atomic_store_n(&keys__[i].is_in_use_, true, __ATOMIC_RELEASE);
             *key = i;
             pthread_mutex_unlock(&key_lock__);
             return 0;
@@ -475,29 +699,71 @@ int pthread_key_delete(pthread_key_t key)
     if (key >= TRIESTA_MAX_PTHREAD_KEYS)
         return EINVAL;
     pthread_mutex_lock(&key_lock__);
-    keys__[key].is_in_use_ = false;
+    if (!keys__[key].is_in_use_)
+    {
+        pthread_mutex_unlock(&key_lock__);
+        return EINVAL;
+    }
+    __atomic_store_n(&keys__[key].is_in_use_, false, __ATOMIC_RELEASE);
     keys__[key].destructor_ = NULL;
     pthread_mutex_unlock(&key_lock__);
     return 0;
 }
 void *pthread_getspecific(pthread_key_t key)
 {
-    if (key >= TRIESTA_MAX_PTHREAD_KEYS || !keys__[key].is_in_use_)
+    if (key >= TRIESTA_MAX_PTHREAD_KEYS || !__atomic_load_n(&keys__[key].is_in_use_, __ATOMIC_ACQUIRE))
         return NULL;
-    return __libc_cur_tcb()->tls_keys_[key];
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    u32 cur_gen = __atomic_load_n(&keys__[key].gen_, __ATOMIC_ACQUIRE);
+    if (tcb->tls_key_gen_[key] != cur_gen)
+        return NULL;
+    return tcb->tls_keys_[key];
 }
 int pthread_setspecific(pthread_key_t key, const void *value)
 {
-    if (key >= TRIESTA_MAX_PTHREAD_KEYS || !keys__[key].is_in_use_)
+    if (key >= TRIESTA_MAX_PTHREAD_KEYS || !__atomic_load_n(&keys__[key].is_in_use_, __ATOMIC_ACQUIRE))
         return EINVAL;
-    __libc_cur_tcb()->tls_keys_[key] = (void *)(uintptr_t)value;
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    u32 cur_gen = __atomic_load_n(&keys__[key].gen_, __ATOMIC_ACQUIRE);
+    tcb->tls_key_gen_[key] = cur_gen;
+    tcb->tls_keys_[key] = (void *)(uintptr_t)value;
     return 0;
+}
+void __pthread_cleanup_push(struct __pthread_cleanup_node *node, void (*routine)(void *), void *arg)
+{
+    if (!node)
+        return;
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    node->routine_ = routine;
+    node->arg_ = arg;
+    node->prev_ = tcb->cleanup_head_;
+    tcb->cleanup_head_ = node;
+}
+void __pthread_cleanup_pop(struct __pthread_cleanup_node *node, int execute)
+{
+    if (!node)
+        return;
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    if (tcb->cleanup_head_ == node)
+        tcb->cleanup_head_ = node->prev_;
+    if (execute && node->routine_)
+        node->routine_(node->arg_);
+}
+static void run_cleanup_handlers(struct __triesta_tcb *tcb)
+{
+    while (tcb->cleanup_head_)
+    {
+        struct __pthread_cleanup_node *node = tcb->cleanup_head_;
+        tcb->cleanup_head_ = node->prev_;
+        if (node->routine_)
+            node->routine_(node->arg_);
+    }
 }
 static void run_tls_destructors(struct __triesta_tcb *tcb)
 {
-    for (int pass = 0; pass < 4; pass++)
+    for (int pass = 0; pass < PTHREAD_DESTRUCTOR_ITERATIONS; pass++)
     {
-        bool any = false;
+        bool is_any = false;
         for (int i = 0; i < TRIESTA_MAX_PTHREAD_KEYS; i++)
         {
             void *val = tcb->tls_keys_[i];
@@ -505,17 +771,17 @@ static void run_tls_destructors(struct __triesta_tcb *tcb)
                 continue;
             void (*dtor)(void *) = NULL;
             pthread_mutex_lock(&key_lock__);
-            if (keys__[i].is_in_use_)
+            if (keys__[i].is_in_use_ && tcb->tls_key_gen_[i] == keys__[i].gen_)
                 dtor = keys__[i].destructor_;
             pthread_mutex_unlock(&key_lock__);
             if (dtor)
             {
                 tcb->tls_keys_[i] = NULL;
-                any = true;
+                is_any = true;
                 dtor(val);
             }
         }
-        if (!any)
+        if (!is_any)
             break;
     }
 }
@@ -590,7 +856,8 @@ int pthread_join(pthread_t thread, void **retval)
     struct __triesta_tcb *tcb = (struct __triesta_tcb *)(uintptr_t)thread;
     if (tcb == __libc_cur_tcb())
         return EDEADLK;
-    if (__atomic_load_n(&tcb->detached_, __ATOMIC_ACQUIRE))
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&tcb->detached_, &expected, 2, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return EINVAL;
     for (;;)
     {
@@ -613,7 +880,8 @@ int pthread_detach(pthread_t thread)
     if (!thread)
         return EINVAL;
     struct __triesta_tcb *tcb = (struct __triesta_tcb *)(uintptr_t)thread;
-    if (__atomic_exchange_n(&tcb->detached_, 1, __ATOMIC_ACQ_REL) != 0)
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&tcb->detached_, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return EINVAL;
     if (__atomic_load_n(&tcb->join_futex_, __ATOMIC_ACQUIRE) == 0)
     {
@@ -633,6 +901,42 @@ int pthread_cancel(pthread_t thread)
 {
     (void)thread;
     return ENOSYS;
+}
+int pthread_kill(pthread_t thread, int sig)
+{
+    if (!thread)
+        return ESRCH;
+    if (sig < 0 || sig >= 64)
+        return EINVAL;
+    struct __triesta_tcb *tcb = (struct __triesta_tcb *)(uintptr_t)thread;
+    if (sig == 0)
+        return (tcb->stack_map_base_ && __atomic_load_n(&tcb->join_futex_, __ATOMIC_ACQUIRE) == 0) ? ESRCH : 0;
+    int target = (tcb->tid_ > 0) ? tcb->tid_ : (int)syscall0(SYS_GETPID);
+    i64 rc = syscall2(SYS_KILL, (i64)target, (i64)sig);
+    return (rc < 0) ? (int)(-rc) : 0;
+}
+int pthread_setcancelstate(int state, int *oldstate)
+{
+    if (state != PTHREAD_CANCEL_ENABLE && state != PTHREAD_CANCEL_DISABLE)
+        return EINVAL;
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    if (oldstate)
+        *oldstate = tcb->cancel_state_;
+    tcb->cancel_state_ = state;
+    return 0;
+}
+int pthread_setcanceltype(int type, int *oldtype)
+{
+    if (type != PTHREAD_CANCEL_DEFERRED && type != PTHREAD_CANCEL_ASYNCHRONOUS)
+        return EINVAL;
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    if (oldtype)
+        *oldtype = tcb->cancel_type_;
+    tcb->cancel_type_ = type;
+    return 0;
+}
+void pthread_testcancel(void)
+{
 }
 #define MAX_ATFORK_HANDLERS 16
 struct pthread_atfork_entry
@@ -667,9 +971,19 @@ void __pthread_atfork_prepare(void)
         if (atfork_list__[i].prepare_)
             atfork_list__[i].prepare_();
     }
+    __libc_env_atfork_prepare();
+    __libc_stdio_atfork_prepare();
+    pthread_mutex_lock(&key_lock__);
+    pthread_mutex_lock(&reap_lock__);
+    __libc_malloc_atfork_prepare();
 }
 void __pthread_atfork_parent(void)
 {
+    __libc_malloc_atfork_parent();
+    pthread_mutex_unlock(&reap_lock__);
+    pthread_mutex_unlock(&key_lock__);
+    __libc_stdio_atfork_parent();
+    __libc_env_atfork_parent();
     for (int i = 0; i < atfork_cnt__; i++)
     {
         if (atfork_list__[i].parent_)
@@ -679,12 +993,19 @@ void __pthread_atfork_parent(void)
 }
 void __pthread_atfork_child(void)
 {
+    __libc_malloc_atfork_child();
+    reap_head__ = NULL;
+    reap_lock__ = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+    key_lock__ = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+    __libc_stdio_atfork_child();
+    __libc_env_atfork_child();
+    __libc_cur_tcb()->tid_ = (int)syscall0(SYS_GETTID);
+    atfork_lock__ = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
     for (int i = 0; i < atfork_cnt__; i++)
     {
         if (atfork_list__[i].child_)
             atfork_list__[i].child_();
     }
-    atfork_lock__ = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
 }
 int sched_get_priority_min(int policy)
 {
@@ -723,23 +1044,24 @@ int pthread_setschedparam(pthread_t thread, int policy, const struct sched_param
 void pthread_exit(void *retval)
 {
     struct __triesta_tcb *tcb = __libc_cur_tcb();
+    run_cleanup_handlers(tcb);
     run_tls_destructors(tcb);
     tcb->retval_ = retval;
     if (!tcb->stack_map_base_)
         exit((int)(uintptr_t)retval);
-    if (__atomic_load_n(&tcb->detached_, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&tcb->detached_, __ATOMIC_ACQUIRE) == 1)
     {
         pthread_mutex_lock(&reap_lock__);
-        bool already = false;
+        bool is_already = false;
         for (struct __triesta_tcb *c = reap_head__; c; c = c->reap_next_)
         {
             if (c == tcb)
             {
-                already = true;
+                is_already = true;
                 break;
             }
         }
-        if (!already)
+        if (!is_already)
         {
             tcb->reap_next_ = reap_head__;
             reap_head__ = tcb;
