@@ -1,0 +1,521 @@
+// driverfs.c
+// last updated: 18/11/2026
+#include "driverfs.h"
+#include "posix/errno.h"
+#include "crypto/random.h"
+#include "dlib/string.h"
+#include "drivers/e1000.h"
+#include "drivers/sound.h"
+#include "drivers/video.h"
+#include "ext2.h"
+#include "fat32.h"
+#include "mm/heap.h"
+#include "net/net.h"
+#include "vfs.h"
+extern int sys_tz_offset__;
+extern void rtc__fetch_info(u32 out_info[8]);
+enum drv_kind
+{
+    _drv_text = 0,
+    _drv_rtc,
+    _drv_sound,
+    _drv_zero,
+    _drv_null,
+    _drv_random
+};
+struct drv_file_data
+{
+    char *buf_;
+    u32 len_;
+    enum drv_kind kind_;
+};
+struct drv_buf
+{
+    char *data_;
+    u32 len_;
+    u32 cap_;
+};
+static const char *const drv_nodes__[] =
+{
+    "rtc", "screen", "storage", "sound", "net", "zero", "null", "random"
+};
+#define DRV_NODE_CNT 8
+static int drv__buf_ensure(struct drv_buf *db, u32 extra)
+{
+    u32 needed = db->len_ + extra + 1;
+    if (needed <= db->cap_)
+        return 0;
+    u32 cap = db->cap_ ? db->cap_ : 512U;
+    while (cap < needed)
+        cap *= 2U;
+    char *nb = (char *)malloc_kern(cap);
+    if (!nb)
+        return -err_nomem;
+    if (db->data_ && db->len_ > 0)
+        memcpy(nb, db->data_, db->len_);
+    nb[db->len_] = '\0';
+    if (db->data_)
+        mfree_kern(db->data_);
+    db->data_ = nb;
+    db->cap_ = cap;
+    return 0;
+}
+static void drv__append(struct drv_buf *db, const char *s)
+{
+    if (!s)
+        return;
+    u32 len = (u32)strlen(s);
+    if (drv__buf_ensure(db, len) != 0)
+        return;
+    memcpy(db->data_ + db->len_, s, len);
+    db->len_ += len;
+    db->data_[db->len_] = '\0';
+}
+static void drv__append_u64(struct drv_buf *db, u64 num, int base, int pad, bool is_upper)
+{
+    char tmp[32];
+    int i = 0;
+    if (num == 0)
+        tmp[i++] = '0';
+    else
+    {
+        while (num != 0)
+        {
+            u64 rem = num % (u64)base;
+            char base_ch = is_upper ? 'A' : 'a';
+            tmp[i++] = (char)((rem > 9) ? (rem - 10) + base_ch : rem + '0');
+            num /= (u64)base;
+        }
+    }
+    while (i < pad && i < 31)
+        tmp[i++] = '0';
+    char out[32];
+    int j = 0;
+    while (i > 0)
+        out[j++] = tmp[--i];
+    out[j] = '\0';
+    drv__append(db, out);
+}
+static void drv__append_kv_u64(struct drv_buf *db, const char *key, u64 val)
+{
+    drv__append(db, key);
+    drv__append_u64(db, val, 10, 0, false);
+    drv__append(db, "\n");
+}
+static void drv__append_ip(struct drv_buf *db, u32 ip)
+{
+    drv__append_u64(db, ip & 0xFFU, 10, 0, false);
+    drv__append(db, ".");
+    drv__append_u64(db, (ip >> 8) & 0xFFU, 10, 0, false);
+    drv__append(db, ".");
+    drv__append_u64(db, (ip >> 16) & 0xFFU, 10, 0, false);
+    drv__append(db, ".");
+    drv__append_u64(db, (ip >> 24) & 0xFFU, 10, 0, false);
+}
+static void drv__append_date_time(struct drv_buf *db, u32 y, u32 mo, u32 d, u32 h, u32 mi, u32 s)
+{
+    drv__append_u64(db, y, 10, 4, false);
+    drv__append(db, "-");
+    drv__append_u64(db, mo, 10, 2, false);
+    drv__append(db, "-");
+    drv__append_u64(db, d, 10, 2, false);
+    drv__append(db, " ");
+    drv__append_u64(db, h, 10, 2, false);
+    drv__append(db, ":");
+    drv__append_u64(db, mi, 10, 2, false);
+    drv__append(db, ":");
+    drv__append_u64(db, s, 10, 2, false);
+}
+static char *drv__gen_rtc(u32 *out_len)
+{
+    u32 info[8] = {0};
+    rtc__fetch_info(info);
+    struct drv_buf db = {0, 0, 0};
+    drv__append(&db, "driver: mc146818 cmos rtc (0x70/0x71)\n");
+    drv__append(&db, "utc:    ");
+    drv__append_date_time(&db, info[0], info[1], info[2], info[6], info[4], info[5]);
+    drv__append(&db, "\ntz:     utc");
+    drv__append(&db, (sys_tz_offset__ >= 0) ? "+" : "-");
+    int abs_off = (sys_tz_offset__ >= 0) ? sys_tz_offset__ : -sys_tz_offset__;
+    drv__append_u64(&db, (u64)abs_off, 10, 2, false);
+    drv__append(&db, ":00\nlocal:  ");
+    drv__append_date_time(&db, info[0], info[1], info[2], info[3], info[4], info[5]);
+    drv__append(&db, "\n");
+    *out_len = db.len_;
+    return db.data_;
+}
+static char *drv__gen_screen(u32 *out_len)
+{
+    struct drv_buf db = {0, 0, 0};
+    drv__append(&db, "driver: vbe / bochs bga framebuffer\n");
+    if (FB_ADDR == 0 || FB_WIDTH == 0 || FB_HEIGHT == 0)
+    {
+        drv__append(&db, "status: headless\n");
+        *out_len = db.len_;
+        return db.data_;
+    }
+    drv__append(&db, "res:    ");
+    drv__append_u64(&db, FB_WIDTH, 10, 0, false);
+    drv__append(&db, "x");
+    drv__append_u64(&db, FB_HEIGHT, 10, 0, false);
+    drv__append(&db, " @ ");
+    drv__append_u64(&db, FB_BPP, 10, 0, false);
+    drv__append(&db, "bpp\npitch:  ");
+    drv__append_u64(&db, FB_PITCH, 10, 0, false);
+    drv__append(&db, " bytes\nfb:     0x");
+    drv__append_u64(&db, FB_ADDR, 16, 8, false);
+    drv__append(&db, "\n");
+    *out_len = db.len_;
+    return db.data_;
+}
+static char *drv__gen_storage(u32 *out_len)
+{
+    struct drv_buf db = {0, 0, 0};
+    drv__append(&db, "driver: ata pio + block lru cache\n");
+    struct vfs_mount *root_m = vfs__fetch_root_mount();
+    if (root_m && root_m->fs_data_ && root_m->ops_ && root_m->ops_->name_ && strcmp(root_m->ops_->name_, "ext2") == 0)
+    {
+        struct ext2_fs_info *fs = (struct ext2_fs_info *)root_m->fs_data_;
+        u64 total_bytes = (u64)fs->sb_.s_blocks_count_ * fs->blk_sz_;
+        u32 used_blks = fs->sb_.s_blocks_count_ - fs->sb_.s_free_blocks_count_;
+        u32 used_inodes = fs->sb_.s_inodes_count_ - fs->sb_.s_free_inodes_count_;
+        drv__append(&db, "\n[drive: c:]\nmount:        /\ndev:          ata0 (0x1f0)\nfs:           ext2\n");
+        drv__append_kv_u64(&db, "blk_sz:       ", fs->blk_sz_);
+        drv__append_kv_u64(&db, "total_blks:   ", fs->sb_.s_blocks_count_);
+        drv__append_kv_u64(&db, "free_blks:    ", fs->sb_.s_free_blocks_count_);
+        drv__append_kv_u64(&db, "used_blks:    ", used_blks);
+        drv__append_kv_u64(&db, "total_inodes: ", fs->sb_.s_inodes_count_);
+        drv__append_kv_u64(&db, "free_inodes:  ", fs->sb_.s_free_inodes_count_);
+        drv__append_kv_u64(&db, "used_inodes:  ", used_inodes);
+        drv__append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
+        char label[17];
+        memcpy(label, fs->sb_.s_volume_name_, 16);
+        label[16] = '\0';
+        drv__append(&db, "label:        ");
+        drv__append(&db, label[0] ? label : "(none)");
+        drv__append(&db, "\n");
+    }
+    struct fat32_bpb *bpb = fat32__fetch_bpb();
+    if (bpb && bpb->sectors_per_cluster_ > 0)
+    {
+        u32 clust_bytes = (u32)bpb->bytes_per_sector_ * bpb->sectors_per_cluster_;
+        u32 total_clust = bpb->total_sectors_32_ / bpb->sectors_per_cluster_;
+        u64 total_bytes = (u64)bpb->total_sectors_32_ * bpb->bytes_per_sector_;
+        drv__append(&db, "\n[drive: d:]\nmount:        /D\ndev:          ata1 (0x170)\nfs:           fat32\n");
+        drv__append_kv_u64(&db, "sector_sz:    ", bpb->bytes_per_sector_);
+        drv__append_kv_u64(&db, "clust_sz:     ", clust_bytes);
+        drv__append_kv_u64(&db, "total_clust:  ", total_clust);
+        drv__append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
+        drv__append(&db, "vol_id:       ");
+        drv__append_u64(&db, (bpb->volume_id_ >> 16) & 0xFFFFU, 16, 4, true);
+        drv__append(&db, "-");
+        drv__append_u64(&db, bpb->volume_id_ & 0xFFFFU, 16, 4, true);
+        char label[12];
+        memcpy(label, bpb->volume_label_, 11);
+        label[11] = '\0';
+        for (int i = 10; i >= 0 && label[i] == ' '; i--)
+            label[i] = '\0';
+        drv__append(&db, "\nlabel:        ");
+        drv__append(&db, label[0] ? label : "(none)");
+        drv__append(&db, "\n");
+    }
+    *out_len = db.len_;
+    return db.data_;
+}
+static char *drv__gen_sound(u32 *out_len)
+{
+    struct drv_buf db = {0, 0, 0};
+    drv__append(&db, "driver: pc speaker (8254 pit ch2)\n");
+    drv__append(&db, "ports:  0x42, 0x43, 0x61\n");
+    drv__append(&db, "cmds:   stop | beep | mario | alert | chime | tune:<notes> | <hz> [ms]\n");
+    *out_len = db.len_;
+    return db.data_;
+}
+static char *drv__gen_net(u32 *out_len)
+{
+    struct drv_buf db = {0, 0, 0};
+    u8 mac[6] = {0};
+    drv__append(&db, "driver: intel 82540em (e1000)\n");
+    if (!e1000__fetch_mac(mac))
+    {
+        drv__append(&db, "link:   down\n");
+        *out_len = db.len_;
+        return db.data_;
+    }
+    drv__append(&db, "mac:    ");
+    for (int i = 0; i < 6; i++)
+    {
+        drv__append_u64(&db, mac[i], 16, 2, false);
+        if (i < 5)
+            drv__append(&db, ":");
+    }
+    drv__append(&db, "\nip:     ");
+    drv__append_ip(&db, net__fetch_ip());
+    drv__append(&db, "\nmask:   ");
+    drv__append_ip(&db, net__fetch_subnet());
+    drv__append(&db, "\ngw:     ");
+    drv__append_ip(&db, net__fetch_gw());
+    drv__append(&db, "\ndns:    ");
+    drv__append_ip(&db, net__fetch_dns());
+    drv__append(&db, "\nlink:   up\n");
+    *out_len = db.len_;
+    return db.data_;
+}
+static int drv__write_rtc(u32 sz, const u8 *buf)
+{
+    int sign = 1;
+    int val = 0;
+    u32 i = 0;
+    while (i < sz && (buf[i] == ' ' || buf[i] == '\t'))
+        i++;
+    if (i < sz && buf[i] == '+')
+        i++;
+    else if (i < sz && buf[i] == '-')
+    {
+        sign = -1;
+        i++;
+    }
+    while (i < sz && buf[i] >= '0' && buf[i] <= '9')
+    {
+        val = val * 10 + (buf[i] - '0');
+        i++;
+    }
+    val *= sign;
+    if (val >= -12 && val <= 14)
+        sys_tz_offset__ = val;
+    return (int)sz;
+}
+static int drv__write_sound(u32 sz, const u8 *buf)
+{
+    char cmd[128];
+    u32 len = (sz < 127) ? sz : 127;
+    memcpy(cmd, buf, len);
+    cmd[len] = '\0';
+    while (len > 0 && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r' || cmd[len - 1] == ' ' || cmd[len - 1] == '\t'))
+        cmd[--len] = '\0';
+    char *p = cmd;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (strcmp(p, "stop") == 0)
+        sound__stop();
+    else if (strcmp(p, "beep") == 0)
+        sound__beep(1000, 150);
+    else if (strcmp(p, "mario") == 0)
+        sound__play_notes("mario");
+    else if (strcmp(p, "alert") == 0)
+        sound__play_notes("alert");
+    else if (strcmp(p, "chime") == 0)
+        sound__play_notes("chime");
+    else if (strncmp(p, "tune:", 5) == 0)
+        sound__play_notes(p + 5);
+    else if (*p >= '0' && *p <= '9')
+    {
+        u32 freq = 0;
+        while (*p >= '0' && *p <= '9')
+        {
+            freq = freq * 10 + (u32)(*p - '0');
+            p++;
+        }
+        while (*p == ' ' || *p == '\t')
+            p++;
+        u32 ms = 200;
+        if (*p >= '0' && *p <= '9')
+        {
+            ms = 0;
+            while (*p >= '0' && *p <= '9')
+            {
+                ms = ms * 10 + (u32)(*p - '0');
+                p++;
+            }
+        }
+        sound__beep(freq, ms);
+    }
+    else if (*p != '\0')
+        sound__play_notes(p);
+    return (int)sz;
+}
+static int drv__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
+{
+    if (!node || !node->ptr_ || !out_buf)
+        return -err_inval;
+    struct drv_file_data *data = (struct drv_file_data *)node->ptr_;
+    if (data->kind_ == _drv_null)
+        return 0;
+    if (data->kind_ == _drv_zero)
+    {
+        memset(out_buf, 0, sz);
+        return (int)sz;
+    }
+    if (data->kind_ == _drv_random)
+    {
+        csprng__fetch_bytes(out_buf, sz);
+        return (int)sz;
+    }
+    if (!data->buf_ || off >= data->len_)
+        return 0;
+    u32 to_copy = sz;
+    if (off + to_copy > data->len_)
+        to_copy = data->len_ - (u32)off;
+    memcpy(out_buf, data->buf_ + off, to_copy);
+    return (int)to_copy;
+}
+static int drv__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
+{
+    (void)off;
+    if (!node || !node->ptr_ || !buf || sz == 0)
+        return 0;
+    struct drv_file_data *data = (struct drv_file_data *)node->ptr_;
+    if (data->kind_ == _drv_rtc)
+        return drv__write_rtc(sz, buf);
+    if (data->kind_ == _drv_sound)
+        return drv__write_sound(sz, buf);
+    if (data->kind_ == _drv_null || data->kind_ == _drv_zero || data->kind_ == _drv_random)
+        return (int)sz;
+    return -err_acces;
+}
+static void drv__node_close(struct vfs_node *node)
+{
+    if (node && node->ptr_)
+    {
+        struct drv_file_data *data = (struct drv_file_data *)node->ptr_;
+        if (data->buf_)
+            mfree_kern(data->buf_);
+        mfree_kern(data);
+        node->ptr_ = 0;
+    }
+}
+static int drv__mount(int drive, struct vfs_mount *mount)
+{
+    (void)drive;
+    (void)mount;
+    return 0;
+}
+static int drv__open_node(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node)
+{
+    (void)mount;
+    (void)flags;
+    if (!path || !out_node)
+        return -err_inval;
+    const char *name = path;
+    while (name[0] == '/')
+        name++;
+    if (name[0] == '\0')
+        return -err_isdir;
+    char *content = 0;
+    u32 len = 0;
+    enum drv_kind kind = _drv_text;
+    if (strcmp(name, "rtc") == 0)
+    {
+        content = drv__gen_rtc(&len);
+        kind = _drv_rtc;
+    }
+    else if (strcmp(name, "screen") == 0)
+        content = drv__gen_screen(&len);
+    else if (strcmp(name, "storage") == 0)
+        content = drv__gen_storage(&len);
+    else if (strcmp(name, "sound") == 0)
+    {
+        content = drv__gen_sound(&len);
+        kind = _drv_sound;
+    }
+    else if (strcmp(name, "net") == 0)
+        content = drv__gen_net(&len);
+    else if (strcmp(name, "zero") == 0)
+        kind = _drv_zero;
+    else if (strcmp(name, "null") == 0)
+        kind = _drv_null;
+    else if (strcmp(name, "random") == 0)
+        kind = _drv_random;
+    else
+        return -err_noent;
+    if (!content && kind != _drv_zero && kind != _drv_null && kind != _drv_random)
+        return -err_nomem;
+    struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+    if (!node)
+    {
+        if (content)
+            mfree_kern(content);
+        return -err_nomem;
+    }
+    memset(node, 0, sizeof(struct vfs_node));
+    struct drv_file_data *data = (struct drv_file_data *)malloc_kern(sizeof(struct drv_file_data));
+    if (!data)
+    {
+        if (content)
+            mfree_kern(content);
+        mfree_kern(node);
+        return -err_nomem;
+    }
+    data->buf_ = content;
+    data->len_ = len;
+    data->kind_ = kind;
+    strncpy(node->name_, name, 255);
+    node->size_ = len;
+    node->mode_ = (kind == _drv_text) ? 0444 : 0644;
+    node->refcount_ = 1;
+    node->read_ = drv__node_read;
+    node->write_ = drv__node_write;
+    node->close_ = drv__node_close;
+    node->ptr_ = data;
+    *out_node = node;
+    return 0;
+}
+static int drv__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+{
+    (void)mount;
+    if (!entries || max_entries <= 0)
+        return -err_inval;
+    const char *name = path ? path : "";
+    while (name[0] == '/')
+        name++;
+    if (name[0] != '\0')
+        return -err_notdir;
+    int count = (max_entries < DRV_NODE_CNT) ? max_entries : DRV_NODE_CNT;
+    for (int i = 0; i < count; i++)
+    {
+        strncpy(entries[i].name_, drv_nodes__[i], 63);
+        entries[i].name_[63] = '\0';
+        entries[i].size_ = 0;
+        entries[i].is_dir_ = false;
+    }
+    return count;
+}
+static int drv__stat(struct vfs_mount *mount, const char *path, struct stat *out_st)
+{
+    (void)mount;
+    if (!path || !out_st)
+        return -err_inval;
+    memset(out_st, 0, sizeof(*out_st));
+    const char *name = path;
+    while (name[0] == '/')
+        name++;
+    if (name[0] == '\0')
+    {
+        out_st->is_dir_ = 1;
+        out_st->mode_ = 0555;
+        return 0;
+    }
+    for (int i = 0; i < DRV_NODE_CNT; i++)
+    {
+        if (strcmp(name, drv_nodes__[i]) == 0)
+        {
+            out_st->is_dir_ = 0;
+            out_st->mode_ = 0444;
+            return 0;
+        }
+    }
+    return -err_noent;
+}
+struct vfs_fs_ops driver_fs_ops__ =
+{
+    .name_ = "driverfs",
+    .mount_ = drv__mount,
+    .open_node_ = drv__open_node,
+    .readdir_ = drv__readdir,
+    .mkdir_ = 0,
+    .unlink_ = 0,
+    .rename_ = 0,
+    .stat_ = drv__stat
+};
+
+// end
