@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -122,9 +122,12 @@ static int ext2__node_truncate(struct vfs_node *node, u64 new_sz_64)
         }
         mfree_kern(zeros);
     }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        ic->inode_.i_mode_ &= (u16)~06000U;
     ic->is_dirty_ = true;
     custody__update_ino(fh->fs_, fh->ino_, &ic->inode_);
     node->size_ = ic->inode_.i_size_;
+    node->mode_ = ic->inode_.i_mode_;
     spin_unlock_irqrestore(lk, flags);
     return 0;
 }
@@ -148,7 +151,7 @@ static int ext2__node_fchmod(struct vfs_node *node, u32 mode)
         return -err_perm;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
-        cur_task->euid_ != ic->inode_.i_uid_)
+        (u32)cur_task->euid_ != (u32)ic->inode_.i_uid_)
     {
         spin_unlock_irqrestore(lk, flags);
         return -err_perm;
@@ -192,11 +195,13 @@ static int ext2__node_fchown(struct vfs_node *node, u32 uid, u32 gid)
         ic->inode_.i_uid_ = (u16)uid;
     if (gid != (u32)-1)
         ic->inode_.i_gid_ = (u16)gid;
+    ic->inode_.i_mode_ &= (u16)~06000U;
     ic->inode_.i_mtime_ = ext2__fetch_unix_time();
     ext2__write_inode(fh->fs_, fh->ino_, &ic->inode_);
     custody__update_ino(fh->fs_, fh->ino_, &ic->inode_);
     node->uid_ = ic->inode_.i_uid_;
     node->gid_ = ic->inode_.i_gid_;
+    node->mode_ = ic->inode_.i_mode_;
     node->mtime_ = ic->inode_.i_mtime_;
     spin_unlock_irqrestore(lk, flags);
     return 0;
@@ -348,6 +353,12 @@ bool is_ext2_canon_cached(struct vfs_mount *mount, const char *rel_path, bool is
     if (rel_path[1] == '\0')
         return true;
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    irq_flags_t lf;
+    spin_lock_irqsave(&fs->lock_, &lf);
+    bool is_ok = is_ext2_custody_ancestors_ok(fs, rel_path);
+    spin_unlock_irqrestore(&fs->lock_, lf);
+    if (!is_ok)
+        return false;
     u32 ino = 0;
     struct ext2_inode inode;
     int cres = custody__grp(fs, rel_path, &ino, &inode);
@@ -724,7 +735,7 @@ static int ext2__unlink__(struct vfs_mount *mount, const char *path)
     if ((parent_inode.i_mode_ & 01000) && cur_task && cur_task->is_ring3_ &&
         cur_task->euid_ != 0)
     {
-        if (cur_task->euid_ != parent_inode.i_uid_ && cur_task->euid_ != target_inode.i_uid_)
+        if ((u32)cur_task->euid_ != (u32)parent_inode.i_uid_ && (u32)cur_task->euid_ != (u32)target_inode.i_uid_)
             return -err_acces;
     }
     bool is_dir = (target_inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFDIR;
@@ -839,8 +850,8 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
         if ((p_old_inode.i_mode_ & 01000) && cur_task && cur_task->is_ring3_ &&
             cur_task->euid_ != 0)
         {
-            if (cur_task->euid_ != p_old_inode.i_uid_ &&
-                cur_task->euid_ != target_inode.i_uid_)
+            if ((u32)cur_task->euid_ != (u32)p_old_inode.i_uid_ &&
+                (u32)cur_task->euid_ != (u32)target_inode.i_uid_)
                 return -err_acces;
         }
     }
@@ -864,8 +875,7 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
         if ((p_new_inode.i_mode_ & 01000) && cur_task && cur_task->is_ring3_ &&
             cur_task->euid_ != 0)
         {
-            if (cur_task->euid_ != p_new_inode.i_uid_ &&
-                cur_task->euid_ != dest_inode.i_uid_)
+            if ((u32)cur_task->euid_ != (u32)p_new_inode.i_uid_ && (u32)cur_task->euid_ != (u32)dest_inode.i_uid_)
                 return -err_acces;
         }
         if (dest_type == EXT2_FT_DIR && !is_ext2_dir_empty(fs, &dest_inode))
@@ -1001,7 +1011,7 @@ static int ext2__chmod(struct vfs_mount *mount, const char *path, u32 mode)
         return -err_perm;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
-        cur_task->euid_ != inode.i_uid_)
+        (u32)cur_task->euid_ != (u32)inode.i_uid_)
     {
         spin_unlock_irqrestore(&fs->lock_, lflags);
         return -err_perm;
@@ -1043,6 +1053,7 @@ static int ext2__chown(struct vfs_mount *mount, const char *path, u32 uid, u32 g
         inode.i_uid_ = (u16)uid;
     if (gid != (u32)-1)
         inode.i_gid_ = (u16)gid;
+    inode.i_mode_ &= (u16)~06000U;
     inode.i_mtime_ = ext2__fetch_unix_time();
     ext2__commit_inode__(fs, path, ino, &inode);
     spin_unlock_irqrestore(&fs->lock_, lflags);
@@ -1080,7 +1091,7 @@ static int ext2__set_flags(struct vfs_mount *mount, const char *path, u32 new_fl
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
     {
-        if (cur_task->euid_ != inode.i_uid_)
+        if ((u32)cur_task->euid_ != (u32)inode.i_uid_)
         {
             spin_unlock_irqrestore(&fs->lock_, lflags);
             return -err_perm;
@@ -1119,7 +1130,7 @@ static int ext2__utime(struct vfs_mount *mount, const char *path, u32 atime, u32
         return -err_perm;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
-        cur_task->euid_ != inode.i_uid_ && ext2__check_perm(&inode, O_WRONLY, cur_task) != 0)
+        (u32)cur_task->euid_ != (u32)inode.i_uid_ && ext2__check_perm(&inode, O_WRONLY, cur_task) != 0)
     {
         spin_unlock_irqrestore(&fs->lock_, lflags);
         return -err_acces;
