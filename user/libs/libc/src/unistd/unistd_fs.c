@@ -1,5 +1,5 @@
 // unistd_fs.c
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -181,7 +181,7 @@ int chown(const char *path, uid_t owner, gid_t group)
 }
 int lchown(const char *path, uid_t owner, gid_t group)
 {
-    return chown(path, owner, group);
+    return (int)__syscall_ret(syscall3(SYS_LCHOWN, (i64)path, (i64)owner, (i64)group));
 }
 int fchown(int fd, uid_t owner, gid_t group)
 {
