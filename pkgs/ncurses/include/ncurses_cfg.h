@@ -73,9 +73,9 @@
 #define TERMINFO "/System/Libraries/ncurses/terminfo"
 #define PURE_TERMINFO 1
 #define USE_HOME_TERMINFO 1
-#define USE_ROOT_ENVIRON 1
+#undef USE_ROOT_ENVIRON
 #define USE_ROOT_ACCESS 1
-#define USE_SETUID_ENVIRON 1
+#undef USE_SETUID_ENVIRON
 #define HAVE_UNISTD_H 1
 #define HAVE_REMOVE 1
 #define HAVE_UNLINK 1
