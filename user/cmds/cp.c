@@ -1,5 +1,5 @@
 // cp.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -213,17 +213,17 @@ int main(int argc, char **argv)
                 cmd__print_help(&spec);
                 return 0;
             }
-            if (strcmp(a, "--recursive") == 0 || strcmp(a, "/s") == 0 || strcmp(a, "/S") == 0 || strcmp(a, "/r") == 0 || strcmp(a, "/R") == 0)
+            if (strcmp(a, "--recursive") == 0 || cmd__match_slash_ci(a, "s") || cmd__match_slash_ci(a, "r"))
             {
                 is_recursive = true;
                 continue;
             }
-            if (strcmp(a, "--verbose") == 0 || strcmp(a, "/v") == 0 || strcmp(a, "/V") == 0)
+            if (strcmp(a, "--verbose") == 0 || cmd__match_slash_ci(a, "v"))
             {
                 is_verbose = true;
                 continue;
             }
-            if (strcmp(a, "--force") == 0 || strcmp(a, "/y") == 0 || strcmp(a, "/f") == 0)
+            if (strcmp(a, "--force") == 0 || cmd__match_slash_ci(a, "y") || cmd__match_slash_ci(a, "f"))
             {
                 is_force = true;
                 continue;
