@@ -1,5 +1,5 @@
 // stdio_file.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include "stdio_internal.h"
 #include <stdlib.h>
 #include <string.h>
@@ -80,12 +80,34 @@ static int flush_write_buf(struct _FILE *f)
     }
     return 0;
 }
+static int flush_stream(struct _FILE *f)
+{
+    if (!f)
+        return 0;
+    if (f->last_op_ == _OP_READ)
+    {
+        off_t unread = (off_t)(f->buf_len_ - f->buf_pos_) + (f->ungetc_ch_ >= 0 ? 1 : 0);
+        if (unread > 0)
+        {
+            if (lseek(f->fd_, -unread, SEEK_CUR) < 0)
+                return 0;
+        }
+        f->buf_pos_ = 0;
+        f->buf_len_ = 0;
+        f->ungetc_ch_ = -1;
+        f->last_op_ = _OP_NONE;
+        return 0;
+    }
+    int rc = flush_write_buf(f);
+    f->last_op_ = _OP_NONE;
+    return rc;
+}
 int fflush(FILE *stream)
 {
     if (!stream)
     {
-        flush_write_buf(&__stdio_stdout);
-        flush_write_buf(&__stdio_stderr);
+        flush_stream(&__stdio_stdout);
+        flush_stream(&__stdio_stderr);
         struct _FILE *snap[MAX_STREAM_TRACK];
         int cnt = 0;
         lock_streams();
@@ -96,16 +118,38 @@ int fflush(FILE *stream)
         }
         unlock_streams();
         for (int i = 0; i < cnt; i++)
-            flush_write_buf(snap[i]);
+        {
+            if (snap[i]->last_op_ == _OP_WRITE)
+                flush_stream(snap[i]);
+        }
         return 0;
     }
     if (stream == &__stdio_stdout || stream == (FILE *)1)
-        return flush_write_buf(&__stdio_stdout);
+        return flush_stream(&__stdio_stdout);
     if (stream == &__stdio_stderr || stream == (FILE *)2)
-        return flush_write_buf(&__stdio_stderr);
+        return flush_stream(&__stdio_stderr);
     if (stream == &__stdio_stdin || stream == (FILE *)0)
-        return 0;
-    return flush_write_buf(__stdio_resolve_file(stream));
+        return flush_stream(&__stdio_stdin);
+    return flush_stream(__stdio_resolve_file(stream));
+}
+int fpurge(FILE *stream)
+{
+    if (!stream)
+    {
+        errno = EINVAL;
+        return EOF;
+    }
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+    {
+        errno = EBADF;
+        return EOF;
+    }
+    f->ungetc_ch_ = -1;
+    f->buf_pos_ = 0;
+    f->buf_len_ = 0;
+    f->last_op_ = _OP_NONE;
+    return 0;
 }
 static int parse_fopen_mode(const char *mode, int *out_open_flags, int *out_file_flags)
 {
