@@ -1,5 +1,5 @@
 // task.h
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -53,6 +53,7 @@ struct task
     int sig_action_flags_[32];
     u32 pending_signals_;
     u32 blocked_signals_;
+    int sig_depth_;
     u64 *syscall_frame_;
     bool is_pledge_active_;
     u32 pledge_flags_;
@@ -81,6 +82,8 @@ void task__block(void);
 void task__sleep(u32 ms);
 void task__yield(void);
 void task__unblock_all(void);
+void task__unlink_locked(struct task *t);
+void rm_task_unlinked(struct task *t);
 void rm_task(struct task *t);
 int task__kill(struct task *task);
 int task__kill_pid(int pid);
