@@ -1,5 +1,5 @@
 // fcntl.h
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <sys/types.h>
 #define AT_FDCWD (-100)
@@ -47,6 +47,7 @@ extern "C"
 #endif
     int open(const char *path, int flags, ...);
     int openat(int dirfd, const char *pathname, int flags, ...);
+    int creat(const char *path, mode_t mode);
     int fcntl(int fd, int cmd, ...);
 #ifdef __cplusplus
 }
