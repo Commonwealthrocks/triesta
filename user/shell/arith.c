@@ -1,9 +1,9 @@
 // arith.c
-// last updated: 05/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
-#define ARITH_MAX_DEPTH 128
+#define ARITH_MAX_DEPTH 512
 #define ARITH_I64_MIN ((i64)(1ULL << 63))
 struct arith_ctx
 {
@@ -44,9 +44,9 @@ static i64 arith__parse_primary(struct arith_ctx *c)
         c->p_++;
     if (isalpha((u8)*c->p_) || *c->p_ == '_')
     {
-        char name[64];
+        char name[SHELL_VARNAME_MAX];
         int n = 0;
-        while ((isalnum((u8)*c->p_) || *c->p_ == '_') && n < 63)
+        while ((isalnum((u8)*c->p_) || *c->p_ == '_') && n < SHELL_VARNAME_MAX - 1)
             name[n++] = *c->p_++;
         name[n] = '\0';
         const char *val = getenv(name);
