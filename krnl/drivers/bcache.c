@@ -1,5 +1,5 @@
 // bcache.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "bcache.h"
 #include "blkdev.h"
 #include "dlib/string.h"
@@ -217,7 +217,7 @@ static int bcache__flush_blk__(struct bcache_block *blk)
         bcache__dirty_rm__(blk);
     return 0;
 }
-// locked: may drop bcache_lock__ around PMM / heap alloc and reacquire ->
+// locked: may drop bcache_lock__ around alloc and reacquire ->
 static struct bcache_block *bcache__fetch_blk__(int drive, u64 base_lba, bool *out_alloc_fail)
 {
     struct bcache_block *blk = bcache__grp_blk__(drive, base_lba);
@@ -341,19 +341,27 @@ void bcache__init(void)
     is_bcache_init__ = true;
     kmutex__unlock(&bcache_lock__);
 }
-int bcache__shrink(int max_blocks)
+int bcache__block_count(void)
+{
+    if (!is_bcache_init__)
+        return 0;
+    int cnt = __atomic_load_n(&blk_cnt__, __ATOMIC_RELAXED);
+    return (cnt > 0) ? cnt : 0;
+}
+int bcache__shrink_ex(int max_blocks, bool allow_dirty_io)
 {
     if (!is_bcache_init__ || max_blocks <= 0)
         return 0;
+    if (!kmutex__trylock(&bcache_lock__))
+        return 0;
     int freed = 0;
     struct bcache_block *reap_head = 0;
-    kmutex__lock(&bcache_lock__);
     struct bcache_block *cur = lru_tail__;
     while (freed < max_blocks && cur)
     {
         struct bcache_block *victim = cur;
         cur = cur->lru_prev_;
-        if (victim->dirty_mask_ != 0 && bcache__flush_blk__(victim) != 0)
+        if (victim->dirty_mask_ != 0)
             continue;
         bcache__dirty_rm__(victim);
         bcache__hash_rm__(victim);
@@ -362,6 +370,24 @@ int bcache__shrink(int max_blocks)
         victim->lru_next_ = reap_head;
         reap_head = victim;
         freed++;
+    }
+    if (allow_dirty_io && freed < max_blocks)
+    {
+        cur = lru_tail__;
+        while (freed < max_blocks && cur)
+        {
+            struct bcache_block *victim = cur;
+            cur = cur->lru_prev_;
+            if (victim->dirty_mask_ != 0 && bcache__flush_blk__(victim) != 0)
+                continue;
+            bcache__dirty_rm__(victim);
+            bcache__hash_rm__(victim);
+            bcache__lru_rm__(victim);
+            blk_cnt__--;
+            victim->lru_next_ = reap_head;
+            reap_head = victim;
+            freed++;
+        }
     }
     kmutex__unlock(&bcache_lock__);
     while (reap_head)
@@ -373,6 +399,10 @@ int bcache__shrink(int max_blocks)
         mfree_kern(victim);
     }
     return freed;
+}
+int bcache__shrink(int max_blocks)
+{
+    return bcache__shrink_ex(max_blocks, true);
 }
 // locked ->
 static int bcache__fill_run__(int drive, u64 start_base, int max_blocks, bool *out_alloc_fail)
