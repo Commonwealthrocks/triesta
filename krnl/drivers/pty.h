@@ -1,5 +1,5 @@
 // pty.h
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #pragma once
 #include "types.h"
 #include "fs/vfs.h"
@@ -30,13 +30,11 @@ struct pty_pair
     smp_spinlock_t lock__;
 };
 void pty__init(void);
-int mk_pty(int *out_master_fd, int *out_slave_fd);
 int pty__alloc_ptmx(struct vfs_node **out_master_node);
 bool is_pty_active(int id);
 bool is_pty_slave_unlocked(int id);
 struct pty_pair *pty__fetch_by_id(int id);
 struct vfs_node *mk_pty_slave_node(int id);
 i16 pty__poll_events(struct vfs_node *node, i16 events);
-u64 sys_openpty_handler(u64 arg1, u64 arg2, u64 arg3);
 
 // end
