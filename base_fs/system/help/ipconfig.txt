@@ -2,6 +2,6 @@ NAME
     ipconfig, ifconfig - display network interface configuration
 
 SYNOPSIS
-    ipconfig [/all]
+    ipconfig [-a | --all]
     ifconfig [-a]
 
