@@ -1,5 +1,5 @@
 // sed.c
-// last updated: 02/12/2026
+// last updated: 03/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -51,14 +51,20 @@ static bool re_atom_match(const char *p, char ch, bool icase, int *out_step)
     if (p[0] == '[')
     {
         int i = 1;
-        bool neg = false;
+        bool is_neg = false;
         if (p[i] == '^')
         {
-            neg = true;
+            is_neg = true;
             i++;
         }
-        bool hit = false;
-        unsigned char uc = icase ? (unsigned char)tolower((unsigned char)ch) : (unsigned char)ch;
+        bool is_hit = false;
+        u8 uc = icase ? (u8)tolower((u8)ch) : (u8)ch;
+        if (p[i] == ']')
+        {
+            if (uc == (u8)']')
+                is_hit = true;
+            i++;
+        }
         while (p[i] && p[i] != ']')
         {
             if (p[i] == '[' && p[i + 1] == ':')
@@ -72,49 +78,49 @@ static bool re_atom_match(const char *p, char ch, bool icase, int *out_step)
                         cl = sizeof(cls) - 1;
                     memcpy(cls, p + i + 2, cl);
                     cls[cl] = '\0';
-                    if (strcmp(cls, "space") == 0 && isspace((unsigned char)ch))
-                        hit = true;
-                    else if (strcmp(cls, "digit") == 0 && isdigit((unsigned char)ch))
-                        hit = true;
-                    else if (strcmp(cls, "alpha") == 0 && isalpha((unsigned char)ch))
-                        hit = true;
-                    else if (strcmp(cls, "alnum") == 0 && isalnum((unsigned char)ch))
-                        hit = true;
-                    else if (strcmp(cls, "lower") == 0 && islower((unsigned char)ch))
-                        hit = true;
-                    else if (strcmp(cls, "upper") == 0 && isupper((unsigned char)ch))
-                        hit = true;
+                    if (strcmp(cls, "space") == 0 && isspace((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "digit") == 0 && isdigit((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "alpha") == 0 && isalpha((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "alnum") == 0 && isalnum((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "lower") == 0 && islower((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "upper") == 0 && isupper((u8)ch))
+                        is_hit = true;
                     else if (strcmp(cls, "blank") == 0 && (ch == ' ' || ch == '\t'))
-                        hit = true;
+                        is_hit = true;
                     i = (int)((e + 2) - p);
                     continue;
                 }
             }
             if (p[i + 1] == '-' && p[i + 2] && p[i + 2] != ']')
             {
-                unsigned char lo = icase ? (unsigned char)tolower((unsigned char)p[i]) : (unsigned char)p[i];
-                unsigned char hi = icase ? (unsigned char)tolower((unsigned char)p[i + 2]) : (unsigned char)p[i + 2];
+                u8 lo = icase ? (u8)tolower((u8)p[i]) : (u8)p[i];
+                u8 hi = icase ? (u8)tolower((u8)p[i + 2]) : (u8)p[i + 2];
                 if (uc >= lo && uc <= hi)
-                    hit = true;
+                    is_hit = true;
                 i += 3;
             }
             else
             {
-                unsigned char cc = icase ? (unsigned char)tolower((unsigned char)p[i]) : (unsigned char)p[i];
+                u8 cc = icase ? (u8)tolower((u8)p[i]) : (u8)p[i];
                 if (uc == cc)
-                    hit = true;
+                    is_hit = true;
                 i++;
             }
         }
         if (p[i] == ']')
         {
             *out_step = i + 1;
-            return neg ? !hit : hit;
+            return is_neg ? !is_hit : is_hit;
         }
     }
     *out_step = 1;
     if (icase)
-        return tolower((unsigned char)p[0]) == tolower((unsigned char)ch);
+        return tolower((u8)p[0]) == tolower((u8)ch);
     return p[0] == ch;
 }
 static int re_atom_len(const char *p)
@@ -125,6 +131,8 @@ static int re_atom_len(const char *p)
     {
         int i = 1;
         if (p[i] == '^')
+            i++;
+        if (p[i] == ']')
             i++;
         while (p[i] && p[i] != ']')
         {
@@ -672,6 +680,22 @@ static int grp_label(const char *name)
             return i;
     return -1;
 }
+static void append_with_nl(char **io_dst, const char *tail)
+{
+    usize dl = *io_dst ? strlen(*io_dst) : 0;
+    usize tl = tail ? strlen(tail) : 0;
+    char *nb = (char *)malloc(dl + 1 + tl + 1);
+    if (!nb)
+        return;
+    if (dl > 0)
+        memcpy(nb, *io_dst, dl);
+    nb[dl] = '\n';
+    if (tl > 0)
+        memcpy(nb + dl + 1, tail, tl);
+    nb[dl + 1 + tl] = '\0';
+    free(*io_dst);
+    *io_dst = nb;
+}
 static void process_stream(FILE *in, FILE *out)
 {
     char *cur = NULL;
@@ -752,18 +776,7 @@ static void process_stream(FILE *in, FILE *out)
                 }
                 if (next_len > 0 && next[next_len - 1] == '\n')
                     next[--next_len] = '\0';
-                usize pl = strlen(pat);
-                usize nl = strlen(next);
-                char *nb = (char *)malloc(pl + 1 + nl + 1);
-                if (nb)
-                {
-                    memcpy(nb, pat, pl);
-                    nb[pl] = '\n';
-                    memcpy(nb + pl + 1, next, nl);
-                    nb[pl + 1 + nl] = '\0';
-                    free(pat);
-                    pat = nb;
-                }
+                append_with_nl(&pat, next);
                 next_len = getline(&next, &next_cap, in);
                 is_last = (next_len < 0);
                 line_no++;
@@ -831,10 +844,18 @@ static void process_stream(FILE *in, FILE *out)
                 free(hold);
                 hold = strdup(pat);
             }
+            else if (c->op_ == 'H')
+            {
+                append_with_nl(&hold, pat);
+            }
             else if (c->op_ == 'g')
             {
                 free(pat);
                 pat = strdup(hold);
+            }
+            else if (c->op_ == 'G')
+            {
+                append_with_nl(&pat, hold);
             }
             else if (c->op_ == 'x')
             {
