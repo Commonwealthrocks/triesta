@@ -1,5 +1,5 @@
 // tin_ipc.c
-// last updated: 21/11/2026
+// last updated: 25/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "core/wait.h"
@@ -602,6 +602,12 @@ u64 sys_tin__chan_recv(u64 arg1, u64 arg2, u64 arg3)
     }
     if (out_err == 0 && msg.nh_ > 0 && uaccess__to_user(req.hs_, recv_hs, (u64)msg.nh_ * sizeof(tin_handle)) != 0)
         out_err = -err_fault;
+    usize out_mlen = msg.len_;
+    usize out_nh = msg.nh_;
+    if (out_err == 0 && req.out_msg_len_ && uaccess__to_user(req.out_msg_len_, &out_mlen, sizeof(out_mlen)) != 0)
+        out_err = -err_fault;
+    if (out_err == 0 && req.out_nh_ && uaccess__to_user(req.out_nh_, &out_nh, sizeof(out_nh)) != 0)
+        out_err = -err_fault;
     if (out_err != 0)
     {
         for (u32 i = 0; i < installed; i++)
@@ -610,17 +616,11 @@ u64 sys_tin__chan_recv(u64 arg1, u64 arg2, u64 arg3)
         tin_kobj__unref(obj);
         return (u64)out_err;
     }
-    usize out_mlen = msg.len_;
-    usize out_nh = msg.nh_;
-    if (req.out_msg_len_ && uaccess__to_user(req.out_msg_len_, &out_mlen, sizeof(out_mlen)) != 0)
-        out_err = -err_fault;
-    if (out_err == 0 && req.out_nh_ && uaccess__to_user(req.out_nh_, &out_nh, sizeof(out_nh)) != 0)
-        out_err = -err_fault;
     free_chan_msg_contents(&msg);
     tin_kobj__unref(obj);
-    return (u64)out_err;
+    return 0;
 }
-static int check_wait_ready(struct tin_kobj **objs, usize count, u64 *out_next_tick, usize *out_ready_idx)
+static int check_wait_ready(struct tin_kobj **objs, usize count, u64 *out_next_tick, usize *out_ready_idx, bool consume)
 {
     for (usize i = 0; i < count; i++)
     {
@@ -628,7 +628,7 @@ static int check_wait_ready(struct tin_kobj **objs, usize count, u64 *out_next_t
             return -err_inval;
         if (objs[i]->ops_->is_ready_(objs[i], out_next_tick))
         {
-            if (objs[i]->kind_ == _tin_kind_event)
+            if (consume && objs[i]->kind_ == _tin_kind_event)
             {
                 struct tin_event_obj *ev = (struct tin_event_obj *)objs[i];
                 if (ev->flags_ & TIN_ABI_EVENT_AUTO)
@@ -647,10 +647,13 @@ static int check_wait_ready(struct tin_kobj **objs, usize count, u64 *out_next_t
                     spin_unlock_irqrestore(&tm->lock__, f);
                     continue;
                 }
-                if (tm->is_periodic_)
-                    tm->deadline_tick_ = timer_ticks__ + tm->period_ticks_;
-                else
-                    tm->armed_ = false;
+                if (consume)
+                {
+                    if (tm->is_periodic_)
+                        tm->deadline_tick_ = timer_ticks__ + tm->period_ticks_;
+                    else
+                        tm->armed_ = false;
+                }
                 spin_unlock_irqrestore(&tm->lock__, f);
             }
             *out_ready_idx = i;
@@ -710,7 +713,7 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
     for (;;)
     {
         u64 next_tick = user_deadline;
-        int chk = check_wait_ready(objs, req.count_, &next_tick, &ready_idx);
+        int chk = check_wait_ready(objs, req.count_, &next_tick, &ready_idx, true);
         if (chk < 0)
         {
             final_rc = chk;
@@ -737,51 +740,50 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
             final_rc = -err_intr;
             break;
         }
-        if (next_tick > 0)
+        bool use_timer = (next_tick > 0);
+        if (use_timer)
         {
             u64 sleep_ticks = (next_tick > timer_ticks__) ? (next_tick - timer_ticks__) : 1ULL;
             if (sleep_ticks > 25ULL)
                 sleep_ticks = 25ULL;
             cur_task->wake_tick_ = timer_ticks__ + sleep_ticks;
-            struct wait_queue_entry entry;
-            entry.task_ = cur_task;
-            entry.next_ = 0;
-            irq_flags_t wf;
-            spin_lock_irqsave(&tin_wait_wq__.lock__, &wf);
-            entry.next_ = tin_wait_wq__.head_;
-            tin_wait_wq__.head_ = &entry;
-            cur_task->state_ = _task_sleeping;
-            spin_unlock_irqrestore(&tin_wait_wq__.lock__, wf);
-            if (check_wait_ready(objs, req.count_, 0, &ready_idx) > 0)
-                cur_task->state_ = _task_running;
-            while (cur_task->state_ == _task_sleeping && timer_ticks__ < cur_task->wake_tick_)
-            {
-                if ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) ||
-                    __atomic_load_n(&cur_task->wake_seq_, __ATOMIC_ACQUIRE) != start_wake)
-                {
-                    cur_task->state_ = _task_running;
-                    break;
-                }
-                __asm__ __volatile__("sti\n\thlt\n\tcli");
-            }
+        }
+        struct wait_queue_entry entry;
+        entry.task_ = cur_task;
+        entry.next_ = 0;
+        irq_flags_t wf;
+        spin_lock_irqsave(&tin_wait_wq__.lock__, &wf);
+        entry.next_ = tin_wait_wq__.head_;
+        tin_wait_wq__.head_ = &entry;
+        cur_task->state_ = use_timer ? _task_sleeping : _task_waiting;
+        spin_unlock_irqrestore(&tin_wait_wq__.lock__, wf);
+        if (check_wait_ready(objs, req.count_, 0, &ready_idx, false) > 0)
             cur_task->state_ = _task_running;
-            spin_lock_irqsave(&tin_wait_wq__.lock__, &wf);
-            struct wait_queue_entry **pp = &tin_wait_wq__.head_;
-            while (*pp)
-            {
-                if (*pp == &entry)
-                {
-                    *pp = entry.next_;
-                    break;
-                }
-                pp = &(*pp)->next_;
-            }
-            spin_unlock_irqrestore(&tin_wait_wq__.lock__, wf);
-        }
-        else
+        while (cur_task->state_ == (use_timer ? _task_sleeping : _task_waiting) &&
+               (!use_timer || timer_ticks__ < cur_task->wake_tick_))
         {
-            wq__sleep(&tin_wait_wq__);
+            if ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) ||
+                __atomic_load_n(&cur_task->wake_seq_, __ATOMIC_ACQUIRE) != start_wake)
+            {
+                cur_task->state_ = _task_running;
+                break;
+            }
+            __asm__ __volatile__("sti\n\thlt\n\tcli");
         }
+        if (cur_task->state_ != _task_dead)
+            cur_task->state_ = _task_running;
+        spin_lock_irqsave(&tin_wait_wq__.lock__, &wf);
+        struct wait_queue_entry **pp = &tin_wait_wq__.head_;
+        while (*pp)
+        {
+            if (*pp == &entry)
+            {
+                *pp = entry.next_;
+                break;
+            }
+            pp = &(*pp)->next_;
+        }
+        spin_unlock_irqrestore(&tin_wait_wq__.lock__, wf);
     }
     for (usize i = 0; i < req.count_; i++)
         tin_kobj__unref(objs[i]);
