@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -22,10 +22,10 @@ extern struct task *task_queue__;
 extern smp_spinlock_t global_task_lock__;
 struct wait_queue waitpid_wq = {SMP_SPINLOCK_INIT, 0};
 #define USER_HEAP_BASE 0x800000000ULL
-#define USER_MAX_HEAP (USER_HEAP_BASE + 512ULL * 1024ULL * 1024ULL)
+#define USER_MAX_HEAP (USER_HEAP_BASE + 4096ULL * 1024ULL * 1024ULL)
 #define WNOHANG 1
-#define EXECVE_ARG_MAX_BYTES 262144
-#define EXECVE_MAX_VEC 4096
+#define EXECVE_ARG_MAX_BYTES (2 * 1024 * 1024)
+#define EXECVE_MAX_VEC 65536
 u64 sys_exit_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
@@ -37,16 +37,31 @@ u64 sys_exit_handler(u64 arg1, u64 arg2, u64 arg3)
 }
 u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
 {
-    char kpath[256];
-    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    char *kpath = vfs__path_alloc();
+    char *safe_exec = vfs__path_alloc();
+    if (!kpath || !safe_exec)
+    {
+        vfs__path_free(kpath);
+        vfs__path_free(safe_exec);
+        return (u64)-err_nomem;
+    }
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, VFS_PATH_MAX);
     if (plen < 0)
+    {
+        vfs__path_free(kpath);
+        vfs__path_free(safe_exec);
         return (u64)plen;
+    }
     char kargs[1024];
     if (arg2)
     {
         isize alen = uaccess__str_from_user(kargs, (const char *)arg2, sizeof(kargs));
         if (alen < 0)
+        {
+            vfs__path_free(kpath);
+            vfs__path_free(safe_exec);
             return (u64)((alen == -err_nametoolong) ? -err_2big : alen);
+        }
     }
     else
     {
@@ -54,14 +69,27 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     int uerr = -err_acces;
     if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
+    {
+        vfs__path_free(kpath);
+        vfs__path_free(safe_exec);
         return (u64)uerr;
-    char safe_exec[256];
-    int crc = vfs__resolve_canon(kpath, true, safe_exec, (int)sizeof(safe_exec));
+    }
+    int crc = vfs__resolve_canon(kpath, true, safe_exec, VFS_PATH_MAX);
     if (crc < 0)
+    {
+        vfs__path_free(kpath);
+        vfs__path_free(safe_exec);
         return (u64)crc;
-    if (is_vfs_path_noexec(safe_exec))
+    }
+    bool is_noex = is_vfs_path_noexec(safe_exec);
+    vfs__path_free(safe_exec);
+    if (is_noex)
+    {
+        vfs__path_free(kpath);
         return (u64)-err_acces;
+    }
     struct task *child = elf__load_exec(kpath, kargs);
+    vfs__path_free(kpath);
     if (!child)
         return (u64)-err_noexec;
     int child_pid = child->pid_;
@@ -476,10 +504,10 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     child->pgid_ = cur_task->pgid_;
     child->ctty_pty_id_ = cur_task->ctty_pty_id_;
     child->ngroups_ = cur_task->ngroups_;
-    for (int gi = 0; gi < 16; gi++)
+    for (int gi = 0; gi < TASK_MAX_GROUPS; gi++)
         child->groups_[gi] = cur_task->groups_[gi];
-    strncpy(child->root_dir_, cur_task->root_dir_, 255);
-    child->root_dir_[255] = '\0';
+    strncpy(child->root_dir_, cur_task->root_dir_, sizeof(child->root_dir_) - 1);
+    child->root_dir_[sizeof(child->root_dir_) - 1] = '\0';
     strncpy(child->username_, cur_task->username_, 31);
     child->username_[31] = '\0';
     child->is_posix_allowed_ = cur_task->is_posix_allowed_;
@@ -572,7 +600,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         child->vm_ = child_vm;
         task_vm__release(child);
         if (child->unveil_paths_)
-            mfree_kern(child->unveil_paths_);
+            sandbox__free_unveil_paths(child->unveil_paths_, child->unveil_count_);
         mfree_kern(child);
         return (u64)-err_nomem;
     }
@@ -595,7 +623,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         task_vm__release(child);
         if (child->unveil_paths_)
-            mfree_kern(child->unveil_paths_);
+            sandbox__free_unveil_paths(child->unveil_paths_, child->unveil_count_);
         mfree_kern(child);
         return (u64)-err_nomem;
     }
@@ -604,7 +632,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         task_vm__release(child);
         if (child->unveil_paths_)
-            mfree_kern(child->unveil_paths_);
+            sandbox__free_unveil_paths(child->unveil_paths_, child->unveil_count_);
         mfree_kern(child);
         return (u64)-err_nomem;
     }
@@ -619,7 +647,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         task_vm__release(child);
         mfree_kern((void *)child_kstack_mem);
         if (child->unveil_paths_)
-            mfree_kern(child->unveil_paths_);
+            sandbox__free_unveil_paths(child->unveil_paths_, child->unveil_count_);
         mfree_kern(child);
         return (u64)-err_fault;
     }
@@ -694,13 +722,21 @@ u64 sys_execve_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     if (!cur_task || !cur_task->is_ring3_)
         return (u64)-err_perm;
-    char kpath[256];
-    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    char *kpath = vfs__path_alloc();
+    if (!kpath)
+        return (u64)-err_nomem;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, VFS_PATH_MAX);
     if (plen < 0)
+    {
+        vfs__path_free(kpath);
         return (u64)plen;
+    }
     int uerr = -err_acces;
     if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
+    {
+        vfs__path_free(kpath);
         return (u64)uerr;
+    }
     int pool_cap = 16384;
     int max_vec = 256;
     char *str_pool = 0;
@@ -722,6 +758,7 @@ u64 sys_execve_handler(u64 arg1, u64 arg2, u64 arg3)
                 mfree_kern(kargv);
             if (kenvp)
                 mfree_kern(kenvp);
+            vfs__path_free(kpath);
             return (u64)-err_nomem;
         }
         argc = 0;
@@ -748,6 +785,7 @@ u64 sys_execve_handler(u64 arg1, u64 arg2, u64 arg3)
         mfree_kern(str_pool);
         mfree_kern(kargv);
         mfree_kern(kenvp);
+        vfs__path_free(kpath);
         return (u64)(r2 < 0 ? r2 : -err_inval);
     }
     char flat_cmdline[1024];
@@ -775,6 +813,7 @@ u64 sys_execve_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     flat_cmdline[fi] = '\0';
     int res = elf__execve_cur(kpath, argc, kargv, envc, kenvp, flat_cmdline);
+    vfs__path_free(kpath);
     mfree_kern(str_pool);
     mfree_kern(kargv);
     mfree_kern(kenvp);
@@ -790,15 +829,11 @@ u64 sys_thread_create_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_thread_args kargs;
     if (!arg1 || uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    if (kargs.entry_ < 0x400000000ULL || kargs.entry_ >= 0x8000000000ULL ||
-        kargs.stack_top_ < 0x400001000ULL || kargs.stack_top_ > 0x8000000000ULL ||
-        (kargs.tls_base_ != 0 && (kargs.tls_base_ < 0x400000000ULL || kargs.tls_base_ >= 0x8000000000ULL)))
+    if (kargs.entry_ < 0x400000000ULL || kargs.entry_ >= 0x8000000000ULL || kargs.stack_top_ < 0x400001000ULL || kargs.stack_top_ > 0x8000000000ULL || (kargs.tls_base_ != 0 && (kargs.tls_base_ < 0x400000000ULL || kargs.tls_base_ >= 0x8000000000ULL)))
         return (u64)-err_inval;
     if (kargs.tid_futex_)
     {
-        if (((u64)kargs.tid_futex_ & 3ULL) != 0 ||
-            (u64)kargs.tid_futex_ < 0x400000000ULL ||
-            (u64)kargs.tid_futex_ > 0x8000000000ULL - sizeof(int))
+        if (((u64)kargs.tid_futex_ & 3ULL) != 0 || (u64)kargs.tid_futex_ < 0x400000000ULL || (u64)kargs.tid_futex_ > 0x8000000000ULL - sizeof(int))
             return (u64)-err_fault;
     }
     u64 user_rsp = (kargs.stack_top_ & ~0xFULL) - 8ULL;
@@ -835,10 +870,10 @@ u64 sys_thread_create_handler(u64 arg1, u64 arg2, u64 arg3)
     th->pgid_ = cur_task->pgid_;
     th->ctty_pty_id_ = cur_task->ctty_pty_id_;
     th->ngroups_ = cur_task->ngroups_;
-    for (int gi = 0; gi < 16; gi++)
+    for (int gi = 0; gi < TASK_MAX_GROUPS; gi++)
         th->groups_[gi] = cur_task->groups_[gi];
-    strncpy(th->root_dir_, cur_task->root_dir_, 255);
-    th->root_dir_[255] = '\0';
+    strncpy(th->root_dir_, cur_task->root_dir_, sizeof(th->root_dir_) - 1);
+    th->root_dir_[sizeof(th->root_dir_) - 1] = '\0';
     strncpy(th->username_, cur_task->username_, 31);
     th->username_[31] = '\0';
     th->is_posix_allowed_ = cur_task->is_posix_allowed_;
