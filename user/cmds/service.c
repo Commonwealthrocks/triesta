@@ -1,5 +1,5 @@
 // service.c
-// last updated: 05/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -126,7 +126,7 @@ static void print_usage(void)
         {"<service> status|start|stop", "query or control a service at runtime"},
         {"<service> restart", "restart a running service"},
         {"<service> enable|disable", "enable or disable service in asi.ini"},
-        {"help, -h, --help, /?", "display this help and exit"}};
+        {"help, -h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"service", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
