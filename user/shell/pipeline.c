@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -244,7 +244,8 @@ enum pipe_redir_kind
     REDIR_OUT_ERR_TRUNC = 4,
     REDIR_OUT_ERR_APPEND = 5,
     REDIR_DUP = 6,
-    REDIR_CLOSE = 7
+    REDIR_CLOSE = 7,
+    REDIR_HERESTRING = 8
 };
 struct pipe_redir
 {
@@ -488,6 +489,11 @@ static bool pipe__find_next_redir(char *input, struct pipe_redir *out)
                 out->kind_ = REDIR_OUT_TRUNC;
                 out->end_ = pipe__scan_redir_word(p + 2, out->filename_, sizeof(out->filename_));
             }
+            else if (*p == '<' && p[1] == '<' && p[2] == '<')
+            {
+                out->kind_ = REDIR_HERESTRING;
+                out->end_ = pipe__scan_redir_word(p + 3, out->filename_, sizeof(out->filename_));
+            }
             else if (*p == '<' && p[1] == '>')
             {
                 out->kind_ = REDIR_RDWR;
@@ -536,6 +542,28 @@ static int pipe__apply_redir(const struct pipe_redir *r, int *out_saved1, int *o
         {
             fprintf(stderr, "shell: %d: bad file descriptor\n", r->dup_fd_);
             return -err_badf;
+        }
+        return 0;
+    }
+    if (r->kind_ == REDIR_HERESTRING)
+    {
+        int pfd[2];
+        if (pipe(pfd) < 0)
+        {
+            fprintf(stderr, "shell: cannot create pipe for here-string\n");
+            return -err_mfile;
+        }
+        usize slen = strlen(r->filename_);
+        if (slen > 0)
+            (void)write(pfd[1], r->filename_, slen);
+        (void)write(pfd[1], "\n", 1);
+        close(pfd[1]);
+        if (out_saved1)
+            *out_saved1 = pipe__save_fd(r->target_fd_);
+        if (pfd[0] != r->target_fd_)
+        {
+            dup2(pfd[0], r->target_fd_);
+            close(pfd[0]);
         }
         return 0;
     }
