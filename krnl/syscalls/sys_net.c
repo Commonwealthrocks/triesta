@@ -1,5 +1,5 @@
 // sys_net.c
-// last updated: 19/11/2026
+// last updated: 25/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -106,9 +106,15 @@ u64 sys_tcp_accept_handler(u64 arg1, u64 arg2, u64 arg3)
     if (res >= 0)
     {
         if (client_ip && uaccess__to_user(client_ip, &kip, sizeof(u32)) != 0)
+        {
+            tcp__sys_close(res);
             return (u64)-err_fault;
+        }
         if (client_port && uaccess__to_user(client_port, &kport, sizeof(u16)) != 0)
+        {
+            tcp__sys_close(res);
             return (u64)-err_fault;
+        }
     }
     return (u64)res;
 }
