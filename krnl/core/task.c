@@ -1,5 +1,5 @@
 // task.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -730,8 +730,10 @@ static int send_sig_core(struct task *task, int signum, bool is_global_locked, b
                 task__unblock_all();
             if (task == cur_task && !is_async)
             {
+                irq_flags_t sf = irq_save();
                 while (cur_task->is_stopped_ && cur_task->state_ != _task_dead)
                     __asm__ __volatile__("sti\n\thlt\n\tcli");
+                irq_restore(sf);
             }
             return 0;
         }
