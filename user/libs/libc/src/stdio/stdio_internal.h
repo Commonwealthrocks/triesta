@@ -1,5 +1,5 @@
 // stdio_internal.h
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include <stdio.h>
 #include <triesta_types.h>
@@ -27,5 +27,8 @@ struct _FILE
     u8 buf_[BUFSIZ];
 };
 struct _FILE *__stdio_resolve_file(FILE *stream);
+int __stdio_flush_write_locked(struct _FILE *f);
+extern struct _FILE __stdio_stdin;
+extern struct _FILE __stdio_stdout;
 
 // end
