@@ -89,9 +89,7 @@ int tcdrain(int fd)
 }
 int tcflush(int fd, int queue_selector)
 {
-    (void)fd;
-    (void)queue_selector;
-    return 0;
+    return ioctl(fd, TCFLSH, (void *)(u64)queue_selector);
 }
 int tcflow(int fd, int action)
 {
