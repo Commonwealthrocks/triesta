@@ -1,5 +1,5 @@
 // unistd.h
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #pragma once
 #define _POSIX_VERSION 200809L
 #include <stdint.h>
@@ -142,7 +142,7 @@ extern "C"
     int access(const char *pathname, int mode);
     struct tin_dirent
     {
-        char name[64];
+        char name[256];
         unsigned int size;
         unsigned char is_dir;
     };
