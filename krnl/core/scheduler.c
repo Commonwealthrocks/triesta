@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -42,12 +42,16 @@ void sched__arm_itimer_ns(u64 due_ns)
 }
 static void kthreadd_main(void)
 {
+    extern void video__flush(void);
     while (1)
     {
         task__reap_dead_threads();
         uacpi_bridge__poll_work();
+        console__poll_serial();
+        xhci__poll();
         xhci__poll_hotplug();
-        task__sleep(25);
+        video__flush();
+        task__sleep(20);
     }
 }
 void sched__finish(u64 *reg_stack)
@@ -108,8 +112,6 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         timer_ticks__++;
         if ((timer_ticks__ & 15ULL) == 0)
             csprng__add_entropy_u64(timer_ticks__);
-        console__poll_serial();
-        xhci__poll();
     }
     if (!is_sched_ready__ || !cur_task || !my_cpu)
         return current_rsp;
@@ -119,11 +121,6 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         {
             extern void net__poll_try(void);
             net__poll_try();
-        }
-        if ((timer_ticks__ % 8) == 0)
-        {
-            extern void video__flush(void);
-            video__flush();
         }
     }
     if (cur_task)
@@ -243,19 +240,9 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
     if (my_cpu->run_queue_)
     {
         struct task *start = my_cpu->run_queue_;
-        if (cur_task && cur_task != my_cpu->idle_task_ && cur_task->next_)
-        {
-            struct task *check = my_cpu->run_queue_;
-            do
-            {
-                if (check == cur_task)
-                {
-                    start = cur_task->next_;
-                    break;
-                }
-                check = check->next_;
-            } while (check && check != my_cpu->run_queue_);
-        }
+        if (cur_task && cur_task != my_cpu->idle_task_ &&
+            cur_task->assigned_cpu_ == cpu_id && cur_task->next_)
+            start = cur_task->next_;
         struct task *curr = start;
         do
         {
@@ -337,20 +324,13 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
                     }
                     else
                     {
-                        struct task *prev = other_cpu->run_queue_;
-                        while (prev->next_ != victim)
-                        {
-                            prev = prev->next_;
-                            if (prev == other_cpu->run_queue_)
-                                break;
-                        }
-                        if (prev->next_ == victim)
-                        {
-                            prev->next_ = victim->next_;
-                            if (other_cpu->run_queue_ == victim)
-                                other_cpu->run_queue_ = victim->next_;
-                        }
+                        victim->rq_prev_->next_ = victim->next_;
+                        victim->next_->rq_prev_ = victim->rq_prev_;
+                        if (other_cpu->run_queue_ == victim)
+                            other_cpu->run_queue_ = victim->next_;
                     }
+                    victim->next_ = 0;
+                    victim->rq_prev_ = 0;
                     other_cpu->task_cnt_--;
                     smp__unlock(&other_cpu->queue_lock__);
                     victim->assigned_cpu_ = cpu_id;
@@ -358,14 +338,16 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
                     {
                         my_cpu->run_queue_ = victim;
                         victim->next_ = victim;
+                        victim->rq_prev_ = victim;
                     }
                     else
                     {
-                        struct task *last = my_cpu->run_queue_;
-                        while (last->next_ != my_cpu->run_queue_)
-                            last = last->next_;
-                        last->next_ = victim;
-                        victim->next_ = my_cpu->run_queue_;
+                        struct task *head = my_cpu->run_queue_;
+                        struct task *tail = head->rq_prev_;
+                        tail->next_ = victim;
+                        victim->rq_prev_ = tail;
+                        victim->next_ = head;
+                        head->rq_prev_ = victim;
                     }
                     my_cpu->task_cnt_++;
                     next = victim;
@@ -614,33 +596,6 @@ void task__yield(void)
     smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
     __asm__ __volatile__("sti\n\thlt\n\tcli");
     irq_restore(flags);
-}
-// locked: caller holds global_task_lock__ ->
-void task__unblock_all_locked__(void)
-{
-    if (task_queue__)
-    {
-        struct task *t = task_queue__;
-        do
-        {
-            if (t->state_ == _task_blocked)
-            {
-                t->state_ = _task_running;
-                if (t->assigned_cpu_ != smp__fetch_cpu_id())
-                    smp__send_ipi(t->assigned_cpu_, IPI_RESCHEDULE);
-            }
-            t = t->global_next_;
-        } while (t && t != task_queue__);
-    }
-    if (main_task__.state_ == _task_blocked)
-        main_task__.state_ = _task_running;
-}
-void task__unblock_all(void)
-{
-    irq_flags_t flags;
-    spin_lock_irqsave(&global_task_lock__, &flags);
-    task__unblock_all_locked__();
-    spin_unlock_irqrestore(&global_task_lock__, flags);
 }
 
 // end
