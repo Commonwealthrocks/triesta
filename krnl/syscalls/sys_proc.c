@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -24,8 +24,8 @@ struct wait_queue waitpid_wq = {SMP_SPINLOCK_INIT, 0};
 #define USER_HEAP_BASE 0x800000000ULL
 #define USER_MAX_HEAP (USER_HEAP_BASE + 512ULL * 1024ULL * 1024ULL)
 #define WNOHANG 1
-#define EXECVE_ARG_MAX_BYTES 65536
-#define EXECVE_MAX_VEC 256
+#define EXECVE_ARG_MAX_BYTES 262144
+#define EXECVE_MAX_VEC 1024
 u64 sys_exit_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
@@ -281,6 +281,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     child->heap_end_ = cur_heap;
     child->mmap_end_ = cur_mmap;
     strncpy(child->cmdline_, cur_task->cmdline_, sizeof(child->cmdline_) - 1);
+    strncpy(child->exe_path_, cur_task->exe_path_, sizeof(child->exe_path_) - 1);
     strncpy(child->cwd_, cur_task->cwd_, sizeof(child->cwd_) - 1);
     child->uid_ = cur_task->uid_;
     child->gid_ = cur_task->gid_;
@@ -582,6 +583,7 @@ u64 sys_thread_create_handler(u64 arg1, u64 arg2, u64 arg3)
     th->mmap_end_ = cur_task->vm_->mmap_end_;
     th->clear_tid_ptr_ = (u64)kargs.tid_futex_;
     strncpy(th->cmdline_, cur_task->cmdline_, sizeof(th->cmdline_) - 1);
+    strncpy(th->exe_path_, cur_task->exe_path_, sizeof(th->exe_path_) - 1);
     strncpy(th->cwd_, cur_task->cwd_, sizeof(th->cwd_) - 1);
     th->uid_ = cur_task->uid_;
     th->gid_ = cur_task->gid_;
