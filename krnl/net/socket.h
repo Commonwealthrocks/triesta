@@ -1,5 +1,5 @@
 // socket.h
-// last updated: 18/11/2026
+// last updated: 12/12/2026
 #pragma once
 #include "types.h"
 #include "fs/vfs.h"
@@ -12,8 +12,10 @@
 #define KRNL_SOCK_CLOEXEC 0x80000
 #define KRNL_MSG_DONTWAIT 0x1
 #define KRNL_MSG_PEEK 0x2
+#define KRNL_MSG_CTRUNC 0x8
 #define KRNL_MSG_WAITALL 0x100
 #define KRNL_MSG_NOSIGNAL 0x4000
+#define KRNL_MSG_CMSG_CLOEXEC 0x40000000
 #define KRNL_SHUT_RD 0
 #define KRNL_SHUT_WR 1
 #define KRNL_SHUT_RDWR 2
@@ -48,6 +50,11 @@ struct krnl_sockaddr_in
     u16 sin_port_;
     u32 sin_addr_;
     u8 sin_zero_[8];
+} __attribute__((packed));
+struct krnl_sockaddr_un
+{
+    u16 sun_family_;
+    char sun_path_[108];
 } __attribute__((packed));
 int sock__poll_events(struct vfs_node *node, i16 requested_events);
 u64 sys_socket_handler(u64 arg1, u64 arg2, u64 arg3);
