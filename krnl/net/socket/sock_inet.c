@@ -1,5 +1,5 @@
 // sock_inet.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -73,24 +73,41 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
             rc = (u64)-err_addrinuse;
             goto cleanup;
         }
+        irq_flags_t kflags;
+        spin_lock_irqsave(&ks->lock__, &kflags);
         ks->local_ip_ = sin.sin_addr_ ? sin.sin_addr_ : net__fetch_ip();
         ks->local_port_ = port;
         ks->is_bound_ = true;
+        spin_unlock_irqrestore(&ks->lock__, kflags);
         rc = 0;
         goto cleanup;
     }
     if (ks->type_ == KRNL_SOCK_DGRAM)
     {
-        int b = udp__sock_bind(ks->net_idx_, port);
+        irq_flags_t kflags;
+        spin_lock_irqsave(&ks->lock__, &kflags);
+        int cur_idx = ks->net_idx_;
+        spin_unlock_irqrestore(&ks->lock__, kflags);
+        int b = udp__sock_bind(cur_idx, port);
         if (b < 0)
         {
             rc = (u64)b;
+            goto cleanup;
+        }
+        spin_lock_irqsave(&ks->lock__, &kflags);
+        if (ks->net_idx_ >= 0 && ks->net_idx_ != cur_idx)
+        {
+            spin_unlock_irqrestore(&ks->lock__, kflags);
+            if (b != cur_idx)
+                udp__sock_close(b);
+            rc = (u64)-err_inval;
             goto cleanup;
         }
         ks->net_idx_ = b;
         ks->local_ip_ = sin.sin_addr_ ? sin.sin_addr_ : net__fetch_ip();
         ks->local_port_ = udp__sock_fetch_port(b);
         ks->is_bound_ = true;
+        spin_unlock_irqrestore(&ks->lock__, kflags);
         rc = 0;
         goto cleanup;
     }
@@ -190,7 +207,11 @@ u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
         }
         return (u64)new_fd;
     }
-    if (ks->domain_ != KRNL_AF_INET || ks->type_ != KRNL_SOCK_STREAM || ks->net_idx_ < 0)
+    irq_flags_t kflags;
+    spin_lock_irqsave(&ks->lock__, &kflags);
+    int listen_idx = ks->net_idx_;
+    spin_unlock_irqrestore(&ks->lock__, kflags);
+    if (ks->domain_ != KRNL_AF_INET || ks->type_ != KRNL_SOCK_STREAM || listen_idx < 0)
     {
         vfs__rel_node(lnode);
         return (u64)-err_inval;
@@ -201,7 +222,7 @@ u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
     int child_tcp = -1;
     while (1)
     {
-        child_tcp = tcp__sock_accept_nb(ks->net_idx_, &cip, &cport);
+        child_tcp = tcp__sock_accept_nb(listen_idx, &cip, &cport);
         if (child_tcp >= 0)
             break;
         if (child_tcp != -err_again)
@@ -445,22 +466,51 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
         if (st & POLLERR_BIT)
         {
             int e = tcp__sock_fetch_so_error(idx, true);
+            spin_lock_irqsave(&ks->lock__, &kflags);
+            if (ks->net_idx_ == idx)
+            {
+                ks->net_idx_ = -1;
+                ks->is_connected_ = false;
+                ks->has_conn_in_prog_ = false;
+            }
+            spin_unlock_irqrestore(&ks->lock__, kflags);
+            tcp__sock_close(idx);
             rc = (u64)-(e > 0 ? e : err_connrefused);
             goto cleanup;
         }
         if (st & POLLOUT_BIT)
         {
+            spin_lock_irqsave(&ks->lock__, &kflags);
             ks->is_connected_ = true;
+            spin_unlock_irqrestore(&ks->lock__, kflags);
             rc = 0;
             goto cleanup;
         }
         if (has_sock_signal())
         {
+            spin_lock_irqsave(&ks->lock__, &kflags);
+            if (ks->net_idx_ == idx)
+            {
+                ks->net_idx_ = -1;
+                ks->is_connected_ = false;
+                ks->has_conn_in_prog_ = false;
+            }
+            spin_unlock_irqrestore(&ks->lock__, kflags);
+            tcp__sock_close(idx);
             rc = (u64)-err_intr;
             goto cleanup;
         }
         task__sleep(1);
     }
+    spin_lock_irqsave(&ks->lock__, &kflags);
+    if (ks->net_idx_ == idx)
+    {
+        ks->net_idx_ = -1;
+        ks->is_connected_ = false;
+        ks->has_conn_in_prog_ = false;
+    }
+    spin_unlock_irqrestore(&ks->lock__, kflags);
+    tcp__sock_close(idx);
     rc = (u64)-err_timedout;
 cleanup:
     vfs__rel_node(node);
