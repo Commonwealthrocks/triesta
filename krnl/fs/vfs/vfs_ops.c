@@ -396,7 +396,7 @@ int vfs__open(const char *path, int flags)
     }
     node->mount_ = m;
     node->refcount_ = 1;
-    node->flags_ = (u32)flags;
+    node->flags_ = (u32)(flags & (3 | O_APPEND | O_NONBLOCK));
     strncpy(node->vfs_path_, safe_path, sizeof(node->vfs_path_) - 1);
     node->vfs_path_[sizeof(node->vfs_path_) - 1] = '\0';
     node->dev_ = m->mount_id_ ? m->mount_id_ : 1U;
