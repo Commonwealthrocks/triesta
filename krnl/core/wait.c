@@ -1,5 +1,5 @@
 // wait.c
-// last updated: 13/12/2026
+// last updated: 20/12/2026
 #include "wait.h"
 #include "core/lock.h"
 extern volatile u64 timer_ticks__;
@@ -61,7 +61,10 @@ static void wq__sleep_common(struct wait_queue *wq, smp_spinlock_t *ext_lock, ir
         if (cur_task->state_ == wait_state &&
             task__pending_unblocked(cur_task) == 0 &&
             (!has_timeout || timer_ticks__ < wake_tick))
+        {
+            smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
             __asm__ __volatile__("sti\n\thlt\n\tcli");
+        }
         if (ext_lock)
             smp__lock(ext_lock);
     }
