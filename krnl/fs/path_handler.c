@@ -1,8 +1,9 @@
 // path_handler.c
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
+#include "mm/heap.h"
 #include "posix/errno.h"
 #include "types.h"
 static int path__len(const char *s)
@@ -349,20 +350,26 @@ static int path__apply_posix_aliases(char *path, int out_sz)
         }
         if (is_match && (path[plen] == '\0' || path[plen] == '/'))
         {
-            char rewritten[512];
+            char tgt[128];
             int tlen = dyn_aliases__[i].target_len_;
+            for (int k = 0; k < tlen; k++)
+                tgt[k] = dyn_aliases__[i].target_[k];
+            spin_unlock_irqrestore(&alias_lock__, f);
             int tail_len = path__len(path + plen);
-            if (tlen + tail_len + 1 > (int)sizeof(rewritten) || tlen + tail_len + 1 > out_sz)
-            {
-                spin_unlock_irqrestore(&alias_lock__, f);
+            if (tlen + tail_len + 1 > out_sz)
                 return -err_nametoolong;
+            if (tlen > plen)
+            {
+                for (int k = tail_len; k >= 0; k--)
+                    path[tlen + k] = path[plen + k];
+            }
+            else if (tlen < plen)
+            {
+                for (int k = 0; k <= tail_len; k++)
+                    path[tlen + k] = path[plen + k];
             }
             for (int k = 0; k < tlen; k++)
-                rewritten[k] = dyn_aliases__[i].target_[k];
-            for (int k = 0; k <= tail_len; k++)
-                rewritten[tlen + k] = path[plen + k];
-            path__copy(path, rewritten, out_sz);
-            spin_unlock_irqrestore(&alias_lock__, f);
+                path[k] = tgt[k];
             return 0;
         }
     }
@@ -381,16 +388,22 @@ static int path__apply_posix_aliases(char *path, int out_sz)
         }
         if (is_match && (path[plen] == '\0' || path[plen] == '/'))
         {
-            char rewritten[512];
             int tlen = defaults[i].target_len_;
             int tail_len = path__len(path + plen);
-            if (tlen + tail_len + 1 > (int)sizeof(rewritten) || tlen + tail_len + 1 > out_sz)
+            if (tlen + tail_len + 1 > out_sz)
                 return -err_nametoolong;
+            if (tlen > plen)
+            {
+                for (int k = tail_len; k >= 0; k--)
+                    path[tlen + k] = path[plen + k];
+            }
+            else if (tlen < plen)
+            {
+                for (int k = 0; k <= tail_len; k++)
+                    path[tlen + k] = path[plen + k];
+            }
             for (int k = 0; k < tlen; k++)
-                rewritten[k] = defaults[i].target_[k];
-            for (int k = 0; k <= tail_len; k++)
-                rewritten[tlen + k] = path[plen + k];
-            path__copy(path, rewritten, out_sz);
+                path[k] = defaults[i].target_[k];
             return 0;
         }
     }
@@ -411,9 +424,9 @@ static void path__rewrite_c_drive_alias(char *path, int out_sz)
     }
     else if (path[plen] == '/')
     {
-        char tmp[512];
-        path__copy(tmp, path + plen, (int)sizeof(tmp));
-        path__copy(path, tmp, out_sz);
+        int tail_len = path__len(path + plen);
+        for (int k = 0; k <= tail_len; k++)
+            path[k] = path[plen + k];
     }
 }
 static int path__join_buf(const char *base, const char *tail, char *out, int out_sz)
@@ -616,12 +629,20 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
             return path__apply_posix_aliases(out_path, out_sz);
         }
     }
-    char combined[512];
+    char *scratch = (char *)malloc_kern((usize)VFS_PATH_MAX * 3U);
+    if (!scratch)
+    {
+        out_path[0] = '\0';
+        return -err_nomem;
+    }
+    char *combined = scratch;
+    char *work = scratch + VFS_PATH_MAX;
+    char *before = scratch + (VFS_PATH_MAX * 2);
     const char *path_to_norm = in_path;
     if (has_drv)
     {
         const char *tail = in_path + pfx_len;
-        char drv_mp[64];
+        char drv_mp[VFS_MOUNT_PATH_MAX];
         if (vfs__resolve_drive(drv_label, drv_mp, (int)sizeof(drv_mp)) != 0)
         {
             // unmounted drive; NEVER fucking ever silently alias onto C:/!!!
@@ -631,18 +652,21 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
             for (int k = 0; drv_id[k] && sl < (int)sizeof(sentinel) - 1; k++)
                 sentinel[sl++] = drv_id[k];
             sentinel[sl] = '\0';
-            int jrc = path__join_buf(sentinel, tail, combined, (int)sizeof(combined));
+            int jrc = path__join_buf(sentinel, tail, combined, VFS_PATH_MAX);
             if (jrc < 0)
             {
+                mfree_kern(scratch);
                 out_path[0] = '\0';
                 return jrc;
             }
-            return path__norm(combined, out_path, out_sz);
+            int rn = path__norm(combined, out_path, out_sz);
+            mfree_kern(scratch);
+            return rn;
         }
         int jrc = 0;
         if (tail[0] == '\0' || is_sep(tail[0]))
         {
-            jrc = path__join_buf(drv_mp, tail, combined, (int)sizeof(combined));
+            jrc = path__join_buf(drv_mp, tail, combined, VFS_PATH_MAX);
         }
         else
         {
@@ -651,10 +675,11 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
             if (cwd && cwd[0] && vfs__match_drive_for_path(cwd, cwd_label, (int)sizeof(cwd_label), 0) == 0 &&
                 is_str_case_eq(cwd_label, drv_label))
                 base = cwd;
-            jrc = path__join_buf(base, tail, combined, (int)sizeof(combined));
+            jrc = path__join_buf(base, tail, combined, VFS_PATH_MAX);
         }
         if (jrc < 0)
         {
+            mfree_kern(scratch);
             out_path[0] = '\0';
             return jrc;
         }
@@ -662,9 +687,10 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
     }
     else if (in_path[0] != '/' && in_path[0] != '\0')
     {
-        int jrc = path__join_buf((cwd && cwd[0]) ? cwd : "/", in_path, combined, (int)sizeof(combined));
+        int jrc = path__join_buf((cwd && cwd[0]) ? cwd : "/", in_path, combined, VFS_PATH_MAX);
         if (jrc < 0)
         {
+            mfree_kern(scratch);
             out_path[0] = '\0';
             return jrc;
         }
@@ -672,31 +698,34 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
     }
     else if (in_path[0] == '\0')
     {
+        mfree_kern(scratch);
         out_path[0] = '\0';
         return -err_noent;
     }
-    char work[512];
-    int nrc = path__norm(path_to_norm, work, (int)sizeof(work));
+    int nrc = path__norm(path_to_norm, work, VFS_PATH_MAX);
     if (nrc < 0)
     {
+        mfree_kern(scratch);
         out_path[0] = '\0';
         return nrc;
     }
     for (int pass = 0; pass < 128; pass++)
     {
-        char before[512];
-        path__copy(before, work, (int)sizeof(before));
-        int arc = path__apply_posix_aliases(work, (int)sizeof(work));
+        path__copy(before, work, VFS_PATH_MAX);
+        int arc = path__apply_posix_aliases(work, VFS_PATH_MAX);
         if (arc < 0)
         {
+            mfree_kern(scratch);
             out_path[0] = '\0';
             return arc;
         }
-        path__rewrite_c_drive_alias(work, (int)sizeof(work));
+        path__rewrite_c_drive_alias(work, VFS_PATH_MAX);
         if (is_str_case_eq(before, work))
             break;
     }
-    return path__norm(work, out_path, out_sz);
+    int rc = path__norm(work, out_path, out_sz);
+    mfree_kern(scratch);
+    return rc;
 }
 
 // end
