@@ -188,7 +188,7 @@ bool vmm__handle_cow(u64 *pml4, u64 fault_addr)
     u64 old_paddr = pte & PTE_ADDR_MASK;
     if (pmm__fetch_ref(old_paddr) > 1)
     {
-        void *new_page = pmm__malloc_page();
+        void *new_page = pmm__malloc_page_raw();
         if (!new_page)
         {
             spin_unlock_irqrestore(&cow_lock__, flags);
@@ -222,7 +222,6 @@ bool vmm__map_page(u64 *pml4, u64 vaddr, u64 paddr, u64 flags)
         u64 *pdpt = (u64 *)pmm__malloc_page();
         if (!pdpt)
             return false;
-        memset(pdpt, 0, PAGE_SIZE);
         pml4[pml4_idx] = ((u64)pdpt & ~0xFFFULL) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
     }
     else
@@ -238,7 +237,6 @@ bool vmm__map_page(u64 *pml4, u64 vaddr, u64 paddr, u64 flags)
         u64 *pd = (u64 *)pmm__malloc_page();
         if (!pd)
             return false;
-        memset(pd, 0, PAGE_SIZE);
         pdpt[pdpt_idx] = ((u64)pd & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
     }
     else
@@ -256,7 +254,6 @@ bool vmm__map_page(u64 *pml4, u64 vaddr, u64 paddr, u64 flags)
         u64 *pt = (u64 *)pmm__malloc_page();
         if (!pt)
             return false;
-        memset(pt, 0, PAGE_SIZE);
         pd[pd_idx] = ((u64)pt & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
     }
     else
@@ -268,7 +265,10 @@ bool vmm__map_page(u64 *pml4, u64 vaddr, u64 paddr, u64 flags)
     }
     u64 *pt = (u64 *)(pd[pd_idx] & PTE_ADDR_MASK);
     pt[pt_idx] = (paddr & PTE_ADDR_MASK) | flags | PAGE_PRESENT;
-    __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
+    u64 cur_cr3;
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cur_cr3));
+    if (pml4 == kern_pml4__ || (cur_cr3 & PTE_ADDR_MASK) == ((u64)pml4 & PTE_ADDR_MASK))
+        __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
     return true;
 }
 bool vmm__unmap_page(u64 *pml4, u64 vaddr)
@@ -356,7 +356,6 @@ void vmm__init(void)
             u64 *pd = (u64 *)pmm__malloc_page();
             if (!pd)
                 break;
-            memset(pd, 0, PAGE_SIZE);
             u64 phys_base = (u64)g << 30;
             for (int k = 0; k < 512; k++)
                 pd[k] = (phys_base + ((u64)k << 21)) | 0x83ULL;
@@ -415,7 +414,6 @@ bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write)
                 void *phys = pmm__malloc_page();
                 if (!phys)
                     return false;
-                memset(phys, 0, PAGE_SIZE);
                 if (!vmm__map_page(pml4, page, (u64)phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
                 {
                     pmm__mfree_page(phys);
@@ -433,7 +431,6 @@ bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write)
                 void *phys = pmm__malloc_page();
                 if (!phys)
                     return false;
-                memset(phys, 0, PAGE_SIZE);
                 if (!vmm__map_page(pml4, page, (u64)phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
                 {
                     pmm__mfree_page(phys);
