@@ -1,5 +1,5 @@
 // tin_mem.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "tin/tin_obj.h"
 #include "arch/smp.h"
 #include "arch/tsc.h"
@@ -284,14 +284,14 @@ void tin_mem__update_mprotect(struct task_vm *vm, u64 addr, u64 len, bool allow_
     if (allow_exec)
         reg->ever_exec_ = true;
 }
-void tin_mem__on_munmap(struct task_vm *vm, u64 addr, u64 len)
+int tin_mem__on_munmap(struct task_vm *vm, u64 addr, u64 len)
 {
     if (!vm || len == 0)
-        return;
+        return 0;
     u64 start = addr;
     u64 end = addr + len;
     if (end <= start)
-        return;
+        return -err_inval;
     struct tin_vm_region **pp = &vm->tin_regions_;
     while (*pp)
     {
@@ -304,19 +304,18 @@ void tin_mem__on_munmap(struct task_vm *vm, u64 addr, u64 len)
         if (cur->start_ < start && cur->end_ > end)
         {
             struct tin_vm_region *right = (struct tin_vm_region *)malloc_kern(sizeof(*right));
-            if (right)
+            if (!right)
+                return -err_nomem;
+            *right = *cur;
+            right->start_ = end;
+            if (right->shm_)
             {
-                *right = *cur;
-                right->start_ = end;
-                if (right->shm_)
-                {
-                    tin_kobj__ref(&right->shm_->base_);
-                    if (right->prot_ & TIN_ABI_PROT_WRITE)
-                        shm__adj_write_cnt(right->shm_, 1);
-                }
-                right->next_ = cur->next_;
-                cur->next_ = right;
+                tin_kobj__ref(&right->shm_->base_);
+                if (right->prot_ & TIN_ABI_PROT_WRITE)
+                    shm__adj_write_cnt(right->shm_, 1);
             }
+            right->next_ = cur->next_;
+            cur->next_ = right;
             cur->end_ = start;
             if (vm->tin_sysinfo_va_ >= start && vm->tin_sysinfo_va_ < end)
                 vm->tin_sysinfo_va_ = 0;
@@ -345,6 +344,7 @@ void tin_mem__on_munmap(struct task_vm *vm, u64 addr, u64 len)
         region__release_shm(cur);
         mfree_kern(cur);
     }
+    return 0;
 }
 static int vm__alloc_va_locked(struct task_vm *vm, u64 aligned_len, u64 *out_va)
 {
@@ -515,10 +515,10 @@ u64 sys_tin__mem_map(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__to_user(req.out_addr_, &mapped_ptr, sizeof(mapped_ptr)) != 0)
     {
         spin_lock_irqsave(&vm->vm_lock__, &vm_flags);
-        for (u64 i = 0; i < num_pages; i++)
-            vmm__unmap_page((u64 *)vm->cr3_, vaddr + i * 4096ULL);
         tin_mem__on_munmap(vm, vaddr, aligned_len);
         spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
+        for (u64 i = 0; i < num_pages; i++)
+            vmm__unmap_page((u64 *)vm->cr3_, vaddr + i * 4096ULL);
         return (u64)-err_fault;
     }
     return 0;
@@ -539,10 +539,12 @@ u64 sys_tin__mem_unmap(u64 arg1, u64 arg2, u64 arg3)
     struct task_vm *vm = cur_task->vm_;
     irq_flags_t vm_flags;
     spin_lock_irqsave(&vm->vm_lock__, &vm_flags);
+    int um_res = tin_mem__on_munmap(vm, addr, aligned_len);
+    spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
+    if (um_res != 0)
+        return (u64)um_res;
     for (u64 i = 0; i < num_pages; i++)
         vmm__unmap_page((u64 *)vm->cr3_, addr + i * 4096ULL);
-    tin_mem__on_munmap(vm, addr, aligned_len);
-    spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
     return 0;
 }
 u64 sys_tin__mem_protect(u64 arg1, u64 arg2, u64 arg3)
