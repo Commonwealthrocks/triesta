@@ -1,5 +1,5 @@
 // shutdown.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,9 +29,9 @@ int main(int argc, char **argv)
     }
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "/r") == 0 || strcmp(argv[i], "/R") == 0 || strcmp(argv[i], "--reboot") == 0)
+        if (strcmp(argv[i], "-r") == 0 || cmd__match_slash_ci(argv[i], "r") || strcmp(argv[i], "--reboot") == 0)
             should_reboot = true;
-        else if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "/s") == 0 || strcmp(argv[i], "/S") == 0 || strcmp(argv[i], "--poweroff") == 0)
+        else if (strcmp(argv[i], "-s") == 0 || cmd__match_slash_ci(argv[i], "s") || strcmp(argv[i], "--poweroff") == 0)
             should_reboot = false;
         else if (is_help_flag(argv[i]))
         {
