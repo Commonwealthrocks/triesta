@@ -1,5 +1,5 @@
 // elf_dyn_load.c
-// last updated: 30/11/2026
+// last updated: 03/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -562,7 +562,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
     elf__dbg("loaded shared library: ", lib_name, lib_base);
     return 0;
 }
-int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, char *const envp[], bool is_secure, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, struct elf_init_fini_info *out_initfini)
+int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, u64 exec_base, int envc, char *const envp[], bool is_secure, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, struct elf_init_fini_info *out_initfini)
 {
     if (!pml4 || exec_fd < 0 || !ehdr || !phdrs)
         return -err_inval;
@@ -629,6 +629,7 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
     memset(owned_caches, 0, sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
     memset(cached_entries, 0, sizeof(struct shared_lib_cache_entry *) * (MAX_LOADED_SHARED_LIBS + 1));
     strcpy(loaded_libs[0].name_, "<exec>");
+    loaded_libs[0].base_vaddr_ = exec_base;
     if (exec_path && exec_path[0])
     {
         char canon_exec[300];
@@ -661,9 +662,9 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
     elf__parse_dyn_entries(dyns, num_dyn, &loaded_libs[0], needed_offsets, &num_needed, &exec_textrel);
     (void)exec_textrel;
     loaded_libs[0].sym_count_ = elf__fetch_sym_count(
-        pml4, 0, 0, 0, loaded_libs[0].dt_hash_, loaded_libs[0].dt_gnu_hash_);
+        pml4, 0, 0, exec_base, loaded_libs[0].dt_hash_, loaded_libs[0].dt_gnu_hash_);
     struct dyn_sym_cache exec_sym_cache;
-    elf__mk_dynsym_cache(pml4, 0, 0, 0, loaded_libs[0].dt_symtab_, loaded_libs[0].dt_syment_, loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, loaded_libs[0].dt_hash_, loaded_libs[0].dt_gnu_hash_, loaded_libs[0].sym_count_, &exec_sym_cache);
+    elf__mk_dynsym_cache(pml4, 0, 0, exec_base, loaded_libs[0].dt_symtab_, loaded_libs[0].dt_syment_, loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, loaded_libs[0].dt_hash_, loaded_libs[0].dt_gnu_hash_, loaded_libs[0].sym_count_, &exec_sym_cache);
     lib_caches[0] = &exec_sym_cache;
     if (loaded_libs[0].has_rpath_)
     {
@@ -672,9 +673,9 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
             strncpy(loaded_libs[0].rpath_, exec_sym_cache.strtab_ + loaded_libs[0].dt_rpath_, sizeof(loaded_libs[0].rpath_) - 1);
             loaded_libs[0].rpath_[sizeof(loaded_libs[0].rpath_) - 1] = '\0';
         }
-        else
+        else if (loaded_libs[0].dt_strtab_)
         {
-            elf__fetch_user_dyn_str(pml4, loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, loaded_libs[0].dt_rpath_, loaded_libs[0].rpath_, (int)sizeof(loaded_libs[0].rpath_));
+            elf__fetch_user_dyn_str(pml4, exec_base + loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, loaded_libs[0].dt_rpath_, loaded_libs[0].rpath_, (int)sizeof(loaded_libs[0].rpath_));
         }
     }
     if (loaded_libs[0].has_runpath_)
@@ -684,9 +685,9 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
             strncpy(loaded_libs[0].runpath_, exec_sym_cache.strtab_ + loaded_libs[0].dt_runpath_, sizeof(loaded_libs[0].runpath_) - 1);
             loaded_libs[0].runpath_[sizeof(loaded_libs[0].runpath_) - 1] = '\0';
         }
-        else
+        else if (loaded_libs[0].dt_strtab_)
         {
-            elf__fetch_user_dyn_str(pml4, loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, loaded_libs[0].dt_runpath_, loaded_libs[0].runpath_, (int)sizeof(loaded_libs[0].runpath_));
+            elf__fetch_user_dyn_str(pml4, exec_base + loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, loaded_libs[0].dt_runpath_, loaded_libs[0].runpath_, (int)sizeof(loaded_libs[0].runpath_));
         }
     }
     const char *ld_lib_path = is_secure ? 0 : find_env_val(envc, envp, "LD_LIBRARY_PATH");
@@ -701,9 +702,9 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
             strncpy(needed_queue[queue_len].name_, exec_sym_cache.strtab_ + needed_offsets[n], 255);
             needed_queue[queue_len].name_[255] = '\0';
         }
-        else
+        else if (loaded_libs[0].dt_strtab_)
         {
-            elf__fetch_user_dyn_str(pml4, loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, needed_offsets[n], needed_queue[queue_len].name_, 256);
+            elf__fetch_user_dyn_str(pml4, exec_base + loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, needed_offsets[n], needed_queue[queue_len].name_, 256);
         }
         needed_queue[queue_len].req_idx_ = 0;
         if (needed_queue[queue_len].name_[0])
@@ -764,19 +765,27 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
         }
     }
     ret = elf__apply_rela_table(
-        pml4, 0, loaded_libs[0].dt_jmprel_, loaded_libs[0].dt_pltrelsz_,
+        pml4, exec_base,
+        loaded_libs[0].dt_jmprel_ ? (exec_base + loaded_libs[0].dt_jmprel_) : 0,
+        loaded_libs[0].dt_pltrelsz_,
         sizeof(struct elf64_rela),
-        loaded_libs[0].dt_symtab_, loaded_libs[0].dt_syment_,
-        loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_,
+        loaded_libs[0].dt_symtab_ ? (exec_base + loaded_libs[0].dt_symtab_) : 0,
+        loaded_libs[0].dt_syment_,
+        loaded_libs[0].dt_strtab_ ? (exec_base + loaded_libs[0].dt_strtab_) : 0,
+        loaded_libs[0].dt_strsz_,
         &exec_sym_cache, 0, 0,
         &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
     if (ret != 0)
         goto cleanup;
     ret = elf__apply_rela_table(
-        pml4, 0, loaded_libs[0].dt_rela_, loaded_libs[0].dt_relasz_,
+        pml4, exec_base,
+        loaded_libs[0].dt_rela_ ? (exec_base + loaded_libs[0].dt_rela_) : 0,
+        loaded_libs[0].dt_relasz_,
         loaded_libs[0].dt_relaent_,
-        loaded_libs[0].dt_symtab_, loaded_libs[0].dt_syment_,
-        loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_,
+        loaded_libs[0].dt_symtab_ ? (exec_base + loaded_libs[0].dt_symtab_) : 0,
+        loaded_libs[0].dt_syment_,
+        loaded_libs[0].dt_strtab_ ? (exec_base + loaded_libs[0].dt_strtab_) : 0,
+        loaded_libs[0].dt_strsz_,
         &exec_sym_cache, 0, 0,
         &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
     if (ret != 0)
@@ -796,8 +805,8 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
         {
             elf__fetch_obj_init(pml4, loaded_libs[l].base_vaddr_, loaded_libs[l].dt_init_, loaded_libs[l].dt_init_array_, loaded_libs[l].dt_init_arraysz_, out_initfini);
         }
-        elf__fetch_obj_init(pml4, 0, loaded_libs[0].dt_init_, loaded_libs[0].dt_init_array_, loaded_libs[0].dt_init_arraysz_, out_initfini);
-        elf__fetch_obj_fini(pml4, 0, loaded_libs[0].dt_fini_, loaded_libs[0].dt_fini_array_, loaded_libs[0].dt_fini_arraysz_, out_initfini);
+        elf__fetch_obj_init(pml4, exec_base, loaded_libs[0].dt_init_, loaded_libs[0].dt_init_array_, loaded_libs[0].dt_init_arraysz_, out_initfini);
+        elf__fetch_obj_fini(pml4, exec_base, loaded_libs[0].dt_fini_, loaded_libs[0].dt_fini_array_, loaded_libs[0].dt_fini_arraysz_, out_initfini);
         for (int l = 1; l <= num_loaded_libs; l++)
         {
             elf__fetch_obj_fini(pml4, loaded_libs[l].base_vaddr_, loaded_libs[l].dt_fini_, loaded_libs[l].dt_fini_array_, loaded_libs[l].dt_fini_arraysz_, out_initfini);
