@@ -17,6 +17,7 @@ void jobs__init(void)
         jobs_table__[i].cmd_[0] = '\0';
         jobs_table__[i].state_ = _job_empty;
         jobs_table__[i].exit_code_ = 0;
+        jobs_table__[i].stop_sig_ = 0;
         jobs_table__[i].is_notified_ = false;
         jobs_table__[i].has_saved_term_ = false;
     }
@@ -53,21 +54,51 @@ static int jobs__insert(int pid, const char *cmd, int init_state)
     jobs_table__[slot].cmd_[sizeof(jobs_table__[slot].cmd_) - 1] = '\0';
     jobs_table__[slot].state_ = init_state;
     jobs_table__[slot].exit_code_ = 0;
+    jobs_table__[slot].stop_sig_ = (init_state == _job_stopped) ? SIGTSTP : 0;
     jobs_table__[slot].is_notified_ = false;
     return jid;
+}
+static const char *jobs__sig_name(int sig)
+{
+    switch (sig)
+    {
+    case SIGSTOP:
+        return "SIGSTOP";
+    case SIGTSTP:
+        return "SIGTSTP";
+    case SIGTTIN:
+        return "SIGTTIN";
+    case SIGTTOU:
+        return "SIGTTOU";
+    default:
+        return NULL;
+    }
+}
+static void jobs__fmt_stop_label(int sig, char *out, usize cap)
+{
+    const char *sname = jobs__sig_name(sig);
+    if (sname)
+        snprintf(out, cap, "stopped (%s)", sname);
+    else if (sig > 0)
+        snprintf(out, cap, "stopped (%d)", sig);
+    else
+        snprintf(out, cap, "stopped");
 }
 int jobs__add(int pid, const char *cmd)
 {
     int jid = jobs__insert(pid, cmd, _job_running);
     if (jid > 0)
+    {
+        shell_last_bg_pid__ = pid;
         printf("[%d] %d\n", jid, pid);
+    }
     return jid;
 }
 int jobs__add_stopped(int pid, const char *cmd)
 {
     int jid = jobs__insert(pid, cmd, _job_stopped);
     if (jid > 0)
-        printf("\n[%d]+ stopped               %s\n", jid, cmd ? cmd : "");
+        printf("\n[%d]+ stopped (SIGTSTP)     %s\n", jid, cmd ? cmd : "");
     return jid;
 }
 static int jobs__decode_status(int status)
@@ -78,7 +109,7 @@ static int jobs__decode_status(int status)
         return 128 + WTERMSIG(status);
     return status;
 }
-void jobs__poll(void)
+void jobs__poll_ex(bool is_quiet)
 {
     int status = 0;
     int pid = 0;
@@ -93,19 +124,29 @@ void jobs__poll(void)
                 if (WIFSTOPPED(status))
                 {
                     jobs_table__[i].state_ = _job_stopped;
-                    printf("[%d]+ stopped (%d)            %s\n", jobs_table__[i].id_, WSTOPSIG(status), jobs_table__[i].cmd_);
+                    jobs_table__[i].stop_sig_ = WSTOPSIG(status);
+                    if (!is_quiet)
+                    {
+                        char lbl[32];
+                        jobs__fmt_stop_label(jobs_table__[i].stop_sig_, lbl, sizeof(lbl));
+                        printf("[%d]+ %-22s %s\n", jobs_table__[i].id_, lbl, jobs_table__[i].cmd_);
+                    }
                 }
                 else if (WIFCONTINUED(status))
                 {
                     jobs_table__[i].state_ = _job_running;
+                    jobs_table__[i].stop_sig_ = 0;
                 }
                 else
                 {
                     int code = jobs__decode_status(status);
                     jobs_table__[i].state_ = _job_done;
                     jobs_table__[i].exit_code_ = code;
-                    printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
-                    jobs_table__[i].state_ = _job_empty;
+                    if (!is_quiet)
+                    {
+                        printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
+                        jobs_table__[i].state_ = _job_empty;
+                    }
                 }
                 break;
             }
@@ -123,35 +164,75 @@ void jobs__poll(void)
                 int r = waitpid(jobs_table__[i].pid_, &dead_status, WNOHANG);
                 if (r > 0)
                     jobs_table__[i].exit_code_ = jobs__decode_status(dead_status);
-                printf("[%d]+ done                  %s\n", jobs_table__[i].id_, jobs_table__[i].cmd_);
-                jobs_table__[i].state_ = _job_empty;
+                jobs_table__[i].state_ = _job_done;
+                if (!is_quiet)
+                {
+                    printf("[%d]+ done                  %s\n", jobs_table__[i].id_, jobs_table__[i].cmd_);
+                    jobs_table__[i].state_ = _job_empty;
+                }
             }
         }
     }
 }
-int jobs__list(void)
+void jobs__poll(void)
+{
+    jobs__poll_ex(false);
+}
+int jobs__list_ex(int flags)
 {
     int count = 0;
+    bool is_long = (flags & JOBS_FLAG_LONG) != 0;
+    bool is_pids = (flags & JOBS_FLAG_PIDS) != 0;
+    bool is_run_only = (flags & JOBS_FLAG_RUNNING) != 0;
+    bool is_stop_only = (flags & JOBS_FLAG_STOPPED) != 0;
     for (int i = 0; i < MAX_JOBS; i++)
     {
-        if (jobs_table__[i].state_ == _job_running)
+        int st = jobs_table__[i].state_;
+        if (st == _job_empty)
+            continue;
+        if (is_run_only && !is_stop_only && st != _job_running)
+            continue;
+        if (is_stop_only && !is_run_only && st != _job_stopped)
+            continue;
+        if (is_pids)
         {
-            printf("[%d]+ running                 %s &\n", jobs_table__[i].id_, jobs_table__[i].cmd_);
+            printf("%d\n", jobs_table__[i].pid_);
+            if (st == _job_done)
+                jobs_table__[i].state_ = _job_empty;
             count++;
+            continue;
         }
-        else if (jobs_table__[i].state_ == _job_stopped)
+        char lbl[32];
+        if (st == _job_running)
+            snprintf(lbl, sizeof(lbl), "running");
+        else if (st == _job_stopped)
+            jobs__fmt_stop_label(jobs_table__[i].stop_sig_, lbl, sizeof(lbl));
+        else
+            snprintf(lbl, sizeof(lbl), "done (%d)", jobs_table__[i].exit_code_);
+        if (is_long)
         {
-            printf("[%d]+ stopped                 %s\n", jobs_table__[i].id_, jobs_table__[i].cmd_);
-            count++;
+            int pg = getpgid(jobs_table__[i].pid_);
+            if (pg <= 0)
+                pg = jobs_table__[i].pid_;
+            printf("[%d]+ %-6d (pgid %-5d) %-20s %s%s\n",
+                   jobs_table__[i].id_, jobs_table__[i].pid_, pg, lbl,
+                   jobs_table__[i].cmd_, (st == _job_running) ? " &" : "");
         }
-        else if (jobs_table__[i].state_ == _job_done)
+        else
         {
-            printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, jobs_table__[i].exit_code_, jobs_table__[i].cmd_);
+            printf("[%d]+ %-22s %s%s\n",
+                   jobs_table__[i].id_, lbl,
+                   jobs_table__[i].cmd_, (st == _job_running) ? " &" : "");
+        }
+        if (st == _job_done)
             jobs_table__[i].state_ = _job_empty;
-            count++;
-        }
+        count++;
     }
     return count;
+}
+int jobs__list(void)
+{
+    return jobs__list_ex(0);
 }
 int jobs__wait(int job_id)
 {
@@ -192,7 +273,6 @@ int jobs__wait(int job_id)
         fprintf(stderr, "wait: %d: no such job.\n\n", job_id);
         return 127;
     }
-    int wait_count = 0;
     for (int i = 0; i < MAX_JOBS; i++)
     {
         if (jobs_table__[i].state_ == _job_running)
@@ -210,10 +290,9 @@ int jobs__wait(int job_id)
             jobs_table__[i].exit_code_ = code;
             printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
             jobs_table__[i].state_ = _job_empty;
-            wait_count++;
         }
     }
-    return wait_count;
+    return 0;
 }
 static int jobs__find_slot(int id_or_pid, int want_state_a, int want_state_b)
 {
@@ -290,7 +369,10 @@ int jobs__fg(int job_id)
     if (WIFSTOPPED(status))
     {
         jobs_table__[slot].state_ = _job_stopped;
-        printf("\n[%d]+ stopped               %s\n", jobs_table__[slot].id_, jobs_table__[slot].cmd_);
+        jobs_table__[slot].stop_sig_ = WSTOPSIG(status);
+        char lbl[32];
+        jobs__fmt_stop_label(jobs_table__[slot].stop_sig_, lbl, sizeof(lbl));
+        printf("\n[%d]+ %-22s %s\n", jobs_table__[slot].id_, lbl, jobs_table__[slot].cmd_);
         return 128 + WSTOPSIG(status);
     }
     jobs_table__[slot].state_ = _job_empty;
