@@ -1,5 +1,5 @@
 // nvme.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "nvme.h"
 #include "blkdev.h"
 #include "pci.h"
@@ -73,6 +73,7 @@ struct nvme_ctrl
     int ns_cnt_;
     smp_spinlock_t lock_;
     int idx_;
+    bool is_faulted_;
 };
 static struct nvme_ctrl nvme_ctrls__[NVME_MAX_CTRLS];
 static int nvme_ctrl_cnt__ = 0;
@@ -139,6 +140,8 @@ static bool nvme_setup_prp(struct nvme_ctrl *ctrl, struct nvme_sqe *cmd, u64 buf
 // locked: caller holds ctrl->lock_ ->
 static int nvme_submit_sync__(struct nvme_ctrl *ctrl, struct nvme_queue *q, const struct nvme_sqe *in_cmd, u32 *out_res)
 {
+    if (ctrl->is_faulted_)
+        return -err_io;
     u16 cid = ++q->next_cid_;
     if (cid == 0)
         cid = ++q->next_cid_;
@@ -175,10 +178,14 @@ static int nvme_submit_sync__(struct nvme_ctrl *ctrl, struct nvme_queue *q, cons
                 return 0;
             }
         }
-        if (nvme_r32(ctrl->mmio_, 0x1C) & 2U)
+        if ((nvme_r32(ctrl->mmio_, 0x1C) & 2U) || (tsc__fetch_us() - start >= NVME_CMD_TIMEOUT_US))
+        {
+            // reset controller to stop in-flight DMA before returning buffers
+            nvme_w32(ctrl->mmio_, 0x14, nvme_r32(ctrl->mmio_, 0x14) & ~1U);
+            nvme_wait_rdy(ctrl->mmio_, false, 1000000ULL);
+            ctrl->is_faulted_ = true;
             return -err_io;
-        if (tsc__fetch_us() - start >= NVME_CMD_TIMEOUT_US)
-            return -err_io;
+        }
         __asm__ __volatile__("pause");
     }
 }
