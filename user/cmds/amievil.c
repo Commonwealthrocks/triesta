@@ -1,5 +1,5 @@
 // amievil.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
@@ -12,9 +12,13 @@ int main(int argc, char **argv)
     {
         if (is_help_flag(argv[i]))
         {
-            printf("Usage: amievil [options]\n\n");
-            printf("Options:\n");
-            printf("  -h, /?, --help  Show this help message\n\n");
+            static const char *const usage[] = {"amievil [options]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-v, /v, --lyrics", "print extended output"},
+                {"-h, --help, /?, /h", "display this help and exit"}
+            };
+            static const struct cmd_help_spec spec = {"amievil", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             return 0;
         }
         if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "/v") == 0 || strcmp(argv[i], "/V") == 0 || strcmp(argv[i], "--lyrics") == 0)
@@ -25,16 +29,17 @@ int main(int argc, char **argv)
     char username[32] = {0};
     if (getusername(username, sizeof(username)) != 0 || username[0] == '\0')
         cmd__uid_to_name((u32)uid, username, sizeof(username));
-    printf("User: %s (UID: %d, EUID: %d)\n", username, uid, euid);
+    cmd__info_line("amievil", "user %s (UID %d, EUID %d)", username, uid, euid);
     if (euid == 0)
-        printf("\033[31;1mYes, you are (Administrator user).\033[0m\n\n");
+        cmd__info_line("amievil", "yes, you are (administrator user)");
     else
     {
-        printf("\033[36mNo, just an ordinary mortal...\033[0m (non-Administrator user)\n");
-        printf("Hint: run with '\033[33mkrnl amievil\033[0m' to elevate.\n\n");
+        cmd__info_line("amievil", "no, just an ordinary mortal (non-administrator user)");
+        cmd__info_line("amievil", "hint: run 'krnl amievil' to elevate");
     }
     if (is_verbose)
-        printf("\n\"Am I Evil? Yes I am!\n Am I Evil? I am man, yes I am!\"\n\n");
+        printf("\"Am I Evil? Yes I am!\"\n\"Am I Evil? I am man, yes I am!\"\n");
+    printf("\n");
     return (euid == 0) ? 0 : 1;
 }
 
