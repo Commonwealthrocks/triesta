@@ -251,8 +251,7 @@ u64 sys_setresuid_handler(u64 arg1, u64 arg2, u64 arg3)
         cur_task->uid_ = ruid;
     if (euid != -1)
     {
-        if (cur_task->euid_ == 0 || euid == 0)
-            apply_euid_name(cur_task, euid, 0);
+        apply_euid_name(cur_task, euid, 0);
         cur_task->euid_ = euid;
     }
     if (suid != -1)
@@ -269,6 +268,8 @@ u64 sys_setresgid_handler(u64 arg1, u64 arg2, u64 arg3)
     int rgid = (int)arg1;
     int egid = (int)arg2;
     int sgid = (int)arg3;
+    if (rgid < -1 || egid < -1 || sgid < -1)
+        return (u64)-err_inval;
     if (cur_task->euid_ != 0)
     {
         if (rgid != -1 && rgid != cur_task->gid_ &&
@@ -449,6 +450,7 @@ u64 sys_chroot_handler(u64 arg1, u64 arg2, u64 arg3)
     vfs__norm_task_path(kpath, vfs__fetch_cur_cwd(), new_root, (int)sizeof(new_root));
     strncpy(cur_task->root_dir_, new_root, 255);
     cur_task->root_dir_[255] = '\0';
+    strcpy(cur_task->cwd_, "/");
     return 0;
 }
 
