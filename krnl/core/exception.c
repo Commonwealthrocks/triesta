@@ -107,14 +107,15 @@ void exception_handler(struct exc_regs *regs)
             sig = 7;
         if (cur_task)
         {
+            void (**handlers)(int) = task__sig_handlers(cur_task);
             if (sig != 11)
             {
-                if (cur_task->sig_handlers_[sig] != 0 && cur_task->sig_handlers_[sig] != (void (*)(int))1 && sig__deliver_frame(cur_task, (u64 *)regs, 2, sig, cur_task->sig_handlers_[sig]) != 0)
+                if (handlers[sig] != 0 && handlers[sig] != (void (*)(int))1 && sig__deliver_frame(cur_task, (u64 *)regs, 2, sig, handlers[sig]) != 0)
                     return;
             }
-            else if (cur_task->sig_handlers_[11] != 0 && cur_task->sig_handlers_[11] != (void (*)(int))1 && regs->rip_ >= 0x400000000ULL && regs->rsp_ >= 0x400000000ULL && regs->rsp_ < 0x8000000000ULL)
+            else if (handlers[11] != 0 && handlers[11] != (void (*)(int))1 && regs->rip_ >= 0x400000000ULL && regs->rsp_ >= 0x400000000ULL && regs->rsp_ < 0x8000000000ULL)
             {
-                if (sig__deliver_frame(cur_task, (u64 *)regs, 2, 11, cur_task->sig_handlers_[11]) != 0)
+                if (sig__deliver_frame(cur_task, (u64 *)regs, 2, 11, handlers[11]) != 0)
                     return;
             }
         }
@@ -164,7 +165,7 @@ void exception_handler(struct exc_regs *regs)
         term__print(" - process terminated]\n");
         video__flush();
         if (cur_task)
-            task__terminate_cur(128 + sig, sig);
+            task__fatal_sig(sig);
         smp__send_ipi(smp__fetch_cpu_id(), 0xFD);
         while (1)
             __asm__ __volatile__("sti\n\thlt\n\tcli");
