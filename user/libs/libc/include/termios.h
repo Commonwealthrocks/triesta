@@ -1,11 +1,14 @@
 // termios.h
-// last updated: 17/11/2026
+// last updated: 16/12/2026
 #pragma once
 #include <sys/ioctl.h>
 typedef unsigned int tcflag_t;
 typedef unsigned char cc_t;
 typedef unsigned int speed_t;
 #define NCCS 32
+#ifndef _POSIX_VDISABLE
+#define _POSIX_VDISABLE 0
+#endif
 // c_iflag
 #define IGNBRK 0000001
 #define BRKINT 0000002
