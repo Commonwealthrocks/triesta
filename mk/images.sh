@@ -239,7 +239,8 @@ mk_rootfs() {
         [ -d "$gcc_pkg/libexec" ] && cp -a "$gcc_pkg/libexec/"* "$stg/System/Libraries/gcc/libexec/"
         cp -alf "$stg/System/Libraries/gcc/include/"* "$stg/System/POSIX/Include/"
         cp -alf "$stg/System/Libraries/gcc/lib/"* "$stg/System/POSIX/Lib/"
-        cp -alf "$stg/System/Libraries/gcc/libexec" "$stg/System/POSIX/Libexec"
+        mkdir -p "$stg/System/POSIX/Libexec"
+        cp -alf "$stg/System/Libraries/gcc/libexec/"* "$stg/System/POSIX/Libexec/"
     fi
     chown -R 0:0 "$stg"
     chown -R 1000:1000 "$stg/Users/Common"
