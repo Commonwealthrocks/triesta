@@ -1,0 +1,265 @@
+// ipcfs.c
+// last updated: 17/11/2026
+#include "ipcfs.h"
+#include "posix/errno.h"
+#include "core/lock.h"
+#include "dlib/string.h"
+#include "mm/heap.h"
+#define MAX_IPC_CHANNELS 64
+#define IPC_BUFFER_SIZE 4096
+struct ipc_chan
+{
+    char name_[64];
+    char *buf_;
+    u32 head_;
+    u32 tail_;
+    u32 cnt_;
+    bool is_used_;
+};
+static struct ipc_chan channels__[MAX_IPC_CHANNELS];
+static bool is_ipc_init__ = false;
+void ipcfs__init(void)
+{
+    if (is_ipc_init__)
+        return;
+    for (int i = 0; i < MAX_IPC_CHANNELS; i++)
+    {
+        channels__[i].is_used_ = false;
+        channels__[i].head_ = 0;
+        channels__[i].tail_ = 0;
+        channels__[i].cnt_ = 0;
+        channels__[i].name_[0] = '\0';
+        channels__[i].buf_ = (char *)malloc_kern(IPC_BUFFER_SIZE);
+        if (channels__[i].buf_)
+            memset(channels__[i].buf_, 0, IPC_BUFFER_SIZE);
+    }
+    const char *defs[] = {"desktop", "notify", "audio", "clipboard"};
+    for (int i = 0; i < 4; i++)
+    {
+        channels__[i].is_used_ = true;
+        strncpy(channels__[i].name_, defs[i], 63);
+        channels__[i].name_[63] = '\0';
+    }
+    is_ipc_init__ = true;
+}
+static int ipcfs__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
+{
+    (void)off;
+    if (!node || !node->ptr_ || !out_buf || sz == 0)
+        return 0;
+    struct ipc_chan *ch = (struct ipc_chan *)node->ptr_;
+    if (!ch->buf_)
+        return 0;
+    irq_flags_t flags = irq_save();
+    if (ch->cnt_ == 0)
+    {
+        irq_restore(flags);
+        return 0;
+    }
+    u32 to_read = sz;
+    if (to_read > ch->cnt_)
+        to_read = ch->cnt_;
+    for (u32 i = 0; i < to_read; i++)
+    {
+        out_buf[i] = (u8)ch->buf_[ch->tail_];
+        ch->tail_ = (ch->tail_ + 1) % IPC_BUFFER_SIZE;
+    }
+    ch->cnt_ -= to_read;
+    irq_restore(flags);
+    return (int)to_read;
+}
+static int ipcfs__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
+{
+    (void)off;
+    if (!node || !node->ptr_ || !buf || sz == 0)
+        return 0;
+    struct ipc_chan *ch = (struct ipc_chan *)node->ptr_;
+    if (!ch->buf_)
+        return 0;
+    irq_flags_t flags = irq_save();
+    u32 space_left = IPC_BUFFER_SIZE - ch->cnt_;
+    if (space_left == 0)
+    {
+        irq_restore(flags);
+        return 0;
+    }
+    u32 to_write = sz;
+    if (to_write > space_left)
+        to_write = space_left;
+    for (u32 i = 0; i < to_write; i++)
+    {
+        ch->buf_[ch->head_] = (char)buf[i];
+        ch->head_ = (ch->head_ + 1) % IPC_BUFFER_SIZE;
+    }
+    ch->cnt_ += to_write;
+    irq_restore(flags);
+    return (int)to_write;
+}
+static void ipcfs__close(struct vfs_node *node)
+{
+    (void)node;
+}
+bool has_ipc_data(struct vfs_node *node)
+{
+    if (!node || node->read_ != ipcfs__read || !node->ptr_)
+        return false;
+    struct ipc_chan *ch = (struct ipc_chan *)node->ptr_;
+    if (!ch->is_used_)
+        return true;
+    return (ch->cnt_ > 0);
+}
+bool can_ipc_write(struct vfs_node *node)
+{
+    if (!node || node->write_ != ipcfs__write || !node->ptr_)
+        return false;
+    struct ipc_chan *ch = (struct ipc_chan *)node->ptr_;
+    return (ch->cnt_ < IPC_BUFFER_SIZE);
+}
+static int ipcfs__mount(int drive, struct vfs_mount *mount)
+{
+    (void)drive;
+    (void)mount;
+    ipcfs__init();
+    return 0;
+}
+static int ipcfs__open_node(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node)
+{
+    (void)mount;
+    if (!path || !out_node)
+        return -err_inval;
+    ipcfs__init();
+    while (*path == '/')
+        path++;
+    if (*path == '\0')
+        return -err_isdir;
+    struct ipc_chan *target = 0;
+    for (int i = 0; i < MAX_IPC_CHANNELS; i++)
+    {
+        if (channels__[i].is_used_ && strcmp(channels__[i].name_, path) == 0)
+        {
+            target = &channels__[i];
+            break;
+        }
+    }
+    if (!target && (flags & O_CREAT))
+    {
+        for (int i = 0; i < MAX_IPC_CHANNELS; i++)
+        {
+            if (!channels__[i].is_used_)
+            {
+                channels__[i].is_used_ = true;
+                strncpy(channels__[i].name_, path, 63);
+                channels__[i].name_[63] = '\0';
+                channels__[i].head_ = 0;
+                channels__[i].tail_ = 0;
+                channels__[i].cnt_ = 0;
+                target = &channels__[i];
+                break;
+            }
+        }
+    }
+    if (!target)
+        return (flags & O_CREAT) ? -err_nospc : -err_noent;
+    struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+    if (!node)
+        return -err_nomem;
+    memset(node, 0, sizeof(struct vfs_node));
+    strncpy(node->name_, target->name_, 255);
+    node->name_[255] = '\0';
+    node->size_ = target->cnt_;
+    node->inode_ = 1;
+    node->read_ = ipcfs__read;
+    node->write_ = ipcfs__write;
+    node->close_ = ipcfs__close;
+    node->ptr_ = (void *)target;
+    *out_node = node;
+    return 0;
+}
+static int ipcfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+{
+    (void)mount;
+    if (!entries || max_entries <= 0)
+        return -err_inval;
+    ipcfs__init();
+    while (*path == '/')
+        path++;
+    if (*path != '\0')
+        return -err_notdir;
+    int count = 0;
+    for (int i = 0; i < MAX_IPC_CHANNELS && count < max_entries; i++)
+    {
+        if (channels__[i].is_used_)
+        {
+            strncpy(entries[count].name_, channels__[i].name_, 63);
+            entries[count].name_[63] = '\0';
+            entries[count].size_ = channels__[i].cnt_;
+            entries[count].is_dir_ = false;
+            count++;
+        }
+    }
+    return count;
+}
+static int ipcfs__stat(struct vfs_mount *mount, const char *path, struct stat *out_st)
+{
+    (void)mount;
+    if (!path || !out_st)
+        return -err_inval;
+    ipcfs__init();
+    while (*path == '/')
+        path++;
+    if (*path == '\0')
+    {
+        out_st->is_dir_ = 1;
+        out_st->size_ = 0;
+        return 0;
+    }
+    for (int i = 0; i < MAX_IPC_CHANNELS; i++)
+    {
+        if (channels__[i].is_used_ && strcmp(channels__[i].name_, path) == 0)
+        {
+            out_st->is_dir_ = 0;
+            out_st->size_ = channels__[i].cnt_;
+            return 0;
+        }
+    }
+    return -err_noent;
+}
+static int ipcfs__unlink(struct vfs_mount *mount, const char *path)
+{
+    (void)mount;
+    if (!path)
+        return -err_inval;
+    ipcfs__init();
+    while (*path == '/')
+        path++;
+    if (*path == '\0')
+        return -err_isdir;
+    irq_flags_t flags = irq_save();
+    for (int i = 0; i < MAX_IPC_CHANNELS; i++)
+    {
+        if (channels__[i].is_used_ && strcmp(channels__[i].name_, path) == 0)
+        {
+            channels__[i].is_used_ = false;
+            channels__[i].head_ = 0;
+            channels__[i].tail_ = 0;
+            channels__[i].cnt_ = 0;
+            channels__[i].name_[0] = '\0';
+            irq_restore(flags);
+            return 0;
+        }
+    }
+    irq_restore(flags);
+    return -err_noent;
+}
+struct vfs_fs_ops ipc_fs_ops__ =
+    {
+        .name_ = "ipcfs",
+        .mount_ = ipcfs__mount,
+        .open_node_ = ipcfs__open_node,
+        .readdir_ = ipcfs__readdir,
+        .mkdir_ = 0,
+        .unlink_ = ipcfs__unlink,
+        .rename_ = 0,
+        .stat_ = ipcfs__stat};
+
+// end
