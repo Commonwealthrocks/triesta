@@ -1,5 +1,5 @@
 // vfs_mount.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -7,6 +7,7 @@
 #include "dlib/string.h"
 #include "fs/path_handler.h"
 #include "fs/ext2.h"
+#include "fs/ext4.h"
 #include "fs/fat32.h"
 #include "drivers/blkdev.h"
 #include "drivers/bcache.h"
@@ -204,7 +205,7 @@ int vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int s
 }
 static bool is_blk_fs_ops(const struct vfs_fs_ops *ops)
 {
-    return ops && ops->name_ && (strcmp(ops->name_, "ext2") == 0 || strcmp(ops->name_, "fat32") == 0);
+    return ops && ops->name_ && (strcmp(ops->name_, "ext2") == 0 || strcmp(ops->name_, "ext4") == 0 || strcmp(ops->name_, "fat32") == 0);
 }
 static bool is_path_under_prefix(const char *path, const char *prefix)
 {
@@ -669,12 +670,15 @@ int vfs__mount_blkdev_ex(const char *dev_name, const char *mount_point, const ch
             if (!st.is_dir_)
                 return -err_notdir;
         }
+        bool is_try_ext4 = (!fs_type || !fs_type[0] || vfs__strcasecmp(fs_type, "auto") == 0 || vfs__strcasecmp(fs_type, "ext4") == 0);
         bool is_try_ext2 = (!fs_type || !fs_type[0] || vfs__strcasecmp(fs_type, "auto") == 0 || vfs__strcasecmp(fs_type, "ext2") == 0);
         bool is_try_fat32 = (!fs_type || !fs_type[0] || vfs__strcasecmp(fs_type, "auto") == 0 || vfs__strcasecmp(fs_type, "fat32") == 0);
-        if (!is_try_ext2 && !is_try_fat32)
+        if (!is_try_ext4 && !is_try_ext2 && !is_try_fat32)
             return -err_inval;
         int mres = -err_inval;
-        if (is_try_ext2)
+        if (is_try_ext4)
+            mres = vfs__mount(safe_mp, drive, &ext4_fs_ops__);
+        if (mres != 0 && mres != -err_busy && is_try_ext2)
             mres = vfs__mount(safe_mp, drive, &ext2_fs_ops__);
         if (mres != 0 && mres != -err_busy && is_try_fat32)
             mres = vfs__mount(safe_mp, drive, &fat32_fs_ops__);
