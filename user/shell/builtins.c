@@ -1056,18 +1056,53 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     }
     if (strcmp(input, "jobs") == 0 || has_prefix(input, "jobs "))
     {
-        if (strstr(input, "-h") || strstr(input, "--help"))
+        int jflags = 0;
+        if (has_prefix(input, "jobs "))
         {
-            static const char *const usage[] = {"jobs"};
-            static const struct cmd_opt_doc opts[] = {
-                {"-h, --help", "display this help and exit"}};
-            static const struct cmd_help_spec spec = {"jobs", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
-            cmd__print_help(&spec);
-            *out_exit_code = 0;
-            return true;
+            char *p = input + 5;
+            while (*p)
+            {
+                while (*p == ' ' || *p == '\t')
+                    p++;
+                if (!*p)
+                    break;
+                if (strcmp(p, "-h") == 0 || strncmp(p, "-h ", 3) == 0 || strcmp(p, "--help") == 0 || strncmp(p, "--help ", 7) == 0)
+                {
+                    static const char *const usage[] = {"jobs [-l | -p] [-r | -s]"};
+                    static const struct cmd_opt_doc opts[] = {
+                        {"-l", "list PIDs and PGIDs in addition to normal information"},
+                        {"-p", "list process IDs only"},
+                        {"-r", "list only running jobs"},
+                        {"-s", "list only stopped jobs"},
+                        {"-h, --help", "display this help and exit"}};
+                    static const struct cmd_help_spec spec = {"jobs", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+                    cmd__print_help(&spec);
+                    *out_exit_code = 0;
+                    return true;
+                }
+                if (*p == '-' && p[1] != '\0')
+                {
+                    p++;
+                    while (*p && *p != ' ' && *p != '\t')
+                    {
+                        if (*p == 'l')
+                            jflags |= JOBS_FLAG_LONG;
+                        else if (*p == 'p')
+                            jflags |= JOBS_FLAG_PIDS;
+                        else if (*p == 'r')
+                            jflags |= JOBS_FLAG_RUNNING;
+                        else if (*p == 's')
+                            jflags |= JOBS_FLAG_STOPPED;
+                        p++;
+                    }
+                    continue;
+                }
+                while (*p && *p != ' ' && *p != '\t')
+                    p++;
+            }
         }
-        jobs__poll();
-        jobs__list();
+        jobs__poll_ex(true);
+        jobs__list_ex(jflags);
         *out_exit_code = 0;
         return true;
     }
@@ -1142,7 +1177,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                 sbuf[si++] = *p++;
             sbuf[si] = '\0';
             int parsed = shell__parse_trap_sig(sbuf);
-            if (parsed > 0)
+            if (parsed >= 0)
                 sig = parsed;
             while (*p == ' ' || *p == '\t')
                 p++;
@@ -1156,7 +1191,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                 sbuf[si++] = *p++;
             sbuf[si] = '\0';
             int parsed = shell__parse_trap_sig(sbuf);
-            if (parsed > 0)
+            if (parsed >= 0)
                 sig = parsed;
             while (*p == ' ' || *p == '\t')
                 p++;
