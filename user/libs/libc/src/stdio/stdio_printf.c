@@ -1,11 +1,12 @@
 // stdio_printf.c
-// last updated: 29/11/2026
+// last updated: 22/12/2026
 #include "stdio_internal.h"
 #include <errno.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <unistd.h>
-int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
+static int vsnprintf_core(char *str, unsigned long size, const char *format, va_list args, bool is_skip_n)
 {
     if (!format)
     {
@@ -678,9 +679,29 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
             else if (*format == 'n')
             {
                 if (is_long)
-                    *va_arg(args, long long *) = (long long)out_idx;
+                {
+                    long long *p = va_arg(args, long long *);
+                    if (!is_skip_n && p)
+                        *p = (long long)out_idx;
+                }
+                else if (is_short >= 2)
+                {
+                    signed char *p = va_arg(args, signed char *);
+                    if (!is_skip_n && p)
+                        *p = (signed char)out_idx;
+                }
+                else if (is_short == 1)
+                {
+                    short *p = va_arg(args, short *);
+                    if (!is_skip_n && p)
+                        *p = (short)out_idx;
+                }
                 else
-                    *va_arg(args, int *) = (int)out_idx;
+                {
+                    int *p = va_arg(args, int *);
+                    if (!is_skip_n && p)
+                        *p = (int)out_idx;
+                }
             }
             else if (*format == 'c')
             {
@@ -727,6 +748,10 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
     }
     return (int)out_idx;
 }
+int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
+{
+    return vsnprintf_core(str, size, format, args, false);
+}
 int vfprintf(FILE *stream, const char *format, va_list args)
 {
     if (!format)
@@ -737,7 +762,7 @@ int vfprintf(FILE *stream, const char *format, va_list args)
     va_list copy;
     va_copy(copy, args);
     char stack_buf[4096];
-    int len = vsnprintf(stack_buf, sizeof(stack_buf), format, args);
+    int len = vsnprintf_core(stack_buf, sizeof(stack_buf), format, args, false);
     if (len < 0)
     {
         va_end(copy);
@@ -745,22 +770,23 @@ int vfprintf(FILE *stream, const char *format, va_list args)
     }
     if (len < (int)sizeof(stack_buf))
     {
-        fwrite(stack_buf, 1, (size_t)len, stream);
         va_end(copy);
+        if (len > 0 && fwrite(stack_buf, 1, (size_t)len, stream) != (size_t)len)
+            return -1;
         return len;
     }
     char *dyn = (char *)malloc((unsigned long)len + 1UL);
     if (!dyn)
     {
-        fwrite(stack_buf, 1, sizeof(stack_buf) - 1, stream);
         va_end(copy);
-        return (int)(sizeof(stack_buf) - 1);
+        errno = ENOMEM;
+        return -1;
     }
-    vsnprintf(dyn, (unsigned long)len + 1UL, format, copy);
+    vsnprintf_core(dyn, (unsigned long)len + 1UL, format, copy, true);
     va_end(copy);
-    fwrite(dyn, 1, (size_t)len, stream);
+    size_t wr = fwrite(dyn, 1, (size_t)len, stream);
     free(dyn);
-    return len;
+    return (wr == (size_t)len) ? len : -1;
 }
 int fprintf(FILE *stream, const char *format, ...)
 {
@@ -812,7 +838,7 @@ int vasprintf(char **strp, const char *format, va_list args)
     *strp = NULL;
     va_list copy;
     va_copy(copy, args);
-    int len = vsnprintf(NULL, 0, format, copy);
+    int len = vsnprintf_core(NULL, 0, format, copy, true);
     va_end(copy);
     if (len < 0)
         return -1;
