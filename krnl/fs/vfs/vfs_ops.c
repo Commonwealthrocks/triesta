@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -450,10 +450,9 @@ int vfs__read_node(struct vfs_node *node, u8 *buf, int count)
     u64 read_off = 0;
     if (!is_stream)
     {
-        irq_flags_t iof;
-        spin_lock_irqsave(&node->io_lock__, &iof);
+        kmutex__lock(&node->io_lock__);
         read_off = node->position_;
-        spin_unlock_irqrestore(&node->io_lock__, iof);
+        kmutex__unlock(&node->io_lock__);
     }
     int read_bytes = node->read_(node, read_off, (u32)count, buf);
     if (read_bytes > 0 && !node->is_socket_ && !node->is_pty_)
@@ -462,10 +461,9 @@ int vfs__read_node(struct vfs_node *node, u8 *buf, int count)
             page_cache__sync_read(node->dev_, node->inode_, read_off, (u32)read_bytes, buf);
         if (!is_stream)
         {
-            irq_flags_t iof;
-            spin_lock_irqsave(&node->io_lock__, &iof);
+            kmutex__lock(&node->io_lock__);
             node->position_ += (u64)read_bytes;
-            spin_unlock_irqrestore(&node->io_lock__, iof);
+            kmutex__unlock(&node->io_lock__);
         }
     }
     return read_bytes;
@@ -541,8 +539,7 @@ int vfs__write_node(struct vfs_node *node, const u8 *buf, int count)
         u64 write_off = node->position_;
         return node->write_(node, write_off, (u32)count, buf);
     }
-    irq_flags_t iof;
-    spin_lock_irqsave(&node->io_lock__, &iof);
+    kmutex__lock(&node->io_lock__);
     if (node->flags_ & O_APPEND)
     {
         if (node->stat_)
@@ -561,7 +558,7 @@ int vfs__write_node(struct vfs_node *node, const u8 *buf, int count)
         if (node->position_ > node->size_)
             node->size_ = node->position_;
     }
-    spin_unlock_irqrestore(&node->io_lock__, iof);
+    kmutex__unlock(&node->io_lock__);
     if (written_bytes > 0 && node->inode_)
     {
         page_cache__sync_write(node->dev_, node->inode_, write_off, (u32)written_bytes, buf);
@@ -616,12 +613,11 @@ int vfs__pwrite_node(struct vfs_node *node, const u8 *buf, int count, u64 off)
         return -err_inval;
     if (count == 0)
         return 0;
-    irq_flags_t iof;
-    spin_lock_irqsave(&node->io_lock__, &iof);
+    kmutex__lock(&node->io_lock__);
     int written_bytes = node->write_(node, off, (u32)count, buf);
     if (written_bytes > 0 && off + (u64)written_bytes > node->size_)
         node->size_ = off + (u64)written_bytes;
-    spin_unlock_irqrestore(&node->io_lock__, iof);
+    kmutex__unlock(&node->io_lock__);
     if (written_bytes > 0 && node->inode_)
     {
         page_cache__sync_write(node->dev_, node->inode_, off, (u32)written_bytes, buf);
@@ -641,8 +637,7 @@ i64 vfs__seek2(int fd, i64 off, int whence)
         vfs__rel_node(node);
         return -err_spipe;
     }
-    irq_flags_t iof;
-    spin_lock_irqsave(&node->io_lock__, &iof);
+    kmutex__lock(&node->io_lock__);
     i64 base = 0;
     if (whence == SEEK_SET)
         base = 0;
@@ -660,25 +655,25 @@ i64 vfs__seek2(int fd, i64 off, int whence)
     }
     else
     {
-        spin_unlock_irqrestore(&node->io_lock__, iof);
+        kmutex__unlock(&node->io_lock__);
         vfs__rel_node(node);
         return -err_inval;
     }
     if (off > 0 && base > 0x7FFFFFFFFFFFFFFFLL - off)
     {
-        spin_unlock_irqrestore(&node->io_lock__, iof);
+        kmutex__unlock(&node->io_lock__);
         vfs__rel_node(node);
         return -err_overflow;
     }
     i64 target = base + off;
     if (target < 0)
     {
-        spin_unlock_irqrestore(&node->io_lock__, iof);
+        kmutex__unlock(&node->io_lock__);
         vfs__rel_node(node);
         return -err_inval;
     }
     node->position_ = (u64)target;
-    spin_unlock_irqrestore(&node->io_lock__, iof);
+    kmutex__unlock(&node->io_lock__);
     vfs__rel_node(node);
     return target;
 }
@@ -687,14 +682,13 @@ int vfs__seek(int fd, int off)
     struct vfs_node *node = vfs__get_fd(fd);
     if (!node)
         return -err_badf;
-    irq_flags_t iof;
-    spin_lock_irqsave(&node->io_lock__, &iof);
+    kmutex__lock(&node->io_lock__);
     if (off < 0)
         off = 0;
     if ((u64)off > node->size_)
         off = (node->size_ > 0x7FFFFFFFULL) ? 0x7FFFFFFF : (int)node->size_;
     node->position_ = (u64)off;
-    spin_unlock_irqrestore(&node->io_lock__, iof);
+    kmutex__unlock(&node->io_lock__);
     vfs__rel_node(node);
     return off;
 }
