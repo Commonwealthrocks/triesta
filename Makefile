@@ -1,5 +1,5 @@
 ## Makefile
-## last updated: 20/11/2026
+## last updated: 24/11/2026
 .PHONY: all kernel user pkgs images uefi tests sysroot \
 	run run-only run-uefi boot qemu qemu-accel qemu-noaccel run-vga debug \
 	clean clean-os clean-pkgs rebuild rebuild-os rebuild-pkgs help
@@ -69,6 +69,8 @@ EDIT_SUB_SRCS = $(wildcard user/cmds/edit/*.c)
 EDIT_SUB_OBJS = $(patsubst user/cmds/edit/%.c,$(OBJ_DIR)/cmds/edit/%.o,$(EDIT_SUB_SRCS))
 SHELL_SRCS = $(wildcard user/shell/*.c)
 SHELL_OBJS = $(patsubst user/shell/%.c,$(OBJ_DIR)/shell/%.o,$(SHELL_SRCS))
+ASI_SRCS = $(wildcard user/services/asi/*.c)
+ASI_OBJS = $(patsubst user/services/asi/%.c,$(OBJ_DIR)/services/asi/%.o,$(ASI_SRCS))
 TELNETD_SRCS = $(wildcard user/services/telnetd/*.c)
 TELNETD_OBJS = $(patsubst user/services/telnetd/%.c,$(OBJ_DIR)/services/telnetd/%.o,$(TELNETD_SRCS))
 TEST_SRCS = $(wildcard user/tests/*.c)
@@ -188,11 +190,11 @@ $(OBJ_DIR)/shell/%.o: user/shell/%.c
 $(OBJ_DIR)/shell.elf: $(SHELL_OBJS) $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) user/linker_dyn.ld
 	@mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(SHELL_OBJS) $(LIBC_SO) -o $@
-$(OBJ_DIR)/user_asi.o: user/services/asi/asi.c
+$(OBJ_DIR)/services/asi/%.o: user/services/asi/%.c user/services/asi/asi.h
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
-$(OBJ_DIR)/asi.elf: $(OBJ_DIR)/user_asi.o $(OBJ_DIR)/tin_crt0.o $(LIBTIN32B_A) user/libs/libtin32b/tin.ld
-	$(LD) -m elf_x86_64 -Bstatic -pie --no-dynamic-linker -z relro -z now -z noexecstack -T user/libs/libtin32b/tin.ld $(OBJ_DIR)/tin_crt0.o $(OBJ_DIR)/user_asi.o $(LIBTIN32B_A) -o $@
+$(OBJ_DIR)/asi.elf: $(ASI_OBJS) $(OBJ_DIR)/tin_crt0.o $(LIBTIN32B_A) user/libs/libtin32b/tin.ld
+	$(LD) -m elf_x86_64 -Bstatic -pie --no-dynamic-linker -z relro -z now -z noexecstack -T user/libs/libtin32b/tin.ld $(OBJ_DIR)/tin_crt0.o $(ASI_OBJS) $(LIBTIN32B_A) -o $@
 $(OBJ_DIR)/init.elf: $(OBJ_DIR)/asi.elf
 	cp $< $@
 $(OBJ_DIR)/services/telnetd/%.o: user/services/telnetd/%.c
@@ -320,8 +322,8 @@ help:
 ALL_OS_DEP_FILES = $(patsubst %.o,%.d,$(KRNL_OBJS) $(BOOT_OBJS) \
 	$(LIBC_OBJS) $(LIBC_SO_OBJS) $(CRT_OBJS) $(LIBTIN32B_OBJS) $(OBJ_DIR)/tin_crt0.o \
 	$(LIBCRYPTO_OBJS) $(LIBCRYPTO_PIC_OBJS) \
-	$(EDIT_SUB_OBJS) $(SHELL_OBJS) $(TELNETD_OBJS)) \
-	$(OBJ_DIR)/user_asi.d $(OBJ_DIR)/cmds/edit.d \
+	$(EDIT_SUB_OBJS) $(SHELL_OBJS) $(ASI_OBJS) $(TELNETD_OBJS)) \
+	$(OBJ_DIR)/cmds/edit.d \
 	$(patsubst $(OBJ_DIR)/cmds/%.elf,$(OBJ_DIR)/cmds/%.d,$(CMD_ELFS)) \
 	$(patsubst $(OBJ_DIR)/tests/%.elf,$(OBJ_DIR)/tests/%.d,$(TEST_ELFS))
 ALL_PKG_DEP_FILES = $(patsubst %.o,%.d,$(ZLIB_OBJS) $(ZLIB_PIC_OBJS) \
