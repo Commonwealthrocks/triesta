@@ -1,5 +1,5 @@
 // stat.h
-// last updated: 27/11/2026
+// last updated: 20/12/2026
 #pragma once
 #include <sys/types.h>
 #include <time.h>
@@ -103,6 +103,8 @@ int __fstatat_ts2(int dirfd, const char *pathname, struct stat *buf, int flags);
     int fchmod(int fd, mode_t mode);
     int mkdir(const char *path, mode_t mode);
     int mkdirat(int dirfd, const char *pathname, mode_t mode);
+    int mkfifo(const char *path, mode_t mode);
+    int mknod(const char *path, mode_t mode, dev_t dev);
     int chown(const char *path, uid_t owner, gid_t group);
 // triestaos / ext2 inode file flags
 #define TRIESTA_FL_IMMUTABLE 0x00000010U
