@@ -198,6 +198,83 @@ ssize_t writev(int fd, const struct iovec *iov, int iovcnt)
     }
     return total;
 }
+ssize_t preadv(int fd, const struct iovec *iov, int iovcnt, off_t offset)
+{
+    if (iovcnt < 0 || offset < 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    ssize_t total = 0;
+    for (int i = 0; i < iovcnt; i++)
+    {
+        if (iov[i].iov_len == 0)
+            continue;
+        ssize_t n = pread(fd, iov[i].iov_base, iov[i].iov_len, offset + (off_t)total);
+        if (n < 0)
+            return total > 0 ? total : -1;
+        total += n;
+        if ((usize)n < iov[i].iov_len)
+            break;
+    }
+    return total;
+}
+ssize_t pwritev(int fd, const struct iovec *iov, int iovcnt, off_t offset)
+{
+    if (iovcnt < 0 || offset < 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    ssize_t total = 0;
+    for (int i = 0; i < iovcnt; i++)
+    {
+        if (iov[i].iov_len == 0)
+            continue;
+        ssize_t n = pwrite(fd, iov[i].iov_base, iov[i].iov_len, offset + (off_t)total);
+        if (n < 0)
+            return total > 0 ? total : -1;
+        total += n;
+        if ((usize)n < iov[i].iov_len)
+            break;
+    }
+    return total;
+}
+int lockf(int fd, int cmd, off_t len)
+{
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_whence = SEEK_CUR;
+    fl.l_start = 0;
+    fl.l_len = len;
+    if (cmd == F_ULOCK)
+    {
+        fl.l_type = F_UNLCK;
+        return fcntl(fd, F_SETLK, &fl);
+    }
+    if (cmd == F_LOCK)
+    {
+        fl.l_type = F_WRLCK;
+        return fcntl(fd, F_SETLKW, &fl);
+    }
+    if (cmd == F_TLOCK)
+    {
+        fl.l_type = F_WRLCK;
+        return fcntl(fd, F_SETLK, &fl);
+    }
+    if (cmd == F_TEST)
+    {
+        fl.l_type = F_WRLCK;
+        if (fcntl(fd, F_GETLK, &fl) < 0)
+            return -1;
+        if (fl.l_type == F_UNLCK || fl.l_pid == getpid())
+            return 0;
+        errno = EACCES;
+        return -1;
+    }
+    errno = EINVAL;
+    return -1;
+}
 int open(const char *path, int flags, ...)
 {
     int mode = 0644;
