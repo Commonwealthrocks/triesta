@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -114,17 +114,22 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         }
     }
     char drv_label[12];
-    if (is_drive_switch_cmd(input, drv_label, sizeof(drv_label)))
+    if (!shell_posix_mode__ && is_drive_switch_cmd(input, drv_label, sizeof(drv_label)))
     {
+        char old_cwd[256];
+        bool has_old = (getcwd(old_cwd, sizeof(old_cwd)) != NULL);
         char target[16];
         snprintf(target, sizeof(target), "%s\\", drv_label);
-        if (builtin__chdir(target) != 0)
+        if (chdir(target) != 0)
         {
-            fprintf(stderr, "The system cannot find the drive specified.\n\n");
+            fprintf(stderr, "the system cannot find the drive specified.\n\n");
             *out_exit_code = 1;
         }
         else
         {
+            if (has_old)
+                setenv("OLDPWD", old_cwd, 1);
+            shell__sync_cwd();
             *out_exit_code = 0;
         }
         return true;
@@ -137,8 +142,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (is_help_flag(arg))
         {
             static const char *const usage[] = {"cls", "clear"};
-            static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_opt_doc opts[] = {{"-h, --help, /?", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"cls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -260,8 +264,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (is_help_flag(arg))
         {
             static const char *const usage[] = {"exit [code]", "quit [code]"};
-            static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_opt_doc opts[] = {{"-h, --help, /?", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"exit", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
@@ -299,10 +302,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         *out_exit_code = 0;
         return true;
     }
-    if ((strncmp(input, "exit", 4) == 0 &&
-         (input[4] == '\0' || input[4] == ' ' || input[4] == '\t')) ||
-        (strncmp(input, "quit", 4) == 0 &&
-         (input[4] == '\0' || input[4] == ' ' || input[4] == '\t')))
+    if ((strncmp(input, "exit", 4) == 0 && (input[4] == '\0' || input[4] == ' ' || input[4] == '\t')) || (strncmp(input, "quit", 4) == 0 && (input[4] == '\0' || input[4] == ' ' || input[4] == '\t')))
     {
         const char *arg = input + 4;
         while (*arg == ' ' || *arg == '\t')
@@ -320,7 +320,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             }
             else
             {
-                fprintf(stderr, "The syntax of the command is incorrect.\n\n");
+                fprintf(stderr, "the syntax of the command is incorrect.\n\n");
                 *out_exit_code = 2;
                 return true;
             }
@@ -349,10 +349,10 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         bool is_reboot = has_prefix(input, "reboot") || (cmd__allow_slash_flags() && strstr(input, "/r") != NULL) || strstr(input, "-r") != NULL;
-        printf(is_reboot ? "Restarting TriestaOS...\n" : "Shutting down TriestaOS...\n");
+        printf(is_reboot ? "restarting TriestaOS...\n" : "shutting down TriestaOS...\n");
         if (cmd__request_power_state(is_reboot) < 0)
         {
-            fprintf(stderr, "%s: Access is denied.\n\n", is_reboot ? "reboot" : "shutdown");
+            fprintf(stderr, "%s: access is denied.\n\n", is_reboot ? "reboot" : "shutdown");
             *out_exit_code = 1;
             return true;
         }
