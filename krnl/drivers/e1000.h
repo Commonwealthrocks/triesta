@@ -1,5 +1,5 @@
 // e1000.h
-// last updated: 17/11/2026
+// last updated: 15/12/2026
 #pragma once
 #include "types.h"
 struct e1000_rx_desc
@@ -24,6 +24,6 @@ struct e1000_tx_desc
 void e1000__init_dev(u8 bus, u8 slot, u8 func);
 int e1000__fetch_mac(u8 *out_mac);
 int e1000__send_pkt(const void *data, u16 len);
-int e1000__poll_pkt(void *buf);
+int e1000__poll_pkt(void *buf, usize out_cap);
 
 // end
