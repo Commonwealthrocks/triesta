@@ -108,6 +108,148 @@ static int alias_cnt__ = 0;
 #define DIR_STACK_MAX 32
 static char dir_stack__[DIR_STACK_MAX][256];
 static int dir_stack_cnt__ = 0;
+#define SHELL_MAX_READONLY 64
+static char shell_ro_vars__[SHELL_MAX_READONLY][64];
+static int shell_ro_cnt__ = 0;
+#define SHELL_MAX_TRAPS 32
+static char shell_traps__[SHELL_MAX_TRAPS][512];
+static bool shell_trap_set__[SHELL_MAX_TRAPS];
+static volatile sig_atomic_t shell_trap_pending__[SHELL_MAX_TRAPS];
+static bool shell_exit_trap_ran__ = false;
+static char **pos_owned_base__ = NULL;
+static int pos_owned_cap__ = 0;
+bool shell__is_readonly(const char *name)
+{
+    if (!name || !name[0])
+        return false;
+    for (int i = 0; i < shell_ro_cnt__; i++)
+    {
+        if (strcmp(shell_ro_vars__[i], name) == 0)
+            return true;
+    }
+    return false;
+}
+static void shell__mark_readonly(const char *name)
+{
+    if (!name || !name[0] || shell__is_readonly(name))
+        return;
+    if (shell_ro_cnt__ < SHELL_MAX_READONLY)
+        snprintf(shell_ro_vars__[shell_ro_cnt__++], sizeof(shell_ro_vars__[0]), "%s", name);
+}
+void shell__set_pos_args(int argc, char **argv)
+{
+    char **new_vec = NULL;
+    if (argc > 0)
+    {
+        new_vec = (char **)malloc((usize)(argc + 1) * sizeof(char *));
+        if (!new_vec)
+            return;
+        for (int i = 0; i < argc; i++)
+            new_vec[i] = strdup(argv[i] ? argv[i] : "");
+        new_vec[argc] = NULL;
+    }
+    if (pos_owned_base__)
+    {
+        for (int i = 0; i < pos_owned_cap__; i++)
+            free(pos_owned_base__[i]);
+        free(pos_owned_base__);
+    }
+    pos_owned_base__ = new_vec;
+    pos_owned_cap__ = argc;
+    shell_pos_argv__ = new_vec;
+    shell_pos_argc__ = argc;
+}
+static void trap__sig_handler(int sig)
+{
+    if (sig > 0 && sig < SHELL_MAX_TRAPS)
+        shell_trap_pending__[sig] = 1;
+}
+static int trap__parse_sig(const char *s)
+{
+    if (!s || !s[0])
+        return -1;
+    if (cmd__ascii_eq_ci(s, "EXIT") || strcmp(s, "0") == 0)
+        return 0;
+    if (cmd__ascii_eq_ci(s, "HUP") || cmd__ascii_eq_ci(s, "SIGHUP") || strcmp(s, "1") == 0)
+        return 1;
+    if (cmd__ascii_eq_ci(s, "INT") || cmd__ascii_eq_ci(s, "SIGINT") || strcmp(s, "2") == 0)
+        return 2;
+    if (cmd__ascii_eq_ci(s, "QUIT") || cmd__ascii_eq_ci(s, "SIGQUIT") || strcmp(s, "3") == 0)
+        return 3;
+    if (cmd__ascii_eq_ci(s, "TERM") || cmd__ascii_eq_ci(s, "SIGTERM") || strcmp(s, "15") == 0)
+        return 15;
+    return -1;
+}
+static const char *trap__sig_name(int sig)
+{
+    switch (sig)
+    {
+    case 0:
+        return "EXIT";
+    case 1:
+        return "HUP";
+    case 2:
+        return "INT";
+    case 3:
+        return "QUIT";
+    case 15:
+        return "TERM";
+    default:
+        return "?";
+    }
+}
+void shell__poll_signal_traps(void)
+{
+    for (int sig = 1; sig < SHELL_MAX_TRAPS; sig++)
+    {
+        if (shell_trap_pending__[sig])
+        {
+            shell_trap_pending__[sig] = 0;
+            if (shell_trap_set__[sig] && shell_traps__[sig][0])
+            {
+                char act[512];
+                snprintf(act, sizeof(act), "%s", shell_traps__[sig]);
+                shell__exec_posix_block(act);
+            }
+        }
+    }
+}
+void shell__run_exit_trap(void)
+{
+    if (shell_exit_trap_ran__)
+        return;
+    shell_exit_trap_ran__ = true;
+    if (!shell_trap_set__[0] || shell_traps__[0][0] == '\0')
+        return;
+    bool prev_exit = has_shell_exit__;
+    int prev_code = shell_exit_code__;
+    has_shell_exit__ = false;
+    char act[512];
+    snprintf(act, sizeof(act), "%s", shell_traps__[0]);
+    shell__exec_posix_block(act);
+    if (!has_shell_exit__)
+    {
+        has_shell_exit__ = prev_exit;
+        shell_exit_code__ = prev_code;
+    }
+}
+bool shell__is_builtin_name(const char *name)
+{
+    if (!name || !name[0])
+        return false;
+    static const char *const names[] = {
+        ":", ".", "alias", "bg", "break", "call", "cd", "chdir", "clear", "cls",
+        "command", "continue", "dirs", "echo", "env", "eval", "exec", "exit", "export",
+        "false", "fg", "history", "jobs", "local", "popd", "poweroff", "pushd", "quit",
+        "read", "readonly", "reboot", "reload", "return", "set", "shift", "shutdown",
+        "source", "trap", "true", "type", "umask", "unalias", "unset", "wait"};
+    for (usize i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        if (strcmp(name, names[i]) == 0)
+            return true;
+    }
+    return false;
+}
 void shell__sync_cwd(void)
 {
     char cwd[256];
@@ -295,15 +437,21 @@ static const char *expand__lookup_param(const char *name)
 {
     if (!name || !name[0])
         return NULL;
-    if (name[1] == '\0')
+    if (name[0] == '0' && name[1] == '\0')
+        return shell_arg0__;
+    bool all_digits = true;
+    for (int i = 0; name[i]; i++)
     {
-        if (name[0] == '0')
-            return shell_arg0__;
-        if (name[0] >= '1' && name[0] <= '9')
+        if (name[i] < '0' || name[i] > '9')
         {
-            int idx = name[0] - '1';
-            return (idx < shell_pos_argc__ && shell_pos_argv__) ? shell_pos_argv__[idx] : NULL;
+            all_digits = false;
+            break;
         }
+    }
+    if (all_digits)
+    {
+        int idx = atoi(name) - 1;
+        return (idx >= 0 && idx < shell_pos_argc__ && shell_pos_argv__) ? shell_pos_argv__[idx] : NULL;
     }
     return getenv(name);
 }
@@ -370,8 +518,13 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
         return;
     }
     int k = 0;
-    if (expr[0] == '?' || expr[0] == '$' || expr[0] == '#' || expr[0] == '@' || expr[0] == '*' || (expr[0] >= '0' && expr[0] <= '9'))
+    if (expr[0] == '?' || expr[0] == '$' || expr[0] == '#' || expr[0] == '@' || expr[0] == '*')
         k = 1;
+    else if (expr[0] >= '0' && expr[0] <= '9')
+    {
+        while (expr[k] >= '0' && expr[k] <= '9')
+            k++;
+    }
     else
     {
         while (is_ident_char(expr[k]))
@@ -412,7 +565,7 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
     if (check_empty)
         op++;
     bool is_unset = (val == NULL) || (check_empty && val[0] == '\0');
-    if (*op == '-' || *op == '=' || *op == '+')
+    if (*op == '-' || *op == '=' || *op == '+' || *op == '?')
     {
         char word_exp[1024];
         shell__expand_vars(op + 1, word_exp, (int)sizeof(word_exp));
@@ -424,6 +577,20 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
             {
                 setenv(varname, word_exp, 1);
                 expand__append_str(out_buf, out_o, max_out, word_exp);
+            }
+            else
+                expand__append_str(out_buf, out_o, max_out, val);
+        }
+        else if (*op == '?')
+        {
+            if (is_unset)
+            {
+                fprintf(stderr, "sh: %s: %s\n", varname, word_exp[0] ? word_exp : "parameter null or not set");
+                if (shell_posix_mode__)
+                {
+                    has_shell_exit__ = true;
+                    shell_exit_code__ = 1;
+                }
             }
             else
                 expand__append_str(out_buf, out_o, max_out, val);
@@ -831,6 +998,11 @@ static bool builtin__set_env_assign(char *arg)
     bool ok = shell__apply_policy_var(arg, val, &handled);
     if (handled)
         return ok;
+    if (shell__is_readonly(arg))
+    {
+        fprintf(stderr, "sh: %s: is read only\n", arg);
+        return false;
+    }
     setenv(arg, val, 1);
     return true;
 }
@@ -1287,13 +1459,26 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(128 * sizeof(char *));
+        char **av = (char **)malloc(256 * sizeof(char *));
         int assign_rc = 0;
         if (abuf && av)
         {
-            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 128);
+            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 256);
             for (int k = 0; k < ac; k++)
             {
+                if (!is_export && strcmp(av[k], "--") == 0)
+                {
+                    shell__set_pos_args(ac - (k + 1), av + k + 1);
+                    break;
+                }
+                if (!is_export && (strcmp(av[k], "-o") == 0 || strcmp(av[k], "+o") == 0) && k + 1 < ac)
+                {
+                    bool on = (av[k][0] == '-');
+                    const char *opt = av[++k];
+                    if (strcmp(opt, "errexit") == 0)
+                        shell_errexit__ = on;
+                    continue;
+                }
                 if (!is_export && strcmp(av[k], "-e") == 0)
                     shell_errexit__ = true;
                 else if (!is_export && strcmp(av[k], "+e") == 0)
@@ -1305,11 +1490,352 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                     if (!builtin__set_env_assign(av[k]))
                         assign_rc = 1;
                 }
+                else if (!is_export)
+                {
+                    shell__set_pos_args(ac - k, av + k);
+                    break;
+                }
             }
         }
         free(abuf);
         free(av);
         *out_exit_code = assign_rc;
+        return true;
+    }
+    if (strcmp(input, "readonly") == 0 || has_prefix(input, "readonly "))
+    {
+        char *arg = (strcmp(input, "readonly") == 0) ? (char *)"" : input + 9;
+        while (*arg == ' ' || *arg == '\t')
+            arg++;
+        if (*arg == '\0' || strcmp(arg, "-p") == 0)
+        {
+            for (int i = 0; i < shell_ro_cnt__; i++)
+            {
+                const char *v = getenv(shell_ro_vars__[i]);
+                if (v)
+                    printf("readonly %s='%s'\n", shell_ro_vars__[i], v);
+                else
+                    printf("readonly %s\n", shell_ro_vars__[i]);
+            }
+            *out_exit_code = 0;
+            return true;
+        }
+        char *abuf = (char *)malloc(SHELL_LINE_MAX);
+        char **av = (char **)malloc(128 * sizeof(char *));
+        int ro_rc = 0;
+        if (abuf && av)
+        {
+            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 128);
+            for (int k = 0; k < ac; k++)
+            {
+                if (strcmp(av[k], "--") == 0 || strcmp(av[k], "-p") == 0)
+                    continue;
+                char *eq = strchr(av[k], '=');
+                if (eq)
+                {
+                    char vname[64];
+                    usize nlen = (usize)(eq - av[k]);
+                    if (nlen >= sizeof(vname))
+                        nlen = sizeof(vname) - 1;
+                    memcpy(vname, av[k], nlen);
+                    vname[nlen] = '\0';
+                    if (!builtin__set_env_assign(av[k]))
+                        ro_rc = 1;
+                    else
+                        shell__mark_readonly(vname);
+                }
+                else
+                    shell__mark_readonly(av[k]);
+            }
+        }
+        free(abuf);
+        free(av);
+        *out_exit_code = ro_rc;
+        return true;
+    }
+    if (strcmp(input, "trap") == 0 || has_prefix(input, "trap "))
+    {
+        char *arg = (strcmp(input, "trap") == 0) ? (char *)"" : input + 5;
+        while (*arg == ' ' || *arg == '\t')
+            arg++;
+        if (*arg == '\0')
+        {
+            for (int s = 0; s < SHELL_MAX_TRAPS; s++)
+            {
+                if (shell_trap_set__[s])
+                    printf("trap -- '%s' %s\n", shell_traps__[s], trap__sig_name(s));
+            }
+            *out_exit_code = 0;
+            return true;
+        }
+        char *abuf = (char *)malloc(SHELL_LINE_MAX);
+        char **av = (char **)malloc(64 * sizeof(char *));
+        int trap_rc = 0;
+        if (abuf && av)
+        {
+            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 64);
+            int idx = 0;
+            if (idx < ac && strcmp(av[idx], "--") == 0)
+                idx++;
+            if (idx >= ac)
+            {
+                free(abuf);
+                free(av);
+                *out_exit_code = 0;
+                return true;
+            }
+            bool is_reset = (strcmp(av[idx], "-") == 0);
+            const char *action = is_reset ? NULL : av[idx];
+            int sig_start = idx + 1;
+            if (sig_start >= ac && trap__parse_sig(av[idx]) >= 0)
+            {
+                is_reset = true;
+                action = NULL;
+                sig_start = idx;
+            }
+            for (int k = sig_start; k < ac; k++)
+            {
+                int sig = trap__parse_sig(av[k]);
+                if (sig < 0)
+                {
+                    trap_rc = 1;
+                    continue;
+                }
+                if (is_reset)
+                {
+                    shell_trap_set__[sig] = false;
+                    shell_traps__[sig][0] = '\0';
+                    if (sig > 0)
+                        signal(sig, SIG_DFL);
+                }
+                else
+                {
+                    shell_trap_set__[sig] = true;
+                    snprintf(shell_traps__[sig], sizeof(shell_traps__[0]), "%s", action ? action : "");
+                    if (sig > 0)
+                        signal(sig, (action && action[0] == '\0') ? SIG_IGN : trap__sig_handler);
+                }
+            }
+        }
+        free(abuf);
+        free(av);
+        *out_exit_code = trap_rc;
+        return true;
+    }
+    if (strcmp(input, "read") == 0 || has_prefix(input, "read "))
+    {
+        char *arg = (strcmp(input, "read") == 0) ? (char *)"" : input + 5;
+        char *abuf = (char *)malloc(SHELL_LINE_MAX);
+        char **av = (char **)malloc(64 * sizeof(char *));
+        char *line = (char *)malloc(SHELL_LINE_MAX);
+        if (!abuf || !av || !line)
+        {
+            free(abuf);
+            free(av);
+            free(line);
+            *out_exit_code = 1;
+            return true;
+        }
+        int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 64);
+        bool raw_mode = false;
+        const char *prompt = NULL;
+        int var_start = 0;
+        while (var_start < ac && av[var_start][0] == '-' && av[var_start][1] != '\0')
+        {
+            if (strcmp(av[var_start], "--") == 0)
+            {
+                var_start++;
+                break;
+            }
+            if (strcmp(av[var_start], "-r") == 0)
+                raw_mode = true;
+            else if (strcmp(av[var_start], "-p") == 0 && var_start + 1 < ac)
+                prompt = av[++var_start];
+            var_start++;
+        }
+        if (prompt && isatty(0))
+        {
+            fputs(prompt, stderr);
+            fflush(stderr);
+        }
+        int lpos = 0;
+        bool got_any = false;
+        for (;;)
+        {
+            char ch = 0;
+            int n = read(0, &ch, 1);
+            if (n <= 0)
+                break;
+            got_any = true;
+            if (ch == '\r')
+                continue;
+            if (ch == '\n')
+                break;
+            if (!raw_mode && ch == '\\')
+            {
+                char nx = 0;
+                int n2 = read(0, &nx, 1);
+                if (n2 <= 0)
+                    break;
+                if (nx == '\n')
+                    continue;
+                if (lpos < SHELL_LINE_MAX - 1)
+                    line[lpos++] = nx;
+                continue;
+            }
+            if (lpos < SHELL_LINE_MAX - 1)
+                line[lpos++] = ch;
+        }
+        line[lpos] = '\0';
+        const char *ifs = getenv("IFS");
+        if (!ifs)
+            ifs = " \t\n";
+        int nvars = ac - var_start;
+        char *def_vars[1] = {(char *)"REPLY"};
+        char **vars = (nvars > 0) ? (av + var_start) : def_vars;
+        if (nvars <= 0)
+            nvars = 1;
+        char *p = line;
+        for (int vi = 0; vi < nvars; vi++)
+        {
+            while (*p && (*p == ' ' || *p == '\t') && strchr(ifs, *p) != NULL)
+                p++;
+            if (vi == nvars - 1)
+            {
+                int elen = (int)strlen(p);
+                while (elen > 0 && (p[elen - 1] == ' ' || p[elen - 1] == '\t') && strchr(ifs, p[elen - 1]) != NULL)
+                    p[--elen] = '\0';
+                if (!shell__is_readonly(vars[vi]))
+                    setenv(vars[vi], p, 1);
+                break;
+            }
+            char *start = p;
+            while (*p && strchr(ifs, *p) == NULL)
+                p++;
+            char saved = *p;
+            *p = '\0';
+            if (!shell__is_readonly(vars[vi]))
+                setenv(vars[vi], start, 1);
+            if (saved)
+                p++;
+        }
+        free(abuf);
+        free(av);
+        free(line);
+        *out_exit_code = got_any ? 0 : 1;
+        return true;
+    }
+    if (has_prefix(input, "command ") || has_prefix(input, "type "))
+    {
+        bool is_type = has_prefix(input, "type ");
+        char *arg = input + (is_type ? 5 : 8);
+        char *abuf = (char *)malloc(SHELL_LINE_MAX);
+        char **av = (char **)malloc(128 * sizeof(char *));
+        if (!abuf || !av)
+        {
+            free(abuf);
+            free(av);
+            *out_exit_code = 1;
+            return true;
+        }
+        int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 128);
+        bool opt_v = is_type;
+        bool opt_V = is_type;
+        int idx = 0;
+        if (!is_type)
+        {
+            while (idx < ac && av[idx][0] == '-' && av[idx][1] != '\0')
+            {
+                if (strcmp(av[idx], "--") == 0)
+                {
+                    idx++;
+                    break;
+                }
+                for (int c = 1; av[idx][c]; c++)
+                {
+                    if (av[idx][c] == 'v')
+                        opt_v = true;
+                    else if (av[idx][c] == 'V')
+                        opt_V = true;
+                }
+                idx++;
+            }
+        }
+        if (idx >= ac)
+        {
+            free(abuf);
+            free(av);
+            *out_exit_code = 0;
+            return true;
+        }
+        if (opt_v || opt_V)
+        {
+            int rc = 0;
+            for (int k = idx; k < ac; k++)
+            {
+                const char *nm = av[k];
+                char resolved[256];
+                if (shell__is_builtin_name(nm))
+                {
+                    if (opt_V)
+                        printf("%s is a shell builtin\n", nm);
+                    else
+                        printf("%s\n", nm);
+                }
+                else if (shell__is_func_defined(nm))
+                {
+                    if (opt_V)
+                        printf("%s is a shell function\n", nm);
+                    else
+                        printf("%s\n", nm);
+                }
+                else if (shell__resolve_exec_path(nm, resolved, sizeof(resolved)))
+                {
+                    if (opt_V)
+                        printf("%s is %s\n", nm, resolved);
+                    else
+                        printf("%s\n", resolved);
+                }
+                else
+                {
+                    if (opt_V)
+                        fprintf(stderr, "%s: not found\n", nm);
+                    rc = 127;
+                }
+            }
+            free(abuf);
+            free(av);
+            *out_exit_code = rc;
+            return true;
+        }
+        char *sub = (char *)malloc(SHELL_LINE_MAX);
+        if (sub)
+        {
+            usize sp = 0;
+            sub[0] = '\0';
+            for (int k = idx; k < ac; k++)
+            {
+                if (k > idx && sp + 1 < SHELL_LINE_MAX)
+                    sub[sp++] = ' ';
+                usize al = strlen(av[k]);
+                if (sp + al + 1 < SHELL_LINE_MAX)
+                {
+                    memcpy(sub + sp, av[k], al);
+                    sp += al;
+                }
+            }
+            sub[sp] = '\0';
+            int brc = 0;
+            if (shell__is_builtin_name(av[idx]) && shell__try_builtin(sub, &brc))
+                *out_exit_code = brc;
+            else
+                *out_exit_code = shell__exec_external(sub, false);
+            free(sub);
+        }
+        else
+            *out_exit_code = 1;
+        free(abuf);
+        free(av);
         return true;
     }
     if (strcmp(input, "env") == 0)
