@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -8,6 +8,7 @@
 #include "mm/heap.h"
 extern volatile u64 timer_ticks__;
 struct ext2_incore_inode ext2_icache__[EXT2_INCORE_MAX];
+smp_spinlock_t ext2_icache_lock__ = SMP_SPINLOCK_INIT;
 static smp_spinlock_t cmos_time_lock__ = SMP_SPINLOCK_INIT;
 static bool has_cached_time__ = false;
 static u32 cached_unix_base__ = 0;
@@ -64,24 +65,35 @@ u32 ext2__fetch_unix_time(void)
     spin_unlock_irqrestore(&cmos_time_lock__, flags);
     return res;
 }
-// locked ->
 struct ext2_incore_inode *ext2__find_incore__(struct ext2_fs_info *fs, u32 ino)
 {
+    irq_flags_t flags;
+    spin_lock_irqsave(&ext2_icache_lock__, &flags);
     for (int i = 0; i < EXT2_INCORE_MAX; i++)
     {
         if (ext2_icache__[i].is_used_ && ext2_icache__[i].fs_ == fs && ext2_icache__[i].ino_ == ino)
-            return &ext2_icache__[i];
+        {
+            struct ext2_incore_inode *hit = &ext2_icache__[i];
+            spin_unlock_irqrestore(&ext2_icache_lock__, flags);
+            return hit;
+        }
     }
+    spin_unlock_irqrestore(&ext2_icache_lock__, flags);
     return 0;
 }
-// locked ->
 struct ext2_incore_inode *ext2__iget__(struct ext2_fs_info *fs, u32 ino, const struct ext2_inode *init_inode)
 {
-    struct ext2_incore_inode *existing = ext2__find_incore__(fs, ino);
-    if (existing)
+    irq_flags_t flags;
+    spin_lock_irqsave(&ext2_icache_lock__, &flags);
+    for (int i = 0; i < EXT2_INCORE_MAX; i++)
     {
-        existing->refcount_++;
-        return existing;
+        if (ext2_icache__[i].is_used_ && ext2_icache__[i].fs_ == fs && ext2_icache__[i].ino_ == ino)
+        {
+            ext2_icache__[i].refcount_++;
+            struct ext2_incore_inode *hit = &ext2_icache__[i];
+            spin_unlock_irqrestore(&ext2_icache_lock__, flags);
+            return hit;
+        }
     }
     for (int i = 0; i < EXT2_INCORE_MAX; i++)
     {
@@ -94,9 +106,12 @@ struct ext2_incore_inode *ext2__iget__(struct ext2_fs_info *fs, u32 ino, const s
             ext2_icache__[i].refcount_ = 1;
             ext2_icache__[i].is_dirty_ = false;
             ext2_icache__[i].is_unlinked_ = false;
-            return &ext2_icache__[i];
+            struct ext2_incore_inode *slot = &ext2_icache__[i];
+            spin_unlock_irqrestore(&ext2_icache_lock__, flags);
+            return slot;
         }
     }
+    spin_unlock_irqrestore(&ext2_icache_lock__, flags);
     return 0;
 }
 int ext2__read_blk(struct ext2_fs_info *fs, u32 blk_num, u8 *out_buf)
