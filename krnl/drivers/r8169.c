@@ -152,10 +152,10 @@ static int r8169__send(void *ctx, const void *data, u16 len)
     csprng__add_entropy_u64((u64)send_len ^ ((u64)idx << 16));
     return is_done ? 0 : -err_timedout;
 }
-static int r8169__poll(void *ctx, void *out_buf)
+static int r8169__poll(void *ctx, void *out_buf, usize out_cap)
 {
     struct r8169_ctx *c = (struct r8169_ctx *)ctx;
-    if (!c || !c->mmio_ || !out_buf)
+    if (!c || !c->mmio_ || !out_buf || out_cap == 0)
         return 0;
     irq_flags_t flags = irq_save();
     if (!smp__trylock(&c->lock_))
@@ -172,15 +172,18 @@ static int r8169__poll(void *ctx, void *out_buf)
     }
     __asm__ __volatile__("lfence" ::: "memory");
     int ret = 0;
-    if (!(opts1 & (1U << 21)))
+    bool is_whole = (opts1 & (R8169_DESC_FS | R8169_DESC_LS)) == (R8169_DESC_FS | R8169_DESC_LS);
+    if (is_whole && !(opts1 & (1U << 21)))
     {
-        u32 len = opts1 & 0x3FFFU;
-        if (len > 4U)
-            len -= 4U;
-        if (len > 0 && len <= R8169_BUF_SZ)
+        u32 raw_len = opts1 & 0x3FFFU;
+        if (raw_len > 4U)
         {
-            memcpy(out_buf, c->rx_bufs_[idx], len);
-            ret = (int)len;
+            u32 len = raw_len - 4U;
+            if (len <= R8169_BUF_SZ && (usize)len <= out_cap)
+            {
+                memcpy(out_buf, c->rx_bufs_[idx], len);
+                ret = (int)len;
+            }
         }
     }
     c->rx_ring_[idx].addr_ = (u64)c->rx_bufs_[idx];
@@ -189,7 +192,6 @@ static int r8169__poll(void *ctx, void *out_buf)
     __asm__ __volatile__("mfence" ::: "memory");
     c->rx_ring_[idx].opts1_ = R8169_DESC_OWN | eor | R8169_BUF_SZ;
     c->rx_cur_ = (u16)((idx + 1U) % R8169_NUM_RX);
-    r8169_w16(c->mmio_, R8169_REG_ISR, 0xFFFFU);
     spin_unlock_irqrestore(&c->lock_, flags);
     if (ret > 0)
         csprng__add_entropy_u64((u64)ret ^ ((u64)idx << 16));
@@ -221,10 +223,8 @@ void r8169__init_dev(u8 bus, u8 slot, u8 func)
             break;
         }
     }
-    if (!mmio_phys)
+    if (!mmio_phys || map_sz < 256ULL)
         return;
-    if (map_sz < 4096ULL)
-        map_sz = 4096ULL;
     if (map_sz > 65536ULL)
         map_sz = 65536ULL;
     pci__enable_bus_master(bus, slot, func);
@@ -293,6 +293,8 @@ void r8169__init_dev(u8 bus, u8 slot, u8 func)
     r8169_w32(mmio, R8169_REG_TCR, 0x03000700U);
     r8169_w8(mmio, R8169_REG_CMD, 0x0CU);
     r8169_w8(mmio, R8169_REG_9346CR, 0x00U);
+    is_r8169_init__ = true;
+    netdev__register("re0", "realtek rtl8168/8169 gbe", r8169_ctx__.mac_, r8169__send, r8169__poll, r8169__link, &r8169_ctx__);
     u8 vec = 0;
     bool is_msi = false;
     if (pci__setup_irq(bus, slot, func, r8169__irq_fn, &r8169_ctx__, &vec, &is_msi))
@@ -302,8 +304,6 @@ void r8169__init_dev(u8 bus, u8 slot, u8 func)
         serial__put_dec(vec);
         serial__puts("\n");
     }
-    is_r8169_init__ = true;
-    netdev__register("re0", "realtek rtl8168/8169 gbe", r8169_ctx__.mac_, r8169__send, r8169__poll, r8169__link, &r8169_ctx__);
 }
 
 // end
