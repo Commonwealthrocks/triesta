@@ -1,6 +1,7 @@
 // signal.c
 // last updated: 20/12/2026
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <triesta_types.h>
@@ -104,6 +105,21 @@ int sigpending(sigset_t *set)
         return -1;
     }
     return (int)__syscall_ret(syscall1(SYS_SIGPENDING, (i64)set));
+}
+int sigsuspend(const sigset_t *mask)
+{
+    if (!mask)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    sigset_t old;
+    if (sigprocmask(SIG_SETMASK, mask, &old) < 0)
+        return -1;
+    poll(0, 0, -1);
+    sigprocmask(SIG_SETMASK, &old, 0);
+    errno = EINTR;
+    return -1;
 }
 int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset)
 {
