@@ -1,5 +1,5 @@
 // mount.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -29,12 +29,12 @@ int main(int argc, char **argv)
     }
     if (argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "/?") == 0))
     {
-        printf("Usage: mount [<device> <mountpoint> [ext2|fat32]]\n");
+        printf("Usage: mount [<device> <mountpoint | drive: | auto> [ext2|fat32]]\n");
         return 0;
     }
     if (argc < 3)
     {
-        printf("Usage: mount [<device> <mountpoint> [ext2|fat32]]\n");
+        printf("Usage: mount [<device> <mountpoint | drive: | auto> [ext2|fat32]]\n");
         return 1;
     }
     const char *fstype = (argc >= 4) ? argv[3] : "";
