@@ -9,11 +9,11 @@ DESCRIPTION
     clauses ([ugoa][+-=][rwxXst]). Also accepts --flags=SPEC (or +R/+I/+A).
 
 OPTIONS
-    -R, -r, /s       Recurse into directories
-    -v, /v           Report mode changes for every file
-    -c, /c           Report only when changes occur
+    -R, -r           Recurse into directories
+    -v               Report mode changes for every file
+    -c               Report only when changes occur
     --flags=SPEC     Apply flag changes (e.g. +r,-h or R,I)
-    -h, /?, --help   Show usage information
+    -h, --help       Show usage information
 
 EXAMPLES
     chmod +x script.sh
