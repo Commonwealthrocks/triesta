@@ -1,5 +1,5 @@
 // stdio_internal.h
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <stdio.h>
 #include <triesta_types.h>
@@ -28,6 +28,7 @@ struct _FILE
 };
 struct _FILE *__stdio_resolve_file(FILE *stream);
 int __stdio_flush_write_locked(struct _FILE *f);
+void __stdio_flush_exit(void);
 extern struct _FILE __stdio_stdin;
 extern struct _FILE __stdio_stdout;
 
