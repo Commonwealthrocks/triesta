@@ -1,11 +1,11 @@
 #!/bin/sh
 ## sysroot.sh
-## last updated: 29/11/2026
+## last updated: 26/12/2026
 set -eu
 sysroot="${SYSROOT:?}"
 obj_dir="${OBJ_DIR:-binary_files}"
 rm -rf "$sysroot/usr/include" "$sysroot/usr/lib" "$sysroot/lib"
-mkdir -p "$sysroot/usr/include/ncursesw" "$sysroot/usr/include/curl" "$sysroot/usr/lib" "$sysroot/lib" "$sysroot/usr/share/terminfo"
+mkdir -p "$sysroot/usr/include/ncursesw" "$sysroot/usr/include/curl" "$sysroot/usr/lib/pkgconfig" "$sysroot/lib" "$sysroot/usr/share/terminfo"
 cp -r user/libs/libc/include/* user/libs/libcrypto/include/* "$sysroot/usr/include/"
 cp pkgs/argon2id/include/argon2.h pkgs/blake2b/ref/blake2.h pkgs/mbedtls/triesta_mbedtls_config.h \
    pkgs/zlib/zlib.h pkgs/zlib/zconf.h "$sysroot/usr/include/"
@@ -33,13 +33,18 @@ for sub in panel menu form; do
     cp "$sysroot/lib/lib${sub}w.so" "$sysroot/lib/lib$sub.so"
 done
 cp -a pkgs/ncurses/terminfo/* "$sysroot/usr/share/terminfo/"
-for pkg in xz libarchive; do
+for pkg in xz libarchive pkgconf bzip2 zstd libffi expat pcre2 sqlite3; do
     pkg_usr="$obj_dir/pkgs/$pkg/usr"
     if [ -d "$pkg_usr/include" ]; then
         cp -a "$pkg_usr/include/"* "$sysroot/usr/include/"
     fi
     if [ -d "$pkg_usr/lib" ]; then
-        cp -a "$pkg_usr/lib/"* "$sysroot/usr/lib/"
+        for f in "$pkg_usr/lib/"*.a; do
+            [ -f "$f" ] && cp -a "$f" "$sysroot/usr/lib/"
+        done
+        if [ -d "$pkg_usr/lib/pkgconfig" ]; then
+            cp -a "$pkg_usr/lib/pkgconfig/"*.pc "$sysroot/usr/lib/pkgconfig/" 2>/dev/null || true
+        fi
     fi
 done
 
