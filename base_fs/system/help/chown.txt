@@ -1,0 +1,18 @@
+NAME
+    chown - change file owner and group
+
+SYNOPSIS
+    chown [options] [owner][:group] <file...>
+
+DESCRIPTION
+    Changes the numeric UID and/or GID of each target file or directory,
+    resolving names dynamically against /System/Configuration/users.ini.
+
+OPTIONS
+    -R, -r, /s       Recurse into directories
+    -v, /v           Verbose output
+    -h, /?, --help   Show usage information
+
+EXAMPLES
+    chown Common file.txt
+    chown root:0 /System/Configuration/users.ini
