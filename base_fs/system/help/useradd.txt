@@ -1,0 +1,6 @@
+NAME
+    useradd - create a new user account (root required)
+
+SYNOPSIS
+    useradd [-u uid] [-r role] <username>
+
