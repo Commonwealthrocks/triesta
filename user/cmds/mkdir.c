@@ -1,5 +1,5 @@
 // mkdir.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +31,7 @@ static bool has_illegal_chars(const char *path)
 }
 static int mk_parents(const char *path, mode_t mode)
 {
-    char tmp[1024];
+    char tmp[PATH_MAX];
     usize len = strlen(path);
     if (len >= sizeof(tmp))
         return -err_nametoolong;
@@ -53,7 +53,12 @@ int main(int argc, char **argv)
     bool is_verbose = false;
     mode_t mode = 0755;
     bool end_opts = false;
-    const char *dirs[256];
+    const char **dirs = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!dirs)
+    {
+        cmd__err_errno("mkdir", ENOMEM, "out of memory");
+        return 1;
+    }
     int num_dirs = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -98,11 +103,11 @@ int main(int argc, char **argv)
             }
             continue;
         }
-        if (num_dirs < 256)
-            dirs[num_dirs++] = a;
+        dirs[num_dirs++] = a;
     }
     if (num_dirs == 0)
     {
+        free(dirs);
         cmd__usage_err("mkdir", "missing directory operand");
         return 1;
     }
@@ -130,6 +135,7 @@ int main(int argc, char **argv)
             printf("mkdir: created directory '%s'\n", dirs[i]);
         }
     }
+    free(dirs);
     if (ret != 0)
         fprintf(stderr, "\n");
     return ret;
