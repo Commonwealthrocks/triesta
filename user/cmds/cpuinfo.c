@@ -1,20 +1,23 @@
 // cpuinfo.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: cpuinfo [options]\n");
-    printf("Display detailed CPU architecture, microarchitecture tier, and feature flags.\n\n");
-    printf("Options:\n");
-    printf("  -s, --short          Display concise single-line summary\n");
-    printf("  -r, --raw            Print unformatted /proc/cpuinfo output\n");
-    printf("  -h, --help, /?       Show this help information\n\n");
-    printf("Aliases: lscpu\n\n");
+    static const char *const usage[] = {
+        "cpuinfo [options]",
+        "lscpu [options]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-s, --short", "display concise single-line summary"},
+        {"-r, --raw", "print unformatted /proc/cpuinfo output"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"cpuinfo", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static bool copy_cpu_field(const char *line, const char *prefix, char *out_buf, usize cap)
 {
@@ -49,7 +52,7 @@ int main(int argc, char **argv)
         fd = open("/System/Process/cpuinfo", O_RDONLY);
     if (fd < 0)
     {
-        printf("cpuinfo: failed to open CPU information.\n\n");
+        cmd__err("cpuinfo", "failed to open CPU information");
         return 1;
     }
     char buf[4096];
@@ -57,7 +60,7 @@ int main(int argc, char **argv)
     close(fd);
     if (bytes <= 0)
     {
-        printf("cpuinfo: failed to read CPU information.\n\n");
+        cmd__err("cpuinfo", "failed to read CPU information");
         return 1;
     }
     buf[bytes] = '\0';
@@ -83,8 +86,7 @@ int main(int argc, char **argv)
         {"Microarch tier:", tier, sizeof(tier)},
         {"Logical cores:", cores, sizeof(cores)},
         {"Online cores:", online_cores, sizeof(online_cores)},
-        {"Security:", security, sizeof(security)}
-    };
+        {"Security:", security, sizeof(security)}};
     char *line = buf;
     while (*line)
     {
@@ -105,20 +107,22 @@ int main(int argc, char **argv)
     }
     if (is_short)
     {
-        printf("\033[36m%s\033[0m (%s) - \033[32m%s\033[0m [%s cores]\n", model, vendor, tier, cores);
+        printf("%s (%s) - %s [%s cores]\n", model, vendor, tier, cores);
+        cmd__tty_gap();
         return 0;
     }
-    printf("\n\033[36mCPU info:\033[0m\n");
-    printf("  \033[33mProcessor model:\033[0m      %s\n", model);
-    printf("  \033[33mVendor:\033[0m               %s\n", vendor);
-    printf("  \033[33mMicroarch range:\033[0m      \033[32m%s\033[0m\n", tier);
-    printf("  \033[33mLogical cores:\033[0m        %s\n", cores);
+    printf("CPU info:\n");
+    printf("  processor model:      %s\n", model);
+    printf("  vendor:               %s\n", vendor);
+    printf("  microarch range:      %s\n", tier);
+    printf("  logical cores:        %s\n", cores);
     if (online_cores[0])
-        printf("  \033[33mOnline cores:\033[0m         %s\n", online_cores);
+        printf("  online cores:         %s\n", online_cores);
     if (security[0])
-        printf("  \033[33mSecurity control:\033[0m     \033[35m%s\033[0m\n", security);
+        printf("  security control:     %s\n", security);
     printf("\n");
-    printf("For complete instruction set flags, run: \033[32mcpuinfo --raw\033[0m\n\n");
+    cmd__info("cpuinfo", "for complete instruction set flags, run 'cpuinfo --raw'");
+    printf("\n");
     return 0;
 }
 
