@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -48,6 +48,8 @@ void console__set_output_paused(bool is_paused)
 }
 void console__wait_unpaused(void)
 {
+    if (!is_irq_enabled())
+        return;
     while (__atomic_load_n(&is_console_paused__, __ATOMIC_ACQUIRE))
     {
         if (cur_task && (task__pending_unblocked(cur_task)))
@@ -255,8 +257,8 @@ int console__set_winsize(const struct winsize *ws)
             int fg_pgid = console__fetch_fg_pgrp();
             if (fg_pgid > 1)
                 task__send_sig_pgrp(fg_pgid, 28);
-            else if (fg_task__ && fg_task__->state_ != _task_dead)
-                task__send_sig(fg_task__, 28);
+            else
+                task__send_sig_fg_async(28);
         }
     }
     return 0;
