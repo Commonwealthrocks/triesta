@@ -1,5 +1,5 @@
 // line_editor.c
-// last updated: 01/12/2026
+// last updated: 07/12/2026
 #include "shell.h"
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -975,7 +975,10 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
                 if (has_tty)
                     tcsetattr(0, TCSANOW, &orig_term);
                 prev_cursor_row__ = 0;
-                exit(0);
+                has_shell_exit__ = true;
+                shell_exit_code__ = 0;
+                out_buf[0] = '\0';
+                return;
             }
             if (cursor < len)
             {
