@@ -1,9 +1,13 @@
 // mman.c
-// last updated: 30/11/2026
+// last updated: 13/12/2026
 #include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <triesta_types.h>
+#include <unistd.h>
 extern i64 __syscall_ret(i64 ret);
 void *mmap(void *addr, u64 length, int prot, int flags, int fd, i64 offset)
 {
@@ -61,6 +65,43 @@ int munlockall(void)
 int msync(void *addr, size_t length, int flags)
 {
     return (int)__syscall_ret(syscall3(SYS_MSYNC, (i64)addr, (i64)length, (i64)flags));
+}
+static int build_shm_path(const char *name, char *out_buf, usize cap)
+{
+    if (!name || !out_buf || cap < 12)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    const char *p = name;
+    while (*p == '/')
+        p++;
+    if (*p == '\0' || strcmp(p, ".") == 0 || strcmp(p, "..") == 0 || strchr(p, '/') != NULL)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    int w = snprintf(out_buf, cap, "/dev/shm/%s", p);
+    if (w < 0 || (usize)w >= cap)
+    {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return 0;
+}
+int shm_open(const char *name, int oflag, mode_t mode)
+{
+    char path[256];
+    if (build_shm_path(name, path, sizeof(path)) < 0)
+        return -1;
+    return open(path, oflag | O_CLOEXEC | O_NOFOLLOW, mode);
+}
+int shm_unlink(const char *name)
+{
+    char path[256];
+    if (build_shm_path(name, path, sizeof(path)) < 0)
+        return -1;
+    return unlink(path);
 }
 
 // end
