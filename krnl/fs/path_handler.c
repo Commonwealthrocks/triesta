@@ -1,5 +1,5 @@
 // path_handler.c
-// last updated: 24/11/2026
+// last updated: 26/11/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
@@ -355,7 +355,7 @@ static void path__apply_posix_aliases(char *path, int out_sz)
         bool is_match = true;
         for (int k = 0; k < plen; k++)
         {
-            if (path[k] != dyn_aliases__[i].prefix_[k])
+            if (to_lower(path[k]) != to_lower(dyn_aliases__[i].prefix_[k]))
             {
                 is_match = false;
                 break;
@@ -385,7 +385,7 @@ static void path__apply_posix_aliases(char *path, int out_sz)
         bool is_match = true;
         for (int k = 0; k < plen; k++)
         {
-            if (path[k] != defaults[i].prefix_[k])
+            if (to_lower(path[k]) != to_lower(defaults[i].prefix_[k]))
             {
                 is_match = false;
                 break;
@@ -529,6 +529,7 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
             while (canon[ci] && cur_len < out_sz - 1)
                 out_path[cur_len++] = canon[ci++];
             out_path[cur_len] = '\0';
+            path__apply_posix_aliases(out_path, out_sz);
             return;
         }
     }
@@ -552,6 +553,7 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
             while (canon[ci] && cur_len < out_sz - 1)
                 out_path[cur_len++] = canon[ci++];
             out_path[cur_len] = '\0';
+            path__apply_posix_aliases(out_path, out_sz);
             return;
         }
     }
