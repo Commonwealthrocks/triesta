@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 30/11/2026
+// last updated: 12/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -46,7 +46,11 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
     if (old_rsp < (0x400000008ULL + 128ULL + sizeof(struct sig_ucontext)) ||
         old_rsp > 0x8000000000ULL)
         return 0;
-    void (*restorer)(void) = task->sig_restorers_[sig];
+    void (**handlers)(int) = task__sig_handlers(task);
+    void (**restorers)(void) = task__sig_restorers(task);
+    u32 *action_masks = task__sig_action_masks(task);
+    int *action_flags = task__sig_action_flags(task);
+    void (*restorer)(void) = restorers[sig];
     if (restorer)
     {
         u64 frame_top = (old_rsp - 128ULL - sizeof(struct sig_ucontext)) & ~0xFULL;
@@ -96,15 +100,16 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
             uaccess__to_user((void *)new_sp, &ret_addr, sizeof(u64)) != 0)
             return 0;
         task->is_sigret_iretq_ = false;
-        task->blocked_signals_ |=
-            (task->sig_action_masks_[sig] | (1U << sig)) &
-            ~((1U << 9) | (1U << 19));
+        u32 block_add = action_masks[sig];
+        if (!(action_flags[sig] & SA_NODEFER))
+            block_add |= (1U << sig);
+        task->blocked_signals_ |= block_add & ~((1U << 9) | (1U << 19));
         task->sig_depth_++;
-        if (task->sig_action_flags_[sig] & SA_RESETHAND)
+        if (action_flags[sig] & SA_RESETHAND)
         {
-            task->sig_handlers_[sig] = 0;
-            task->sig_restorers_[sig] = 0;
-            task->sig_action_flags_[sig] &= ~SA_RESETHAND;
+            handlers[sig] = 0;
+            restorers[sig] = 0;
+            action_flags[sig] &= ~SA_RESETHAND;
         }
         if (is_irq == 2)
         {
@@ -131,14 +136,15 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
     u64 new_sp = old_rsp - sizeof(u64);
     if (uaccess__to_user((void *)new_sp, &old_rip, sizeof(u64)) == 0)
     {
-        task->blocked_signals_ |=
-            (task->sig_action_masks_[sig] | (1U << sig)) &
-            ~((1U << 9) | (1U << 19));
-        if (task->sig_action_flags_[sig] & SA_RESETHAND)
+        u32 block_add = action_masks[sig];
+        if (!(action_flags[sig] & SA_NODEFER))
+            block_add |= (1U << sig);
+        task->blocked_signals_ |= block_add & ~((1U << 9) | (1U << 19));
+        if (action_flags[sig] & SA_RESETHAND)
         {
-            task->sig_handlers_[sig] = 0;
-            task->sig_restorers_[sig] = 0;
-            task->sig_action_flags_[sig] &= ~SA_RESETHAND;
+            handlers[sig] = 0;
+            restorers[sig] = 0;
+            action_flags[sig] &= ~SA_RESETHAND;
         }
         if (is_irq == 2)
         {
@@ -179,11 +185,26 @@ u64 sys_signal_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_fault;
     if (!cur_task)
         return (u64)-err_perm;
-    void (*old_handler)(int) = cur_task->sig_handlers_[signum];
-    cur_task->sig_handlers_[signum] = handler;
-    cur_task->sig_restorers_[signum] = restorer;
-    cur_task->sig_action_masks_[signum] = 0;
-    cur_task->sig_action_flags_[signum] = 0;
+    void (**handlers)(int) = task__sig_handlers(cur_task);
+    void (**restorers)(void) = task__sig_restorers(cur_task);
+    u32 *action_masks = task__sig_action_masks(cur_task);
+    int *action_flags = task__sig_action_flags(cur_task);
+    irq_flags_t sf = 0;
+    if (cur_task->vm_)
+        spin_lock_irqsave(&cur_task->vm_->sig_lock__, &sf);
+    void (*old_handler)(int) = handlers[signum];
+    handlers[signum] = handler;
+    restorers[signum] = restorer;
+    action_masks[signum] = 0;
+    action_flags[signum] = 0;
+    if (handler == (void (*)(int))1)
+    {
+        __atomic_and_fetch(&cur_task->pending_signals_, ~(1U << signum), __ATOMIC_RELEASE);
+        if (cur_task->vm_)
+            cur_task->vm_->shared_pending_signals_ &= ~(1U << signum);
+    }
+    if (cur_task->vm_)
+        spin_unlock_irqrestore(&cur_task->vm_->sig_lock__, sf);
     return (u64)old_handler;
 }
 u64 sys_sigprocmask_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -225,13 +246,22 @@ u64 sys_sigaction_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_perm;
     if (signum <= 0 || signum >= 32)
         return (u64)-err_inval;
+    void (**handlers)(int) = task__sig_handlers(cur_task);
+    void (**restorers)(void) = task__sig_restorers(cur_task);
+    u32 *action_masks = task__sig_action_masks(cur_task);
+    int *action_flags = task__sig_action_flags(cur_task);
     if (user_oldact)
     {
         struct sigaction oldact;
-        oldact.sa_handler = cur_task->sig_handlers_[signum];
-        oldact.sa_mask = (sigset_t)cur_task->sig_action_masks_[signum];
-        oldact.sa_flags = cur_task->sig_action_flags_[signum];
-        oldact.sa_restorer = cur_task->sig_restorers_[signum];
+        irq_flags_t sf = 0;
+        if (cur_task->vm_)
+            spin_lock_irqsave(&cur_task->vm_->sig_lock__, &sf);
+        oldact.sa_handler = handlers[signum];
+        oldact.sa_mask = (sigset_t)action_masks[signum];
+        oldact.sa_flags = action_flags[signum];
+        oldact.sa_restorer = restorers[signum];
+        if (cur_task->vm_)
+            spin_unlock_irqrestore(&cur_task->vm_->sig_lock__, sf);
         if (uaccess__to_user(user_oldact, &oldact, sizeof(struct sigaction)) != 0)
             return (u64)-err_fault;
     }
@@ -247,11 +277,43 @@ u64 sys_sigaction_handler(u64 arg1, u64 arg2, u64 arg3)
         if (!is_valid_user_handler(act.sa_handler) ||
             !is_valid_user_restorer(act.sa_restorer))
             return (u64)-err_fault;
-        cur_task->sig_handlers_[signum] = act.sa_handler;
-        cur_task->sig_restorers_[signum] = act.sa_restorer;
-        cur_task->sig_action_masks_[signum] = (u32)act.sa_mask;
-        cur_task->sig_action_flags_[signum] = act.sa_flags;
+        irq_flags_t sf = 0;
+        if (cur_task->vm_)
+            spin_lock_irqsave(&cur_task->vm_->sig_lock__, &sf);
+        handlers[signum] = act.sa_handler;
+        restorers[signum] = act.sa_restorer;
+        action_masks[signum] = (u32)act.sa_mask;
+        action_flags[signum] = act.sa_flags;
+        if (act.sa_handler == (void (*)(int))1)
+        {
+            __atomic_and_fetch(&cur_task->pending_signals_, ~(1U << signum), __ATOMIC_RELEASE);
+            if (cur_task->vm_)
+                cur_task->vm_->shared_pending_signals_ &= ~(1U << signum);
+        }
+        if (cur_task->vm_)
+            spin_unlock_irqrestore(&cur_task->vm_->sig_lock__, sf);
     }
+    return 0;
+}
+u64 sys_tgkill_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    int tgid = (int)arg1;
+    int tid = (int)arg2;
+    int signum = (int)arg3;
+    return (u64)task__send_sig_tgkill(tgid, tid, signum);
+}
+u64 sys_sigpending_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    sigset_t *user_set = (sigset_t *)arg1;
+    if (!cur_task)
+        return (u64)-err_perm;
+    if (!user_set)
+        return (u64)-err_fault;
+    sigset_t pend = (sigset_t)(task__all_pending_sigs(cur_task) & cur_task->blocked_signals_);
+    if (uaccess__to_user(user_set, &pend, sizeof(sigset_t)) != 0)
+        return (u64)-err_fault;
     return 0;
 }
 u64 sys_sigreturn_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -259,19 +321,16 @@ u64 sys_sigreturn_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg1;
     (void)arg2;
     (void)arg3;
-    if (!cur_task || !cur_task->is_ring3_ || !cur_task->syscall_frame_ ||
-        cur_task->sig_depth_ <= 0)
+    if (!cur_task || !cur_task->is_ring3_ || !cur_task->syscall_frame_ || cur_task->sig_depth_ <= 0)
         return (u64)-err_inval;
     u64 *frame = cur_task->syscall_frame_;
     u64 user_sp = frame[15];
-    if (user_sp < 0x400000000ULL ||
-        user_sp > (0x8000000000ULL - sizeof(struct sig_ucontext)))
+    if (user_sp < 0x400000000ULL || user_sp > (0x8000000000ULL - sizeof(struct sig_ucontext)))
         return (u64)-err_fault;
     struct sig_ucontext uctx;
     if (uaccess__from_user(&uctx, (const void *)user_sp, sizeof(uctx)) != 0)
         return (u64)-err_fault;
-    if (uctx.rip_ < 0x400000000ULL || uctx.rip_ >= 0x8000000000ULL ||
-        uctx.rsp_ < 0x400000000ULL || uctx.rsp_ > 0x8000000000ULL)
+    if (uctx.rip_ < 0x400000000ULL || uctx.rip_ >= 0x8000000000ULL || uctx.rsp_ < 0x400000000ULL || uctx.rsp_ > 0x8000000000ULL)
         return (u64)-err_fault;
     cur_task->sig_depth_--;
     frame[0] = uctx.r15_;
@@ -345,32 +404,31 @@ void syscall__check_sigs(u64 *rbp)
 {
     if (!cur_task || !cur_task->is_ring3_)
         return;
-    if (!(cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+    if (!task__pending_unblocked(cur_task))
         return;
-    for (int s = 1; s < 32; s++)
+    void (**handlers)(int) = task__sig_handlers(cur_task);
+    int *action_flags = task__sig_action_flags(cur_task);
+    for (;;)
     {
-        if (!((cur_task->pending_signals_ & (1U << s)) &&
-              !(cur_task->blocked_signals_ & (1U << s))))
-            continue;
-        void (*handler)(int) = cur_task->sig_handlers_[s];
-        cur_task->pending_signals_ &= ~(1U << s);
-        if (handler == (void (*)(int))1)
+        int s = task__pop_deliverable_sig(cur_task);
+        if (s <= 0)
+            break;
+        void (*handler)(int) = handlers[s];
+        if (s != 9 && handler == (void (*)(int))1)
             continue;
         if (s == 9 || (handler == 0 && is_sig_fatal_default(s)))
-            task__terminate_cur(128 + s, s);
+            task__fatal_sig(s);
         if ((u64)handler < 0x400000000ULL || (u64)handler >= 0x8000000000ULL)
             continue;
-        bool try_restart = cur_task->syscall_restartable_ &&
-                           ((i64)rbp[12] == -err_intr) &&
-                           ((cur_task->sig_action_flags_[s] & SA_RESTART) != 0);
+        bool is_try_restart = cur_task->syscall_restartable_ && ((i64)rbp[12] == -err_intr) && ((action_flags[s] & SA_RESTART) != 0);
         u64 saved_rax = rbp[12];
         u64 saved_rip = rbp[13];
-        if (try_restart && saved_rip >= 0x400000002ULL)
+        if (is_try_restart && saved_rip >= 0x400000002ULL)
         {
             rbp[12] = cur_task->last_syscall_num_;
             rbp[13] = saved_rip - 2ULL;
         }
-        if (sig__deliver_frame(cur_task, rbp, 0, s, handler) == 0 && try_restart)
+        if (sig__deliver_frame(cur_task, rbp, 0, s, handler) == 0 && is_try_restart)
         {
             rbp[12] = saved_rax;
             rbp[13] = saved_rip;
