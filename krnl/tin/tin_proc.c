@@ -1,10 +1,11 @@
 // tin_proc.c
-// last updated: 21/11/2026
+// last updated: 24/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "crypto/random.h"
 #include "dlib/string.h"
 #include "exec/elf.h"
+#include "fs/path_handler.h"
 #include "fs/vfs.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -22,6 +23,7 @@ struct tin_proc_obj
     struct tin_kobj base_;
     smp_spinlock_t lock__;
     int pid_;
+    int pgid_;
     int exit_code_;
     bool exited_;
     struct wait_queue exit_wq_;
@@ -208,13 +210,103 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_fault;
     struct tin_spawn_opts_data opts;
     memset(&opts, 0, sizeof(opts));
+    struct elf_spawn_cred cred;
+    memset(&cred, 0, sizeof(cred));
     if (user_opts)
     {
         int crc = uaccess__copy_ext(&opts, sizeof(opts), user_opts, 4096ULL);
         if (crc != 0)
             return (u64)crc;
-        if (opts.flags_ != 0)
+        if ((opts.flags_ & ~TIN_ABI_SPAWN_ALL) != 0)
             return (u64)-err_inval;
+        if ((opts.flags_ & (TIN_ABI_SPAWN_SETCRED | TIN_ABI_SPAWN_SETROOT)) != 0)
+        {
+            if (cur_task->euid_ != 0)
+                return (u64)-err_perm;
+        }
+        if (opts.flags_ & TIN_ABI_SPAWN_SETCRED)
+        {
+            if (opts.uid_ > 65535U || opts.gid_ > 65535U)
+                return (u64)-err_inval;
+            cred.set_cred_ = true;
+            cred.uid_ = opts.uid_;
+            cred.gid_ = opts.gid_;
+        }
+        if (opts.flags_ & TIN_ABI_SPAWN_NEW_PGROUP)
+            cred.new_pgroup_ = true;
+        if (opts.flags_ & TIN_ABI_SPAWN_SETROOT)
+        {
+            if (!opts.root_dir_ || opts.root_dir_len_ == 0 || opts.root_dir_len_ >= sizeof(cred.root_dir_))
+                return (u64)-err_inval;
+            char raw_root[256];
+            if (uaccess__from_user(raw_root, opts.root_dir_, opts.root_dir_len_) != 0)
+                return (u64)-err_fault;
+            for (usize i = 0; i < opts.root_dir_len_; i++)
+            {
+                if (raw_root[i] == '\0')
+                    return (u64)-err_inval;
+            }
+            raw_root[opts.root_dir_len_] = '\0';
+            vfs__norm_task_path(raw_root, vfs__fetch_cur_cwd(), cred.root_dir_, (int)sizeof(cred.root_dir_));
+            if (!is_unveil_ok(cur_task, cred.root_dir_, UNVEIL_READ))
+                return (u64)-err_acces;
+            struct stat rst;
+            if (vfs__stat(cred.root_dir_, &rst) != 0)
+                return (u64)-err_noent;
+            if (!rst.is_dir_)
+                return (u64)-err_notdir;
+            cred.set_root_ = true;
+        }
+        if (opts.flags_ & TIN_ABI_SPAWN_SETCWD)
+        {
+            if (!opts.cwd_ || opts.cwd_len_ == 0 || opts.cwd_len_ >= sizeof(cred.cwd_))
+                return (u64)-err_inval;
+            char raw_cwd[256];
+            if (uaccess__from_user(raw_cwd, opts.cwd_, opts.cwd_len_) != 0)
+                return (u64)-err_fault;
+            for (usize i = 0; i < opts.cwd_len_; i++)
+            {
+                if (raw_cwd[i] == '\0')
+                    return (u64)-err_inval;
+            }
+            raw_cwd[opts.cwd_len_] = '\0';
+            if (cred.set_root_)
+            {
+                path__norm_full(raw_cwd, "/", cred.cwd_, (int)sizeof(cred.cwd_));
+                char host_cwd[256];
+                usize rlen = strlen(cred.root_dir_);
+                while (rlen > 1 && cred.root_dir_[rlen - 1] == '/')
+                    rlen--;
+                usize pos = 0;
+                for (; pos < rlen && pos < sizeof(host_cwd) - 2; pos++)
+                    host_cwd[pos] = cred.root_dir_[pos];
+                if (strcmp(cred.cwd_, "/") != 0)
+                {
+                    if (cred.cwd_[0] != '/' && pos < sizeof(host_cwd) - 1)
+                        host_cwd[pos++] = '/';
+                    for (usize j = 0; cred.cwd_[j] && pos < sizeof(host_cwd) - 1; j++)
+                        host_cwd[pos++] = cred.cwd_[j];
+                }
+                host_cwd[pos] = '\0';
+                struct stat cst;
+                if (vfs__stat(host_cwd, &cst) != 0)
+                    return (u64)-err_noent;
+                if (!cst.is_dir_)
+                    return (u64)-err_notdir;
+            }
+            else
+            {
+                vfs__norm_task_path(raw_cwd, vfs__fetch_cur_cwd(), cred.cwd_, (int)sizeof(cred.cwd_));
+                if (!is_unveil_ok(cur_task, cred.cwd_, UNVEIL_READ))
+                    return (u64)-err_acces;
+                struct stat cst;
+                if (vfs__stat(cred.cwd_, &cst) != 0)
+                    return (u64)-err_noent;
+                if (!cst.is_dir_)
+                    return (u64)-err_notdir;
+            }
+            cred.set_cwd_ = true;
+        }
     }
     if (opts.argc_ > TIN_ABI_MAX_ARGC || opts.env_count_ > TIN_ABI_MAX_ARGC ||
         opts.argv_blob_len_ > TIN_ABI_MAX_BLOB || opts.env_blob_len_ > TIN_ABI_MAX_BLOB ||
@@ -444,7 +536,7 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
     pobj->lock__ = SMP_SPINLOCK_INIT;
     wq__init(&pobj->exit_wq_);
     struct task *child = 0;
-    rc = elf__load_exec_from_node(exe_node, exe_label, (int)opts.argc_, kargv, (int)opts.env_count_, kenvp, opts.profile_, &child);
+    rc = elf__load_exec_from_node_ex(exe_node, exe_label, (int)opts.argc_, kargv, (int)opts.env_count_, kenvp, opts.profile_, &cred, &child);
     if (kenvp)
         mfree_kern(kenvp);
     if (kargv)
@@ -480,11 +572,12 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
     child->tin_argc_ = opts.argc_;
     child->tin_envc_ = opts.env_count_;
     pobj->pid_ = child->pid_;
+    pobj->pgid_ = child->pgid_;
     pobj->task_ = child;
     tin_kobj__ref(&pobj->base_);
     child->proc_obj_ = pobj;
     tin_handle out_ph = TIN_HANDLE_INVALID;
-    tin_rights prights = TIN_RIGHT_WAIT | TIN_RIGHT_KILL | TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER;
+    tin_rights prights = TIN_RIGHT_WAIT | TIN_RIGHT_KILL | TIN_RIGHT_SIGNAL | TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER;
     rc = hnd__alloc(ptbl, &pobj->base_, prights, 0, &out_ph);
     tin_kobj__unref(&pobj->base_);
     if (rc != 0 || uaccess__to_user(user_out_proc, &out_ph, sizeof(out_ph)) != 0)
@@ -591,6 +684,65 @@ u64 sys_tin__proc_kill(u64 arg1, u64 arg2, u64 arg3)
     if (done || pid <= 1)
         return (u64)(done ? 0 : -err_perm);
     return (u64)task__send_sig_pid(pid, 9);
+}
+u64 sys_tin__proc_signal(u64 arg1, u64 arg2, u64 arg3)
+{
+    tin_handle h = (tin_handle)arg1;
+    u32 signum = (u32)arg2;
+    u32 flags = (u32)arg3;
+    if (signum == 0 || signum >= 32 || (flags & ~TIN_ABI_SIG_ALL) != 0)
+        return (u64)-err_inval;
+    struct hnd_table *tbl = tin_hnd__ensure_cur_table();
+    if (!tbl)
+        return (u64)-err_badf;
+    struct tin_kobj *obj = 0;
+    int rc = hnd__get(tbl, h, _tin_kind_proc, TIN_RIGHT_SIGNAL, &obj, 0, 0);
+    if (rc != 0)
+        return (u64)rc;
+    struct tin_proc_obj *p = (struct tin_proc_obj *)obj;
+    irq_flags_t f;
+    spin_lock_irqsave(&p->lock__, &f);
+    int pid = p->pid_;
+    int pgid = p->pgid_;
+    bool done = p->exited_;
+    spin_unlock_irqrestore(&p->lock__, f);
+    tin_kobj__unref(obj);
+    if (pid <= 1)
+        return (u64)-err_perm;
+    if ((flags & TIN_ABI_SIG_GROUP) && pgid > 1)
+    {
+        int targets[64];
+        int tcnt = 0;
+        irq_flags_t gf;
+        spin_lock_irqsave(&global_task_lock__, &gf);
+        if (task_queue__)
+        {
+            struct task *curr = task_queue__;
+            do
+            {
+                if (curr->pid_ > 1 && curr->pgid_ == pgid && curr->state_ != _task_dead && tcnt < 64)
+                    targets[tcnt++] = curr->pid_;
+                curr = curr->global_next_;
+            } while (curr && curr != task_queue__);
+        }
+        spin_unlock_irqrestore(&global_task_lock__, gf);
+        if (tcnt == 0 && !done)
+            return (u64)task__send_sig_pid(pid, (int)signum);
+        int last_rc = 0;
+        bool any_ok = false;
+        for (int i = 0; i < tcnt; i++)
+        {
+            int sr = task__send_sig_pid(targets[i], (int)signum);
+            if (sr == 0)
+                any_ok = true;
+            else
+                last_rc = sr;
+        }
+        return any_ok ? 0ULL : (u64)last_rc;
+    }
+    if (done)
+        return 0;
+    return (u64)task__send_sig_pid(pid, (int)signum);
 }
 u64 sys_tin__proc_self(u64 arg1, u64 arg2, u64 arg3)
 {
