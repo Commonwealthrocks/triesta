@@ -1,5 +1,5 @@
 // builtin_posix.c
-// last updated: 03/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -438,6 +438,282 @@ static int builtin_run_printf(int argc, char **argv)
     fflush(stdout);
     return 0;
 }
+static int getopts_last_ind__ = 1;
+static int getopts_char_pos__ = 0;
+void shell__reset_getopts(void)
+{
+    getopts_char_pos__ = 0;
+}
+static bool is_valid_var_name(const char *s)
+{
+    if (!s || !s[0])
+        return false;
+    if (!((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z') || s[0] == '_'))
+        return false;
+    for (int i = 1; s[i]; i++)
+    {
+        char c = s[i];
+        bool is_ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!is_ok)
+            return false;
+    }
+    return true;
+}
+static int builtin_run_getopts(int argc, char **argv)
+{
+    int idx = 1;
+    if (idx < argc && strcmp(argv[idx], "--") == 0)
+        idx++;
+    if (argc - idx < 2)
+    {
+        fprintf(stderr, "sh: getopts: usage: getopts optstring name [arg...]\n");
+        return 2;
+    }
+    const char *optstr = argv[idx];
+    const char *varname = argv[idx + 1];
+    if (!is_valid_var_name(varname))
+    {
+        fprintf(stderr, "sh: getopts: '%s': not a valid identifier\n", varname);
+        return 2;
+    }
+    if (shell__is_readonly(varname))
+    {
+        fprintf(stderr, "sh: %s: is read only\n", varname);
+        return 2;
+    }
+    char **args = (argc > idx + 2) ? (argv + idx + 2) : shell_pos_argv__;
+    int nargs = (argc > idx + 2) ? (argc - (idx + 2)) : shell_pos_argc__;
+    const char *oi = getenv("OPTIND");
+    int optind = (oi && oi[0]) ? atoi(oi) : 1;
+    if (optind < 1)
+        optind = 1;
+    if (optind != getopts_last_ind__)
+        getopts_char_pos__ = 0;
+    bool is_silent = (optstr[0] == ':');
+    const char *opts = is_silent ? (optstr + 1) : optstr;
+    if (optind > nargs || !args)
+    {
+        setenv(varname, "?", 1);
+        unsetenv("OPTARG");
+        getopts_char_pos__ = 0;
+        getopts_last_ind__ = optind;
+        return 1;
+    }
+    const char *cur = args[optind - 1];
+    if (getopts_char_pos__ == 0)
+    {
+        if (!cur || cur[0] != '-' || cur[1] == '\0')
+        {
+            setenv(varname, "?", 1);
+            unsetenv("OPTARG");
+            getopts_last_ind__ = optind;
+            return 1;
+        }
+        if (strcmp(cur, "--") == 0)
+        {
+            optind++;
+            char nbuf[16];
+            snprintf(nbuf, sizeof(nbuf), "%d", optind);
+            setenv("OPTIND", nbuf, 1);
+            getopts_last_ind__ = optind;
+            getopts_char_pos__ = 0;
+            setenv(varname, "?", 1);
+            unsetenv("OPTARG");
+            return 1;
+        }
+        getopts_char_pos__ = 1;
+    }
+    char c = cur[getopts_char_pos__];
+    if (c == '\0')
+    {
+        optind++;
+        char nbuf[16];
+        snprintf(nbuf, sizeof(nbuf), "%d", optind);
+        setenv("OPTIND", nbuf, 1);
+        getopts_last_ind__ = optind;
+        getopts_char_pos__ = 0;
+        setenv(varname, "?", 1);
+        unsetenv("OPTARG");
+        return 1;
+    }
+    const char *spec = (c != ':') ? strchr(opts, c) : NULL;
+    char ch_buf[2] = {c, '\0'};
+    if (!spec)
+    {
+        if (cur[getopts_char_pos__ + 1] != '\0')
+            getopts_char_pos__++;
+        else
+        {
+            optind++;
+            getopts_char_pos__ = 0;
+        }
+        char nbuf[16];
+        snprintf(nbuf, sizeof(nbuf), "%d", optind);
+        setenv("OPTIND", nbuf, 1);
+        getopts_last_ind__ = optind;
+        setenv(varname, "?", 1);
+        if (is_silent)
+            setenv("OPTARG", ch_buf, 1);
+        else
+        {
+            unsetenv("OPTARG");
+            fprintf(stderr, "%s: illegal option -- %c\n", shell_arg0__ ? shell_arg0__ : "sh", c);
+        }
+        return 0;
+    }
+    if (spec[1] == ':')
+    {
+        if (cur[getopts_char_pos__ + 1] != '\0')
+        {
+            setenv("OPTARG", cur + getopts_char_pos__ + 1, 1);
+            optind++;
+            getopts_char_pos__ = 0;
+            char nbuf[16];
+            snprintf(nbuf, sizeof(nbuf), "%d", optind);
+            setenv("OPTIND", nbuf, 1);
+            getopts_last_ind__ = optind;
+            setenv(varname, ch_buf, 1);
+            return 0;
+        }
+        if (optind < nargs)
+        {
+            setenv("OPTARG", args[optind] ? args[optind] : "", 1);
+            optind += 2;
+            getopts_char_pos__ = 0;
+            char nbuf[16];
+            snprintf(nbuf, sizeof(nbuf), "%d", optind);
+            setenv("OPTIND", nbuf, 1);
+            getopts_last_ind__ = optind;
+            setenv(varname, ch_buf, 1);
+            return 0;
+        }
+        optind++;
+        getopts_char_pos__ = 0;
+        char nbuf[16];
+        snprintf(nbuf, sizeof(nbuf), "%d", optind);
+        setenv("OPTIND", nbuf, 1);
+        getopts_last_ind__ = optind;
+        if (is_silent)
+        {
+            setenv(varname, ":", 1);
+            setenv("OPTARG", ch_buf, 1);
+        }
+        else
+        {
+            setenv(varname, "?", 1);
+            unsetenv("OPTARG");
+            fprintf(stderr, "%s: option requires an argument -- %c\n", shell_arg0__ ? shell_arg0__ : "sh", c);
+        }
+        return 0;
+    }
+    if (cur[getopts_char_pos__ + 1] != '\0')
+        getopts_char_pos__++;
+    else
+    {
+        optind++;
+        getopts_char_pos__ = 0;
+    }
+    char nbuf[16];
+    snprintf(nbuf, sizeof(nbuf), "%d", optind);
+    setenv("OPTIND", nbuf, 1);
+    getopts_last_ind__ = optind;
+    unsetenv("OPTARG");
+    setenv(varname, ch_buf, 1);
+    return 0;
+}
+struct ulimit_entry
+{
+    char flag_;
+    const char *label_;
+    i64 val_;
+};
+static struct ulimit_entry ulimit_tbl__[] = {
+    {'c', "core file size (blocks, -c)       ", 0},
+    {'d', "data seg size (kbytes, -d)        ", -1},
+    {'f', "file size (blocks, -f)            ", -1},
+    {'n', "open files (-n)                   ", 256},
+    {'s', "stack size (kbytes, -s)           ", 8192},
+    {'t', "cpu time (seconds, -t)            ", -1},
+    {'u', "max user processes (-u)           ", 256},
+    {'v', "virtual memory (kbytes, -v)       ", -1}};
+static void ulimit_print_val(i64 val)
+{
+    if (val < 0)
+        printf("unlimited\n");
+    else
+        printf("%lld\n", (long long)val);
+}
+static int builtin_run_ulimit(int argc, char **argv)
+{
+    bool is_all = false;
+    char sel = 'f';
+    int idx = 1;
+    while (idx < argc && argv[idx][0] == '-' && argv[idx][1] != '\0')
+    {
+        if (strcmp(argv[idx], "--") == 0)
+        {
+            idx++;
+            break;
+        }
+        for (int k = 1; argv[idx][k]; k++)
+        {
+            char c = argv[idx][k];
+            if (c == 'H' || c == 'S')
+                continue;
+            if (c == 'a')
+                is_all = true;
+            else if (c == 'c' || c == 'd' || c == 'f' || c == 'n' || c == 's' || c == 't' || c == 'u' || c == 'v')
+                sel = c;
+            else
+            {
+                fprintf(stderr, "sh: ulimit: -%c: invalid option\n", c);
+                return 2;
+            }
+        }
+        idx++;
+    }
+    usize nent = sizeof(ulimit_tbl__) / sizeof(ulimit_tbl__[0]);
+    if (is_all)
+    {
+        for (usize i = 0; i < nent; i++)
+        {
+            printf("%s", ulimit_tbl__[i].label_);
+            ulimit_print_val(ulimit_tbl__[i].val_);
+        }
+        return 0;
+    }
+    struct ulimit_entry *ent = NULL;
+    for (usize i = 0; i < nent; i++)
+    {
+        if (ulimit_tbl__[i].flag_ == sel)
+        {
+            ent = &ulimit_tbl__[i];
+            break;
+        }
+    }
+    if (!ent)
+        return 1;
+    if (idx >= argc)
+    {
+        ulimit_print_val(ent->val_);
+        return 0;
+    }
+    const char *vstr = argv[idx];
+    if (strcmp(vstr, "unlimited") == 0)
+    {
+        ent->val_ = -1;
+        return 0;
+    }
+    char *endp = NULL;
+    long long parsed = strtoll(vstr, &endp, 10);
+    if (!endp || *endp != '\0' || parsed < 0)
+    {
+        fprintf(stderr, "sh: ulimit: %s: invalid number\n", vstr);
+        return 1;
+    }
+    ent->val_ = (i64)parsed;
+    return 0;
+}
 bool is_shell_posix_builtin_done(int argc, char **argv, int *out_rc)
 {
     if (argc <= 0 || !argv || !argv[0] || !out_rc)
@@ -455,6 +731,16 @@ bool is_shell_posix_builtin_done(int argc, char **argv, int *out_rc)
     if (strcmp(argv[0], "printf") == 0)
     {
         *out_rc = builtin_run_printf(argc, argv);
+        return true;
+    }
+    if (strcmp(argv[0], "getopts") == 0)
+    {
+        *out_rc = builtin_run_getopts(argc, argv);
+        return true;
+    }
+    if (strcmp(argv[0], "ulimit") == 0)
+    {
+        *out_rc = builtin_run_ulimit(argc, argv);
         return true;
     }
     return false;
