@@ -1,5 +1,5 @@
 // termios.h
-// last updated: 16/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include <sys/ioctl.h>
 typedef unsigned int tcflag_t;
@@ -19,11 +19,15 @@ typedef unsigned int speed_t;
 #define INLCR 0000100
 #define IGNCR 0000200
 #define ICRNL 0000400
+#define IUCLC 0001000
 #define IXON 0002000
 #define IXANY 0004000
 #define IXOFF 0010000
+#define IMAXBEL 0020000
+#define IUTF8 0040000
 // c_oflag
 #define OPOST 0000001
+#define OLCUC 0000002
 #define ONLCR 0000004
 #define OCRNL 0000010
 #define ONOCR 0000020
