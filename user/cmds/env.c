@@ -1,5 +1,5 @@
 // env.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,14 +30,16 @@ int main(int argc, char **argv)
             unsetenv(argv[++i]);
         else if (strchr(arg, '='))
         {
-            char var[64];
             char *eq = strchr(arg, '=');
-            int klen = (int)(eq - arg);
-            if (klen > 63)
-                klen = 63;
-            strncpy(var, arg, (usize)klen);
-            var[klen] = '\0';
-            setenv(var, eq + 1, 1);
+            usize klen = (usize)(eq - arg);
+            char *var = (char *)malloc(klen + 1);
+            if (var)
+            {
+                memcpy(var, arg, klen);
+                var[klen] = '\0';
+                setenv(var, eq + 1, 1);
+                free(var);
+            }
         }
         else
         {
@@ -51,14 +53,25 @@ int main(int argc, char **argv)
             printf("%s\n", *e);
         return 0;
     }
-    char full_cmd[1024] = {0};
+    usize clen = 1;
+    for (int i = cmd_idx; i < argc; i++)
+        clen += strlen(argv[i]) + 1;
+    char *full_cmd = (char *)malloc(clen);
+    if (!full_cmd)
+    {
+        cmd__err("env", "out of memory");
+        return 1;
+    }
+    full_cmd[0] = '\0';
     for (int i = cmd_idx; i < argc; i++)
     {
         if (i > cmd_idx)
-            strncat(full_cmd, " ", sizeof(full_cmd) - strlen(full_cmd) - 1);
-        strncat(full_cmd, argv[i], sizeof(full_cmd) - strlen(full_cmd) - 1);
+            strcat(full_cmd, " ");
+        strcat(full_cmd, argv[i]);
     }
-    return exec2(argv[cmd_idx], full_cmd);
+    int rc = exec2(argv[cmd_idx], full_cmd);
+    free(full_cmd);
+    return rc;
 }
 
 // end
