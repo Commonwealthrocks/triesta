@@ -1,5 +1,5 @@
 // pthread.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -21,7 +21,7 @@ extern void __libc_env_atfork_child(void);
 extern void __libc_fd_path_atfork_prepare(void);
 extern void __libc_fd_path_atfork_parent(void);
 extern void __libc_fd_path_atfork_child(void);
-#define PTHREAD_DEFAULT_STACK (512UL * 1024UL)
+#define PTHREAD_DEFAULT_STACK (2UL * 1024UL * 1024UL)
 #define PTHREAD_GUARD_SIZE 4096UL
 #define FUTEX_ARG2(op, val) (((i64)(i32)(val) << 32) | (i64)(u32)(op))
 struct pthread_key_slot
@@ -802,7 +802,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start_
     reap_detached_zombies();
     usize stack_sz = (attr && attr->stacksize >= 16384UL) ? attr->stacksize : PTHREAD_DEFAULT_STACK;
     stack_sz = (stack_sz + 4095UL) & ~4095UL;
-    if (stack_sz > 16UL * 1024UL * 1024UL)
+    if (stack_sz > 64UL * 1024UL * 1024UL)
         return EINVAL;
     u64 pt_img = 0;
     usize pt_filesz = 0;
@@ -961,7 +961,7 @@ int pthread_setcanceltype(int type, int *oldtype)
 void pthread_testcancel(void)
 {
 }
-#define MAX_ATFORK_HANDLERS 16
+#define MAX_ATFORK_HANDLERS 128
 struct pthread_atfork_entry
 {
     void (*prepare_)(void);
