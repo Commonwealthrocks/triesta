@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "shell.h"
 #include <errno.h>
 extern char **environ;
@@ -163,7 +163,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         snprintf(target, sizeof(target), "%s\\", drv_label);
         if (chdir(target) != 0)
         {
-            printf("\033[31merr:\033[0m drive %s is not mounted\n", drv_label);
+            fprintf(stderr, "The system cannot find the drive specified.\n\n");
             *out_exit_code = 1;
         }
         else
@@ -173,10 +173,14 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         return true;
     }
     if (strcmp(input, "cls /?") == 0 || strcmp(input, "cls -h") == 0 ||
-        strcmp(input, "clear --help") == 0)
+        strcmp(input, "cls --help") == 0 || strcmp(input, "clear /?") == 0 ||
+        strcmp(input, "clear -h") == 0 || strcmp(input, "clear --help") == 0)
     {
-        printf("Usage: cls\n");
-        printf("clear the terminal screen and scrollback buffer.\n\n");
+        static const char *const usage[] = {"cls", "clear"};
+        static const struct cmd_opt_doc opts[] = {
+            {"-h, --help, /?", "display this help and exit"}};
+        static const struct cmd_help_spec spec = {"cls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+        cmd__print_help(&spec);
         *out_exit_code = 0;
         return true;
     }
@@ -192,6 +196,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         char cwd[256];
         if (getcwd(cwd, sizeof(cwd)))
             printf("%s\n", cwd);
+        cmd__tty_gap();
         *out_exit_code = 0;
         return true;
     }
@@ -199,7 +204,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     {
         if (chdir("..") != 0)
         {
-            printf("\033[31merr:\033[0m path not found.\n\n");
+            fprintf(stderr, "%s\n\n", shell__win_err_msg(errno, true));
             *out_exit_code = 1;
         }
         else
@@ -212,7 +217,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     {
         if (chdir("\\") != 0)
         {
-            printf("\033[31merr:\033[0m cd: '\\': %s.\n\n", strerror(errno));
+            fprintf(stderr, "%s\n\n", shell__win_err_msg(errno, true));
             *out_exit_code = 1;
         }
         else
@@ -225,7 +230,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     {
         if (chdir("/") != 0)
         {
-            printf("\033[31merr:\033[0m cd: '/': %s.\n\n", strerror(errno));
+            fprintf(stderr, "%s\n\n", shell__win_err_msg(errno, true));
             *out_exit_code = 1;
         }
         else
@@ -239,11 +244,13 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         char *path = input + (has_prefix(input, "chdir ") ? 6 : 3);
         while (*path == ' ')
             path++;
-        if (strcmp(path, "/?") == 0 || strcmp(path, "-h") == 0 ||
-            strcmp(path, "--help") == 0)
+        if (is_help_flag(path))
         {
-            printf("Usage: cd [path]\n");
-            printf("change current working directory.\n\n");
+            static const char *const usage[] = {"cd [path]", "chdir [path]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"cd", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
@@ -278,7 +285,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         }
         if (chdir(path) != 0)
         {
-            printf("\033[31mError:\033[0m cd: '%s': %s.\n\n", path, strerror(errno));
+            fprintf(stderr, "%s\n\n", shell__win_err_msg(errno, true));
             *out_exit_code = 1;
         }
         else
@@ -288,10 +295,14 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         return true;
     }
     if (strcmp(input, "exit /?") == 0 || strcmp(input, "exit -h") == 0 ||
-        strcmp(input, "quit /?") == 0 || strcmp(input, "quit -h") == 0)
+        strcmp(input, "exit --help") == 0 || strcmp(input, "quit /?") == 0 ||
+        strcmp(input, "quit -h") == 0 || strcmp(input, "quit --help") == 0)
     {
-        printf("Usage: exit [code]\n");
-        printf("exit current shell session.\n\n");
+        static const char *const usage[] = {"exit [code]", "quit [code]"};
+        static const struct cmd_opt_doc opts[] = {
+            {"-h, --help, /?", "display this help and exit"}};
+        static const struct cmd_help_spec spec = {"exit", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+        cmd__print_help(&spec);
         *out_exit_code = 0;
         return true;
     }
@@ -316,7 +327,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             }
             else
             {
-                printf("exit: numeric argument required\n\n");
+                fprintf(stderr, "The syntax of the command is incorrect.\n\n");
                 *out_exit_code = 2;
                 return true;
             }
@@ -334,11 +345,13 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (strstr(input, "/?") || strstr(input, "-h") ||
             strstr(input, "--help"))
         {
-            printf("usage: shutdown [options]\n\n");
-            printf("Options:\n");
-            printf("  -s, /s, --poweroff  Power off (default)\n");
-            printf("  -r, /r, --reboot    Reboot the system\n");
-            printf("  -h, /?, --help      Show help message\n\n");
+            static const char *const usage[] = {"shutdown [options]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-s, /s, --poweroff", "power off the system"},
+                {"-r, /r, --reboot", "reboot the system"},
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"shutdown", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
@@ -348,7 +361,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             printf("Restarting TriestaOS...\n");
             if (reboot() < 0)
             {
-                printf("reboot: access is denied\n\n");
+                fprintf(stderr, "reboot: Access is denied.\n\n");
                 *out_exit_code = 1;
                 return true;
             }
@@ -358,7 +371,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             printf("Shutting down TriestaOS...\n");
             if (poweroff() < 0)
             {
-                printf("shutdown: access is denied\n\n");
+                fprintf(stderr, "shutdown: Access is denied.\n\n");
                 *out_exit_code = 1;
                 return true;
             }
@@ -415,11 +428,19 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         char *arg = input + prefix_len + 1;
         while (*arg == ' ')
             arg++;
-        if (strcmp(arg, "/?") == 0 || strcmp(arg, "-h") == 0 ||
-            strcmp(arg, "--help") == 0)
+        if (is_help_flag(arg))
         {
-            printf("Usage: %s [NAME=VALUE]\n", is_export ? "export" : "set");
-            printf("set or display environment variables.\n\n");
+            static const char *const export_usage[] = {"export [NAME=VALUE]"};
+            static const char *const set_usage[] = {"set [NAME=VALUE]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-h, --help, /?", "display this help and exit"}};
+            struct cmd_help_spec spec = {
+                is_export ? "export" : "set",
+                is_export ? export_usage : set_usage,
+                1,
+                opts,
+                CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
@@ -439,11 +460,13 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         char *arg = (strcmp(input, "unset") == 0) ? (char *)"-h" : input + 6;
         while (*arg == ' ')
             arg++;
-        if (strcmp(arg, "/?") == 0 || strcmp(arg, "-h") == 0 ||
-            strcmp(arg, "--help") == 0)
+        if (is_help_flag(arg))
         {
-            printf("Usage: unset <NAME>\n");
-            printf("remove an environment variable.\n\n");
+            static const char *const usage[] = {"unset <NAME>"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"unset", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
@@ -456,11 +479,15 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         char *arg = (strcmp(input, "umask") == 0) ? (char *)"" : input + 5;
         while (*arg == ' ')
             arg++;
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 ||
-            strcmp(arg, "/?") == 0)
+        if (is_help_flag(arg))
         {
-            printf("Usage: umask [mode]\n");
-            printf("Display or set file mode creation mask.\n");
+            static const char *const usage[] = {"umask [-p | -S] [mode]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-p", "display mask as reusable command"},
+                {"-S", "display mask symbolically"},
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"umask", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
@@ -469,6 +496,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             mode_t cur = umask(0);
             umask(cur);
             printf(strcmp(arg, "-p") == 0 ? "umask %04o\n" : "%04o\n", (u32)cur);
+            cmd__tty_gap();
             *out_exit_code = 0;
             return true;
         }
@@ -487,6 +515,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                    (allowed & 0004) ? "r" : "",
                    (allowed & 0002) ? "w" : "",
                    (allowed & 0001) ? "x" : "");
+            cmd__tty_gap();
             *out_exit_code = 0;
             return true;
         }
@@ -494,7 +523,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         long val = strtol(arg, &end, 8);
         if (!*arg || (end && *end != '\0') || val < 0 || val > 0777)
         {
-            printf("umask: invalid mode '%s'\n", arg);
+            fprintf(stderr, "umask: invalid mode '%s'.\n\n", arg);
             *out_exit_code = 1;
             return true;
         }
@@ -507,8 +536,11 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (strstr(input, "/?") || strstr(input, "-h") ||
             strstr(input, "--help"))
         {
-            printf("Usage: jobs\n");
-            printf("display status of background jobs.\n\n");
+            static const char *const usage[] = {"jobs"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"jobs", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
@@ -521,8 +553,11 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (strstr(input, "/?") || strstr(input, "-h") ||
             strstr(input, "--help"))
         {
-            printf("Usage: wait [%%job | pid]\n");
-            printf("wait for background jobs to complete.\n\n");
+            static const char *const usage[] = {"wait [%job | pid]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"wait", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
@@ -542,8 +577,11 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (strstr(input, "/?") || strstr(input, "-h") ||
             strstr(input, "--help"))
         {
-            printf("Usage: fg [%%job | pid]\n");
-            printf("move a background job to the foreground.\n\n");
+            static const char *const usage[] = {"fg [%job | pid]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"fg", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
@@ -576,19 +614,19 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         int pid = jobs__resolve_pid(p);
         if (pid <= 0)
         {
-            printf("\033[31mkill:\033[0m %s: no such job\n\n", p);
+            fprintf(stderr, "kill: %s: no such job.\n\n", p);
             *out_exit_code = 1;
             return true;
         }
         int ret = kill(pid, sig);
         if (ret == 0)
         {
-            printf("Signal %d sent to process %d.\n\n", sig, pid);
+            printf("kill: signal %d sent to process %d\n\n", sig, pid);
             *out_exit_code = 0;
         }
         else
         {
-            printf("\033[31mkill:\033[0m failed signal %d for %d\n\n", sig, pid);
+            fprintf(stderr, "kill: failed signal %d for process %d.\n\n", sig, pid);
             *out_exit_code = 1;
         }
         return true;
