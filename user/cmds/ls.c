@@ -1,5 +1,5 @@
 // ls.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +15,7 @@ struct ls_opts
     bool is_show_all_;
     bool is_almost_all_;
     bool is_long_;
+    bool is_human_;
     bool is_numeric_;
     bool is_one_per_line_;
     bool is_classify_;
@@ -149,6 +150,33 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
     const char *suf = fetch_classify_suffix(entry_is_dir, mode, opts->is_classify_);
     if (opts->is_show_inode_)
         printf("%llu ", (unsigned long long)ino);
+    char sz_buf[24];
+    if (opts->is_human_)
+    {
+        static const char *const units[] = {"", "K", "M", "G"};
+        u64 b = (u64)size;
+        int u = 0;
+        u64 v = b;
+        while (v >= 1024 && u < 3)
+        {
+            v /= 1024;
+            u++;
+        }
+        if (u == 0)
+            snprintf(sz_buf, sizeof(sz_buf), "%8llu", (unsigned long long)b);
+        else
+        {
+            u64 div = 1ULL << (u * 10);
+            u64 whole = b / div;
+            u64 tenth = ((b % div) * 10) / div;
+            if (whole < 10)
+                snprintf(sz_buf, sizeof(sz_buf), "%5llu.%llu%s", (unsigned long long)whole, (unsigned long long)tenth, units[u]);
+            else
+                snprintf(sz_buf, sizeof(sz_buf), "%7llu%s", (unsigned long long)whole, units[u]);
+        }
+    }
+    else
+        snprintf(sz_buf, sizeof(sz_buf), "%8u", size);
     if (S_ISLNK(mode))
     {
         char target[PATH_MAX];
@@ -156,10 +184,10 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
         if (tlen < 0)
             tlen = 0;
         target[tlen] = '\0';
-        printf("%s %s %2d %-8s %-8s %8u %s%s%s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, size, col, name, rst, suf, target);
+        printf("%s %s %2d %-8s %-8s %s %s%s%s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, sz_buf, col, name, rst, suf, target);
     }
     else
-        printf("%s %s %2d %-8s %-8s %8u %s%s%s%s\n", mode_str, flags_str, entry_is_dir ? 2 : 1, owner_str, group_str, size, col, name, rst, suf);
+        printf("%s %s %2d %-8s %-8s %s %s%s%s%s\n", mode_str, flags_str, entry_is_dir ? 2 : 1, owner_str, group_str, sz_buf, col, name, rst, suf);
 }
 static void print_name_grid(const char *dir_path, const struct tin_dirent *entries, int count, const struct ls_opts *opts)
 {
@@ -330,11 +358,12 @@ static void print_usage(void)
         {"-a, --all", "do not ignore entries starting with ."},
         {"-A", "do not list implied . and .."},
         {"-l", "use long listing format"},
+        {"-h, --human-readable", "print human readable sizes with -l"},
         {"-n", "list numeric UID and GID in long format"},
         {"-1", "list one file per line"},
         {"-F", "append indicator (/ for dirs, * for exec, @ for links)"},
         {"-R, -r", "list subdirectories recursively"},
-        {"-h, --help", "display this help and exit"}};
+        {"--help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"ls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -357,11 +386,18 @@ int main(int argc, char **argv)
             is_end_opts = true;
             continue;
         }
-        if (!is_end_opts && is_help_flag(arg))
+        if (!is_end_opts && strcmp(arg, "--help") == 0)
         {
             print_usage();
             return 0;
         }
+        if (!is_end_opts && strcmp(arg, "--human-readable") == 0)
+        {
+            opts.is_human_ = true;
+            continue;
+        }
+        if (!is_end_opts && strncmp(arg, "--color", 7) == 0)
+            continue;
         if (!is_end_opts && strcmp(arg, "--all") == 0)
         {
             opts.is_show_all_ = true;
@@ -391,6 +427,9 @@ int main(int argc, char **argv)
                     break;
                 case 'l':
                     opts.is_long_ = true;
+                    break;
+                case 'h':
+                    opts.is_human_ = true;
                     break;
                 case 'L':
                     break;
