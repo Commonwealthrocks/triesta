@@ -1,0 +1,284 @@
+// time.c
+// last updated: 17/11/2026
+#include "errno.h"
+#include "stdio.h"
+#include "sys/syscall.h"
+#include "sys/time.h"
+#include "time.h"
+#include <triesta_types.h>
+int getdate(struct rtc_time *time)
+{
+    u32 info[8];
+    if (syscall1(SYS_RTC, (i64)info))
+    {
+        time->year = info[0];
+        time->month = info[1];
+        time->day = info[2];
+        time->hour = info[3];
+        time->minute = info[4];
+        time->second = info[5];
+        return 1;
+    }
+    return 0;
+}
+int clock_gettime(clockid_t clk_id, struct timespec *tp)
+{
+    if (!tp)
+    {
+        errno = EFAULT;
+        return -1;
+    }
+    i64 ret = syscall2(SYS_CLOCK_GETTIME, (i64)clk_id, (i64)tp);
+    if (ret < 0)
+    {
+        errno = (int)-ret;
+        return -1;
+    }
+    return 0;
+}
+int nanosleep(const struct timespec *req, struct timespec *rem)
+{
+    if (!req)
+    {
+        errno = EFAULT;
+        return -1;
+    }
+    i64 ret = syscall2(SYS_NANOSLEEP, (i64)req, (i64)rem);
+    if (ret < 0)
+    {
+        errno = (int)-ret;
+        return -1;
+    }
+    return 0;
+}
+int usleep(useconds_t usec)
+{
+    struct timespec ts;
+    ts.tv_sec = (time_t)(usec / 1000000);
+    ts.tv_nsec = (i64)(usec % 1000000) * 1000LL;
+    return nanosleep(&ts, NULL);
+}
+time_t time(time_t *tloc)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) < 0)
+        return (time_t)-1;
+    if (tloc)
+        *tloc = ts.tv_sec;
+    return ts.tv_sec;
+}
+int gettimeofday(struct timeval *tv, struct timezone *tz)
+{
+    if (tz)
+    {
+        tz->tz_minuteswest = 0;
+        tz->tz_dsttime = 0;
+    }
+    if (!tv)
+        return 0;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) < 0)
+        return -1;
+    tv->tv_sec = ts.tv_sec;
+    tv->tv_usec = (suseconds_t)(ts.tv_nsec / 1000LL);
+    return 0;
+}
+clock_t clock(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
+        return (clock_t)-1;
+    return (clock_t)(ts.tv_sec * 1000000LL + ts.tv_nsec / 1000LL);
+}
+double difftime(time_t time1, time_t time0)
+{
+    return (double)(time1 - time0);
+}
+static bool is_leap_year(i64 y)
+{
+    return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+}
+struct tm *gmtime_r(const time_t *timep, struct tm *result)
+{
+    if (!timep || !result)
+        return NULL;
+    i64 t = (i64)*timep;
+    i64 days = t / 86400LL;
+    i64 rem = t % 86400LL;
+    if (rem < 0)
+    {
+        rem += 86400LL;
+        days--;
+    }
+    result->tm_hour = (int)(rem / 3600LL);
+    rem %= 3600LL;
+    result->tm_min = (int)(rem / 60LL);
+    result->tm_sec = (int)(rem % 60LL);
+    i64 wday = (days + 4) % 7;
+    if (wday < 0)
+        wday += 7;
+    result->tm_wday = (int)wday;
+    i64 z = days + 719468LL;
+    i64 era = (z >= 0 ? z : z - 146096LL) / 146097LL;
+    i64 doe = z - era * 146097LL;
+    i64 yoe = (doe - doe / 1460LL + doe / 36524LL - doe / 146096LL) / 365LL;
+    i64 y = yoe + era * 400LL;
+    i64 doy = doe - (365LL * yoe + yoe / 4LL - yoe / 100LL);
+    i64 mp = (5LL * doy + 2LL) / 153LL;
+    i64 d = doy - (153LL * mp + 2LL) / 5LL + 1LL;
+    i64 m = mp + (mp < 10 ? 3LL : -9LL);
+    y += (m <= 2);
+    static const int cum_days__[2][12] = {
+        {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334},
+        {0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335}
+    };
+    int leap = is_leap_year(y) ? 1 : 0;
+    result->tm_year = (int)(y - 1900LL);
+    result->tm_mon = (int)(m - 1LL);
+    result->tm_mday = (int)d;
+    result->tm_yday = cum_days__[leap][result->tm_mon] + (result->tm_mday - 1);
+    result->tm_isdst = 0;
+    return result;
+}
+struct tm *gmtime(const time_t *timep)
+{
+    static struct tm buf__;
+    return gmtime_r(timep, &buf__);
+}
+struct tm *localtime_r(const time_t *timep, struct tm *result)
+{
+    return gmtime_r(timep, result);
+}
+struct tm *localtime(const time_t *timep)
+{
+    static struct tm buf__;
+    return localtime_r(timep, &buf__);
+}
+time_t mktime(struct tm *tm)
+{
+    if (!tm)
+        return (time_t)-1;
+    i64 y = (i64)tm->tm_year + 1900LL;
+    i64 m = (i64)tm->tm_mon + 1LL;
+    while (m > 12)
+    {
+        m -= 12;
+        y++;
+    }
+    while (m < 1)
+    {
+        m += 12;
+        y--;
+    }
+    i64 y_adj = y - (m <= 2);
+    i64 era = (y_adj >= 0 ? y_adj : y_adj - 399LL) / 400LL;
+    i64 yoe = y_adj - era * 400LL;
+    i64 doy = (153LL * (m + (m > 2 ? -3LL : 9LL)) + 2LL) / 5LL + (i64)tm->tm_mday - 1LL;
+    i64 doe = yoe * 365LL + yoe / 4LL - yoe / 100LL + doy;
+    i64 days = era * 146097LL + doe - 719468LL;
+    i64 total = days * 86400LL + (i64)tm->tm_hour * 3600LL + (i64)tm->tm_min * 60LL + (i64)tm->tm_sec;
+    time_t t = (time_t)total;
+    gmtime_r(&t, tm);
+    return t;
+}
+char *asctime(const struct tm *tm)
+{
+    static char buf__[32];
+    static const char *wdays__[] = {"Sun", "Mon", "Tue", "Wed", "Thu",
+                                     "Fri", "Sat"};
+    static const char *mons__[] = {"Jan", "Feb", "Mar", "Apr", "May",
+                                   "Jun", "Jul", "Aug", "Sep", "Oct",
+                                   "Nov", "Dec"};
+    if (!tm)
+        return NULL;
+    int w = (tm->tm_wday >= 0 && tm->tm_wday < 7) ? tm->tm_wday : 0;
+    int m = (tm->tm_mon >= 0 && tm->tm_mon < 12) ? tm->tm_mon : 0;
+    snprintf(buf__, sizeof(buf__), "%s %s %2d %02d:%02d:%02d %d\n", wdays__[w], mons__[m], tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec, tm->tm_year + 1900);
+    return buf__;
+}
+char *ctime(const time_t *timep)
+{
+    struct tm *t = localtime(timep);
+    return t ? asctime(t) : NULL;
+}
+size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
+{
+    if (!s || !format || !tm || max == 0)
+        return 0;
+    static const char *wdays_s__[] = {"Sun", "Mon", "Tue", "Wed",
+                                      "Thu", "Fri", "Sat"};
+    static const char *mons_s__[] = {"Jan", "Feb", "Mar", "Apr", "May",
+                                     "Jun", "Jul", "Aug", "Sep", "Oct",
+                                     "Nov", "Dec"};
+    usize out = 0;
+    for (usize i = 0; format[i] && out + 1 < max; i++)
+    {
+        if (format[i] != '%')
+        {
+            s[out++] = format[i];
+            continue;
+        }
+        i++;
+        if (!format[i])
+            break;
+        char tmp[32];
+        tmp[0] = '\0';
+        switch (format[i])
+        {
+            case 'Y':
+                snprintf(tmp, sizeof(tmp), "%04d", tm->tm_year + 1900);
+                break;
+            case 'y':
+                snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_year + 1900) % 100);
+                break;
+            case 'm':
+                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mon + 1);
+                break;
+            case 'd':
+                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mday);
+                break;
+            case 'H':
+                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour);
+                break;
+            case 'M':
+                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_min);
+                break;
+            case 'S':
+                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_sec);
+                break;
+            case 'a':
+                snprintf(tmp, sizeof(tmp), "%s", wdays_s__[(tm->tm_wday >= 0 && tm->tm_wday < 7) ? tm->tm_wday : 0]);
+                break;
+            case 'b':
+                snprintf(tmp, sizeof(tmp), "%s", mons_s__[(tm->tm_mon >= 0 && tm->tm_mon < 12) ? tm->tm_mon : 0]);
+                break;
+            case 'F':
+                snprintf(tmp, sizeof(tmp), "%04d-%02d-%02d", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday);
+                break;
+            case 'T':
+                snprintf(tmp, sizeof(tmp), "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec);
+                break;
+            case '%':
+                tmp[0] = '%';
+                tmp[1] = '\0';
+                break;
+            default:
+                tmp[0] = '%';
+                tmp[1] = format[i];
+                tmp[2] = '\0';
+                break;
+        }
+        for (usize k = 0; tmp[k] && out + 1 < max; k++)
+            s[out++] = tmp[k];
+    }
+    if (out + 1 >= max && format[0])
+    {
+        // truncated: POSIX strftime returns 0 on overflow
+        s[0] = '\0';
+        return 0;
+    }
+    s[out] = '\0';
+    return (size_t)out;
+}
+
+// end
