@@ -1,5 +1,5 @@
 // efi_boot.c
-// last updated: 26/11/2026
+// last updated: 14/12/2026
 #include "../krnl/types.h"
 #include "../krnl/mm/e820.h"
 #define EFIAPI __attribute__((ms_abi))
@@ -169,7 +169,7 @@ static void efi_copy(void *dst, const void *src, u64 len)
 }
 static u32 efi_type_to_e820(u32 t)
 {
-    if (t == 7 || t == 3 || t == 4 || t == 1)
+    if (t == 7 || t == 3 || t == 4 || t == 1 || t == 2)
         return E820_USABLE;
     if (t == 9)
         return E820_ACPI_RECLAIMABLE;
@@ -177,14 +177,11 @@ static u32 efi_type_to_e820(u32 t)
         return E820_ACPI_NVS;
     return E820_RESERVED;
 }
-static void build_e820_table(const u8 *map_buf, u64 map_sz, u64 desc_sz)
+static u32 build_e820_into(const u8 *map_buf, u64 map_sz, u64 desc_sz, struct e820_entry *out, u32 max_entries)
 {
-    if (!map_buf || desc_sz < sizeof(struct efi_mem_desc))
-        return;
-    struct efi_entry_unused;
-    struct e820_entry *out = E820_ARRAY_PTR;
+    if (!map_buf || !out || max_entries == 0 || desc_sz < sizeof(struct efi_mem_desc))
+        return 0;
     u32 cnt = 0;
-    u32 max_entries = 40;
     for (u64 off = 0; off + desc_sz <= map_sz; off += desc_sz)
     {
         const struct efi_mem_desc *d = (const struct efi_mem_desc *)(map_buf + off);
@@ -209,7 +206,55 @@ static void build_e820_table(const u8 *map_buf, u64 map_sz, u64 desc_sz)
             cnt++;
         }
     }
-    *E820_COUNT_PTR = cnt;
+    return cnt;
+}
+static bool is_gop_mode_usable(const struct efi_gop_mode_info *mi)
+{
+    if (!mi)
+        return false;
+    if (mi->pixel_format_ <= 1U)
+        return true;
+    if (mi->pixel_format_ == 2U)
+        return mi->pixel_info_[0] != 0 && mi->pixel_info_[1] != 0 && mi->pixel_info_[2] != 0;
+    return false;
+}
+static void efi_map_2m(volatile u64 *pml4, u64 phys_addr, u64 *pt_cur, u64 pt_end)
+{
+    u64 base = phys_addr & ~0x1FFFFFULL;
+    if (base < 0x100000000ULL)
+        return;
+    u64 pml4_i = (base >> 39) & 0x1FFULL;
+    u64 pdpt_i = (base >> 30) & 0x1FFULL;
+    u64 pd_i = (base >> 21) & 0x1FFULL;
+    if (!(pml4[pml4_i] & 1ULL))
+    {
+        if (*pt_cur + 0x1000ULL > pt_end)
+            return;
+        u64 page = *pt_cur;
+        *pt_cur += 0x1000ULL;
+        efi_zero((void *)page, 0x1000ULL);
+        pml4[pml4_i] = page | 0x03ULL;
+    }
+    volatile u64 *pdpt = (volatile u64 *)(pml4[pml4_i] & 0x000FFFFFFFFFF000ULL);
+    if (!(pdpt[pdpt_i] & 1ULL))
+    {
+        if (*pt_cur + 0x1000ULL > pt_end)
+            return;
+        u64 page = *pt_cur;
+        *pt_cur += 0x1000ULL;
+        efi_zero((void *)page, 0x1000ULL);
+        pdpt[pdpt_i] = page | 0x03ULL;
+    }
+    volatile u64 *pd = (volatile u64 *)(pdpt[pdpt_i] & 0x000FFFFFFFFFF000ULL);
+    pd[pd_i] = base | 0x83ULL;
+}
+static void efi_map_window(volatile u64 *pml4, u64 addr, u64 *pt_cur, u64 pt_end)
+{
+    if (addr >= 0x200000ULL)
+        efi_map_2m(pml4, addr - 0x200000ULL, pt_cur, pt_end);
+    efi_map_2m(pml4, addr, pt_cur, pt_end);
+    if (addr + 0x200000ULL > addr)
+        efi_map_2m(pml4, addr + 0x200000ULL, pt_cur, pt_end);
 }
 EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
 {
@@ -246,28 +291,47 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     u64 k_buf = 0xFFFFFFFFULL;
     if (bs->alloc_pages_(1, 2, k_pages, &k_buf) != EFI_SUCCESS || !k_buf)
         return 1;
+    u64 ext_e820_buf = 0xFFFFFFFFULL;
+    u64 ext_e820_pages = ((u64)BOOT_E820_EXT_MAX * sizeof(struct e820_entry) + 4095ULL) / 4096ULL;
+    if (bs->alloc_pages_(1, 2, ext_e820_pages, &ext_e820_buf) != EFI_SUCCESS || !ext_e820_buf)
+        return 1;
+    u64 extra_pt_buf = 0xFFFFFFFFULL;
+    u64 extra_pt_pages = 16ULL;
+    if (bs->alloc_pages_(1, 2, extra_pt_pages, &extra_pt_buf) != EFI_SUCCESS || !extra_pt_buf)
+        return 1;
     u64 read_sz = k_sz;
     if (kfile->read_(kfile, &read_sz, (void *)k_buf) != EFI_SUCCESS || read_sz != k_sz)
         return 1;
     kfile->close_(kfile);
     root->close_(root);
     u64 fb_base = 0;
+    u64 fb_size = 0;
     u16 fb_pitch = 0;
     u8 fb_bpp = 0;
     u16 fb_w = 0;
     u16 fb_h = 0;
+    u32 fb_fmt = BOOT_FB_FMT_BGRX;
+    u32 fb_rmask = 0x00FF0000U;
+    u32 fb_gmask = 0x0000FF00U;
+    u32 fb_bmask = 0x000000FFU;
     struct efi_gop *gop = 0;
     if (bs->locate_protocol_(&gop_guid, 0, (void **)&gop) == EFI_SUCCESS && gop && gop->mode_)
     {
         u32 best_mode = gop->mode_->mode_;
+        bool has_best = is_gop_mode_usable(gop->mode_->info_);
         for (u32 m = 0; m < gop->mode_->max_mode_; m++)
         {
             u64 msz = 0;
             struct efi_gop_mode_info *mi = 0;
             if (gop->query_mode_(gop, m, &msz, &mi) != EFI_SUCCESS || !mi)
                 continue;
-            if (mi->pixel_format_ > 1U)
+            if (!is_gop_mode_usable(mi))
                 continue;
+            if (!has_best)
+            {
+                best_mode = m;
+                has_best = true;
+            }
             if (mi->horiz_res_ == 1024U && mi->vert_res_ == 768U)
             {
                 best_mode = m;
@@ -276,15 +340,38 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
             if (mi->horiz_res_ == 1280U && mi->vert_res_ == 800U)
                 best_mode = m;
         }
-        if (best_mode != gop->mode_->mode_)
+        if (has_best && best_mode != gop->mode_->mode_)
             gop->set_mode_(gop, best_mode);
-        if (gop->mode_->info_ && gop->mode_->info_->pixel_format_ <= 1U)
+        if (is_gop_mode_usable(gop->mode_->info_))
         {
+            const struct efi_gop_mode_info *mi = gop->mode_->info_;
             fb_base = gop->mode_->fb_base_;
-            fb_w = (u16)gop->mode_->info_->horiz_res_;
-            fb_h = (u16)gop->mode_->info_->vert_res_;
-            fb_pitch = (u16)(gop->mode_->info_->pixels_per_scanline_ * 4U);
+            fb_size = gop->mode_->fb_size_;
+            fb_w = (u16)mi->horiz_res_;
+            fb_h = (u16)mi->vert_res_;
+            fb_pitch = (u16)(mi->pixels_per_scanline_ * 4U);
             fb_bpp = 32;
+            if (mi->pixel_format_ == 0U)
+            {
+                fb_fmt = BOOT_FB_FMT_RGBX;
+                fb_rmask = 0x000000FFU;
+                fb_gmask = 0x0000FF00U;
+                fb_bmask = 0x00FF0000U;
+            }
+            else if (mi->pixel_format_ == 1U)
+            {
+                fb_fmt = BOOT_FB_FMT_BGRX;
+                fb_rmask = 0x00FF0000U;
+                fb_gmask = 0x0000FF00U;
+                fb_bmask = 0x000000FFU;
+            }
+            else
+            {
+                fb_fmt = BOOT_FB_FMT_BITMASK;
+                fb_rmask = mi->pixel_info_[0];
+                fb_gmask = mi->pixel_info_[1];
+                fb_bmask = mi->pixel_info_[2];
+            }
         }
     }
     u64 rsdp_phys = 0;
@@ -304,7 +391,7 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     u64 desc_sz = 0;
     u32 desc_ver = 0;
     void *map_buf = 0;
-    bool exited = false;
+    bool is_exited = false;
     for (int tries = 0; tries < 5; tries++)
     {
         map_sz = 0;
@@ -319,22 +406,15 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
             continue;
         if (bs->exit_boot_services_(image_handle, map_key) == EFI_SUCCESS)
         {
-            exited = true;
+            is_exited = true;
             break;
         }
     }
-    if (!exited)
+    if (!is_exited)
         return 1;
     __asm__ __volatile__("cli");
-    build_e820_table((const u8 *)map_buf, map_sz, desc_sz);
-    *(volatile u32 *)0x0900 = (u32)(fb_base & 0xFFFFFFFFU);
-    *(volatile u16 *)0x0904 = fb_pitch;
-    *(volatile u8 *)0x0906 = fb_bpp;
-    *(volatile u16 *)0x0908 = fb_w;
-    *(volatile u16 *)0x090A = fb_h;
-    *(volatile u32 *)0x090C = 0x54524945U;
-    *(volatile u64 *)0x0910 = rsdp_phys;
-    *(volatile u64 *)0x0918 = fb_base;
+    // build full e820 table while uefi cr3 still maps map_buf
+    u32 ext_cnt = build_e820_into((const u8 *)map_buf, map_sz, desc_sz, (struct e820_entry *)ext_e820_buf, BOOT_E820_EXT_MAX);
     efi_zero((void *)0x1000ULL, 0x6000ULL);
     volatile u64 *pml4 = (volatile u64 *)0x1000ULL;
     volatile u64 *pdpt = (volatile u64 *)0x2000ULL;
@@ -346,6 +426,15 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     volatile u64 *pd = (volatile u64 *)0x3000ULL;
     for (u64 i = 0; i < 2048ULL; i++)
         pd[i] = (i * 0x200000ULL) | 0x83ULL;
+    // keep current rip and rsp mapped across cr3 switch if >= 4 gib
+    u64 cur_rip = 0;
+    u64 cur_rsp = 0;
+    __asm__ __volatile__("leaq (%%rip), %0" : "=r"(cur_rip));
+    __asm__ __volatile__("mov %%rsp, %0" : "=r"(cur_rsp));
+    u64 pt_cur = extra_pt_buf;
+    u64 pt_end = extra_pt_buf + extra_pt_pages * 4096ULL;
+    efi_map_window(pml4, cur_rip, &pt_cur, pt_end);
+    efi_map_window(pml4, cur_rsp, &pt_cur, pt_end);
     u64 cr4_val = 0;
     __asm__ __volatile__("mov %%cr4, %0" : "=r"(cr4_val));
     cr4_val |= (1ULL << 5) | (1ULL << 9) | (1ULL << 10);
@@ -356,13 +445,60 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     efer_lo |= (1U << 8) | (1U << 11);
     __asm__ __volatile__("wrmsr" : : "a"(efer_lo), "d"(efer_hi), "c"(0xC0000080U) : "memory");
     __asm__ __volatile__("mov %0, %%cr3" : : "r"(0x1000ULL) : "memory");
+    u32 leg_cnt = ext_cnt > 40U ? 40U : ext_cnt;
+    efi_copy(E820_ARRAY_PTR, (const void *)ext_e820_buf, (u64)leg_cnt * sizeof(struct e820_entry));
+    *E820_COUNT_PTR = leg_cnt;
+    *(volatile u32 *)0x0900 = (u32)(fb_base & 0xFFFFFFFFU);
+    *(volatile u16 *)0x0904 = fb_pitch;
+    *(volatile u8 *)0x0906 = fb_bpp;
+    *(volatile u16 *)0x0908 = fb_w;
+    *(volatile u16 *)0x090A = fb_h;
+    *(volatile u32 *)0x090C = BOOT_EXT_MAGIC;
+    *(volatile u64 *)0x0910 = rsdp_phys;
+    *(volatile u64 *)0x0918 = fb_base;
+    volatile struct boot_ext_info *ext = BOOT_EXT_INFO_PTR;
+    ext->version_ = BOOT_EXT_VERSION;
+    ext->fb_fmt_ = fb_fmt;
+    ext->fb_red_mask_ = fb_rmask;
+    ext->fb_green_mask_ = fb_gmask;
+    ext->fb_blue_mask_ = fb_bmask;
+    ext->ext_e820_cnt_ = ext_cnt;
+    ext->ext_e820_phys_ = ext_e820_buf;
+    ext->fb_size_ = fb_size;
+    volatile u64 *gdt = (volatile u64 *)0x0A00ULL;
+    gdt[0] = 0ULL;
+    gdt[1] = 0x00AF9A000000FFFFULL;
+    gdt[2] = 0x00AF92000000FFFFULL;
+    struct
+    {
+        u16 limit_;
+        u64 base_;
+    } __attribute__((packed)) gdtr;
+    gdtr.limit_ = 23U;
+    gdtr.base_ = 0x0A00ULL;
+    __asm__ __volatile__(
+        "lgdt %0\n\t"
+        "mov $0x10, %%ax\n\t"
+        "mov %%ax, %%ds\n\t"
+        "mov %%ax, %%es\n\t"
+        "mov %%ax, %%fs\n\t"
+        "mov %%ax, %%gs\n\t"
+        "mov %%ax, %%ss\n\t"
+        "pushq $0x08\n\t"
+        "leaq 1f(%%rip), %%rax\n\t"
+        "pushq %%rax\n\t"
+        "lretq\n\t"
+        "1:\n\t"
+        : : "m"(gdtr) : "rax", "memory");
     efi_copy((void *)0x100000ULL, (const void *)k_buf, k_sz);
     __asm__ __volatile__(
-        "mov $0x800000, %rsp\n\t"
-        "mov $0x100000, %rax\n\t"
-        "call *%rax\n\t"
+        "mov $0x800000, %%rsp\n\t"
+        "xor %%rbp, %%rbp\n\t"
+        "mov $0x100000, %%rax\n\t"
+        "call *%%rax\n\t"
         "1: hlt\n\t"
-        "jmp 1b\n\t");
+        "jmp 1b\n\t"
+        : : : "rax", "memory");
     return 0;
 }
 
