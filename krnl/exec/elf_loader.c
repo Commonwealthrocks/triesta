@@ -1,10 +1,12 @@
 // elf_loader.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "elf_internal.h"
 #include "crypto/random.h"
 #include "mm/heap.h"
 #include "drivers/terminal.h"
 #include "dlib/string.h"
+extern void cred__apply_euid_name(struct task *task, int new_euid, const char *explicit_name);
+extern void elf__refresh_posix_perm(struct task *t);
 static void parse_triesta_notes(int fd, const struct elf64_phdr *phdrs, u16 phnum, struct elf_init_fini_info *out_initfini)
 {
     if (!phdrs || !out_initfini)
@@ -491,7 +493,7 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
 {
     return load_elf_image_ex(path, 0, out_pml4, out_entry, out_fs_base, out_initfini, out_stack_top);
 }
-static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const argv[], int envc, char *const envp[], const struct elf_init_fini_info *initfini, int uid, int euid, int gid, bool is_secure)
+static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const argv[], int envc, char *const envp[], const struct elf_init_fini_info *initfini, int uid, int euid, int gid, int egid, bool is_secure)
 {
     u64 sp = stack_top;
     u64 init_list_ptr = 0;
@@ -687,7 +689,7 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const a
     write_user_virt(pml4, cur, aux, 16);
     cur += 16;
     aux[0] = AT_EGID;
-    aux[1] = (u64)(u32)(cur_task ? cur_task->egid_ : gid);
+    aux[1] = (u64)(u32)egid;
     write_user_virt(pml4, cur, aux, 16);
     cur += 16;
     aux[0] = AT_SECURE;
@@ -737,7 +739,7 @@ struct task *elf__load_exec(const char *path, const char *args)
     int sp_suid = cur_task ? cur_task->suid_ : 0;
     bool sp_secure = false;
     elf__check_setuid(path, cur_task, &sp_euid, &sp_suid, &sp_secure);
-    u64 initial_rsp = build_initial_stack(new_pml4, stack_top, 0, 0, 0, 0, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, sp_secure);
+    u64 initial_rsp = build_initial_stack(new_pml4, stack_top, 0, 0, 0, 0, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, cur_task ? cur_task->egid_ : 0, sp_secure);
     bool has_note = initfini->has_note_profile_;
     u32 note_prof = initfini->note_profile_;
     mfree_kern(initfini);
@@ -801,7 +803,7 @@ struct task *elf__load_exec(const char *path, const char *args)
     task__enq(t);
     return t;
 }
-int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int argc, char *const argv[], int envc, char *const envp[], u32 profile_mask, struct task **out_task)
+int elf__load_exec_from_node_ex(struct vfs_node *exe_node, const char *label, int argc, char *const argv[], int envc, char *const envp[], u32 profile_mask, const struct elf_spawn_cred *cred, struct task **out_task)
 {
     if (!exe_node || !out_task)
         return -err_inval;
@@ -821,11 +823,15 @@ int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int a
         mfree_kern(initfini);
         return lres;
     }
-    int sp_euid = cur_task ? cur_task->euid_ : 0;
-    int sp_suid = cur_task ? cur_task->suid_ : 0;
+    int sp_uid = (cred && cred->set_cred_) ? (int)cred->uid_ : (cur_task ? cur_task->uid_ : 0);
+    int sp_gid = (cred && cred->set_cred_) ? (int)cred->gid_ : (cur_task ? cur_task->gid_ : 0);
+    int sp_euid = (cred && cred->set_cred_) ? sp_uid : (cur_task ? cur_task->euid_ : 0);
+    int sp_egid = (cred && cred->set_cred_) ? sp_gid : (cur_task ? cur_task->egid_ : 0);
+    int sp_suid = (cred && cred->set_cred_) ? sp_uid : (cur_task ? cur_task->suid_ : 0);
     bool sp_secure = false;
-    elf__check_setuid(eff_label, cur_task, &sp_euid, &sp_suid, &sp_secure);
-    u64 initial_rsp = build_initial_stack(new_pml4, stack_top, argc, argv, envc, envp, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, sp_secure);
+    if (!(cred && cred->set_cred_))
+        elf__check_setuid(eff_label, cur_task, &sp_euid, &sp_suid, &sp_secure);
+    u64 initial_rsp = build_initial_stack(new_pml4, stack_top, argc, argv, envc, envp, initfini, sp_uid, sp_euid, sp_gid, sp_egid, sp_secure);
     bool has_note = initfini->has_note_profile_;
     u32 note_prof = initfini->note_profile_;
     mfree_kern(initfini);
@@ -857,6 +863,34 @@ int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int a
         strcpy(t->cwd_, "/Users/Common");
     }
     elf__apply_setuid_and_posix(t, cur_task, eff_label);
+    if (cred && cred->set_cred_)
+    {
+        t->uid_ = sp_uid;
+        t->euid_ = sp_euid;
+        t->suid_ = sp_suid;
+        t->gid_ = sp_gid;
+        t->egid_ = sp_egid;
+        t->sgid_ = sp_egid;
+        t->ngroups_ = 0;
+        memset(t->groups_, 0, sizeof(t->groups_));
+        cred__apply_euid_name(t, t->euid_, 0);
+        elf__refresh_posix_perm(t);
+    }
+    if (cred && cred->new_pgroup_)
+    {
+        t->pgid_ = t->pid_;
+        t->sid_ = t->pid_;
+    }
+    if (cred && cred->set_root_)
+    {
+        strncpy(t->root_dir_, cred->root_dir_, sizeof(t->root_dir_) - 1);
+        t->root_dir_[sizeof(t->root_dir_) - 1] = '\0';
+    }
+    if (cred && cred->set_cwd_)
+    {
+        strncpy(t->cwd_, cred->cwd_, sizeof(t->cwd_) - 1);
+        t->cwd_[sizeof(t->cwd_) - 1] = '\0';
+    }
     if (cur_task && cur_task->is_pledge_active_)
     {
         t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & cur_task->pledge_flags_) : cur_task->pledge_flags_;
@@ -876,6 +910,10 @@ int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int a
     t->cmdline_[sizeof(t->cmdline_) - 1] = '\0';
     *out_task = t;
     return 0;
+}
+int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int argc, char *const argv[], int envc, char *const envp[], u32 profile_mask, struct task **out_task)
+{
+    return elf__load_exec_from_node_ex(exe_node, label, argc, argv, envc, envp, profile_mask, 0, out_task);
 }
 int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, char *const envp[], const char *flat_cmdline)
 {
@@ -923,7 +961,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     }
     u64 initial_rsp = build_initial_stack(
         new_pml4, stack_top, argc, argv, eff_envc, eff_envp, initfini,
-        cur_task->uid_, new_euid, cur_task->gid_, is_secure);
+        cur_task->uid_, new_euid, cur_task->gid_, cur_task->egid_, is_secure);
     if (clean_envp)
         mfree_kern(clean_envp);
     mfree_kern(initfini);
