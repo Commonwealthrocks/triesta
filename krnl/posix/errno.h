@@ -1,0 +1,154 @@
+// errno.h
+// last updated: 17/11/2026
+#pragma once
+#define EPERM 1
+#define ENOENT 2
+#define ESRCH 3
+#define EINTR 4
+#define EIO 5
+#define ENXIO 6
+#define E2BIG 7
+#define ENOEXEC 8
+#define EBADF 9
+#define ECHILD 10
+#define EAGAIN 11
+#define EWOULDBLOCK EAGAIN
+#define ENOMEM 12
+#define EACCES 13
+#define EFAULT 14
+#define ENOTBLK 15
+#define EBUSY 16
+#define EEXIST 17
+#define EXDEV 18
+#define ENODEV 19
+#define ENOTDIR 20
+#define EISDIR 21
+#define EINVAL 22
+#define ENFILE 23
+#define EMFILE 24
+#define ENOTTY 25
+#define ETXTBSY 26
+#define EFBIG 27
+#define ENOSPC 28
+#define ESPIPE 29
+#define EROFS 30
+#define EMLINK 31
+#define EPIPE 32
+#define EDOM 33
+#define ERANGE 34
+#define EDEADLK 35
+#define ENAMETOOLONG 36
+#define ENOLCK 37
+#define ENOSYS 38
+#define ENOTEMPTY 39
+#define ELOOP 40
+#define ENODATA 61
+#define ETIME 62
+#define ENONET 64
+#define EPROTO 71
+#define EOVERFLOW 75
+#define ENOTSOCK 88
+#define EDESTADDRREQ 89
+#define EMSGSIZE 90
+#define EPROTOTYPE 91
+#define ENOPROTOOPT 92
+#define EPROTONOSUPPORT 93
+#define ESOCKTNOSUPPORT 94
+#define EOPNOTSUPP 95
+#define EPFNOSUPPORT 96
+#define EAFNOSUPPORT 97
+#define EADDRINUSE 98
+#define EADDRNOTAVAIL 99
+#define ENETDOWN 100
+#define ENETUNREACH 101
+#define ENETRESET 102
+#define ECONNABORTED 103
+#define ECONNRESET 104
+#define ENOBUFS 105
+#define EISCONN 106
+#define ENOTCONN 107
+#define ESHUTDOWN 108
+#define ETIMEDOUT 110
+#define ECONNREFUSED 111
+#define EHOSTDOWN 112
+#define EHOSTUNREACH 113
+#define EALREADY 114
+#define EINPROGRESS 115
+enum err_code
+{
+    err_perm = EPERM,
+    err_noent = ENOENT,
+    err_srch = ESRCH,
+    err_intr = EINTR,
+    err_io = EIO,
+    err_nxio = ENXIO,
+    err_2big = E2BIG,
+    err_noexec = ENOEXEC,
+    err_badf = EBADF,
+    err_child = ECHILD,
+    err_again = EAGAIN,
+    err_wouldblock = EAGAIN,
+    err_nomem = ENOMEM,
+    err_acces = EACCES,
+    err_fault = EFAULT,
+    err_notblk = ENOTBLK,
+    err_busy = EBUSY,
+    err_exist = EEXIST,
+    err_xdev = EXDEV,
+    err_nodev = ENODEV,
+    err_notdir = ENOTDIR,
+    err_isdir = EISDIR,
+    err_inval = EINVAL,
+    err_nfile = ENFILE,
+    err_mfile = EMFILE,
+    err_notty = ENOTTY,
+    err_txtbsy = ETXTBSY,
+    err_fbig = EFBIG,
+    err_nospc = ENOSPC,
+    err_spipe = ESPIPE,
+    err_rofs = EROFS,
+    err_mlink = EMLINK,
+    err_pipe = EPIPE,
+    err_dom = EDOM,
+    err_range = ERANGE,
+    err_deadlk = EDEADLK,
+    err_nametoolong = ENAMETOOLONG,
+    err_nolck = ENOLCK,
+    err_nosys = ENOSYS,
+    err_notempty = ENOTEMPTY,
+    err_loop = ELOOP,
+    err_nodata = ENODATA,
+    err_time = ETIME,
+    err_nonet = ENONET,
+    err_proto = EPROTO,
+    err_overflow = EOVERFLOW,
+    err_notsock = ENOTSOCK,
+    err_destaddrreq = EDESTADDRREQ,
+    err_msgsize = EMSGSIZE,
+    err_prototype = EPROTOTYPE,
+    err_noprotoopt = ENOPROTOOPT,
+    err_protonosupport = EPROTONOSUPPORT,
+    err_socktnosupport = ESOCKTNOSUPPORT,
+    err_opnotsupp = EOPNOTSUPP,
+    err_pfnosupport = EPFNOSUPPORT,
+    err_afnosupport = EAFNOSUPPORT,
+    err_addrinuse = EADDRINUSE,
+    err_addrnotavail = EADDRNOTAVAIL,
+    err_netdown = ENETDOWN,
+    err_netunreach = ENETUNREACH,
+    err_netreset = ENETRESET,
+    err_connaborted = ECONNABORTED,
+    err_connreset = ECONNRESET,
+    err_nobufs = ENOBUFS,
+    err_isconn = EISCONN,
+    err_notconn = ENOTCONN,
+    err_shutdown = ESHUTDOWN,
+    err_timedout = ETIMEDOUT,
+    err_connrefused = ECONNREFUSED,
+    err_hostdown = EHOSTDOWN,
+    err_hostunreach = EHOSTUNREACH,
+    err_already = EALREADY,
+    err_inprogress = EINPROGRESS
+};
+
+// end
