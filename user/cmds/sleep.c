@@ -1,36 +1,35 @@
 // sleep.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: sleep <number>[suffix]\n");
-    printf("Pause for NUMBER units of time.\n\n");
-    printf("Suffix may be:\n");
-    printf("  s    seconds (default)\n");
-    printf("  ms   milliseconds\n");
-    printf("  m    minutes\n");
-    printf("  h    hours\n\n");
-    printf("Supports decimal values (e.g., sleep 0.5 or sleep 250ms).\n\n");
-    printf("Options:\n");
-    printf("  -h, --help, /?       display this help and exit\n\n");
+    static const char *const usage[] = {"sleep <number>[s|ms|m|h]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"<number>s", "pause for seconds (default)"},
+        {"<number>ms", "pause for milliseconds"},
+        {"<number>m", "pause for minutes"},
+        {"<number>h", "pause for hours"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"sleep", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
     if (argc < 2)
     {
-        printf("sleep: missing operand\n");
-        printf("Try 'sleep --help' or 'sleep /?' for more information.\n");
+        cmd__usage_err("sleep", "missing operand");
         return 1;
     }
     for (int i = 1; i < argc; i++)
     {
         char *arg = argv[i];
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/help") == 0)
+        if (is_help_flag(arg))
         {
             print_help();
             return 0;
