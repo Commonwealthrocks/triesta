@@ -16,7 +16,7 @@
 struct bcache_block
 {
     int drive_;
-    u32 base_lba_;
+    u64 base_lba_;
     u8 valid_mask_;
     u8 dirty_mask_;
     u8 *data_;
@@ -31,13 +31,13 @@ static struct bcache_block *lru_tail__ = 0;
 static int blk_cnt__ = 0;
 static bool is_bcache_init__ = false;
 static int last_drive__ = -1;
-static u32 last_next_lba__ = 0xFFFFFFFFU;
+static u64 last_next_lba__ = ~0ULL;
 static u32 seq_hits__ = 0;
 static u8 *bcache_dma_buf__ = 0;
 static bool bcache_dma_busy__ = false;
-static inline u32 bcache__hash(int drive, u32 base_lba)
+static inline u32 bcache__hash(int drive, u64 base_lba)
 {
-    u32 h = (base_lba >> 3) ^ ((u32)drive * 0x9E3779B9U);
+    u32 h = (u32)(base_lba >> 3) ^ ((u32)drive * 0x9E3779B9U);
     return (h * 0x9E3779B9U) & (BCACHE_HASH_BUCKETS - 1U);
 }
 static u64 bcache__fetch_free_mem(void)
@@ -102,7 +102,7 @@ static void bcache__lru_touch__(struct bcache_block *blk)
     bcache__lru_push_head__(blk);
 }
 // locked ->
-static struct bcache_block *bcache__grp_blk__(int drive, u32 base_lba)
+static struct bcache_block *bcache__grp_blk__(int drive, u64 base_lba)
 {
     u32 idx = bcache__hash(drive, base_lba);
     struct bcache_block *cur = hash_tbl__[idx];
@@ -161,7 +161,7 @@ static int bcache__flush_blk__(struct bcache_block *blk)
         while (s < BLOCK_SECTORS && (blk->dirty_mask_ & (1U << s)))
             s++;
         u8 run_len = (u8)(s - run_start);
-        if (blk__write_sects(blk->drive_, blk->base_lba_ + (u32)run_start, run_len, blk->data_ + (run_start * SECTOR_SIZE)) != 0)
+        if (blk__write_sects(blk->drive_, blk->base_lba_ + (u64)run_start, run_len, blk->data_ + (run_start * SECTOR_SIZE)) != 0)
             return -err_io;
         for (int k = run_start; k < s; k++)
             blk->dirty_mask_ &= (u8) ~(1U << k);
@@ -169,7 +169,7 @@ static int bcache__flush_blk__(struct bcache_block *blk)
     return 0;
 }
 // locked: may drop bcache_lock__ around PMM/heap alloc and reacquire ->
-static struct bcache_block *bcache__fetch_blk__(int drive, u32 base_lba, irq_flags_t *flags, bool *out_alloc_fail)
+static struct bcache_block *bcache__fetch_blk__(int drive, u64 base_lba, irq_flags_t *flags, bool *out_alloc_fail)
 {
     struct bcache_block *blk = bcache__grp_blk__(drive, base_lba);
     if (blk)
@@ -275,7 +275,7 @@ void bcache__init(void)
     lru_tail__ = 0;
     blk_cnt__ = 0;
     last_drive__ = -1;
-    last_next_lba__ = 0xFFFFFFFFU;
+    last_next_lba__ = ~0ULL;
     seq_hits__ = 0;
     bcache_dma_buf__ = dma_buf;
     bcache_dma_busy__ = false;
@@ -309,7 +309,7 @@ int bcache__shrink(int max_blocks)
     return freed;
 }
 // locked ->
-static int bcache__fill_run__(int drive, u32 start_base, int max_blocks, irq_flags_t *flags, bool *out_alloc_fail)
+static int bcache__fill_run__(int drive, u64 start_base, int max_blocks, irq_flags_t *flags, bool *out_alloc_fail)
 {
     if (*out_alloc_fail || max_blocks < 2 || !bcache_dma_buf__ || bcache_dma_busy__)
         return 0;
@@ -318,7 +318,7 @@ static int bcache__fill_run__(int drive, u32 start_base, int max_blocks, irq_fla
     int run = 0;
     while (run < max_blocks)
     {
-        u32 target_base = start_base + (u32)(run * BLOCK_SECTORS);
+        u64 target_base = start_base + (u64)(run * BLOCK_SECTORS);
         if (bcache__grp_blk__(drive, target_base))
             break;
         run++;
@@ -334,7 +334,7 @@ static int bcache__fill_run__(int drive, u32 start_base, int max_blocks, irq_fla
     }
     for (int i = 0; i < run; i++)
     {
-        u32 target_base = start_base + (u32)(i * BLOCK_SECTORS);
+        u64 target_base = start_base + (u64)(i * BLOCK_SECTORS);
         struct bcache_block *blk = bcache__fetch_blk__(drive, target_base, flags, out_alloc_fail);
         if (!blk || *out_alloc_fail)
             break;
@@ -348,7 +348,7 @@ static int bcache__fill_run__(int drive, u32 start_base, int max_blocks, irq_fla
     return run;
 }
 // locked ->
-static void bcache__readahead__(int drive, u32 start_lba, irq_flags_t *flags, bool *out_alloc_fail)
+static void bcache__readahead__(int drive, u64 start_lba, irq_flags_t *flags, bool *out_alloc_fail)
 {
     if (*out_alloc_fail)
         return;
@@ -356,11 +356,11 @@ static void bcache__readahead__(int drive, u32 start_lba, irq_flags_t *flags, bo
         return;
     if (blk_cnt__ + BCACHE_READAHEAD_BLOCKS > bcache__fetch_cap())
         return;
-    u32 base = start_lba & ~7U;
+    u64 base = start_lba & ~7ULL;
     int i = 0;
     while (i < BCACHE_READAHEAD_BLOCKS && !(*out_alloc_fail))
     {
-        u32 target_base = base + (u32)(i * BLOCK_SECTORS);
+        u64 target_base = base + (u64)(i * BLOCK_SECTORS);
         if (bcache__grp_blk__(drive, target_base))
         {
             i++;
@@ -385,7 +385,7 @@ static void bcache__readahead__(int drive, u32 start_lba, irq_flags_t *flags, bo
         i++;
     }
 }
-int bcache__read_sects(int drive, u32 lba, u8 cnt, u8 *buf)
+int bcache__read_sects(int drive, u64 lba, u8 cnt, u8 *buf)
 {
     if (cnt == 0)
         return 0;
@@ -406,9 +406,9 @@ int bcache__read_sects(int drive, u32 lba, u8 cnt, u8 *buf)
     u32 done = 0;
     while (done < cnt)
     {
-        u32 cur_lba = lba + done;
-        u32 base = cur_lba & ~7U;
-        u32 sec_off = cur_lba & 7U;
+        u64 cur_lba = lba + done;
+        u64 base = cur_lba & ~7ULL;
+        u32 sec_off = (u32)(cur_lba & 7ULL);
         u32 rem_sects = (u32)(cnt - done);
         u32 chunk = BLOCK_SECTORS - sec_off;
         if (chunk > rem_sects)
@@ -451,11 +451,11 @@ int bcache__read_sects(int drive, u32 lba, u8 cnt, u8 *buf)
     spin_unlock_irqrestore(&bcache_lock__, flags);
     return 0;
 }
-int bcache__read_bytes(int drive, u32 lba, u32 byte_off, u32 len, u8 *buf)
+int bcache__read_bytes(int drive, u64 lba, u32 byte_off, u32 len, u8 *buf)
 {
     if (len == 0)
         return 0;
-    u32 cur_lba = lba + (byte_off / SECTOR_SIZE);
+    u64 cur_lba = lba + (byte_off / SECTOR_SIZE);
     u32 sec_byte = byte_off % SECTOR_SIZE;
     if (!is_bcache_init__)
     {
@@ -481,8 +481,8 @@ int bcache__read_bytes(int drive, u32 lba, u32 byte_off, u32 len, u8 *buf)
     u32 done = 0;
     while (done < len)
     {
-        u32 base = cur_lba & ~7U;
-        u32 sec_off = cur_lba & 7U;
+        u64 base = cur_lba & ~7ULL;
+        u32 sec_off = (u32)(cur_lba & 7ULL);
         u32 blk_byte_off = sec_off * SECTOR_SIZE + sec_byte;
         u32 take = PAGE_SIZE - blk_byte_off;
         if (take > len - done)
@@ -498,7 +498,7 @@ int bcache__read_bytes(int drive, u32 lba, u32 byte_off, u32 len, u8 *buf)
             spin_unlock_irqrestore(&bcache_lock__, flags);
             u8 sec_buf[SECTOR_SIZE];
             u32 sub_done = 0;
-            u32 fb_lba = cur_lba;
+            u64 fb_lba = cur_lba;
             u32 fb_off = sec_byte;
             while (sub_done < take)
             {
@@ -533,7 +533,7 @@ int bcache__read_bytes(int drive, u32 lba, u32 byte_off, u32 len, u8 *buf)
     spin_unlock_irqrestore(&bcache_lock__, flags);
     return 0;
 }
-int bcache__write_sects(int drive, u32 lba, u8 cnt, const u8 *buf)
+int bcache__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
 {
     if (cnt == 0)
         return 0;
@@ -547,9 +547,9 @@ int bcache__write_sects(int drive, u32 lba, u8 cnt, const u8 *buf)
     u32 done = 0;
     while (done < cnt)
     {
-        u32 cur_lba = lba + done;
-        u32 base = cur_lba & ~7U;
-        u32 sec_off = cur_lba & 7U;
+        u64 cur_lba = lba + done;
+        u64 base = cur_lba & ~7ULL;
+        u32 sec_off = (u32)(cur_lba & 7ULL);
         u32 chunk = BLOCK_SECTORS - sec_off;
         if (chunk > (u32)(cnt - done))
             chunk = (u32)(cnt - done);
