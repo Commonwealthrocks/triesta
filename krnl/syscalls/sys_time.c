@@ -121,6 +121,10 @@ static u64 fetch_boot_epoch_secs(void)
     cached_boot_epoch__ = (secs >= current_sec_offset) ? (secs - current_sec_offset) : secs;
     return cached_boot_epoch__;
 }
+u64 sys_time__fetch_boot_epoch_secs(void)
+{
+    return fetch_boot_epoch_secs();
+}
 u64 sys_clock_gettime_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
