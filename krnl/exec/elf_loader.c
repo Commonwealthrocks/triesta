@@ -876,7 +876,8 @@ struct task *elf__load_exec(const char *path, const char *args)
     elf__apply_setuid_and_posix_stat(t, cur_task, path, &exec_st, has_stat);
     if (has_note)
     {
-        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & note_prof) : note_prof;
+        u32 eff_note = sandbox__expand_legacy_mask(note_prof);
+        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & eff_note) : eff_note;
         t->is_pledge_active_ = true;
     }
     const char *effective_cmd = (args && args[0]) ? args : path;
@@ -1015,12 +1016,14 @@ int elf__load_exec_from_node_ex(struct vfs_node *exe_node, const char *label, in
     }
     if (has_note)
     {
-        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & note_prof) : note_prof;
+        u32 eff_note = sandbox__expand_legacy_mask(note_prof);
+        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & eff_note) : eff_note;
         t->is_pledge_active_ = true;
     }
     if (profile_mask != 0)
     {
-        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & profile_mask) : profile_mask;
+        u32 eff_prof = sandbox__expand_legacy_mask(profile_mask);
+        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & eff_prof) : eff_prof;
         t->is_pledge_active_ = true;
     }
     strncpy(t->cmdline_, (argc > 0 && argv && argv[0]) ? argv[0] : eff_label, sizeof(t->cmdline_) - 1);
@@ -1228,7 +1231,8 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     elf__apply_setuid_and_posix_stat(cur_task, cur_task, exec_path, &exec_st, has_stat);
     if (has_note)
     {
-        cur_task->pledge_flags_ = cur_task->is_pledge_active_ ? (cur_task->pledge_flags_ & note_prof) : note_prof;
+        u32 eff_note = sandbox__expand_legacy_mask(note_prof);
+        cur_task->pledge_flags_ = cur_task->is_pledge_active_ ? (cur_task->pledge_flags_ & eff_note) : eff_note;
         cur_task->is_pledge_active_ = true;
     }
     cur_task->cr3_ = (u64)new_pml4;
