@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 16/12/2026
+## last updated: 20/12/2026
 set -eu
 mode="${1:?usage: images.sh <ext4|fat32|uefi>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -161,6 +161,20 @@ mk_rootfs() {
     tmux_pkg="$OBJ_DIR/pkgs/tmux/usr"
     if [ -f "$tmux_pkg/bin/tmux" ]; then
         cp "$tmux_pkg/bin/tmux" "$stg/System/Commands/tmux"
+    fi
+    perl_pkg="$OBJ_DIR/pkgs/perl/usr"
+    if [ -f "$perl_pkg/bin/perl" ]; then
+        mkdir -p "$stg/System/Libraries/perl/lib"
+        cp "$perl_pkg/bin/perl" "$stg/System/Commands/perl"
+        for pscript in prove pod2man pod2text pod2usage xsubpp shasum json_pp; do
+            if [ -f "$perl_pkg/bin/$pscript" ]; then
+                cp "$perl_pkg/bin/$pscript" "$stg/System/Commands/$pscript"
+            fi
+        done
+        if [ -d "$perl_pkg/lib/perl5" ]; then
+            cp -a "$perl_pkg/lib/perl5" "$stg/System/Libraries/perl/lib/"
+            cp -alf "$stg/System/Libraries/perl/lib/perl5" "$stg/System/POSIX/Lib/"
+        fi
     fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
