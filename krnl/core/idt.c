@@ -1,5 +1,5 @@
 // idt.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "types.h"
 #include "core/io.h"
 struct idt_entry
@@ -138,6 +138,36 @@ void idt__init(void)
     idt__set_gate(254, (u64)isr254);
     idt__set_gate(39, (u64)isr_spurious);
     idt__set_gate(47, (u64)isr_spurious);
+    extern void isr48(void);
+    extern void isr49(void);
+    extern void isr50(void);
+    extern void isr51(void);
+    extern void isr52(void);
+    extern void isr53(void);
+    extern void isr54(void);
+    extern void isr55(void);
+    extern void isr56(void);
+    extern void isr57(void);
+    extern void isr58(void);
+    extern void isr59(void);
+    extern void isr60(void);
+    extern void isr61(void);
+    extern void isr62(void);
+    extern void isr63(void);
+    extern void isr64(void);
+    extern void isr65(void);
+    extern void isr66(void);
+    extern void isr67(void);
+    extern void isr68(void);
+    extern void isr69(void);
+    extern void isr70(void);
+    extern void isr71(void);
+    void (*const vec_stubs[24])(void) = {
+        isr48, isr49, isr50, isr51, isr52, isr53, isr54, isr55,
+        isr56, isr57, isr58, isr59, isr60, isr61, isr62, isr63,
+        isr64, isr65, isr66, isr67, isr68, isr69, isr70, isr71};
+    for (int v = 0; v < 24; v++)
+        idt__set_gate(48 + v, (u64)vec_stubs[v]);
     idt__set_gate(255, (u64)isr_spurious);
     // unmask IRQ2 cascade for slave PIC
     outb(0x21, inb(0x21) & ~(1 << 2));
