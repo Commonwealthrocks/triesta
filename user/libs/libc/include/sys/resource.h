@@ -1,5 +1,5 @@
 // resource.h
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #pragma once
 #include <sys/time.h>
 #define RLIMIT_CPU 0
@@ -15,6 +15,8 @@
 #define RLIM_NLIMITS 10
 typedef unsigned long long rlim_t;
 #define RLIM_INFINITY ((rlim_t) - 1ULL)
+#define RLIM_SAVED_CUR RLIM_INFINITY
+#define RLIM_SAVED_MAX RLIM_INFINITY
 struct rlimit
 {
     rlim_t rlim_cur;
@@ -22,6 +24,13 @@ struct rlimit
 };
 #define RUSAGE_SELF 0
 #define RUSAGE_CHILDREN (-1)
+#define PRIO_PROCESS 0
+#define PRIO_PGRP 1
+#define PRIO_USER 2
+#ifndef _ID_T_DEFINED
+#define _ID_T_DEFINED
+typedef unsigned int id_t;
+#endif
 struct rusage
 {
     struct timeval ru_utime;
@@ -48,6 +57,8 @@ extern "C"
     int getrlimit(int resource, struct rlimit *rlim);
     int setrlimit(int resource, const struct rlimit *rlim);
     int getrusage(int who, struct rusage *usage);
+    int getpriority(int which, id_t who);
+    int setpriority(int which, id_t who, int prio);
 #ifdef __cplusplus
 }
 #endif
