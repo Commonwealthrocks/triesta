@@ -1,5 +1,5 @@
 // blkdev.c
-// last updated: 02/12/2026
+// last updated: 06/12/2026
 #include "blkdev.h"
 #include "ata.h"
 #include "core/lock.h"
@@ -108,8 +108,8 @@ static int blk__register_ent(int slot, bool is_part, const char *name, const cha
     }
     struct blk_dev *bd = &blk_devs__[target];
     memset(bd, 0, sizeof(*bd));
-    bd->is_used_ = true;
     bd->is_part_ = is_part;
+    bd->parent_drive_ = -1;
     strncpy(bd->name_, name, sizeof(bd->name_) - 1);
     if (ctrl)
         strncpy(bd->ctrl_, ctrl, sizeof(bd->ctrl_) - 1);
@@ -119,6 +119,13 @@ static int blk__register_ent(int slot, bool is_part, const char *name, const cha
     bd->write_fn_ = write_fn;
     bd->flush_fn_ = flush_fn;
     bd->ctx_ = ctx;
+    if (is_part && ctx)
+    {
+        const struct blk_part_ctx *p = (const struct blk_part_ctx *)ctx;
+        bd->parent_drive_ = p->parent_drive_;
+        bd->part_start_lba_ = p->start_lba_;
+    }
+    __atomic_store_n(&bd->is_used_, true, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&blk_lock__, flags);
     serial__puts("blk: registered ");
     serial__puts(bd->name_);
@@ -162,7 +169,26 @@ static bool has_partition(int raw_drive, u64 start_lba, u64 sect_cnt)
     }
     return false;
 }
-static void add_partition(int raw_drive, const char *raw_name, const char *ctrl, u64 raw_sects, int part_num, u64 start_lba, u64 sect_cnt)
+static bool is_gpt_esp_guid(const u8 *guid)
+{
+    static const u8 esp_guid[16] = {
+        0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
+        0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B};
+    return memcmp(guid, esp_guid, 16) == 0;
+}
+static bool is_gpt_triesta_root_name(const u8 *ent)
+{
+    static const char want[] = "TRIESTA-ROOT";
+    for (int i = 0; want[i]; i++)
+    {
+        u8 lo = ent[56 + i * 2];
+        u8 hi = ent[56 + i * 2 + 1];
+        if (hi != 0 || lo != (u8)want[i])
+            return false;
+    }
+    return ent[56 + 12 * 2] == 0 && ent[56 + 12 * 2 + 1] == 0;
+}
+static void add_partition(int raw_drive, const char *raw_name, const char *ctrl, u64 raw_sects, int part_num, u64 start_lba, u64 sect_cnt, bool is_esp, bool is_triesta_root)
 {
     if (start_lba == 0 || sect_cnt == 0 || start_lba + sect_cnt < start_lba || start_lba + sect_cnt > raw_sects)
         return;
@@ -176,8 +202,72 @@ static void add_partition(int raw_drive, const char *raw_name, const char *ctrl,
     pctx->sect_cnt_ = sect_cnt;
     char pname[16];
     mk_part_name(raw_name, part_num, pname, sizeof(pname));
-    if (blk__register_ent(-1, true, pname, ctrl, sect_cnt, 512, part__read, part__write, part__flush, pctx) < 0)
+    int slot = blk__register_ent(-1, true, pname, ctrl, sect_cnt, 512, part__read, part__write, part__flush, pctx);
+    if (slot < 0)
+    {
         mfree_kern(pctx);
+        return;
+    }
+    blk_devs__[slot].is_efi_esp_ = is_esp;
+    blk_devs__[slot].is_triesta_root_ = is_triesta_root;
+}
+static u32 gpt_crc32(const u8 *buf, usize len)
+{
+    u32 crc = 0xFFFFFFFFU;
+    for (usize i = 0; i < len; i++)
+    {
+        crc ^= (u32)buf[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+    }
+    return ~crc;
+}
+static bool is_protective_mbr(const u8 *mbr)
+{
+    if (mbr[510] != 0x55 || mbr[511] != 0xAA)
+        return false;
+    for (int i = 0; i < 4; i++)
+    {
+        if (mbr[446 + i * 16 + 4] == 0xEEU)
+            return true;
+    }
+    return false;
+}
+static bool is_gpt_hdr_valid(const u8 *sec)
+{
+    if (memcmp(sec, "EFI PART", 8) != 0)
+        return false;
+    u32 hdr_sz = rd_le32(sec + 12);
+    if (hdr_sz < 92U || hdr_sz > 512U)
+        return false;
+    if (rd_le64(sec + 24) != 1ULL)
+        return false;
+    u32 expected_crc = rd_le32(sec + 16);
+    u8 tmp[512];
+    memcpy(tmp, sec, hdr_sz);
+    tmp[16] = 0;
+    tmp[17] = 0;
+    tmp[18] = 0;
+    tmp[19] = 0;
+    return gpt_crc32(tmp, hdr_sz) == expected_crc;
+}
+static void blk__unregister_parts(int raw_drive)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&blk_lock__, &flags);
+    for (int i = 0; i < BLKDEV_MAX; i++)
+    {
+        if (!blk_devs__[i].is_used_ || !blk_devs__[i].is_part_)
+            continue;
+        if (blk_devs__[i].parent_drive_ != raw_drive)
+            continue;
+        void *old_ctx = blk_devs__[i].ctx_;
+        __atomic_store_n(&blk_devs__[i].is_used_, false, __ATOMIC_RELEASE);
+        memset(&blk_devs__[i], 0, sizeof(blk_devs__[i]));
+        if (old_ctx)
+            mfree_kern(old_ctx);
+    }
+    spin_unlock_irqrestore(&blk_lock__, flags);
 }
 static void blk__scan_partitions(int raw_drive)
 {
@@ -202,7 +292,9 @@ static void blk__scan_partitions(int raw_drive)
     bool has_mbr_sig = (sec[510] == 0x55 && sec[511] == 0xAA);
     u8 mbr_copy[512];
     memcpy(mbr_copy, sec, 512);
-    if (blk__read_sects(raw_drive, 1, 1, sec, false) == 0 && memcmp(sec, "EFI PART", 8) == 0)
+    if (is_protective_mbr(mbr_copy) &&
+        blk__read_sects(raw_drive, 1, 1, sec, false) == 0 &&
+        is_gpt_hdr_valid(sec))
     {
         u64 part_lba = rd_le64(sec + 72);
         u32 num_ents = rd_le32(sec + 80);
@@ -213,7 +305,6 @@ static void blk__scan_partitions(int raw_drive)
         {
             u32 per_sec = 512U / ent_sz;
             u32 total_secs = (num_ents + per_sec - 1U) / per_sec;
-            int found = 0;
             for (u32 s = 0; s < total_secs; s++)
             {
                 if (blk__read_sects(raw_drive, part_lba + s, 1, sec, false) != 0)
@@ -236,8 +327,10 @@ static void blk__scan_partitions(int raw_drive)
                     u64 last = rd_le64(ent + 40);
                     if (first > 0 && last >= first)
                     {
-                        found++;
-                        add_partition(raw_drive, raw_name, raw_ctrl, raw_sects, found, first, last - first + 1ULL);
+                        int part_idx = (int)(s * per_sec + e + 1U);
+                        bool is_esp = is_gpt_esp_guid(ent);
+                        bool is_troot = is_gpt_triesta_root_name(ent);
+                        add_partition(raw_drive, raw_name, raw_ctrl, raw_sects, part_idx, first, last - first + 1ULL, is_esp, is_troot);
                     }
                 }
             }
@@ -247,14 +340,39 @@ static void blk__scan_partitions(int raw_drive)
     }
     if (has_mbr_sig)
     {
+        int next_log = 5;
         for (int i = 0; i < 4; i++)
         {
             const u8 *pe = mbr_copy + 446 + i * 16;
             u8 ptype = pe[4];
             u32 start = rd_le32(pe + 8);
             u32 len = rd_le32(pe + 12);
+            if (ptype == 0x05U || ptype == 0x0FU || ptype == 0x85U)
+            {
+                u64 ext_base = (u64)start;
+                u64 ebr_lba = ext_base;
+                for (int hop = 0; hop < 16 && ebr_lba > 0 && ebr_lba < raw_sects; hop++)
+                {
+                    if (blk__read_sects(raw_drive, ebr_lba, 1, sec, false) != 0)
+                        break;
+                    if (sec[510] != 0x55 || sec[511] != 0xAA)
+                        break;
+                    const u8 *le = sec + 446;
+                    u8 ltype = le[4];
+                    u32 lstart = rd_le32(le + 8);
+                    u32 llen = rd_le32(le + 12);
+                    if (ltype != 0 && lstart > 0 && llen > 0)
+                        add_partition(raw_drive, raw_name, raw_ctrl, raw_sects, next_log++, ebr_lba + (u64)lstart, (u64)llen, ltype == 0xEFU, false);
+                    const u8 *ne = sec + 462;
+                    u32 nstart = rd_le32(ne + 8);
+                    if (ne[4] == 0 || nstart == 0)
+                        break;
+                    ebr_lba = ext_base + (u64)nstart;
+                }
+                continue;
+            }
             if (ptype != 0 && ptype != 0xEEU && start > 0 && len > 0)
-                add_partition(raw_drive, raw_name, raw_ctrl, raw_sects, i + 1, (u64)start, (u64)len);
+                add_partition(raw_drive, raw_name, raw_ctrl, raw_sects, i + 1, (u64)start, (u64)len, ptype == 0xEFU, false);
         }
     }
     mfree_kern(sec);
@@ -278,9 +396,52 @@ const struct blk_dev *blk__fetch_dev(int drive)
 {
     if (!is_blk_init__ || drive < 0 || drive >= BLKDEV_MAX)
         return 0;
-    if (!blk_devs__[drive].is_used_)
+    if (!__atomic_load_n(&blk_devs__[drive].is_used_, __ATOMIC_ACQUIRE))
         return 0;
     return &blk_devs__[drive];
+}
+int blk__resolve_phys(int drive, u64 lba, u64 cnt, int *out_drive, u64 *out_lba)
+{
+    const struct blk_dev *bd = blk__fetch_dev(drive);
+    if (!bd)
+        return -err_noent;
+    if (cnt > 0 && (lba + cnt < lba || lba + cnt > bd->total_sects_))
+        return -err_inval;
+    if (bd->is_part_ && bd->parent_drive_ >= 0)
+    {
+        if (out_drive)
+            *out_drive = bd->parent_drive_;
+        if (out_lba)
+            *out_lba = bd->part_start_lba_ + lba;
+        return 0;
+    }
+    if (out_drive)
+        *out_drive = drive;
+    if (out_lba)
+        *out_lba = lba;
+    return 0;
+}
+bool is_blk_overlapping(int d1, int d2)
+{
+    if (d1 < 0 || d2 < 0)
+        return false;
+    if (d1 == d2)
+        return true;
+    const struct blk_dev *b1 = blk__fetch_dev(d1);
+    const struct blk_dev *b2 = blk__fetch_dev(d2);
+    if (!b1 || !b2)
+        return false;
+    int p1 = (b1->is_part_ && b1->parent_drive_ >= 0) ? b1->parent_drive_ : d1;
+    int p2 = (b2->is_part_ && b2->parent_drive_ >= 0) ? b2->parent_drive_ : d2;
+    if (p1 != p2)
+        return false;
+    if (!b1->is_part_ || !b2->is_part_)
+        return true;
+    u64 s1 = b1->part_start_lba_;
+    u64 e1 = s1 + b1->total_sects_;
+    u64 s2 = b2->part_start_lba_;
+    u64 e2 = s2 + b2->total_sects_;
+    return (s1 < e2 && s2 < e1);
 }
 int blk__read_sects(int drive, u64 lba, u8 cnt, u8 *buf, bool is_contig)
 {
@@ -313,6 +474,7 @@ int blk__rescan(int raw_drive)
         return -err_badf;
     if (bd->is_part_)
         return -err_inval;
+    blk__unregister_parts(raw_drive);
     blk__scan_partitions(raw_drive);
     return 0;
 }
