@@ -1,5 +1,5 @@
 // elf_reloc.c
-// last updated: 03/12/2026
+// last updated: 04/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -34,7 +34,10 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *
         }
         else if (symtab_vaddr)
         {
-            if (elf__read_vmm_virt(pml4, symtab_vaddr + ((u64)sym_idx * syment), &sym, sizeof(struct elf64_sym)) != 0)
+            u64 sym_off = (u64)sym_idx * syment;
+            if (sym_off / syment != (u64)sym_idx ||
+                symtab_vaddr > ELF_USER_VADDR_MAX - sym_off ||
+                elf__read_vmm_virt(pml4, symtab_vaddr + sym_off, &sym, sizeof(struct elf64_sym)) != 0)
                 return -err_noexec;
         }
     }
@@ -148,12 +151,18 @@ int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz,
         return 0;
     if (!ent_sz)
         ent_sz = sizeof(struct elf64_rela);
-    if (ent_sz < sizeof(struct elf64_rela))
+    if (ent_sz != sizeof(struct elf64_rela))
         return -err_noexec;
     if (!syment)
         syment = sizeof(struct elf64_sym);
-    char *sname_scratch = (obj_cache && obj_cache->strtab_) ? 0 : (char *)malloc_kern(ELF_SYM_NAME_MAX);
+    if (syment != sizeof(struct elf64_sym))
+        return -err_noexec;
     u64 num_relas = total_sz / ent_sz;
+    if (num_relas == 0)
+        return 0;
+    if (!cached_rela && (rela_vaddr > ELF_USER_VADDR_MAX - total_sz))
+        return -err_noexec;
+    char *sname_scratch = (obj_cache && obj_cache->strtab_) ? 0 : (char *)malloc_kern(ELF_SYM_NAME_MAX);
     int first_err = 0;
     if (cached_rela && cached_rela_sz == total_sz)
     {
