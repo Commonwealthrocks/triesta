@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -409,7 +409,7 @@ static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs
                 break;
             if (entry->inode_ != 0 && (u32)entry->name_len_ + 8U <= entry->rec_len_)
             {
-                int nlen = entry->name_len_ < 63 ? entry->name_len_ : 63;
+                int nlen = entry->name_len_ < 255 ? entry->name_len_ : 255;
                 memcpy(entries[count].name_, entry->name_, (usize)nlen);
                 entries[count].name_[nlen] = '\0';
                 entries[count].is_dir_ = (entry->file_type_ == EXT2_FT_DIR);
