@@ -1,9 +1,10 @@
 // tcp_core.c
-// last updated: 24/11/2026
+// last updated: 13/12/2026
 #include "tcp_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
 struct tcp_socket *tcp_sockets__ = 0;
+u32 tcp_next_gen__ = 1;
 bool is_tcp_owner(const struct tcp_socket *sock)
 {
     struct task *t = cur_task;
@@ -218,6 +219,20 @@ void tcp__poll_sock__(struct tcp_socket *sock)
             sock->last_tx_time_ = timer_ticks__;
         }
         mfree_kern(chunk);
+    }
+    if (sock->has_fin_pending_ && sock->tx_head_ == sock->tx_tail_)
+    {
+        sock->has_fin_pending_ = false;
+        if (sock->state_ == _tcp_established)
+        {
+            sock->state_ = _tcp_fin_wait_1;
+            tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+        }
+        else if (sock->state_ == _tcp_close_wait)
+        {
+            sock->state_ = _tcp_last_ack;
+            tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+        }
     }
 }
 void tcp__poll_all(void)
