@@ -1,5 +1,5 @@
 // time.c
-// last updated: 27/11/2026
+// last updated: 29/11/2026
 #include "errno.h"
 #include "stdio.h"
 #include "sys/syscall.h"
@@ -206,29 +206,49 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
         return 0;
     static const char *wdays_s__[] = {"Sun", "Mon", "Tue", "Wed",
                                       "Thu", "Fri", "Sat"};
+    static const char *wdays_f__[] = {"Sunday", "Monday", "Tuesday", "Wednesday",
+                                      "Thursday", "Friday", "Saturday"};
     static const char *mons_s__[] = {"Jan", "Feb", "Mar", "Apr", "May",
                                      "Jun", "Jul", "Aug", "Sep", "Oct",
                                      "Nov", "Dec"};
+    static const char *mons_f__[] = {"January", "February", "March", "April",
+                                     "May", "June", "July", "August",
+                                     "September", "October", "November", "December"};
+    int wd = (tm->tm_wday >= 0 && tm->tm_wday < 7) ? tm->tm_wday : 0;
+    int mo = (tm->tm_mon >= 0 && tm->tm_mon < 12) ? tm->tm_mon : 0;
     usize out = 0;
-    for (usize i = 0; format[i] && out + 1 < max; i++)
+    for (usize i = 0; format[i]; i++)
     {
         if (format[i] != '%')
         {
+            if (out + 1 >= max)
+            {
+                s[0] = '\0';
+                return 0;
+            }
             s[out++] = format[i];
             continue;
         }
         i++;
+        if (format[i] == 'E' || format[i] == 'O')
+            i++;
         if (!format[i])
             break;
-        char tmp[32];
+        char tmp[64];
         tmp[0] = '\0';
+        int hr12 = tm->tm_hour % 12;
+        if (hr12 == 0)
+            hr12 = 12;
         switch (format[i])
         {
         case 'Y':
             snprintf(tmp, sizeof(tmp), "%04d", tm->tm_year + 1900);
             break;
+        case 'C':
+            snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_year + 1900) / 100);
+            break;
         case 'y':
-            snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_year + 1900) % 100);
+            snprintf(tmp, sizeof(tmp), "%02d", ((tm->tm_year + 1900) % 100 + 100) % 100);
             break;
         case 'm':
             snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mon + 1);
@@ -236,8 +256,14 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
         case 'd':
             snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mday);
             break;
+        case 'e':
+            snprintf(tmp, sizeof(tmp), "%2d", tm->tm_mday);
+            break;
         case 'H':
             snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour);
+            break;
+        case 'I':
+            snprintf(tmp, sizeof(tmp), "%02d", hr12);
             break;
         case 'M':
             snprintf(tmp, sizeof(tmp), "%02d", tm->tm_min);
@@ -245,17 +271,73 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
         case 'S':
             snprintf(tmp, sizeof(tmp), "%02d", tm->tm_sec);
             break;
+        case 'p':
+            snprintf(tmp, sizeof(tmp), "%s", (tm->tm_hour >= 12) ? "PM" : "AM");
+            break;
+        case 'P':
+            snprintf(tmp, sizeof(tmp), "%s", (tm->tm_hour >= 12) ? "pm" : "am");
+            break;
         case 'a':
-            snprintf(tmp, sizeof(tmp), "%s", wdays_s__[(tm->tm_wday >= 0 && tm->tm_wday < 7) ? tm->tm_wday : 0]);
+            snprintf(tmp, sizeof(tmp), "%s", wdays_s__[wd]);
+            break;
+        case 'A':
+            snprintf(tmp, sizeof(tmp), "%s", wdays_f__[wd]);
             break;
         case 'b':
-            snprintf(tmp, sizeof(tmp), "%s", mons_s__[(tm->tm_mon >= 0 && tm->tm_mon < 12) ? tm->tm_mon : 0]);
+        case 'h':
+            snprintf(tmp, sizeof(tmp), "%s", mons_s__[mo]);
+            break;
+        case 'B':
+            snprintf(tmp, sizeof(tmp), "%s", mons_f__[mo]);
+            break;
+        case 'c':
+            snprintf(tmp, sizeof(tmp), "%s %s %2d %02d:%02d:%02d %04d", wdays_s__[wd], mons_s__[mo], tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec, tm->tm_year + 1900);
+            break;
+        case 'D':
+        case 'x':
+            snprintf(tmp, sizeof(tmp), "%02d/%02d/%02d", tm->tm_mon + 1, tm->tm_mday, ((tm->tm_year + 1900) % 100 + 100) % 100);
             break;
         case 'F':
             snprintf(tmp, sizeof(tmp), "%04d-%02d-%02d", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday);
             break;
         case 'T':
+        case 'X':
             snprintf(tmp, sizeof(tmp), "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec);
+            break;
+        case 'R':
+            snprintf(tmp, sizeof(tmp), "%02d:%02d", tm->tm_hour, tm->tm_min);
+            break;
+        case 'r':
+            snprintf(tmp, sizeof(tmp), "%02d:%02d:%02d %s", hr12, tm->tm_min, tm->tm_sec, (tm->tm_hour >= 12) ? "PM" : "AM");
+            break;
+        case 'j':
+            snprintf(tmp, sizeof(tmp), "%03d", tm->tm_yday + 1);
+            break;
+        case 'u':
+            snprintf(tmp, sizeof(tmp), "%d", (wd == 0) ? 7 : wd);
+            break;
+        case 'w':
+            snprintf(tmp, sizeof(tmp), "%d", wd);
+            break;
+        case 's':
+        {
+            struct tm copy = *tm;
+            snprintf(tmp, sizeof(tmp), "%lld", (long long)mktime(&copy));
+            break;
+        }
+        case 'z':
+            snprintf(tmp, sizeof(tmp), "+0000");
+            break;
+        case 'Z':
+            snprintf(tmp, sizeof(tmp), "UTC");
+            break;
+        case 'n':
+            tmp[0] = '\n';
+            tmp[1] = '\0';
+            break;
+        case 't':
+            tmp[0] = '\t';
+            tmp[1] = '\0';
             break;
         case '%':
             tmp[0] = '%';
@@ -267,14 +349,15 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
             tmp[2] = '\0';
             break;
         }
-        for (usize k = 0; tmp[k] && out + 1 < max; k++)
+        for (usize k = 0; tmp[k]; k++)
+        {
+            if (out + 1 >= max)
+            {
+                s[0] = '\0';
+                return 0;
+            }
             s[out++] = tmp[k];
-    }
-    if (out + 1 >= max && format[0])
-    {
-        // truncated: POSIX strftime returns 0 on overflow
-        s[0] = '\0';
-        return 0;
+        }
     }
     s[out] = '\0';
     return (size_t)out;
