@@ -1,5 +1,5 @@
 // tin_obj.h
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #pragma once
 #include "tin/tin_abi.h"
 #include "core/wait.h"
@@ -15,6 +15,7 @@ int tin_con__wrap_node(struct hnd_table *tbl, struct vfs_node *node, tin_rights 
 int tin_sock__io_rw(struct tin_kobj *obj, bool is_write, bool is_nonblock, void *user_buf, usize len, usize *out_n);
 void tin_proc__notify_exit(struct task *t, int exit_code);
 void tin_thread__notify_exit(struct task *t);
+i32 tin_proc__fetch_hnd_pid(struct hnd_table *tbl, tin_handle h);
 u64 sys_tin__io_read(u64, u64, u64);
 u64 sys_tin__io_write(u64, u64, u64);
 u64 sys_tin__io_pread(u64, u64, u64);
