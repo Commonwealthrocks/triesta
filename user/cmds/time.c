@@ -1,5 +1,5 @@
 // time.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,9 +119,9 @@ int main(int argc, char **argv)
         if (strchr(cmd, '/'))
         {
             execve(cmd, cmd_argv, environ);
-            if (!strstr(cmd, ".elf") && strlen(cmd) + 5 < 512)
+            if (!strstr(cmd, ".elf") && strlen(cmd) + 5 < PATH_MAX)
             {
-                char elf_path[512];
+                char elf_path[PATH_MAX];
                 strcpy(elf_path, cmd);
                 strcat(elf_path, ".elf");
                 execve(elf_path, cmd_argv, environ);
@@ -130,9 +130,9 @@ int main(int argc, char **argv)
         else
         {
             execvp(cmd, cmd_argv);
-            if (strlen(cmd) + 7 < 512)
+            if (strlen(cmd) + 7 < PATH_MAX)
             {
-                char cwd_path[512];
+                char cwd_path[PATH_MAX];
                 strcpy(cwd_path, "./");
                 strcat(cwd_path, cmd);
                 execve(cwd_path, cmd_argv, environ);
