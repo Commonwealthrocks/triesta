@@ -13,10 +13,10 @@
 #include "syscalls/uaccess.h"
 extern struct task *task_queue__;
 extern smp_spinlock_t global_task_lock__;
-#define OZ_MAX_RULES 512
+#define OZ_MAX_RULES 16384
 #define OZ_MAX_PATHS 64
 #define OZ_HASH_CACHE_CAP 128
-#define OZ_INI_MAX_BYTES 131072U
+#define OZ_INI_MAX_BYTES 1048576U
 struct oz_rule
 {
     char path_[160];
@@ -32,7 +32,8 @@ struct oz_policy_state
     bool is_allow_unpriv_;
     bool is_req_hash_;
     int rule_cnt_;
-    struct oz_rule rules_[OZ_MAX_RULES];
+    int rule_cap_;
+    struct oz_rule *rules_;
     int path_cnt_;
     char path_pfx_[OZ_MAX_PATHS][64];
     char path_tgt_[OZ_MAX_PATHS][128];
@@ -192,6 +193,24 @@ static int oz_ini_cb(void *vctx, int line, const char *sec, const char *key, con
             ini__set_diag(diag, line, "omission_zone rule count exceeds limit", 0);
             return -err_inval;
         }
+        if (st->rule_cnt_ >= st->rule_cap_)
+        {
+            int new_cap = (st->rule_cap_ > 0) ? (st->rule_cap_ * 2) : 256;
+            if (new_cap > OZ_MAX_RULES)
+                new_cap = OZ_MAX_RULES;
+            struct oz_rule *nr = (struct oz_rule *)malloc_kern((usize)new_cap * sizeof(struct oz_rule));
+            if (!nr)
+            {
+                ini__set_diag(diag, line, "out of kernel memory growing omission_zone rules", 0);
+                return -err_nomem;
+            }
+            if (st->rules_ && st->rule_cnt_ > 0)
+                memcpy(nr, st->rules_, (usize)st->rule_cnt_ * sizeof(struct oz_rule));
+            if (st->rules_)
+                mfree_kern(st->rules_);
+            st->rules_ = nr;
+            st->rule_cap_ = new_cap;
+        }
         char vbuf[256];
         if (strlen(val) >= sizeof(vbuf))
         {
@@ -291,6 +310,13 @@ static int oz_load_from_disk(struct oz_policy_state *out_st, struct ini_diag *ou
     raw[total] = '\0';
     int rc = ini__parse(raw, true, oz_ini_cb, out_st, out_diag);
     mfree_kern(raw);
+    if (rc != 0 && out_st->rules_)
+    {
+        mfree_kern(out_st->rules_);
+        out_st->rules_ = 0;
+        out_st->rule_cnt_ = 0;
+        out_st->rule_cap_ = 0;
+    }
     return rc;
 }
 void posix__init_policy(void)
@@ -300,8 +326,10 @@ void posix__init_policy(void)
         return;
     struct ini_diag diag;
     int rc = oz_load_from_disk(tmp, &diag);
+    struct oz_rule *old_rules = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&posix_cache_lock__, &flags);
+    old_rules = oz_active__.rules_;
     if (rc == 0)
     {
         oz_active__ = *tmp;
@@ -321,6 +349,8 @@ void posix__init_policy(void)
     is_oz_loaded__ = true;
     int pcnt = oz_active__.path_cnt_;
     spin_unlock_irqrestore(&posix_cache_lock__, flags);
+    if (old_rules)
+        mfree_kern(old_rules);
     if (rc == 0 && pcnt > 0)
         path__set_posix_aliases(tmp->path_pfx_, tmp->path_tgt_, pcnt);
     mfree_kern(tmp);
@@ -783,15 +813,22 @@ u64 sys_posix_ctrl_handler(u64 arg1, u64 arg2, u64 arg3)
         res.tz_offset_ = sys_tz_offset__;
         if (op == POSIX_CTRL_RELOAD)
         {
+            oz_refresh_all_tasks(tmp);
             irq_flags_t f;
             spin_lock_irqsave(&posix_cache_lock__, &f);
+            struct oz_rule *old_rules = oz_active__.rules_;
             oz_active__ = *tmp;
             is_oz_loaded__ = true;
             int pcnt = oz_active__.path_cnt_;
             spin_unlock_irqrestore(&posix_cache_lock__, f);
+            if (old_rules)
+                mfree_kern(old_rules);
             if (pcnt > 0)
                 path__set_posix_aliases(tmp->path_pfx_, tmp->path_tgt_, pcnt);
-            oz_refresh_all_tasks(tmp);
+        }
+        else if (tmp->rules_)
+        {
+            mfree_kern(tmp->rules_);
         }
     }
     else
