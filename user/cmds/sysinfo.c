@@ -1,10 +1,11 @@
 // sysinfo.c
-// last updated: 25/11/2026
+// last updated: 04/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <sys/utsname.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#define CMD_NO_FS_PROBE 1
 #include "cmd_common.h"
 int main(int argc, char **argv)
 {
