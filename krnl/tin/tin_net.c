@@ -1,5 +1,5 @@
 // tin_net.c
-// last updated: 20/11/2026
+// last updated: 12/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "dlib/string.h"
@@ -35,7 +35,7 @@ static bool has_sig_pending(void)
 {
     if (!cur_task)
         return false;
-    return (cur_task->pending_signals_ & ~cur_task->blocked_signals_) != 0;
+    return task__pending_unblocked(cur_task) != 0;
 }
 static void tin_sock__destroy(struct tin_kobj *obj)
 {
