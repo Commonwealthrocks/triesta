@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -283,6 +283,11 @@ int vfs__write(int fd, const u8 *buf, int count)
         node->position_ += (u64)written_bytes;
         if (node->position_ > node->size_)
             node->size_ = node->position_;
+        if (node->inode_)
+        {
+            elf__exec_cache_inval_ino(node->dev_, node->inode_);
+            elf__dyn_cache_inval_ino(node->dev_, node->inode_);
+        }
     }
     vfs__rel_node(node);
     return written_bytes;
@@ -358,6 +363,11 @@ int vfs__ftruncate(int fd, u64 length)
         return -err_inval;
     }
     int res = node->truncate_(node, (u32)length);
+    if (res == 0 && node->inode_)
+    {
+        elf__exec_cache_inval_ino(node->dev_, node->inode_);
+        elf__dyn_cache_inval_ino(node->dev_, node->inode_);
+    }
     vfs__rel_node(node);
     return res;
 }
@@ -834,6 +844,7 @@ int vfs__fstat(int fd, struct stat *out_st)
 }
 void vfs__sync(void)
 {
+    vfs__sync_fs_mounts();
     bcache__flush();
     vfs__flush_block_mounts();
 }
