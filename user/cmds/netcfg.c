@@ -1,5 +1,5 @@
 // netcfg.c
-// last updated: 01/12/2026
+// last updated: 12/12/2026
 #include <fcntl.h>
 #include <ini.h>
 #include <stdio.h>
@@ -75,7 +75,7 @@ int main(int argc, char **argv)
         static const struct cmd_opt_doc opts[] = {
             {"status", "display active network hardware state"},
             {"apply", "apply /System/Configuration/network.ini"},
-            {"-h, --help, /?", "display this help and exit"}};
+            {"-h, --help", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"netcfg", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
         return 0;
