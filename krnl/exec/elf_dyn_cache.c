@@ -1,5 +1,5 @@
 // elf_dyn_cache.c
-// last updated: 09/12/2026
+// last updated: 13/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -480,7 +480,8 @@ int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *e
     {
         struct elf_dl_obj_info *dobj = &out_initfini->dl_objs_[out_initfini->num_dl_objs_++];
         memset(dobj, 0, sizeof(*dobj));
-        strncpy(dobj->name_, lib_name, sizeof(dobj->name_) - 1);
+        const char *dname = entry->path_[0] ? entry->path_ : lib_name;
+        strncpy(dobj->name_, dname, sizeof(dobj->name_) - 1);
         dobj->base_vaddr_ = lib_base;
         u16 cnt = (entry->ehdr_phnum_ > MAX_DL_OBJ_PHDRS) ? MAX_DL_OBJ_PHDRS : entry->ehdr_phnum_;
         dobj->phnum_ = cnt;
