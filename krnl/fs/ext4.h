@@ -1,5 +1,5 @@
 // ext4.h
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #pragma once
 #include "vfs.h"
 #include "core/lock.h"
@@ -249,5 +249,6 @@ struct ext4_fs_info
 };
 extern struct vfs_fs_ops ext4_fs_ops__;
 void ext4__invalidate_drive(int drive);
+bool is_ext4_canon_cached(struct vfs_mount *mount, const char *rel_path, bool is_follow_last);
 
 // end
