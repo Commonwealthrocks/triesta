@@ -75,7 +75,7 @@ int tin_file_append(const char *path, const void *data, size_t size)
     close(fd);
     return (written == size) ? 0 : -1;
 }
-int tin_path_resolve(const char *in_path, char *out_canonical, size_t max_len)
+int tin_legacy_path_resolve(const char *in_path, char *out_canonical, size_t max_len)
 {
     if (!in_path || !out_canonical || max_len < 2)
         return -1;
