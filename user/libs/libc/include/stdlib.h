@@ -1,5 +1,5 @@
 // stdlib.h
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #pragma once
 #include <stddef.h>
 #ifndef NULL
@@ -71,10 +71,13 @@ extern "C"
     extern char **environ;
     int system(const char *command);
     int mkstemp(char *tmpl);
+    char *mkdtemp(char *tmpl);
     char *mktemp(char *tmpl);
     char *realpath(const char *path, char *resolved_path);
     const char *getprogname(void);
     void setprogname(const char *progname);
+    int getloadavg(double loadavg[], int nelem);
+    char *ptsname(int fd);
     int __cxa_atexit(void (*func)(void *), void *arg, void *dso_handle);
     void __cxa_finalize(void *dso_handle);
 #ifdef __cplusplus
