@@ -1,0 +1,12 @@
+NAME
+    cp, copy - copy files and directories while preserving permissions
+
+SYNOPSIS
+    cp [options] <source...> <destination>
+
+OPTIONS
+    -r, -R, /s      Copy directories recursively
+    -v, /v          Verbose progress
+    -f, -y, /y      Overwrite existing files
+    -h, /?, --help  Show usage information
+
