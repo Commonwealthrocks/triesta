@@ -1,5 +1,5 @@
 // terminal.h
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #pragma once
 #include "types.h"
 struct termios;
@@ -28,6 +28,7 @@ bool is_console_inlcr(void);
 bool is_console_onlcr(void);
 int console__fetch_vmin(void);
 int console__fetch_vtime(void);
+u8 console__fetch_cc(int idx);
 void console__set_fg_pgrp(int pgid);
 int console__fetch_fg_pgrp(void);
 
