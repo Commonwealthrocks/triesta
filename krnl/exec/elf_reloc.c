@@ -1,5 +1,5 @@
 // elf_reloc.c
-// last updated: 15/12/2026
+// last updated: 26/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -334,7 +334,7 @@ void elf__parse_dyn_entries(const struct elf64_dyn *dyns, int num_dyn, struct lo
         switch (dyns[d].d_tag_)
         {
         case DT_NEEDED:
-            if (*out_num_needed < 32)
+            if (*out_num_needed < MAX_NEEDED_DEPS)
                 out_needed_offsets[(*out_num_needed)++] = dyns[d].d_un_.val_;
             break;
         case DT_STRTAB:
