@@ -15,6 +15,8 @@ enum task_state
 #define KSTACK_SIZE 32768
 struct vfs_node;
 struct hnd_table;
+struct tin_proc_obj;
+struct tin_thread_obj;
 struct task_vm
 {
     int refcount_;
@@ -83,9 +85,18 @@ struct task
     int assigned_cpu_;
     bool is_posix_oz_;
     bool is_thread_;
+    bool is_tin_proc_;
     int tgid_;
     u64 clear_tid_ptr_;
     struct task_vm *vm_;
+    struct tin_proc_obj *proc_obj_;
+    struct tin_thread_obj *thread_obj_;
+    u32 tin_slots_[32];
+    bool has_tin_spawn_slots_;
+    u8 *tin_blob_;
+    u32 tin_blob_len_;
+    u32 tin_argc_;
+    u32 tin_envc_;
     struct task *next_;
     struct task *global_next_;
 };
