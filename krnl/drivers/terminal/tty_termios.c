@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 02/12/2026
+// last updated: 07/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -17,7 +17,7 @@ static struct termios console_termios__ =
         .c_cflag = CS8 | CREAD,
         .c_lflag = ICANON | ECHO | ECHOE | ECHOK | ISIG | IEXTEN,
         .c_cc =
-            {[VINTR] = 3, [VQUIT] = 28, [VERASE] = 127, [VKILL] = 21, [VEOF] = 4, [VTIME] = 0, [VMIN] = 1, [VWERASE] = 23, [VSUSP] = 26}};
+            {[VINTR] = 3, [VQUIT] = 28, [VERASE] = 127, [VKILL] = 21, [VEOF] = 4, [VTIME] = 0, [VMIN] = 1, [VSTART] = 17, [VSTOP] = 19, [VSUSP] = 26, [VWERASE] = 23, [VLNEXT] = 22}};
 static u16 ws_row__ = 0;
 static u16 ws_col__ = 0;
 static u8 canon_buf__[4096];
@@ -29,6 +29,7 @@ static smp_spinlock_t canon_lock__ = SMP_SPINLOCK_INIT;
 static bool is_canon_busy__ = false;
 static struct task *canon_owner__ = 0;
 static volatile int console_fg_pgrp__ = 0;
+static volatile bool is_console_paused__ = false;
 void console__set_fg_pgrp(int pgid)
 {
     __atomic_store_n(&console_fg_pgrp__, pgid, __ATOMIC_RELEASE);
@@ -36,6 +37,86 @@ void console__set_fg_pgrp(int pgid)
 int console__fetch_fg_pgrp(void)
 {
     return __atomic_load_n(&console_fg_pgrp__, __ATOMIC_ACQUIRE);
+}
+bool is_console_output_paused(void)
+{
+    return __atomic_load_n(&is_console_paused__, __ATOMIC_ACQUIRE);
+}
+void console__set_output_paused(bool is_paused)
+{
+    __atomic_store_n(&is_console_paused__, is_paused, __ATOMIC_RELEASE);
+}
+void console__wait_unpaused(void)
+{
+    while (__atomic_load_n(&is_console_paused__, __ATOMIC_ACQUIRE))
+    {
+        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            break;
+        if (cur_task && cur_task->is_ring3_)
+            task__sleep(2);
+        else
+            break;
+    }
+}
+int console__check_bg_read(void)
+{
+    if (!cur_task || !cur_task->is_ring3_ || cur_task->pid_ <= 1)
+        return 0;
+    for (;;)
+    {
+        int fg = console__fetch_fg_pgrp();
+        if (fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
+            return 0;
+        bool is_ign = (cur_task->sig_handlers_[21] == (void (*)(int))1);
+        bool is_blk = ((cur_task->blocked_signals_ & (1U << 21)) != 0);
+        if (is_ign || is_blk)
+            return -err_io;
+        task__send_sig_pgrp(cur_task->pgid_, 21);
+        if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
+            return -err_intr;
+    }
+}
+int console__check_bg_write(void)
+{
+    if (!is_console_tostop() || !cur_task || !cur_task->is_ring3_ || cur_task->pid_ <= 1)
+        return 0;
+    for (;;)
+    {
+        int fg = console__fetch_fg_pgrp();
+        if (fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
+            return 0;
+        bool is_ign = (cur_task->sig_handlers_[22] == (void (*)(int))1);
+        bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
+        if (is_ign || is_blk)
+            return 0;
+        task__send_sig_pgrp(cur_task->pgid_, 22);
+        if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
+            return -err_intr;
+    }
+}
+int console__check_bg_tcset(void)
+{
+    if (!cur_task || !cur_task->is_ring3_ || cur_task->pid_ <= 1)
+        return 0;
+    for (;;)
+    {
+        int fg = console__fetch_fg_pgrp();
+        if (fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
+            return 0;
+        bool is_ign = (cur_task->sig_handlers_[22] == (void (*)(int))1);
+        bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
+        if (is_ign || is_blk)
+            return 0;
+        task__send_sig_pgrp(cur_task->pgid_, 22);
+        if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
+            return -err_intr;
+    }
+}
+int console__avail_bytes(void)
+{
+    if (!is_console_raw() && is_canon_ready__)
+        return canon_len__ - canon_pos__;
+    return kbd__avail_bytes();
 }
 int console__tcgets(struct termios *out_dst)
 {
@@ -48,7 +129,12 @@ int console__tcsets(const struct termios *src)
 {
     if (!src)
         return -err_fault;
+    int bg_rc = console__check_bg_tcset();
+    if (bg_rc < 0)
+        return bg_rc;
     console_termios__ = *src;
+    if ((console_termios__.c_iflag & IXON) == 0)
+        console__set_output_paused(false);
     return 0;
 }
 void console__flush_input(void)
@@ -100,6 +186,18 @@ bool is_console_inlcr(void)
 bool is_console_onlcr(void)
 {
     return (console_termios__.c_oflag & OPOST) != 0 && (console_termios__.c_oflag & ONLCR) != 0;
+}
+bool is_console_ixon(void)
+{
+    return (console_termios__.c_iflag & IXON) != 0;
+}
+bool is_console_tostop(void)
+{
+    return (console_termios__.c_lflag & TOSTOP) != 0;
+}
+bool is_console_noflsh(void)
+{
+    return (console_termios__.c_lflag & NOFLSH) != 0;
 }
 int console__fetch_vmin(void)
 {
@@ -175,6 +273,9 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
 {
     if (!out_buf || count == 0)
         return 0;
+    int bg_rc = console__check_bg_read();
+    if (bg_rc < 0)
+        return bg_rc;
     u32 read_count = 0;
     bool is_raw = is_console_raw();
     int vmin = console__fetch_vmin();
@@ -380,6 +481,8 @@ void term__serial_puts(const char *s)
     int poll_cnt = 0;
     while (*s)
     {
+        if (is_console_output_paused())
+            console__wait_unpaused();
         irq_flags_t flags;
         spin_lock_irqsave(&serial_lock__, &flags);
         serial__wait_thre_unlocked__();
@@ -401,10 +504,9 @@ void term__serial_puts(const char *s)
             burst++;
         }
         spin_unlock_irqrestore(&serial_lock__, flags);
-        if ((++poll_cnt & 3) == 0)
+        if ((++poll_cnt & 15) == 0)
             console__poll_serial();
     }
-    console__poll_serial();
 }
 
 // end
