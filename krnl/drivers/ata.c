@@ -1,5 +1,5 @@
 // ata.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "ata.h"
 #include "blkdev.h"
 #include "core/io.h"
@@ -172,6 +172,8 @@ static int ata__dma_rw__(int drive, u32 lba, u8 sec_cnt, void *buf, bool is_writ
 }
 static int ata__read_sects_opt__(int drive, u32 lba, u8 sec_cnt, u8 *buf, bool contig_ok)
 {
+    if (lba > 0x0FFFFFFFU || (u64)lba + sec_cnt > 0x10000000ULL)
+        return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ata_lock__, &flags);
     if (sec_cnt >= 2 && sec_cnt <= 128 &&
@@ -217,6 +219,8 @@ int ata__read_sects_contig(int drive, u32 lba, u8 sec_cnt, u8 *buf)
 }
 int ata__write_sects(int drive, u32 lba, u8 sec_cnt, const u8 *buf)
 {
+    if (lba > 0x0FFFFFFFU || (u64)lba + sec_cnt > 0x10000000ULL)
+        return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ata_lock__, &flags);
     if (sec_cnt >= 2 && sec_cnt <= 128 &&
