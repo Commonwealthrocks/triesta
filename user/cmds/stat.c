@@ -1,5 +1,5 @@
 // stat.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,7 +46,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "/t") == 0 || strcmp(argv[i], "/T") == 0 || strcmp(argv[i], "--terse") == 0)
+        if (strcmp(argv[i], "-t") == 0 || cmd__match_slash_ci(argv[i], "t") || strcmp(argv[i], "--terse") == 0)
             is_terse = true;
         else if (ntargets < 128)
             targets[ntargets++] = argv[i];
