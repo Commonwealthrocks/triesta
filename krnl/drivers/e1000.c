@@ -1,6 +1,7 @@
 // e1000.c
 // last updated: 19/11/2026
 #include "e1000.h"
+#include "netdev.h"
 #include "pci.h"
 #include "crypto/random.h"
 #include "drivers/terminal.h"
@@ -123,6 +124,16 @@ static void e1000__init_tx(void)
     mmio_write_32(E1000_REG_TDT, 0);
     mmio_write_32(E1000_REG_TCTL, (1U << 1) | (1U << 3));
 }
+static int e1000__nd_send(void *ctx, const void *data, u16 len)
+{
+    (void)ctx;
+    return e1000__send_pkt(data, len);
+}
+static int e1000__nd_poll(void *ctx, void *out_buf)
+{
+    (void)ctx;
+    return e1000__poll_pkt(out_buf);
+}
 void e1000__init_dev(u8 bus, u8 slot, u8 func)
 {
     u64 bar0_phys = 0;
@@ -144,6 +155,7 @@ void e1000__init_dev(u8 bus, u8 slot, u8 func)
         mmio_write_32(E1000_REG_MTA + (u32)(i * 4), 0);
     e1000__init_rx();
     e1000__init_tx();
+    netdev__register("e1000", "intel pro/1000 gbe", mac__, e1000__nd_send, e1000__nd_poll, 0, 0);
 }
 int e1000__fetch_mac(u8 *out_mac)
 {
