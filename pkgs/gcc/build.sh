@@ -11,7 +11,7 @@ TC_SRC="${TRIESTA_TOOLCHAIN_SRC:-$HOME/triesta-toolchain/src}"
 TC_CROSS="${TRIESTA_TOOLCHAIN_CROSS:-$HOME/triesta-toolchain/opt/bin}"
 VER="$(tr -d ' \r\n' < "$PKG_DIR/VERSION")"
 GCC_TOOLS="c++ cpp g++ gcc gcc-ar gcc-nm gcc-ranlib x86_64-pc-triesta-c++ x86_64-pc-triesta-g++ x86_64-pc-triesta-gcc x86_64-pc-triesta-gcc-$VER x86_64-pc-triesta-gcc-ar x86_64-pc-triesta-gcc-nm x86_64-pc-triesta-gcc-ranlib"
-stage_from_prebuilt() {
+sfp_() {
     mkdir -p "$OUT_DIR/bin" "$OUT_DIR/include" "$OUT_DIR/lib" "$OUT_DIR/libexec"
     for tool in $GCC_TOOLS; do
         if [ -f "$SRC_PKG/bin/$tool" ]; then
@@ -28,7 +28,7 @@ stage_from_prebuilt() {
         cp -a "$SRC_PKG/libexec/." "$OUT_DIR/libexec/"
     fi
 }
-build_from_source() {
+mk_from_src() {
     TARBALL="$TC_SRC/gcc-$VER.tar.xz"
     [ -f "$TARBALL" ] || { echo "missing $TARBALL"; exit 1; }
     WORK="$OBJ_DIR/pkgs/_src_gcc"
@@ -87,9 +87,9 @@ build_from_source() {
 }
 rm -rf "$OUT_DIR"
 if [ "${REBUILD_TOOLCHAIN:-0}" = "1" ]; then
-    build_from_source
+    mk_from_src
 elif [ -d "$SRC_PKG/bin" ]; then
-    stage_from_prebuilt
+    sfp_
 else
     echo "note: $SRC_PKG not found; skipping gcc staging"
     mkdir -p "$OUT_DIR"
