@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -289,17 +289,39 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
             c = '\r';
         bool is_canon = (pty->term_.c_lflag & ICANON) != 0;
         u8 intr_ch = pty->term_.c_cc[VINTR];
+        u8 quit_ch = pty->term_.c_cc[VQUIT];
+        u8 susp_ch = pty->term_.c_cc[VSUSP];
         u8 erase_ch = pty->term_.c_cc[VERASE];
         u8 kill_ch = pty->term_.c_cc[VKILL];
         u8 eof_ch = pty->term_.c_cc[VEOF];
         u8 werase_ch = pty->term_.c_cc[VWERASE];
-        if ((pty->term_.c_lflag & ISIG) && intr_ch && c == intr_ch)
+        int pty_sig = 0;
+        char sig_echo_ch = 0;
+        if ((pty->term_.c_lflag & ISIG) && c != 0)
+        {
+            if (intr_ch && c == intr_ch)
+            {
+                pty_sig = 2;
+                sig_echo_ch = 'C';
+            }
+            else if (quit_ch && c == quit_ch)
+            {
+                pty_sig = 3;
+                sig_echo_ch = '\\';
+            }
+            else if (susp_ch && c == susp_ch)
+            {
+                pty_sig = 20;
+                sig_echo_ch = 'Z';
+            }
+        }
+        if (pty_sig != 0)
         {
             int target_pid = pty->fg_pid_;
             if (pty->term_.c_lflag & ECHO)
             {
                 pty__ring_push(pty->s2m_buf_, &pty->s2m_tail_, pty->s2m_head_, '^');
-                pty__ring_push(pty->s2m_buf_, &pty->s2m_tail_, pty->s2m_head_, 'C');
+                pty__ring_push(pty->s2m_buf_, &pty->s2m_tail_, pty->s2m_head_, (u8)sig_echo_ch);
                 if ((pty->term_.c_oflag & (OPOST | ONLCR)) == (OPOST | ONLCR))
                     pty__ring_push(pty->s2m_buf_, &pty->s2m_tail_, pty->s2m_head_, '\r');
                 pty__ring_push(pty->s2m_buf_, &pty->s2m_tail_, pty->s2m_head_, '\n');
@@ -307,8 +329,8 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
             if (target_pid > 0)
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
-                if (task__send_sig_pgrp(target_pid, 2) < 0)
-                    task__send_sig_pid(target_pid, 2);
+                if (task__send_sig_pgrp(target_pid, pty_sig) < 0)
+                    task__send_sig_pid(target_pid, pty_sig);
                 spin_lock_irqsave(&pty->lock__, &flags);
             }
             else
@@ -718,6 +740,7 @@ static struct pty_pair *pty__alloc_slot(int init_slave_refs, bool is_locked)
     pty->term_.c_cc[VTIME] = 0;
     pty->term_.c_cc[VMIN] = 1;
     pty->term_.c_cc[VWERASE] = 23;
+    pty->term_.c_cc[VSUSP] = 26;
     spin_unlock_irqrestore(&pty_tbl_lock__, flags);
     return pty;
 }
@@ -762,82 +785,6 @@ int pty__alloc_ptmx(struct vfs_node **out_master_node)
         return -err_nomem;
     }
     *out_master_node = master_node;
-    return 0;
-}
-int mk_pty(int *out_master_fd, int *out_slave_fd)
-{
-    if (!out_master_fd || !out_slave_fd)
-        return -err_inval;
-    struct pty_pair *pty = pty__alloc_slot(1, false);
-    if (!pty)
-        return -err_nospc;
-    struct vfs_node *master_node = pty__mk_master_node(pty);
-    if (!master_node)
-    {
-        pty__abort_slot(pty);
-        return -err_nomem;
-    }
-    struct vfs_node *slave_node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
-    if (!slave_node)
-    {
-        mfree_kern(master_node);
-        pty__abort_slot(pty);
-        return -err_nomem;
-    }
-    memset(slave_node, 0, sizeof(struct vfs_node));
-    strcpy(slave_node->name_, "pts");
-    slave_node->flags_ = O_RDWR;
-    slave_node->mode_ = 0020620;
-    slave_node->read_ = pty__slave_read;
-    slave_node->write_ = pty__slave_write;
-    slave_node->close_ = pty__slave_close;
-    slave_node->ioctl_ = pty__ioctl;
-    slave_node->is_pty_ = 2;
-    slave_node->refcount_ = 1;
-    slave_node->ptr_ = pty;
-    int mfd = vfs__alloc_fd(master_node);
-    if (mfd < 0)
-    {
-        mfree_kern(master_node);
-        mfree_kern(slave_node);
-        pty__abort_slot(pty);
-        return -err_mfile;
-    }
-    int sfd = vfs__alloc_fd(slave_node);
-    if (sfd < 0)
-    {
-        vfs__close(mfd);
-        mfree_kern(slave_node);
-        irq_flags_t flags;
-        spin_lock_irqsave(&pty_tbl_lock__, &flags);
-        pty->slave_refs_ = 0;
-        if (pty->master_refs_ <= 0)
-            pty->is_used_ = false;
-        spin_unlock_irqrestore(&pty_tbl_lock__, flags);
-        return -err_mfile;
-    }
-    *out_master_fd = mfd;
-    *out_slave_fd = sfd;
-    return 0;
-}
-u64 sys_openpty_handler(u64 arg1, u64 arg2, u64 arg3)
-{
-    (void)arg3;
-    int *amaster = (int *)arg1;
-    int *aslave = (int *)arg2;
-    if (!amaster || !aslave)
-        return (u64)-err_fault;
-    int mfd = -1, sfd = -1;
-    int res = mk_pty(&mfd, &sfd);
-    if (res != 0)
-        return (u64)res;
-    if (uaccess__to_user(amaster, &mfd, sizeof(int)) != 0 ||
-        uaccess__to_user(aslave, &sfd, sizeof(int)) != 0)
-    {
-        vfs__close(mfd);
-        vfs__close(sfd);
-        return (u64)-err_fault;
-    }
     return 0;
 }
 bool is_pty_active(int id)
