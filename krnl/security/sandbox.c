@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 04/12/2026
+// last updated: 05/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -10,7 +10,32 @@
 #include "posix/errno.h"
 #include "posix/termios.h"
 extern void path__norm_full(const char *in_path, const char *cwd, char *out_path, int out_sz);
-static int parse_pledge_str(const char *promises, u32 *out_flags)
+static bool is_tok_case_eq(const char *a, const char *b)
+{
+    while (*a && *b)
+    {
+        char ca = *a++;
+        char cb = *b++;
+        if (ca >= 'A' && ca <= 'Z')
+            ca += 32;
+        if (cb >= 'A' && cb <= 'Z')
+            cb += 32;
+        if (ca != cb)
+            return false;
+    }
+    return *a == '\0' && *b == '\0';
+}
+u32 sandbox__expand_legacy_mask(u32 mask)
+{
+    if (mask & PLEDGE_STDIO)
+        mask |= PLEDGE_TTY;
+    if (mask & PLEDGE_PROC)
+        mask |= PLEDGE_EXEC;
+    if (mask & PLEDGE_CONFIG)
+        mask |= PLEDGE_FATTR | PLEDGE_ID;
+    return mask;
+}
+int sandbox__parse_pledge_tokens(const char *promises, bool is_ini_mode, u32 *out_flags)
 {
     if (!promises || !out_flags)
         return -err_inval;
@@ -30,22 +55,40 @@ static int parse_pledge_str(const char *promises, u32 *out_flags)
             nxt++;
         char save = *nxt;
         *nxt = '\0';
-        if (strcmp(tok, "stdio") == 0)
-            flags |= PLEDGE_STDIO;
-        else if (strcmp(tok, "rpath") == 0)
+        if (is_tok_case_eq(tok, "stdio"))
+            flags |= is_ini_mode ? (PLEDGE_STDIO | PLEDGE_TTY) : PLEDGE_STDIO;
+        else if (is_tok_case_eq(tok, "rpath") || is_tok_case_eq(tok, "getpw") ||
+                 is_tok_case_eq(tok, "ps") || is_tok_case_eq(tok, "vminfo"))
             flags |= PLEDGE_RPATH;
-        else if (strcmp(tok, "wpath") == 0)
+        else if (is_tok_case_eq(tok, "wpath"))
             flags |= PLEDGE_WPATH;
-        else if (strcmp(tok, "cpath") == 0)
+        else if (is_tok_case_eq(tok, "cpath"))
             flags |= PLEDGE_CPATH;
-        else if (strcmp(tok, "inet") == 0)
+        else if (is_tok_case_eq(tok, "tmppath"))
+            flags |= PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_CPATH;
+        else if (is_tok_case_eq(tok, "dpath"))
+            flags |= PLEDGE_CPATH | PLEDGE_CONFIG;
+        else if (is_tok_case_eq(tok, "inet") || is_tok_case_eq(tok, "dns"))
             flags |= PLEDGE_INET;
-        else if (strcmp(tok, "unix") == 0)
+        else if (is_tok_case_eq(tok, "unix") || is_tok_case_eq(tok, "recvfd") ||
+                 is_tok_case_eq(tok, "sendfd"))
             flags |= PLEDGE_UNIX;
-        else if (strcmp(tok, "proc") == 0)
-            flags |= PLEDGE_PROC;
-        else if (strcmp(tok, "config") == 0)
-            flags |= PLEDGE_CONFIG;
+        else if (is_tok_case_eq(tok, "proc"))
+            flags |= is_ini_mode ? (PLEDGE_PROC | PLEDGE_EXEC) : PLEDGE_PROC;
+        else if (is_tok_case_eq(tok, "exec"))
+            flags |= PLEDGE_EXEC;
+        else if (is_tok_case_eq(tok, "fattr") || is_tok_case_eq(tok, "chown"))
+            flags |= PLEDGE_FATTR;
+        else if (is_tok_case_eq(tok, "tty"))
+            flags |= PLEDGE_TTY;
+        else if (is_tok_case_eq(tok, "id"))
+            flags |= PLEDGE_ID;
+        else if (is_tok_case_eq(tok, "config") || is_tok_case_eq(tok, "settime"))
+            flags |= PLEDGE_CONFIG | PLEDGE_FATTR | PLEDGE_ID;
+        else if (is_tok_case_eq(tok, "flock") || is_tok_case_eq(tok, "prot_exec"))
+            flags |= PLEDGE_STDIO;
+        else if (is_tok_case_eq(tok, "error"))
+            flags |= PLEDGE_ERROR;
         else
             return -err_inval;
         if (save)
@@ -63,6 +106,8 @@ static void sandbox__norm_path(const char *src, const char *cwd, char *out_dst, 
 }
 static void sandbox__abort_pledge(struct task *task, u64 sys_num)
 {
+    if (task && (task->pledge_flags_ & PLEDGE_ERROR))
+        return;
     serial__puts("\nsecurity: disallowed pledge API '");
     serial__puts(task->cmdline_);
     serial__puts("' (PID ");
@@ -110,29 +155,57 @@ static bool is_path_prefix(const char *full, const char *prefix)
 }
 u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
 {
-    (void)arg2;
     (void)arg3;
     const char *user_promises = (const char *)arg1;
-    if (!user_promises)
+    const char *user_exec = (const char *)arg2;
+    if (!user_promises && !user_exec)
         return 0;
-    char promises[256];
-    if (uaccess__str_from_user(promises, user_promises, sizeof(promises)) < 0)
-        return (u64)-err_fault;
     extern struct task *cur_task;
     if (!cur_task)
         return (u64)-err_perm;
     u32 new_flags = 0;
-    int rc = parse_pledge_str(promises, &new_flags);
-    if (rc != 0)
-        return (u64)rc;
-    if (!cur_task->is_pledge_active_)
+    if (user_promises)
     {
-        cur_task->is_pledge_active_ = 1;
-        cur_task->pledge_flags_ = new_flags;
+        char promises[256];
+        if (uaccess__str_from_user(promises, user_promises, sizeof(promises)) < 0)
+            return (u64)-err_fault;
+        int rc = sandbox__parse_pledge_tokens(promises, false, &new_flags);
+        if (rc != 0)
+            return (u64)rc;
     }
-    else
+    u32 new_exec = 0;
+    if (user_exec)
     {
-        cur_task->pledge_flags_ &= new_flags;
+        char exec_buf[256];
+        if (uaccess__str_from_user(exec_buf, user_exec, sizeof(exec_buf)) < 0)
+            return (u64)-err_fault;
+        int rc = sandbox__parse_pledge_tokens(exec_buf, false, &new_exec);
+        if (rc != 0)
+            return (u64)rc;
+    }
+    if (user_promises)
+    {
+        if (!cur_task->is_pledge_active_)
+        {
+            cur_task->is_pledge_active_ = true;
+            cur_task->pledge_flags_ = new_flags;
+        }
+        else
+        {
+            cur_task->pledge_flags_ &= new_flags;
+        }
+    }
+    if (user_exec)
+    {
+        if (!cur_task->has_exec_pledge_)
+        {
+            cur_task->has_exec_pledge_ = true;
+            cur_task->exec_pledge_flags_ = new_exec;
+        }
+        else
+        {
+            cur_task->exec_pledge_flags_ &= new_exec;
+        }
     }
     return 0;
 }
@@ -224,13 +297,14 @@ bool is_ioctl_pledge_ok(struct task *task, u64 req)
     case TCFLSH:
     case TIOCGWINSZ:
     case TIOCGPGRP:
+    case TIOCSPGRP:
     case TIOCGPTN:
     case TIOCSPTLCK:
     case FBIOGET_VSCREENINFO:
     case FBIOGET_FSCREENINFO:
     case FIONREAD:
     case FIONBIO:
-        if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_UNIX))
+        if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_UNIX))
             return true;
         break;
     default:
@@ -256,6 +330,7 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_BRK:
     case SYS_DUP:
     case SYS_DUP2:
+    case SYS_PIPE:
     case SYS_FCNTL:
     case SYS_LSEEK:
     case SYS_FSTAT:
@@ -416,25 +491,26 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
             return true;
         req = PLEDGE_UNIX;
         break;
-    case SYS_PIPE:
     case SYS_SHM_CREATE:
     case SYS_SHM_MAP:
     case SYS_SHM_DESTROY:
         req = PLEDGE_UNIX;
         break;
     case SYS_IOCTL:
-        if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_UNIX))
+        if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_UNIX))
             return true;
-        req = PLEDGE_UNIX;
+        req = PLEDGE_TTY;
         break;
     case SYS_EXEC:
     case SYS_EXECVE:
+    case SYS_TIN_PROC_SPAWN:
+        req = PLEDGE_EXEC;
+        break;
     case SYS_FORK:
     case SYS_KILL:
     case SYS_WAITPID:
     case SYS_SETSID:
     case SYS_SETPGID:
-    case SYS_TIN_PROC_SPAWN:
     case SYS_TIN_PROC_EXIT_CODE:
     case SYS_TIN_PROC_KILL:
     case SYS_TIN_PROC_SIGNAL:
@@ -445,18 +521,26 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_FCHMOD:
     case SYS_CHOWN:
     case SYS_FCHOWN:
+    case SYS_TIN_FS_CHMOD:
+    case SYS_TIN_FS_CHOWN:
+    case SYS_TIN_FS_CHFLAGS:
+        if (task->pledge_flags_ & (PLEDGE_FATTR | PLEDGE_CONFIG))
+            return true;
+        req = PLEDGE_FATTR;
+        break;
     case SYS_SETUID:
     case SYS_SETGID:
     case SYS_SETRESUID:
     case SYS_SETRESGID:
     case SYS_SETGROUPS:
+        if (task->pledge_flags_ & (PLEDGE_ID | PLEDGE_CONFIG))
+            return true;
+        req = PLEDGE_ID;
+        break;
     case SYS_CHROOT:
     case SYS_POWEROFF:
     case SYS_MOUNT:
     case SYS_UMOUNT:
-    case SYS_TIN_FS_CHMOD:
-    case SYS_TIN_FS_CHOWN:
-    case SYS_TIN_FS_CHFLAGS:
     case SYS_TIN_SYS_MOUNT:
     case SYS_TIN_SYS_UMOUNT:
     case SYS_TIN_BLK_ENUM:
@@ -466,6 +550,10 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
         req = PLEDGE_CONFIG;
         break;
     case SYS_UTIME:
+        if (task->pledge_flags_ & (PLEDGE_FATTR | PLEDGE_WPATH | PLEDGE_CONFIG))
+            return true;
+        req = PLEDGE_FATTR;
+        break;
     case SYS_TIN_FS_TRUNCATE:
         req = PLEDGE_WPATH;
         break;
