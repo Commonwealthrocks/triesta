@@ -1,5 +1,5 @@
 // ioctl.h
-// last updated: 01/12/2026
+// last updated: 06/12/2026
 #pragma once
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414
@@ -15,6 +15,23 @@
 #define TIOCSPTLCK 0x40045431U
 #define FBIOGET_VSCREENINFO 0x4600U
 #define FBIOGET_FSCREENINFO 0x4602U
+#define BLKRRPART 0x125FU
+#define BLKFLSBUF 0x1261U
+#define BLKSSZGET 0x1268U
+#define BLKGETSIZE64 0x80081272U
+#define LOOP_SET_FD 0x4C00U
+#define LOOP_CLR_FD 0x4C01U
+#define LOOP_SET_FILE 0x4C10U
+#define LOOP_GET_INFO 0x4C11U
+struct loop_info_data
+{
+    unsigned int minor_;
+    unsigned int is_active_;
+    unsigned int is_ro_;
+    unsigned int pad_;
+    unsigned long long size_;
+    char backing_[256];
+};
 struct winsize
 {
     unsigned short ws_row;
