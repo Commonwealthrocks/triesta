@@ -1,5 +1,5 @@
 // slab.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
@@ -43,6 +43,7 @@ struct slab_cache
 };
 void slab__init(void);
 void *malloc_slab(u64 size);
+void *malloc_slab_raw(u64 size);
 void mfree_slab(void *ptr);
 int slab__shrink(int max_pages);
 u64 slab__empty_pages(void);
