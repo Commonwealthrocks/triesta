@@ -91,6 +91,7 @@ extern "C"
     char *ctime(const time_t *timep);
     char *ctime_r(const time_t *timep, char *buf);
     size_t strftime(char *s, size_t max, const char *format, const struct tm *tm);
+    char *strptime(const char *s, const char *format, struct tm *tm);
     void tzset(void);
     extern long timezone;
     extern int daylight;
