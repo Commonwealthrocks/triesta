@@ -1,5 +1,5 @@
 // poll.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -92,7 +92,7 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
             continue;
         }
         struct vfs_node *node = vfs__get_fd(fd);
-        if (!node && fd != 0 && fd != 1 && fd != 2)
+        if (!node && (fd > 2 || is_vfs_redirected(fd)))
         {
             fds[i].revents_ = POLLNVAL;
             ready_count++;
@@ -110,7 +110,10 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     struct pollfd *user_fds = (struct pollfd *)arg1;
     u64 nfds = arg2;
-    int timeout_ms = (int)arg3;
+    i64 raw_timeout = (i64)arg3;
+    if (raw_timeout < -2147483648LL || raw_timeout > 2147483647LL)
+        return (u64)-err_inval;
+    int timeout_ms = (int)raw_timeout;
     if (nfds > 128 || !cur_task)
         return (u64)-err_inval;
     struct pollfd kfds[128];
