@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 21/12/2026
+## last updated: 26/12/2026
 set -eu
 mode="${1:?usage: images.sh <ext4|fat32|uefi>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -199,6 +199,78 @@ mk_rootfs() {
     if [ -f "$nasm_pkg/bin/nasm" ]; then
         cp "$nasm_pkg/bin/nasm" "$stg/System/Commands/nasm"
         [ -f "$nasm_pkg/bin/ndisasm" ] && cp "$nasm_pkg/bin/ndisasm" "$stg/System/Commands/ndisasm"
+    fi
+    dash_pkg="$OBJ_DIR/pkgs/dash/usr"
+    if [ -f "$dash_pkg/bin/dash" ]; then
+        cp "$dash_pkg/bin/dash" "$stg/System/Commands/dash"
+        ln -f "$stg/System/Commands/dash" "$stg/System/Commands/sh"
+    fi
+    m4_pkg="$OBJ_DIR/pkgs/m4/usr"
+    if [ -f "$m4_pkg/bin/m4" ]; then
+        cp "$m4_pkg/bin/m4" "$stg/System/Commands/m4"
+    fi
+    ac_pkg="$OBJ_DIR/pkgs/autoconf/usr"
+    if [ -d "$ac_pkg/bin" ]; then
+        mkdir -p "$stg/System/Libraries/autoconf/share" "$stg/System/POSIX/Share"
+        for tool in autoconf autoheader autom4te autoreconf autoscan autoupdate ifnames; do
+            [ -f "$ac_pkg/bin/$tool" ] && cp "$ac_pkg/bin/$tool" "$stg/System/Commands/$tool"
+        done
+        if [ -d "$ac_pkg/share/autoconf" ]; then
+            cp -a "$ac_pkg/share/autoconf" "$stg/System/Libraries/autoconf/share/"
+            cp -alf "$stg/System/Libraries/autoconf/share/autoconf" "$stg/System/POSIX/Share/"
+        fi
+    fi
+    am_pkg="$OBJ_DIR/pkgs/automake/usr"
+    if [ -d "$am_pkg/bin" ]; then
+        mkdir -p "$stg/System/Libraries/automake/share" "$stg/System/POSIX/Share"
+        for tool in automake automake-1.17 aclocal aclocal-1.17; do
+            [ -f "$am_pkg/bin/$tool" ] && cp "$am_pkg/bin/$tool" "$stg/System/Commands/$tool"
+        done
+        for d in aclocal aclocal-1.17 automake-1.17; do
+            if [ -d "$am_pkg/share/$d" ]; then
+                cp -a "$am_pkg/share/$d" "$stg/System/Libraries/automake/share/"
+                mkdir -p "$stg/System/POSIX/Share/$d"
+                cp -alf "$stg/System/Libraries/automake/share/$d/"* "$stg/System/POSIX/Share/$d/"
+            fi
+        done
+    fi
+    pc_pkg="$OBJ_DIR/pkgs/pkgconf/usr"
+    if [ -f "$pc_pkg/bin/pkgconf" ]; then
+        cp "$pc_pkg/bin/pkgconf" "$stg/System/Commands/pkgconf"
+        ln -f "$stg/System/Commands/pkgconf" "$stg/System/Commands/pkg-config"
+        [ -f "$pc_pkg/bin/bomtool" ] && cp "$pc_pkg/bin/bomtool" "$stg/System/Commands/bomtool"
+        mkdir -p "$stg/System/Libraries/pkgconf/include" "$stg/System/Libraries/pkgconf/lib" "$stg/System/POSIX/Share/aclocal" "$stg/System/POSIX/Lib/pkgconfig"
+        [ -d "$pc_pkg/include/pkgconf" ] && cp -a "$pc_pkg/include/pkgconf" "$stg/System/Libraries/pkgconf/include/"
+        [ -f "$pc_pkg/lib/libpkgconf.a" ] && cp -a "$pc_pkg/lib/libpkgconf.a" "$stg/System/Libraries/pkgconf/lib/"
+        [ -d "$stg/System/Libraries/pkgconf/include/pkgconf" ] && cp -alf "$stg/System/Libraries/pkgconf/include/pkgconf" "$stg/System/POSIX/Include/"
+        [ -f "$stg/System/Libraries/pkgconf/lib/libpkgconf.a" ] && cp -alf "$stg/System/Libraries/pkgconf/lib/libpkgconf.a" "$stg/System/POSIX/Lib/"
+        [ -f "$pc_pkg/lib/pkgconfig/libpkgconf.pc" ] && cp -a "$pc_pkg/lib/pkgconfig/libpkgconf.pc" "$stg/System/POSIX/Lib/pkgconfig/"
+        [ -f "$pc_pkg/share/aclocal/pkg.m4" ] && cp -a "$pc_pkg/share/aclocal/pkg.m4" "$stg/System/POSIX/Share/aclocal/"
+    fi
+    patch_pkg="$OBJ_DIR/pkgs/patch/usr"
+    if [ -f "$patch_pkg/bin/patch" ]; then
+        cp "$patch_pkg/bin/patch" "$stg/System/Commands/patch"
+    fi
+    bison_pkg="$OBJ_DIR/pkgs/bison/usr"
+    if [ -f "$bison_pkg/bin/bison" ]; then
+        cp "$bison_pkg/bin/bison" "$stg/System/Commands/bison"
+        [ -f "$bison_pkg/bin/yacc" ] && cp "$bison_pkg/bin/yacc" "$stg/System/Commands/yacc"
+        mkdir -p "$stg/System/Libraries/bison/lib" "$stg/System/Libraries/bison/share" "$stg/System/POSIX/Share/aclocal"
+        [ -f "$bison_pkg/lib/liby.a" ] && cp -a "$bison_pkg/lib/liby.a" "$stg/System/Libraries/bison/lib/" && cp -alf "$stg/System/Libraries/bison/lib/liby.a" "$stg/System/POSIX/Lib/"
+        if [ -d "$bison_pkg/share/bison" ]; then
+            cp -a "$bison_pkg/share/bison" "$stg/System/Libraries/bison/share/"
+            cp -alf "$stg/System/Libraries/bison/share/bison" "$stg/System/POSIX/Share/"
+        fi
+        [ -f "$bison_pkg/share/aclocal/bison-i18n.m4" ] && cp -a "$bison_pkg/share/aclocal/bison-i18n.m4" "$stg/System/POSIX/Share/aclocal/"
+    fi
+    flex_pkg="$OBJ_DIR/pkgs/flex/usr"
+    if [ -f "$flex_pkg/bin/flex" ]; then
+        cp "$flex_pkg/bin/flex" "$stg/System/Commands/flex"
+        ln -f "$stg/System/Commands/flex" "$stg/System/Commands/lex"
+        ln -f "$stg/System/Commands/flex" "$stg/System/Commands/flex++"
+        mkdir -p "$stg/System/Libraries/flex/include" "$stg/System/Libraries/flex/lib"
+        [ -f "$flex_pkg/include/FlexLexer.h" ] && cp -a "$flex_pkg/include/FlexLexer.h" "$stg/System/Libraries/flex/include/" && cp -alf "$stg/System/Libraries/flex/include/FlexLexer.h" "$stg/System/POSIX/Include/"
+        [ -f "$flex_pkg/lib/libfl.a" ] && cp -a "$flex_pkg/lib/libfl.a" "$stg/System/Libraries/flex/lib/" && cp -alf "$stg/System/Libraries/flex/lib/libfl.a" "$stg/System/POSIX/Lib/"
     fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
