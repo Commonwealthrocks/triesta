@@ -1,5 +1,5 @@
 // task.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -74,14 +74,16 @@ void task__enq(struct task *new_task)
     {
         target_cpu->run_queue_ = new_task;
         new_task->next_ = new_task;
+        new_task->rq_prev_ = new_task;
     }
     else
     {
-        struct task *last = target_cpu->run_queue_;
-        while (last->next_ != target_cpu->run_queue_)
-            last = last->next_;
-        last->next_ = new_task;
-        new_task->next_ = target_cpu->run_queue_;
+        struct task *head = target_cpu->run_queue_;
+        struct task *tail = head->rq_prev_;
+        tail->next_ = new_task;
+        new_task->rq_prev_ = tail;
+        new_task->next_ = head;
+        head->rq_prev_ = new_task;
     }
     target_cpu->task_cnt_++;
     spin_unlock_irqrestore(&target_cpu->queue_lock__, flags);
@@ -315,6 +317,7 @@ struct task_vm *task_vm__create(u64 cr3, int tgid, u64 heap_end, u64 mmap_end)
     vm->refcount_ = 1;
     vm->tgid_ = tgid;
     vm->vm_lock__ = SMP_SPINLOCK_INIT;
+    vm->fd_lock__ = SMP_SPINLOCK_INIT;
     vm->sig_lock__ = SMP_SPINLOCK_INIT;
     vm->sandbox_lock__ = SMP_SPINLOCK_INIT;
     vm->cr3_ = cr3;
@@ -519,24 +522,19 @@ void rm_task_unlinked(struct task *t)
             if (t == t->next_ && owner_cpu->run_queue_ == t)
             {
                 owner_cpu->run_queue_ = 0;
+                t->next_ = 0;
+                t->rq_prev_ = 0;
                 unlinked = true;
             }
-            else
+            else if (t->rq_prev_ && t->next_ && t->rq_prev_->next_ == t && t->next_->rq_prev_ == t)
             {
-                struct task *curr = owner_cpu->run_queue_;
-                while (curr->next_ != t)
-                {
-                    curr = curr->next_;
-                    if (curr == owner_cpu->run_queue_)
-                        break;
-                }
-                if (curr->next_ == t)
-                {
-                    curr->next_ = t->next_;
-                    if (owner_cpu->run_queue_ == t)
-                        owner_cpu->run_queue_ = t->next_;
-                    unlinked = true;
-                }
+                t->rq_prev_->next_ = t->next_;
+                t->next_->rq_prev_ = t->rq_prev_;
+                if (owner_cpu->run_queue_ == t)
+                    owner_cpu->run_queue_ = t->next_;
+                t->next_ = 0;
+                t->rq_prev_ = 0;
+                unlinked = true;
             }
         }
         if (unlinked && owner_cpu->task_cnt_ > 0)
@@ -603,7 +601,6 @@ void task__terminate_cur(int exit_code, int exit_signal)
         vmm__set_pml4(kern_pml4__);
         extern struct wait_queue waitpid_wq;
         wq__wake_all(&waitpid_wq);
-        task__unblock_all();
         smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
         while (1)
             __asm__ __volatile__("sti\n\thlt\n\tcli");
@@ -647,8 +644,6 @@ void task__terminate_cur(int exit_code, int exit_signal)
         if (p_handlers[17] != (void (*)(int))1)
             send_sig_core(parent, 17, true, false);
     }
-    if (!is_thread)
-        task__unblock_all_locked__();
     smp__unlock(&global_task_lock__);
     if (!is_thread)
     {
@@ -746,7 +741,6 @@ void task__stop_cur(int signum)
     spin_unlock_irqrestore(&global_task_lock__, flags);
     extern struct wait_queue waitpid_wq;
     wq__wake_all(&waitpid_wq);
-    task__unblock_all();
     irq_flags_t sf = irq_save();
     while (cur_task->is_stopped_ && cur_task->state_ != _task_dead)
         __asm__ __volatile__("sti\n\thlt\n\tcli");
@@ -1052,14 +1046,16 @@ int task__enq_thread_synced(struct task *th, struct task *src)
         {
             target_cpu->run_queue_ = th;
             th->next_ = th;
+            th->rq_prev_ = th;
         }
         else
         {
-            struct task *tail = target_cpu->run_queue_;
-            while (tail->next_ != target_cpu->run_queue_)
-                tail = tail->next_;
+            struct task *head = target_cpu->run_queue_;
+            struct task *tail = head->rq_prev_;
             tail->next_ = th;
-            th->next_ = target_cpu->run_queue_;
+            th->rq_prev_ = tail;
+            th->next_ = head;
+            head->rq_prev_ = th;
         }
         target_cpu->task_cnt_++;
         spin_unlock_irqrestore(&target_cpu->queue_lock__, flags);
@@ -1102,10 +1098,6 @@ static int send_sig_core(struct task *task, int signum, bool is_global_locked, b
             irq_restore(flags);
             extern struct wait_queue waitpid_wq;
             wq__wake_all(&waitpid_wq);
-            if (is_global_locked)
-                task__unblock_all_locked__();
-            else
-                task__unblock_all();
             if (task == cur_task && !is_async)
             {
                 irq_flags_t sf = irq_save();
