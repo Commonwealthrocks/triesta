@@ -1,0 +1,91 @@
+// task.h
+// last updated: 17/11/2026
+#pragma once
+#include "types.h"
+#include "arch/smp.h"
+enum task_state
+{
+    _task_running = 0,
+    _task_blocked = 1,
+    _task_dead = 2,
+    _task_sleeping = 3,
+    _task_waiting = 4
+};
+#define KSTACK_SIZE 32768
+struct task
+{
+    u64 rsp_;
+    u64 stack_base_;
+    u64 kernel_stack_;
+    void (*entry_)(void);
+    bool is_ring3_;
+    int pid_;
+    int ppid_;
+    u64 cr3_;
+    u64 heap_end_;
+    char cmdline_[1024];
+    int state_;
+    u64 wake_tick_;
+    struct vfs_node *fds_[256];
+    u8 fd_flags_[256];
+    char cwd_[256];
+    int exit_code_;
+    int exit_signal_;
+    int uid_;
+    int gid_;
+    int euid_;
+    int egid_;
+    int suid_;
+    int sgid_;
+    int sid_;
+    int pgid_;
+    int ngroups_;
+    u32 groups_[16];
+    char root_dir_[256];
+    char username_[32];
+    bool is_posix_allowed_;
+    u32 umask_;
+    u64 mmap_end_;
+    void (*sig_handlers_[32])(int);
+    void (*sig_restorers_[32])(void);
+    u32 sig_action_masks_[32];
+    int sig_action_flags_[32];
+    u32 pending_signals_;
+    u32 blocked_signals_;
+    u64 *syscall_frame_;
+    bool is_pledge_active_;
+    u32 pledge_flags_;
+    bool is_unveil_active_;
+    bool is_unveil_locked_;
+    int unveil_count_;
+    char (*unveil_paths_)[256];
+    u32 unveil_perms_[16];
+    u8 fpu_state_[1024] __attribute__((aligned(64)));
+    u64 user_fs_base_;
+    u64 user_gs_base_;
+    int assigned_cpu_;
+    struct task *next_;
+    struct task *global_next_;
+};
+extern u64 cur_kern_stack__;
+#define cur_task (*smp__fetch_cur_task_ptr())
+extern struct task *fg_task__;
+extern struct task *task_queue__;
+extern struct task *kbd_wait_task__;
+struct task *mk_task(void (*entry_point)(), int is_ring3, u64 custom_stack, u64 cr3);
+struct task *mk_kthread(void (*entry_point)(), const char *name);
+int task__alloc_pid(void);
+void task__enq(struct task *t);
+void task__block(void);
+void task__sleep(u32 ms);
+void task__yield(void);
+void task__unblock_all(void);
+void rm_task(struct task *t);
+int task__kill(struct task *task);
+int task__kill_pid(int pid);
+int task__send_sig(struct task *task, int signum);
+int task__send_sig_pid(int pid, int signum);
+int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void (*handler)(int));
+void sched__init(void);
+
+// end
