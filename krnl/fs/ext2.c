@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -8,6 +8,7 @@
 #include "dlib/string.h"
 #include "drivers/bcache.h"
 #include "mm/heap.h"
+#include "security/sandbox.h"
 smp_spinlock_t ext2_lock__ = SMP_SPINLOCK_INIT;
 static bool is_ext2_write_blocked(u32 i_flags, bool is_append_write)
 {
@@ -202,10 +203,35 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
     u32 ino = 0;
     struct ext2_inode inode;
     bool follow_last = !(flags & O_NOFOLLOW);
-    int resolve_res = ext2__resolve_path_ex(fs, path, follow_last, 0, &ino, &inode, 0, 0);
+    char resolved[256];
+    resolved[0] = '\0';
+    int resolve_res = ext2__resolve_path_ex(fs, path, follow_last, 0, &ino, &inode, resolved, sizeof(resolved));
     if (resolve_res == 0 && (flags & O_NOFOLLOW) &&
         (inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFLNK)
         return -err_loop;
+    if (resolve_res == 0 && cur_task && cur_task->is_ring3_ && cur_task->is_unveil_active_ && resolved[0] != '\0')
+    {
+        char full_safe[256];
+        if (mount->mount_point_[0] == '/' && mount->mount_point_[1] == '\0')
+        {
+            strncpy(full_safe, resolved, 255);
+            full_safe[255] = '\0';
+        }
+        else
+        {
+            usize ml = strlen(mount->mount_point_);
+            usize rl = strlen(resolved);
+            if (ml + rl >= sizeof(full_safe))
+                return -err_nametoolong;
+            strcpy(full_safe, mount->mount_point_);
+            strcat(full_safe, resolved);
+        }
+        u32 ureq = UNVEIL_READ;
+        if (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND))
+            ureq |= UNVEIL_WRITE;
+        if (!is_unveil_safe_ok(cur_task, full_safe, ureq))
+            return -err_acces;
+    }
     if (resolve_res == -err_noent && (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) && follow_last)
     {
         u32 link_ino = 0;
@@ -348,6 +374,8 @@ static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs
         return dres;
     if (!(dir_inode.i_mode_ & EXT2_S_IFDIR))
         return -err_notdir;
+    if (ext2__check_perm(&dir_inode, O_RDONLY, cur_task) != 0)
+        return -err_acces;
     u32 dir_sz = dir_inode.i_size_;
     u32 off = 0;
     int count = 0;
