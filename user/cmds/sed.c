@@ -1,5 +1,5 @@
 // sed.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -9,9 +9,8 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
-#define SED_MAX_CMDS 512
 #define SED_MAX_GROUPS 10
-#define SED_RE_MAX_STEPS 200000U
+#define SED_RE_MAX_STEPS 2000000U
 struct sed_match
 {
     int so_[SED_MAX_GROUPS];
@@ -326,7 +325,7 @@ struct sed_addr
 {
     enum addr_kind kind_;
     int line_;
-    char pat_[256];
+    char *pat_;
 };
 struct sed_cmd
 {
@@ -335,47 +334,122 @@ struct sed_cmd
     bool in_range_;
     bool negate_;
     char op_;
-    char pat_[256];
-    char repl_[512];
+    char *pat_;
+    char *repl_;
     bool flag_g_;
     bool flag_p_;
     bool flag_i_;
     int nth_;
     int block_end_;
 };
-static struct sed_cmd cmds__[SED_MAX_CMDS];
+static struct sed_cmd *cmds__ = NULL;
 static int ncmds__ = 0;
+static int cmds_cap__ = 0;
 static bool opt_quiet__ = false;
 static bool opt_ere__ = false;
-static char last_re__[256];
-static const char *parse_delim(const char *p, char delim, char *out, usize cap)
+static char *last_re__ = NULL;
+static const char *sed_str(const char *s)
 {
+    return s ? s : "";
+}
+static void sed_set_last_re(const char *pat)
+{
+    if (!pat || !pat[0])
+        return;
+    char *dup = strdup(pat);
+    if (!dup)
+        return;
+    free(last_re__);
+    last_re__ = dup;
+}
+static struct sed_cmd *sed_alloc_cmd(void)
+{
+    if (ncmds__ >= cmds_cap__)
+    {
+        int ncap = (cmds_cap__ > 0) ? (cmds_cap__ * 2) : 64;
+        struct sed_cmd *nc = (struct sed_cmd *)realloc(cmds__, (usize)ncap * sizeof(*nc));
+        if (!nc)
+            return NULL;
+        cmds__ = nc;
+        cmds_cap__ = ncap;
+    }
+    struct sed_cmd *c = &cmds__[ncmds__];
+    memset(c, 0, sizeof(*c));
+    c->block_end_ = -1;
+    return c;
+}
+static void sed_free_cmds(void)
+{
+    for (int i = 0; i < ncmds__; i++)
+    {
+        free(cmds__[i].a1_.pat_);
+        free(cmds__[i].a2_.pat_);
+        free(cmds__[i].pat_);
+        free(cmds__[i].repl_);
+    }
+    free(cmds__);
+    cmds__ = NULL;
+    ncmds__ = 0;
+    cmds_cap__ = 0;
+    free(last_re__);
+    last_re__ = NULL;
+}
+static const char *parse_delim(const char *p, char delim, char **out_ptr)
+{
+    usize cap = 64;
     usize o = 0;
+    char *out = (char *)malloc(cap);
+    if (!out)
+    {
+        *out_ptr = NULL;
+        while (*p && *p != delim)
+        {
+            if (*p == '\\' && p[1])
+                p += 2;
+            else
+                p++;
+        }
+        return (*p == delim) ? (p + 1) : p;
+    }
     while (*p && *p != delim)
     {
+        if (o + 3 >= cap)
+        {
+            usize ncap = cap * 2;
+            char *nb = (char *)realloc(out, ncap);
+            if (!nb)
+                break;
+            out = nb;
+            cap = ncap;
+        }
         if (*p == '\\' && p[1])
         {
             if (p[1] == delim)
             {
-                if (o + 1 < cap)
-                    out[o++] = delim;
+                out[o++] = delim;
                 p += 2;
                 continue;
             }
-            if (o + 2 < cap)
-            {
-                out[o++] = p[0];
-                out[o++] = p[1];
-            }
+            out[o++] = p[0];
+            out[o++] = p[1];
             p += 2;
             continue;
         }
-        if (o + 1 < cap)
-            out[o++] = *p;
-        p++;
+        out[o++] = *p++;
     }
     out[o] = '\0';
+    *out_ptr = out;
     return (*p == delim) ? (p + 1) : p;
+}
+static char *sed_dup_range(const char *start, usize len)
+{
+    char *out = (char *)malloc(len + 1);
+    if (!out)
+        return NULL;
+    if (len > 0)
+        memcpy(out, start, len);
+    out[len] = '\0';
+    return out;
 }
 static const char *parse_addr(const char *p, struct sed_addr *a)
 {
@@ -396,16 +470,16 @@ static const char *parse_addr(const char *p, struct sed_addr *a)
     if (*p == '/')
     {
         a->kind_ = ADDR_REGEX;
-        return parse_delim(p + 1, '/', a->pat_, sizeof(a->pat_));
+        return parse_delim(p + 1, '/', &a->pat_);
     }
     return p;
 }
 static void parse_script(const char *s)
 {
     const char *p = s;
-    int brace_stack[32];
+    int brace_stack[256];
     int brace_top = 0;
-    while (*p && ncmds__ < SED_MAX_CMDS)
+    while (*p)
     {
         while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ';')
             p++;
@@ -427,9 +501,9 @@ static void parse_script(const char *s)
             }
             continue;
         }
-        struct sed_cmd *c = &cmds__[ncmds__];
-        memset(c, 0, sizeof(*c));
-        c->block_end_ = -1;
+        struct sed_cmd *c = sed_alloc_cmd();
+        if (!c)
+            break;
         p = parse_addr(p, &c->a1_);
         while (*p == ' ' || *p == '\t')
             p++;
@@ -451,25 +525,24 @@ static void parse_script(const char *s)
         c->op_ = *p++;
         if (c->op_ == '{')
         {
-            if (brace_top < 32)
+            if (brace_top < 256)
                 brace_stack[brace_top++] = ncmds__;
-            c->block_end_ = SED_MAX_CMDS;
+            c->block_end_ = 0x7fffffff;
         }
         else if (c->op_ == ':' || c->op_ == 'b' || c->op_ == 't')
         {
             while (*p == ' ' || *p == '\t')
                 p++;
-            usize o = 0;
-            while (*p && *p != '\n' && *p != '\r' && *p != ';' && *p != '}' && *p != ' ' && *p != '\t' &&
-                   o + 1 < sizeof(c->pat_))
-                c->pat_[o++] = *p++;
-            c->pat_[o] = '\0';
+            const char *start = p;
+            while (*p && *p != '\n' && *p != '\r' && *p != ';' && *p != '}' && *p != ' ' && *p != '\t')
+                p++;
+            c->pat_ = sed_dup_range(start, (usize)(p - start));
         }
         else if (c->op_ == 's' && *p)
         {
             char d = *p++;
-            p = parse_delim(p, d, c->pat_, sizeof(c->pat_));
-            p = parse_delim(p, d, c->repl_, sizeof(c->repl_));
+            p = parse_delim(p, d, &c->pat_);
+            p = parse_delim(p, d, &c->repl_);
             while (*p && *p != ';' && *p != '\n' && *p != '\r' && *p != ' ' && *p != '\t' && *p != '}')
             {
                 if (*p == 'g')
@@ -486,8 +559,8 @@ static void parse_script(const char *s)
         else if (c->op_ == 'y' && *p)
         {
             char d = *p++;
-            p = parse_delim(p, d, c->pat_, sizeof(c->pat_));
-            p = parse_delim(p, d, c->repl_, sizeof(c->repl_));
+            p = parse_delim(p, d, &c->pat_);
+            p = parse_delim(p, d, &c->repl_);
         }
         else if (c->op_ == 'a' || c->op_ == 'i' || c->op_ == 'c')
         {
@@ -495,21 +568,22 @@ static void parse_script(const char *s)
                 p++;
             if (*p == '\n')
                 p++;
-            usize o = 0;
-            while (*p && *p != '\n' && o + 1 < sizeof(c->repl_))
-                c->repl_[o++] = *p++;
-            c->repl_[o] = '\0';
+            const char *start = p;
+            while (*p && *p != '\n')
+                p++;
+            c->repl_ = sed_dup_range(start, (usize)(p - start));
         }
         else if (c->op_ == 'r' || c->op_ == 'w')
         {
             while (*p == ' ' || *p == '\t')
                 p++;
-            usize o = 0;
-            while (*p && *p != '\n' && *p != '\r' && o + 1 < sizeof(c->repl_))
-                c->repl_[o++] = *p++;
-            while (o > 0 && (c->repl_[o - 1] == ' ' || c->repl_[o - 1] == '\t'))
+            const char *start = p;
+            while (*p && *p != '\n' && *p != '\r')
+                p++;
+            usize o = (usize)(p - start);
+            while (o > 0 && (start[o - 1] == ' ' || start[o - 1] == '\t'))
                 o--;
-            c->repl_[o] = '\0';
+            c->repl_ = sed_dup_range(start, o);
         }
         ncmds__++;
     }
@@ -526,9 +600,10 @@ static bool addr_matches(const struct sed_addr *a, int line_no, bool is_last, co
         return is_last;
     if (a->kind_ == ADDR_REGEX)
     {
-        const char *rp = a->pat_[0] ? a->pat_ : last_re__;
-        if (a->pat_[0])
-            snprintf(last_re__, sizeof(last_re__), "%s", a->pat_);
+        const char *ap = sed_str(a->pat_);
+        const char *rp = ap[0] ? ap : sed_str(last_re__);
+        if (ap[0])
+            sed_set_last_re(ap);
         return rp[0] ? sed_re_search(rp, pat_space, 0, false, opt_ere__, NULL) : false;
     }
     return false;
@@ -563,9 +638,10 @@ static bool cmd_matches(struct sed_cmd *c, int line_no, bool is_last, const char
 }
 static bool do_subst(const struct sed_cmd *c, char **io_buf)
 {
-    const char *pat = c->pat_[0] ? c->pat_ : last_re__;
-    if (c->pat_[0])
-        snprintf(last_re__, sizeof(last_re__), "%s", c->pat_);
+    const char *cp = sed_str(c->pat_);
+    const char *pat = cp[0] ? cp : sed_str(last_re__);
+    if (cp[0])
+        sed_set_last_re(cp);
     if (!pat[0])
         return false;
     const char *src = *io_buf;
@@ -622,7 +698,7 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
         }
         memcpy(out + o, src + pos, pre);
         o += pre;
-        for (const char *r = c->repl_; *r; r++)
+        for (const char *r = sed_str(c->repl_); *r; r++)
         {
             if (o + 256 >= cap)
             {
@@ -736,7 +812,7 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
 static int grp_label(const char *name)
 {
     for (int i = 0; i < ncmds__; i++)
-        if (cmds__[i].op_ == ':' && strcmp(cmds__[i].pat_, name) == 0)
+        if (cmds__[i].op_ == ':' && strcmp(sed_str(cmds__[i].pat_), name) == 0)
             return i;
     return -1;
 }
@@ -799,11 +875,11 @@ static void process_stream(FILE *in, FILE *out)
         bool is_deleted = false;
         bool is_quit = false;
         bool has_sub = false;
-        const char *pend_val[64];
-        bool is_pend_file[64];
+        const char *pend_val[512];
+        bool is_pend_file[512];
         int npend = 0;
         int steps = 0;
-        for (int ci = 0; ci < ncmds__ && steps < 100000; ci++, steps++)
+        for (int ci = 0; ci < ncmds__ && steps < 2000000; ci++, steps++)
         {
             struct sed_cmd *c = &cmds__[ci];
             if (c->op_ == ':')
@@ -824,9 +900,10 @@ static void process_stream(FILE *in, FILE *out)
                         continue;
                     has_sub = false;
                 }
-                if (c->pat_[0] == '\0')
+                const char *lbl = sed_str(c->pat_);
+                if (lbl[0] == '\0')
                     break;
-                int target = grp_label(c->pat_);
+                int target = grp_label(lbl);
                 if (target < 0)
                     break;
                 ci = target;
@@ -897,15 +974,17 @@ static void process_stream(FILE *in, FILE *out)
             }
             else if (c->op_ == 'y')
             {
-                usize sl = strlen(c->pat_);
-                usize dl = strlen(c->repl_);
+                const char *sp = sed_str(c->pat_);
+                const char *dp = sed_str(c->repl_);
+                usize sl = strlen(sp);
+                usize dl = strlen(dp);
                 for (char *q = pat; *q; q++)
                 {
                     for (usize k = 0; k < sl && k < dl; k++)
                     {
-                        if (*q == c->pat_[k])
+                        if (*q == sp[k])
                         {
-                            *q = c->repl_[k];
+                            *q = dp[k];
                             break;
                         }
                     }
@@ -913,31 +992,33 @@ static void process_stream(FILE *in, FILE *out)
             }
             else if (c->op_ == 'i')
             {
-                fprintf(out, "%s\n", c->repl_);
+                fprintf(out, "%s\n", sed_str(c->repl_));
             }
             else if (c->op_ == 'a')
             {
-                if (npend < 64)
+                if (npend < 512)
                 {
-                    pend_val[npend] = c->repl_;
+                    pend_val[npend] = sed_str(c->repl_);
                     is_pend_file[npend] = false;
                     npend++;
                 }
             }
             else if (c->op_ == 'r')
             {
-                if (npend < 64 && c->repl_[0])
+                const char *rfp = sed_str(c->repl_);
+                if (npend < 512 && rfp[0])
                 {
-                    pend_val[npend] = c->repl_;
+                    pend_val[npend] = rfp;
                     is_pend_file[npend] = true;
                     npend++;
                 }
             }
             else if (c->op_ == 'w')
             {
-                if (c->repl_[0])
+                const char *wfp = sed_str(c->repl_);
+                if (wfp[0])
                 {
-                    FILE *wf = fopen(c->repl_, "a");
+                    FILE *wf = fopen(wfp, "a");
                     if (wf)
                     {
                         fprintf(wf, "%s\n", pat);
@@ -947,7 +1028,7 @@ static void process_stream(FILE *in, FILE *out)
             }
             else if (c->op_ == 'c')
             {
-                fprintf(out, "%s\n", c->repl_);
+                fprintf(out, "%s\n", sed_str(c->repl_));
                 is_deleted = true;
                 break;
             }
@@ -998,7 +1079,12 @@ int main(int argc, char **argv)
 {
     bool has_script = false;
     bool is_inplace = false;
-    const char *files[128];
+    const char **files = (const char **)malloc((usize)(argc > 0 ? argc : 1) * sizeof(*files));
+    if (!files)
+    {
+        cmd__err("sed", "out of memory");
+        return 1;
+    }
     int nfiles = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -1014,6 +1100,8 @@ int main(int argc, char **argv)
                 {"-f <file>", "read script commands from file"}};
             static const struct cmd_help_spec spec = {"sed", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
+            free(files);
+            sed_free_cmds();
             return 0;
         }
         if (strcmp(a, "-n") == 0)
@@ -1033,6 +1121,8 @@ int main(int argc, char **argv)
             if (!sf)
             {
                 cmd__err_errno("sed", errno, "'%s'", argv[i]);
+                free(files);
+                sed_free_cmds();
                 return 1;
             }
             fseek(sf, 0, SEEK_END);
@@ -1056,7 +1146,7 @@ int main(int argc, char **argv)
             parse_script(a);
             has_script = true;
         }
-        else if (nfiles < 128)
+        else
         {
             files[nfiles++] = a;
         }
@@ -1064,11 +1154,15 @@ int main(int argc, char **argv)
     if (!has_script)
     {
         cmd__usage_err("sed", "missing script");
+        free(files);
+        sed_free_cmds();
         return 1;
     }
     if (nfiles == 0)
     {
         process_stream(stdin, stdout);
+        free(files);
+        sed_free_cmds();
         return 0;
     }
     int ret = 0;
@@ -1087,7 +1181,7 @@ int main(int argc, char **argv)
             mode_t orig_mode = 0644;
             if (fstat(fileno(in), &st_in) == 0 && st_in.st_mode != 0)
                 orig_mode = (mode_t)(st_in.st_mode & 0777U);
-            char tmp_path[1024];
+            char tmp_path[PATH_MAX];
             int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.sedtmp.XXXXXX", files[i]);
             if (tn < 0 || (usize)tn >= sizeof(tmp_path))
             {
@@ -1140,6 +1234,8 @@ int main(int argc, char **argv)
                 fclose(in);
         }
     }
+    free(files);
+    sed_free_cmds();
     return ret;
 }
 
