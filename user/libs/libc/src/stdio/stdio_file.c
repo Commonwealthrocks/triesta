@@ -1,5 +1,5 @@
 // stdio_file.c
-// last updated: 28/11/2026
+// last updated: 07/12/2026
 #include "stdio_internal.h"
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +10,13 @@
 struct _FILE __stdio_stdin = {0, _F_READ | _F_STATIC, -1, 0, 0, _OP_NONE, {0}};
 struct _FILE __stdio_stdout = {1, _F_WRITE | _F_STATIC, -1, 0, 0, _OP_NONE, {0}};
 struct _FILE __stdio_stderr = {2, _F_WRITE | _F_STATIC | _F_UNBUF, -1, 0, 0, _OP_NONE, {0}};
+static int stdout_buf_mode__ = -1;
+static bool is_stdout_linebuf(void)
+{
+    if (stdout_buf_mode__ < 0)
+        stdout_buf_mode__ = isatty(__stdio_stdout.fd_) ? _IOLBF : _IOFBF;
+    return stdout_buf_mode__ == _IOLBF;
+}
 #define MAX_STREAM_TRACK 64
 static struct _FILE *open_streams__[MAX_STREAM_TRACK];
 static volatile int streams_lock__ = 0;
@@ -307,6 +314,8 @@ int fgetc(FILE *stream)
     }
     if (f->buf_pos_ >= f->buf_len_)
     {
+        if (f == &__stdio_stdin && __stdio_stdout.buf_pos_ > 0)
+            flush_write_buf(&__stdio_stdout);
         int n = read(f->fd_, (char *)f->buf_, sizeof(f->buf_));
         if (n == 0)
         {
@@ -394,7 +403,7 @@ int fputc(int c, FILE *stream)
             return EOF;
     }
     f->buf_[f->buf_pos_++] = ch;
-    if ((f == &__stdio_stdout && ch == '\n') || f->buf_pos_ >= (int)sizeof(f->buf_))
+    if ((f == &__stdio_stdout && ch == '\n' && is_stdout_linebuf()) || f->buf_pos_ >= (int)sizeof(f->buf_))
     {
         if (flush_write_buf(f) == EOF)
             return EOF;
@@ -413,12 +422,10 @@ int fputs(const char *s, FILE *stream)
 {
     if (!s)
         return EOF;
-    while (*s)
-    {
-        if (fputc(*s++, stream) == EOF)
-            return EOF;
-    }
-    return 0;
+    usize len = strlen(s);
+    if (len == 0)
+        return 0;
+    return (fwrite(s, 1, len, stream) == len) ? 0 : EOF;
 }
 int puts(const char *s)
 {
@@ -547,8 +554,11 @@ size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
         f->buf_pos_ += (int)chunk;
         done += chunk;
     }
-    if (f == &__stdio_stdout && flush_write_buf(f) == EOF)
-        return 0;
+    if (f == &__stdio_stdout && is_stdout_linebuf() && memchr(src, '\n', total) != NULL)
+    {
+        if (flush_write_buf(f) == EOF)
+            return 0;
+    }
     return done / size;
 }
 int fseek(FILE *stream, long offset, int whence)
@@ -652,6 +662,8 @@ int setvbuf(FILE *stream, char *buf, int mode, size_t size)
         f->flags_ |= _F_UNBUF;
     else
         f->flags_ &= ~_F_UNBUF;
+    if (f == &__stdio_stdout)
+        stdout_buf_mode__ = mode;
     return 0;
 }
 void setbuf(FILE *stream, char *buf)
