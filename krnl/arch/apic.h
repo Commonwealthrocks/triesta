@@ -1,5 +1,5 @@
 // apic.h
-// last updated: 17/11/2026
+// last updated: 15/12/2026
 #pragma once
 #include "types.h"
 #define LAPIC_DEFAULT_BASE 0xFEE00000ULL
@@ -25,8 +25,11 @@
 int apic__init(void);
 u32 lapic__fetch(u32 reg);
 void lapic__set(u32 reg, u32 val);
+u32 lapic__fetch_id(void);
+void lapic__send_icr(u32 dest_apic_id, u32 icr_low);
 void lapic__eoi(void);
 bool is_apic_enabled(void);
+bool is_x2apic_enabled(void);
 void lapic__enable_msr(void);
 
 // end
