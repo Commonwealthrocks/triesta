@@ -1,5 +1,5 @@
 // ext4_internal.h
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #pragma once
 #include "fs/ext4.h"
 #include "core/task.h"
@@ -154,18 +154,23 @@ void ext4__bgd_set_bmp_csum(struct ext4_fs_info *fs, u32 grp, bool is_ino, u32 c
 void ext4__bgd_mark_dirty(struct ext4_fs_info *fs, u32 grp);
 int ext4__read_blk(struct ext4_fs_info *fs, u64 blk_num, u8 *buf);
 int ext4__write_blk(struct ext4_fs_info *fs, u64 blk_num, const u8 *buf);
+int ext4__read_blks(struct ext4_fs_info *fs, u64 blk_num, u32 cnt, u8 *buf);
+int ext4__write_blks(struct ext4_fs_info *fs, u64 blk_num, u32 cnt, const u8 *buf);
 int ext4__read_inode_raw(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *out, u8 *out_raw);
 int ext4__write_inode_raw(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in, const u8 *raw_tail);
 int ext4__read_inode(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *out);
 int ext4__write_inode(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in);
 int ext4__flush_meta_locked(struct ext4_fs_info *fs);
 u64 ext4__alloc_blk(struct ext4_fs_info *fs, u32 pref_grp);
+u64 ext4__alloc_blk_run(struct ext4_fs_info *fs, u32 pref_grp, u32 max_cnt, u32 *out_cnt);
 void ext4__free_blk(struct ext4_fs_info *fs, u64 blk_num);
 u32 ext4__alloc_inode(struct ext4_fs_info *fs, u32 pref_grp, bool is_dir);
 void ext4__free_inode(struct ext4_fs_info *fs, u32 ino, bool is_dir);
 void ext4__inode_add_blocks(struct ext4_fs_info *fs, struct ext4_inode *in, i64 delta_fs_blks);
 int ext4__map_blk_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in, u32 lblk, u64 *out_pblk, bool *out_unwritten);
+int ext4__map_run_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in, u32 lblk, u32 max_blks, u64 *out_pblk, u32 *out_cnt, bool *out_unwritten);
 int ext4__map_blk_alloc(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *in, u32 lblk, u64 *out_pblk);
+int ext4__write_run_alloc(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *in, u32 lblk, u32 want_blks, const u8 *data, u32 *out_done_blks);
 int ext4__trunc_blocks(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *in, u32 keep_blks);
 int ext4__inode_read_data(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in, u64 off, u32 sz, u8 *buf);
 int ext4__inode_write_data(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *in, u64 off, u32 sz, const u8 *buf);
@@ -185,5 +190,11 @@ bool is_ext4_dir_empty(struct ext4_fs_info *fs, u32 dir_ino, const struct ext4_i
 int ext4__init_dir_block(struct ext4_fs_info *fs, u32 dir_ino, u32 dir_gen, u32 parent_ino, u8 *blk);
 int ext4__readlink_inode(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in, char *out_buf, int max_len);
 int ext4__resolve_path(struct ext4_fs_info *fs, const char *path, bool follow_last, u32 *out_ino, struct ext4_inode *out_in, u32 *out_parent_ino, char *out_last_comp);
+int ext4__pcache_lookup(const struct ext4_fs_info *fs, const char *path, bool is_require_public, u32 *out_ino, u32 *out_parent_ino, struct ext4_inode *out_in);
+void ext4__pcache_insert(const struct ext4_fs_info *fs, const char *path, u32 ino, u32 parent_ino, const struct ext4_inode *in, bool is_public_traverse);
+void ext4__pcache_insert_neg(const struct ext4_fs_info *fs, const char *path, bool is_public_traverse);
+void ext4__pcache_update_ino(const struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in);
+void ext4__pcache_inval_prefix(const struct ext4_fs_info *fs, const char *prefix);
+void ext4__pcache_inval_fs(const struct ext4_fs_info *fs);
 
 // end
