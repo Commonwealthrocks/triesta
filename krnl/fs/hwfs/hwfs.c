@@ -1,5 +1,5 @@
 // hwfs.c
-// last updated: 01/12/2026
+// last updated: 06/12/2026
 #include "hwfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -254,7 +254,19 @@ static int hwfs__open_node(struct vfs_mount *mount, const char *path, int flags,
     if (rc != 0)
         return rc;
     if (st.is_dir_)
-        return -err_isdir;
+    {
+        if (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND))
+            return -err_isdir;
+        struct vfs_node *dnode = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+        if (!dnode)
+            return -err_nomem;
+        memset(dnode, 0, sizeof(*dnode));
+        strncpy(dnode->name_, sub[0] ? sub : (top[0] ? top : "/"), sizeof(dnode->name_) - 1);
+        dnode->mode_ = st.mode_ ? st.mode_ : 0040555U;
+        dnode->refcount_ = 1;
+        *out_node = dnode;
+        return 0;
+    }
     if ((flags & (O_WRONLY | O_RDWR)) != 0 && !wfn)
         return -err_acces;
     struct hw_buf hb = {0, 0, 0};
