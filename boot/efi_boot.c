@@ -1,5 +1,5 @@
 // efi_boot.c
-// last updated: 25/12/2026
+// last updated: 27/12/2026
 #include "../krnl/types.h"
 #include "../krnl/mm/e820.h"
 #define EFIAPI __attribute__((ms_abi))
@@ -359,9 +359,12 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
         {
             keep_native = true;
         }
-        u64 best_pixels = 0;
+        u64 best_pixels = has_best ? ((u64)gop->mode_->info_->horiz_res_ * (u64)gop->mode_->info_->vert_res_) : 0ULL;
         if (!keep_native)
         {
+            u32 hi_mode = best_mode;
+            u64 hi_pixels = best_pixels;
+            bool has_hi = false;
             for (u32 m = 0; m < gop->mode_->max_mode_; m++)
             {
                 u64 msz = 0;
@@ -373,12 +376,26 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
                 if (mi->horiz_res_ > 3840U || mi->vert_res_ > 2160U)
                     continue;
                 u64 px = (u64)mi->horiz_res_ * (u64)mi->vert_res_;
-                if (!has_best || (px > best_pixels && mi->horiz_res_ <= 1920U && mi->vert_res_ <= 1080U))
+                if (mi->horiz_res_ <= 1920U && mi->vert_res_ <= 1080U)
                 {
-                    best_mode = m;
-                    best_pixels = px;
-                    has_best = true;
+                    if (!has_best || px > best_pixels)
+                    {
+                        best_mode = m;
+                        best_pixels = px;
+                        has_best = true;
+                    }
                 }
+                else if (px > hi_pixels)
+                {
+                    hi_mode = m;
+                    hi_pixels = px;
+                    has_hi = true;
+                }
+            }
+            if (has_hi && (!has_best || best_pixels < (1024ULL * 768ULL)))
+            {
+                best_mode = hi_mode;
+                has_best = true;
             }
         }
         if (has_best && best_mode != gop->mode_->mode_)
