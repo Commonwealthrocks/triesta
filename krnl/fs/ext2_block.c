@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 19/11/2026
+// last updated: 25/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -329,6 +329,15 @@ void ext2__free_inode(struct ext2_fs_info *fs, u32 ino, bool is_dir)
 }
 void ext2__inode_trunc(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode)
 {
+    if (inode->i_blocks_ == 0 ||
+        ((inode->i_mode_ & EXT2_S_IFMT) == EXT2_S_IFLNK && inode->i_size_ <= sizeof(inode->i_block_)))
+    {
+        memset(inode->i_block_, 0, sizeof(inode->i_block_));
+        inode->i_size_ = 0;
+        inode->i_blocks_ = 0;
+        ext2__write_inode(fs, ino, inode);
+        return;
+    }
     for (int i = 0; i < 12; i++)
     {
         if (inode->i_block_[i] != 0)
@@ -661,6 +670,8 @@ int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *
 {
     if (count == 0)
         return 0;
+    if (off > 0x7FFFFFFFULL || count > 0x7FFFFFFFU || off + count > 0x7FFFFFFFULL)
+        return -err_fbig;
     u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
     if (!block_buf)
         return -err_nomem;
