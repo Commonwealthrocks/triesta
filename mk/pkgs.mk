@@ -323,6 +323,12 @@ PKGCONF_STAMP = $(OBJ_DIR)/pkgs/pkgconf.stamp
 PATCH_STAMP = $(OBJ_DIR)/pkgs/patch.stamp
 BISON_STAMP = $(OBJ_DIR)/pkgs/bison.stamp
 FLEX_STAMP = $(OBJ_DIR)/pkgs/flex.stamp
+BZIP2_STAMP = $(OBJ_DIR)/pkgs/bzip2.stamp
+ZSTD_STAMP = $(OBJ_DIR)/pkgs/zstd.stamp
+LIBFFI_STAMP = $(OBJ_DIR)/pkgs/libffi.stamp
+EXPAT_STAMP = $(OBJ_DIR)/pkgs/expat.stamp
+PCRE2_STAMP = $(OBJ_DIR)/pkgs/pcre2.stamp
+SQLITE3_STAMP = $(OBJ_DIR)/pkgs/sqlite3.stamp
 $(MAKE_STAMP): pkgs/make/VERSION pkgs/make/build.sh
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/make/build.sh
@@ -394,6 +400,30 @@ $(BISON_STAMP): pkgs/bison/VERSION pkgs/bison/SHA256 pkgs/bison/build.sh | $(LIB
 $(FLEX_STAMP): pkgs/flex/VERSION pkgs/flex/SHA256 pkgs/flex/build.sh | $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/flex/build.sh
+	@touch $@
+$(BZIP2_STAMP): pkgs/bzip2/VERSION pkgs/bzip2/SHA256 pkgs/bzip2/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/bzip2/build.sh
+	@touch $@
+$(ZSTD_STAMP): pkgs/zstd/VERSION pkgs/zstd/SHA256 pkgs/zstd/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/zstd/build.sh
+	@touch $@
+$(LIBFFI_STAMP): pkgs/libffi/VERSION pkgs/libffi/SHA256 pkgs/libffi/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/libffi/build.sh
+	@touch $@
+$(EXPAT_STAMP): pkgs/expat/VERSION pkgs/expat/SHA256 pkgs/expat/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/expat/build.sh
+	@touch $@
+$(PCRE2_STAMP): pkgs/pcre2/VERSION pkgs/pcre2/SHA256 pkgs/pcre2/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/pcre2/build.sh
+	@touch $@
+$(SQLITE3_STAMP): pkgs/sqlite3/VERSION pkgs/sqlite3/SHA256 pkgs/sqlite3/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/sqlite3/build.sh
 	@touch $@
 
 ## end
