@@ -1,6 +1,7 @@
 // chown.c
-// last updated: 12/12/2026
+// last updated: 22/12/2026
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,18 +27,41 @@ static struct cmd_dir_guard chown_guard__;
 static int apply_chown(const char *path, u32 target_uid, u32 target_gid, bool is_recursive, bool is_verbose, bool is_changes)
 {
     struct stat st;
-    int sres = is_recursive ? lstat(path, &st) : stat(path, &st);
-    if (sres != 0)
+    int fd = -1;
+    if (is_recursive)
+    {
+        fd = open(path, O_RDONLY | O_NOFOLLOW);
+        if (fd < 0)
+        {
+            if (errno == ELOOP)
+                return 0;
+            if (lstat(path, &st) != 0)
+            {
+                cmd__err_errno_line("chown", errno, "cannot access '%s'", path);
+                return 1;
+            }
+            if (S_ISLNK(st.mode))
+                return 0;
+        }
+        else if (fstat(fd, &st) != 0)
+        {
+            int se = errno;
+            close(fd);
+            cmd__err_errno_line("chown", se, "cannot access '%s'", path);
+            return 1;
+        }
+    }
+    else if (stat(path, &st) != 0)
     {
         cmd__err_errno_line("chown", errno, "cannot access '%s'", path);
         return 1;
     }
-    if (is_recursive && S_ISLNK(st.mode))
-        return 0;
     u32 final_uid = (target_uid == (u32)-1) ? st.uid : target_uid;
     u32 final_gid = (target_gid == (u32)-1) ? st.gid : target_gid;
     bool is_changed = (st.uid != final_uid || st.gid != final_gid);
-    int res = chown(path, (uid_t)final_uid, (gid_t)final_gid);
+    int res = (fd >= 0) ? fchown(fd, (uid_t)final_uid, (gid_t)final_gid) : chown(path, (uid_t)final_uid, (gid_t)final_gid);
+    if (fd >= 0)
+        close(fd);
     int ret = 0;
     if (res < 0)
     {
