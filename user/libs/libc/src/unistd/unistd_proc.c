@@ -1,5 +1,5 @@
 // unistd_proc.c
-// last updated: 29/11/2026
+// last updated: 05/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -190,8 +190,7 @@ int sched_getcpu(void) { return (int)syscall0(SYS_GETCPU); }
 int sched_yield(void) { return (int)syscall0(SYS_YIELD); }
 int pledge(const char *promises, const char *execpromises)
 {
-    (void)execpromises;
-    return (int)__syscall_ret(syscall1(SYS_PLEDGE, (i64)promises));
+    return (int)__syscall_ret(syscall2(SYS_PLEDGE, (i64)promises, (i64)execpromises));
 }
 int unveil(const char *path, const char *permissions) { return (int)__syscall_ret(syscall2(SYS_UNVEIL, (i64)path, (i64)permissions)); }
 int daemon(int nochdir, int noclose)
