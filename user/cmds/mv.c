@@ -1,5 +1,5 @@
 // mv.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,12 +45,12 @@ int main(int argc, char **argv)
                 cmd__print_help(&spec);
                 return 0;
             }
-            if (strcmp(a, "--force") == 0 || strcmp(a, "/f") == 0 || strcmp(a, "/y") == 0 || strcmp(a, "/Y") == 0 || strcmp(a, "/F") == 0)
+            if (strcmp(a, "--force") == 0 || cmd__match_slash_ci(a, "f") || cmd__match_slash_ci(a, "y"))
             {
                 is_force = true;
                 continue;
             }
-            if (strcmp(a, "--verbose") == 0 || strcmp(a, "/v") == 0 || strcmp(a, "/V") == 0)
+            if (strcmp(a, "--verbose") == 0 || cmd__match_slash_ci(a, "v"))
             {
                 is_verbose = true;
                 continue;
