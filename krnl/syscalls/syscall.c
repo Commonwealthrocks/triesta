@@ -118,6 +118,8 @@ extern u64 sys_setgroups_handler(u64, u64, u64);
 extern u64 sys_setsid_handler(u64, u64, u64);
 extern u64 sys_getpgrp_handler(u64, u64, u64);
 extern u64 sys_chroot_handler(u64, u64, u64);
+extern u64 sys_mount_handler(u64, u64, u64);
+extern u64 sys_umount_handler(u64, u64, u64);
 extern u64 sys_setpgid_handler(u64, u64, u64);
 extern u64 sys_getpgid_handler(u64, u64, u64);
 void syscall__reg(int num, syscall_fn handler)
@@ -240,6 +242,8 @@ void syscall__init(void)
     syscall__reg(SYS_CHROOT, sys_chroot_handler);
     syscall__reg(SYS_SETPGID, sys_setpgid_handler);
     syscall__reg(SYS_GETPGID, sys_getpgid_handler);
+    syscall__reg(SYS_MOUNT, sys_mount_handler);
+    syscall__reg(SYS_UMOUNT, sys_umount_handler);
     syscall__init_core();
 }
 u64 sys_getppid_handler(u64 arg1, u64 arg2, u64 arg3)
