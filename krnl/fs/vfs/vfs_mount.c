@@ -1,5 +1,5 @@
 // vfs_mount.c
-// last updated: 28/11/2026
+// last updated: 01/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -404,7 +404,9 @@ int vfs__mount_blkdev(const char *dev_name, const char *mount_point, const char 
     if (!dev_name || !dev_name[0] || !mount_point || !mount_point[0])
         return -err_inval;
     const char *raw_dev = dev_name;
-    if (vfs__strncasecmp(raw_dev, "/dev/", 5) == 0)
+    if (vfs__strncasecmp(raw_dev, "/System/Drivers/", 16) == 0)
+        raw_dev += 16;
+    else if (vfs__strncasecmp(raw_dev, "/dev/", 5) == 0)
         raw_dev += 5;
     int drive = -1;
     if (raw_dev[0] == '#' && raw_dev[1] >= '0' && raw_dev[1] <= '9')
@@ -547,6 +549,8 @@ int vfs__unmount(const char *mount_point)
         vfs__strcasecmp(safe_mp, "/dev/pts") == 0 ||
         vfs__strcasecmp(safe_mp, "/System/Process") == 0 ||
         vfs__strcasecmp(safe_mp, "/System/Drivers") == 0 ||
+        vfs__strcasecmp(safe_mp, "/System/Drivers/pts") == 0 ||
+        vfs__strcasecmp(safe_mp, "/System/Hardware") == 0 ||
         vfs__strcasecmp(safe_mp, "/System/Drives") == 0 ||
         vfs__strcasecmp(safe_mp, "/System/IPC") == 0)
         return -err_busy;
@@ -732,10 +736,11 @@ bool is_vfs_path_valid(const char *path)
             (path[skip + sub] == '\0' || path[skip + sub] == '/' || path[skip + sub] == '\\'))
             i = skip + sub;
     }
+    bool allow_hw_colon = (vfs__strncasecmp(path, "/System/Hardware/", 17) == 0);
     for (; path[i]; i++)
     {
         u8 c = (u8)path[i];
-        if (c < 32 || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' || c == '"' || c == ':')
+        if (c < 32 || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' || c == '"' || (c == ':' && !allow_hw_colon))
             return false;
     }
     return true;
