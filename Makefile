@@ -1,6 +1,6 @@
 ## Makefile
-## last updated: 15/12/2026
-.PHONY: all kernel user pkgs images uefi tests sysroot \
+## last updated: 20/12/2026
+.PHONY: all kernel user pkgs images uefi tests sysroot check \
 	fuzz fuzz-start fuzz-status fuzz-stop fuzz-repro \
 	run run-only run-noaccel run-only-noaccel run-uefi run-uefi-noaccel \
 	boot boot-noaccel qemu qemu-accel qemu-noaccel run-vga run-vga-noaccel debug \
@@ -116,6 +116,8 @@ pkgs: $(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(GNU_BINUTILS_STAMP) $(GCC_STAMP) $(MAKE_STAMP) $(XZ_STAMP) $(LIBARCHIVE_STAMP) $(GZIP_STAMP) $(NINJA_STAMP) $(CMAKE_STAMP)
 images: rootfs.ext4 fat32.img
 tests: $(TEST_ELFS) $(OBJ_DIR)/tests/test_tin_m3_pie.elf $(OBJ_DIR)/tests/test_tin_m5_pie.elf $(LIBDLTEST_SO)
+check: all tests
+	python3 mk/run_check.py $(CHECK_SUITES)
 $(OBJ_DIR)/boot.bin: $(BOOT_DIR)/boot.asm
 	@mkdir -p $(dir $@)
 	nasm -f bin $< -o $@
@@ -337,6 +339,7 @@ help:
 	@echo "  images       rebuild rootfs.ext4 and fat32.img"
 	@echo "  usb-img      build bootable GPT+UEFI+ext4 USB image (uefi.img)"
 	@echo "  tests        build user/tests/*.elf"
+	@echo "  check        build OS + tests and run headless QEMU SMP regression suite"
 	@echo "  fuzz         run bounded host fuzzer suite (libFuzzer + ASan + UBSan)"
 	@echo "  fuzz-start   start unbounded background fuzzers for all targets"
 	@echo "  fuzz-status  show live table of background fuzzer progress"
