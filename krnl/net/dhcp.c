@@ -1,10 +1,10 @@
 // dhcp.c
-// last updated: 19/11/2026
+// last updated: 14/12/2026
 #include "net/dhcp.h"
 #include "net/net.h"
 #include "net/udp.h"
+#include "arch/tsc.h"
 #include "drivers/netdev.h"
-#include "drivers/pit.h"
 #include "crypto/random.h"
 #include "dlib/string.h"
 #define DHCP_CLIENT_PORT 68
@@ -184,7 +184,7 @@ bool dhcp__acquire(void)
         }
         if (step == 25 && dhcp_state__ == DHCP_STATE_DISCOVER)
             udp__send(0xFFFFFFFFU, DHCP_SERVER_PORT, DHCP_CLIENT_PORT, &pkt, (u16)dlen);
-        pit__calib_wait_ms(10);
+        tsc__delay_ms(10ULL);
     }
     dhcp_state__ = DHCP_STATE_IDLE;
     return false;
