@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -85,31 +85,45 @@ int vfs__create(const char *path)
 }
 int vfs__read(int fd, u8 *buf, int count)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fd < 0 || fd >= MAX_FD || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
         return -err_badf;
-    struct vfs_node *node = fds[fd];
     if ((node->flags_ & 3) == O_WRONLY)
+    {
+        vfs__rel_node(node);
         return -err_badf;
+    }
     if ((node->mode_ & 0xF000) == 0040000)
+    {
+        vfs__rel_node(node);
         return -err_isdir;
+    }
     if (!node->read_)
+    {
+        vfs__rel_node(node);
         return -err_inval;
+    }
     int read_bytes = node->read_(node, node->position_, (u32)count, buf);
     if (read_bytes > 0 && !node->is_socket_ && !node->is_pty_)
         node->position_ += (u32)read_bytes;
+    vfs__rel_node(node);
     return read_bytes;
 }
 int vfs__write(int fd, const u8 *buf, int count)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fd < 0 || fd >= MAX_FD || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
         return -err_badf;
-    struct vfs_node *node = fds[fd];
     if ((node->flags_ & (O_WRONLY | O_RDWR)) == 0)
+    {
+        vfs__rel_node(node);
         return -err_badf;
+    }
     if (!node->write_)
+    {
+        vfs__rel_node(node);
         return -err_inval;
+    }
     if (node->flags_ & O_APPEND)
         node->position_ = node->size_;
     int written_bytes = node->write_(node, node->position_, (u32)count, buf);
@@ -119,6 +133,7 @@ int vfs__write(int fd, const u8 *buf, int count)
         if (node->position_ > node->size_)
             node->size_ = node->position_;
     }
+    vfs__rel_node(node);
     return written_bytes;
 }
 i64 vfs__seek2(int fd, i64 off, int whence)
@@ -388,20 +403,30 @@ int vfs__chmod(const char *path, u32 mode)
 }
 int vfs__fchmod(int fd, u32 mode)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fd < 0 || fd >= MAX_FD || !fds || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
         return -err_badf;
-    struct vfs_node *node = fds[fd];
     if (node->is_pty_)
     {
+        if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
+            (u32)cur_task->euid_ != node->uid_)
+        {
+            vfs__rel_node(node);
+            return -err_perm;
+        }
         node->mode_ = (node->mode_ & ~07777U) | (mode & 07777U);
+        vfs__rel_node(node);
         return 0;
     }
     if (node->vfs_path_[0] == '\0')
+    {
+        vfs__rel_node(node);
         return -err_rofs;
+    }
     int res = vfs__chmod(node->vfs_path_, mode);
     if (res == 0)
         node->mode_ = (node->mode_ & ~07777U) | (mode & 07777U);
+    vfs__rel_node(node);
     return res;
 }
 int vfs__chown(const char *path, u32 uid, u32 gid)
@@ -420,24 +445,33 @@ int vfs__chown(const char *path, u32 uid, u32 gid)
 }
 int vfs__fchown(int fd, u32 uid, u32 gid)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fd < 0 || fd >= MAX_FD || !fds || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
         return -err_badf;
-    struct vfs_node *node = fds[fd];
     if (node->is_pty_)
     {
+        if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        {
+            vfs__rel_node(node);
+            return -err_perm;
+        }
         node->uid_ = uid;
         node->gid_ = gid;
+        vfs__rel_node(node);
         return 0;
     }
     if (node->vfs_path_[0] == '\0')
+    {
+        vfs__rel_node(node);
         return -err_rofs;
+    }
     int res = vfs__chown(node->vfs_path_, uid, gid);
     if (res == 0)
     {
         node->uid_ = uid;
         node->gid_ = gid;
     }
+    vfs__rel_node(node);
     return res;
 }
 int vfs__getflags(const char *path, u32 *out_flags)
