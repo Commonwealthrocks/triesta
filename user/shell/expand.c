@@ -1,5 +1,5 @@
 // expand.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -106,7 +106,7 @@ int shell__skip_double_quote(const char *s, int q_pos)
 }
 int shell__find_cmdsub_end(const char *s, int start)
 {
-    u8 blk[64];
+    u8 blk[512];
     int top = 0;
     blk[top++] = 4;
     bool is_at_cmd = true;
@@ -212,7 +212,7 @@ int shell__find_cmdsub_end(const char *s, int start)
         }
         if (c == '(')
         {
-            if (top < 64)
+            if (top < 512)
                 blk[top++] = 4;
             is_at_cmd = true;
             continue;
@@ -251,7 +251,7 @@ int shell__find_cmdsub_end(const char *s, int start)
         {
             if (ctrl__is_kw_at(s, i, "case") && s[i + 4] != ')')
             {
-                if (top < 64)
+                if (top < 512)
                     blk[top++] = 1;
                 i += 3;
                 is_at_cmd = false;
@@ -702,7 +702,7 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
         bool is_suffix = (*op == '%');
         bool is_longest = (op[1] == *op);
         const char *pat_raw = op + (is_longest ? 2 : 1);
-        char pat[1024];
+        char pat[4096];
         shell__expand_word(pat_raw, pat, (int)sizeof(pat));
         int len = (int)strlen(val);
         if (is_suffix)
@@ -1648,7 +1648,7 @@ static bool is_brace_int_token(const char *s, int len, i64 *out_val, int *out_pa
 }
 static void expand_brace_word(const char *word, char *out_buf, int *out_o, int max_out, int depth, int *out_items)
 {
-    if (!word || *out_o >= max_out - 1 || depth > 8 || *out_items >= 1024)
+    if (!word || *out_o >= max_out - 1 || depth > 32 || *out_items >= 32768)
         return;
     int wlen = (int)strlen(word);
     int open_pos = -1;
@@ -1825,7 +1825,7 @@ static void expand_brace_word(const char *word, char *out_buf, int *out_o, int m
                     expand_brace_word(cand, out_buf, out_o, max_out, depth + 1, out_items);
                 }
                 seg_start = j + 1;
-                if (*out_items >= 1024)
+                if (*out_items >= 32768)
                     break;
             }
         }
@@ -1888,7 +1888,7 @@ static void expand_brace_word(const char *word, char *out_buf, int *out_o, int m
         step = -step;
     int pad_w = (pad1 > pad2) ? pad1 : pad2;
     int emitted = 0;
-    for (i64 cur = v_start; (step > 0 ? cur <= v_end : cur >= v_end) && emitted < 512 && *out_items < 1024; cur += step, emitted++)
+    for (i64 cur = v_start; (step > 0 ? cur <= v_end : cur >= v_end) && emitted < 16384 && *out_items < 32768; cur += step, emitted++)
     {
         char piece[32];
         int plen = 0;
