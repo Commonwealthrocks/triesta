@@ -1,10 +1,11 @@
 // nvme.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "nvme.h"
 #include "blkdev.h"
 #include "pci.h"
 #include "arch/tsc.h"
 #include "core/lock.h"
+#include "core/wait.h"
 #include "core/serial.h"
 #include "dlib/string.h"
 #include "mm/pmm.h"
@@ -71,7 +72,7 @@ struct nvme_ctrl
     u64 *prp_list_;
     struct nvme_ns ns_[NVME_MAX_NS_PER_CTRL];
     int ns_cnt_;
-    smp_spinlock_t lock_;
+    struct kmutex lock_;
     int idx_;
     bool is_faulted_;
 };
@@ -217,8 +218,7 @@ static int nvme__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
     u32 max_sects = ctrl->max_xfer_bytes_ / 512U;
     if (max_sects == 0)
         max_sects = 8U;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ctrl->lock_, &flags);
+    kmutex__lock(&ctrl->lock_);
     if (ns->lba_sz_ == 512U)
     {
         u32 done = 0;
@@ -234,7 +234,7 @@ static int nvme__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
             int rc = nvme_rw_blocks__(ns, 0x02, lba + done, chunk, dma_phys);
             if (rc != 0)
             {
-                spin_unlock_irqrestore(&ctrl->lock_, flags);
+                kmutex__unlock(&ctrl->lock_);
                 return rc;
             }
             if (!can_direct)
@@ -245,30 +245,53 @@ static int nvme__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
     else
     {
         u32 secs_per_blk = ns->lba_sz_ / 512U;
+        u32 max_dev_blks = ctrl->max_xfer_bytes_ / ns->lba_sz_;
+        if (max_dev_blks == 0)
+            max_dev_blks = 1U;
         u32 done = 0;
         while (done < cnt)
         {
             u64 dev_blk = (lba + done) / secs_per_blk;
             u32 sec_in_blk = (u32)((lba + done) % secs_per_blk);
+            u32 rem_sects = cnt - done;
+            if (sec_in_blk == 0 && rem_sects >= secs_per_blk)
+            {
+                u32 n_blks = rem_sects / secs_per_blk;
+                if (n_blks > max_dev_blks)
+                    n_blks = max_dev_blks;
+                u32 bytes = n_blks * ns->lba_sz_;
+                u8 *dst = buf + (usize)done * 512U;
+                bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst <= 0x1000000000ULL - (u64)bytes);
+                u64 dma_phys = can_direct ? (u64)dst : (u64)ctrl->dma_buf_;
+                int rc = nvme_rw_blocks__(ns, 0x02, dev_blk, n_blks, dma_phys);
+                if (rc != 0)
+                {
+                    kmutex__unlock(&ctrl->lock_);
+                    return rc;
+                }
+                if (!can_direct)
+                    memcpy(dst, ctrl->dma_buf_, bytes);
+                done += n_blks * secs_per_blk;
+                continue;
+            }
             int rc = nvme_rw_blocks__(ns, 0x02, dev_blk, 1, (u64)ctrl->dma_buf_);
             if (rc != 0)
             {
-                spin_unlock_irqrestore(&ctrl->lock_, flags);
+                kmutex__unlock(&ctrl->lock_);
                 return rc;
             }
             u32 take = secs_per_blk - sec_in_blk;
-            if (take > cnt - done)
-                take = cnt - done;
+            if (take > rem_sects)
+                take = rem_sects;
             memcpy(buf + (usize)done * 512U, ctrl->dma_buf_ + (usize)sec_in_blk * 512U, take * 512U);
             done += take;
         }
     }
-    spin_unlock_irqrestore(&ctrl->lock_, flags);
+    kmutex__unlock(&ctrl->lock_);
     return 0;
 }
 static int nvme__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool is_contig)
 {
-    (void)is_contig;
     struct nvme_ns *ns = (struct nvme_ns *)ctx_ptr;
     if (!ns || !ns->ctrl_ || !buf)
         return -err_inval;
@@ -278,8 +301,7 @@ static int nvme__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
     u32 max_sects = ctrl->max_xfer_bytes_ / 512U;
     if (max_sects == 0)
         max_sects = 8U;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ctrl->lock_, &flags);
+    kmutex__lock(&ctrl->lock_);
     if (ns->lba_sz_ == 512U)
     {
         u32 done = 0;
@@ -288,11 +310,16 @@ static int nvme__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
             u32 chunk = cnt - done;
             if (chunk > max_sects)
                 chunk = max_sects;
-            memcpy(ctrl->dma_buf_, buf + (usize)done * 512U, chunk * 512U);
-            int rc = nvme_rw_blocks__(ns, 0x01, lba + done, chunk, (u64)ctrl->dma_buf_);
+            u32 bytes = chunk * 512U;
+            const u8 *src = buf + (usize)done * 512U;
+            bool can_direct = is_contig && (((u64)src & 0xFFFULL) == 0) && ((u64)src <= 0x1000000000ULL - (u64)bytes);
+            u64 dma_phys = can_direct ? (u64)src : (u64)ctrl->dma_buf_;
+            if (!can_direct)
+                memcpy(ctrl->dma_buf_, src, bytes);
+            int rc = nvme_rw_blocks__(ns, 0x01, lba + done, chunk, dma_phys);
             if (rc != 0)
             {
-                spin_unlock_irqrestore(&ctrl->lock_, flags);
+                kmutex__unlock(&ctrl->lock_);
                 return rc;
             }
             done += chunk;
@@ -301,20 +328,44 @@ static int nvme__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
     else
     {
         u32 secs_per_blk = ns->lba_sz_ / 512U;
+        u32 max_dev_blks = ctrl->max_xfer_bytes_ / ns->lba_sz_;
+        if (max_dev_blks == 0)
+            max_dev_blks = 1U;
         u32 done = 0;
         while (done < cnt)
         {
             u64 dev_blk = (lba + done) / secs_per_blk;
             u32 sec_in_blk = (u32)((lba + done) % secs_per_blk);
+            u32 rem_sects = cnt - done;
+            if (sec_in_blk == 0 && rem_sects >= secs_per_blk)
+            {
+                u32 n_blks = rem_sects / secs_per_blk;
+                if (n_blks > max_dev_blks)
+                    n_blks = max_dev_blks;
+                u32 bytes = n_blks * ns->lba_sz_;
+                const u8 *src = buf + (usize)done * 512U;
+                bool can_direct = is_contig && (((u64)src & 0xFFFULL) == 0) && ((u64)src <= 0x1000000000ULL - (u64)bytes);
+                u64 dma_phys = can_direct ? (u64)src : (u64)ctrl->dma_buf_;
+                if (!can_direct)
+                    memcpy(ctrl->dma_buf_, src, bytes);
+                int wrc = nvme_rw_blocks__(ns, 0x01, dev_blk, n_blks, dma_phys);
+                if (wrc != 0)
+                {
+                    kmutex__unlock(&ctrl->lock_);
+                    return wrc;
+                }
+                done += n_blks * secs_per_blk;
+                continue;
+            }
             u32 take = secs_per_blk - sec_in_blk;
-            if (take > cnt - done)
-                take = cnt - done;
+            if (take > rem_sects)
+                take = rem_sects;
             if (sec_in_blk != 0 || take < secs_per_blk)
             {
                 int rrc = nvme_rw_blocks__(ns, 0x02, dev_blk, 1, (u64)ctrl->dma_buf_);
                 if (rrc != 0)
                 {
-                    spin_unlock_irqrestore(&ctrl->lock_, flags);
+                    kmutex__unlock(&ctrl->lock_);
                     return rrc;
                 }
             }
@@ -322,13 +373,13 @@ static int nvme__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
             int wrc = nvme_rw_blocks__(ns, 0x01, dev_blk, 1, (u64)ctrl->dma_buf_);
             if (wrc != 0)
             {
-                spin_unlock_irqrestore(&ctrl->lock_, flags);
+                kmutex__unlock(&ctrl->lock_);
                 return wrc;
             }
             done += take;
         }
     }
-    spin_unlock_irqrestore(&ctrl->lock_, flags);
+    kmutex__unlock(&ctrl->lock_);
     return 0;
 }
 static void nvme__blk_flush(void *ctx_ptr)
@@ -337,14 +388,13 @@ static void nvme__blk_flush(void *ctx_ptr)
     if (!ns || !ns->ctrl_)
         return;
     struct nvme_ctrl *ctrl = ns->ctrl_;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ctrl->lock_, &flags);
+    kmutex__lock(&ctrl->lock_);
     struct nvme_sqe cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0_ = 0x00;
     cmd.nsid_ = ns->nsid_;
     nvme_submit_sync__(ctrl, &ctrl->io_q_, &cmd, 0);
-    spin_unlock_irqrestore(&ctrl->lock_, flags);
+    kmutex__unlock(&ctrl->lock_);
 }
 static void nvme_fmt_ns_name(int ctrl_idx, u32 nsid, char *out, usize cap)
 {
@@ -489,7 +539,7 @@ void nvme__init_dev(u8 bus, u8 slot, u8 func)
     ctrl->io_q_.qid_ = 1;
     ctrl->dma_buf_ = dma_buf;
     ctrl->prp_list_ = prp_list;
-    ctrl->lock_ = SMP_SPINLOCK_INIT;
+    kmutex__init(&ctrl->lock_);
     memset(dma_buf, 0, PAGE_SIZE);
     struct nvme_sqe cmd;
     memset(&cmd, 0, sizeof(cmd));
