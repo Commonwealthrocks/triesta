@@ -1,10 +1,11 @@
 // sandbox.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "core/serial.h"
 #include "dlib/string.h"
+#include "fs/vfs.h"
 #include "mm/heap.h"
 #include "posix/errno.h"
 extern void path__norm_full(const char *in_path, const char *cwd, char *out_path, int out_sz);
@@ -52,7 +53,7 @@ static void sandbox__norm_path(const char *src, const char *cwd, char *out_dst, 
 {
     if (!cwd || !cwd[0])
         cwd = "/";
-    path__norm_full(src, cwd, out_dst, max_len);
+    vfs__norm_task_path(src, cwd, out_dst, max_len);
 }
 static void sandbox__abort_pledge(struct task *task, u64 sys_num)
 {
@@ -347,15 +348,23 @@ bool is_unveil_ok(struct task *task, const char *path, u32 req_perms)
         return false;
     char norm[256];
     sandbox__norm_path(path, task->cwd_, norm, sizeof(norm));
+    int best_len = -1;
+    u32 best_perms = 0;
     for (int i = 0; i < task->unveil_count_; i++)
     {
         if (is_path_prefix(norm, task->unveil_paths_[i]))
         {
-            if ((task->unveil_perms_[i] & req_perms) == req_perms)
-                return true;
+            int plen = (int)strlen(task->unveil_paths_[i]);
+            if (plen > best_len)
+            {
+                best_len = plen;
+                best_perms = task->unveil_perms_[i];
+            }
         }
     }
-    return false;
+    if (best_len < 0)
+        return false;
+    return (best_perms & req_perms) == req_perms;
 }
 
 // end
