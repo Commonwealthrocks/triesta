@@ -19,6 +19,7 @@ extern int shell_last_exit__;
 extern bool has_shell_exit__;
 extern int shell_exit_code__;
 extern bool is_shell_interactive__;
+extern bool is_shell_reset_child_sigs__;
 extern bool shell_errexit__;
 extern bool is_shell_nounset__;
 extern bool is_shell_xtrace__;
