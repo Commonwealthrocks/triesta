@@ -1,5 +1,5 @@
 // elf_dyn_load.c
-// last updated: 03/12/2026
+// last updated: 05/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -608,8 +608,7 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, u64 exec_b
     int queue_cap = 128;
     struct needed_req *needed_queue = (struct needed_req *)malloc_kern(
         sizeof(struct needed_req) * (usize)queue_cap);
-    if (!loaded_libs || !lib_caches || !owned_caches ||
-        !cached_entries || !needed_queue)
+    if (!loaded_libs || !lib_caches || !owned_caches || !cached_entries || !needed_queue)
     {
         if (loaded_libs)
             mfree_kern(loaded_libs);
@@ -628,6 +627,7 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, u64 exec_b
     memset(lib_caches, 0, sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
     memset(owned_caches, 0, sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
     memset(cached_entries, 0, sizeof(struct shared_lib_cache_entry *) * (MAX_LOADED_SHARED_LIBS + 1));
+    memset(needed_queue, 0, sizeof(struct needed_req) * (usize)queue_cap);
     strcpy(loaded_libs[0].name_, "<exec>");
     loaded_libs[0].base_vaddr_ = exec_base;
     if (exec_path && exec_path[0])
