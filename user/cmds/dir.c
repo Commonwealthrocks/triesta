@@ -1,5 +1,5 @@
 // dir.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -431,7 +431,7 @@ int main(int argc, char **argv)
     }
     if (num_paths == 0)
     {
-        if (!getcwd(cwd_buf, sizeof(cwd_buf)))
+        if (!__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
         {
             cwd_buf[0] = '.';
             cwd_buf[1] = '\0';
@@ -447,7 +447,7 @@ int main(int argc, char **argv)
     for (int p = 0; p < num_paths; p++)
     {
         const char *path = paths[p];
-        if (path[0] == '.' && path[1] == '\0' && getcwd(cwd_buf, sizeof(cwd_buf)))
+        if (path[0] == '.' && path[1] == '\0' && __triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
             path = cwd_buf;
         struct stat st;
         if (stat(path, &st) == 0)
