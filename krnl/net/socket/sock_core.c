@@ -1,5 +1,5 @@
 // sock_core.c
-// last updated: 12/12/2026
+// last updated: 15/12/2026
 #include "sock_internal.h"
 #include "fs/devfs.h"
 #include "net/tcp.h"
@@ -32,19 +32,21 @@ int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u
         return unix__read(ks, kbuf, count, is_nonblock, is_peek, 0, 0, 0, 0);
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM)
     {
-        if (ks->net_idx_ < 0)
+        u32 net_gen = 0;
+        int net_idx = sock__snap_tcp(ks, &net_gen);
+        if (net_idx < 0)
             return -err_notconn;
         int chunk = count > 65535 ? 65535 : count;
         while (1)
         {
-            int r = tcp__sock_recv_nb(ks->net_idx_, kbuf, (u16)chunk, is_peek);
+            int r = tcp__sock_recv_nb(net_idx, net_gen, kbuf, (u16)chunk, is_peek);
             if (r >= 0 || r != -err_again)
             {
                 if (r > 0 && (out_src_ip || out_src_port))
                 {
                     u32 rip = 0;
                     u16 rport = 0;
-                    if (tcp__sock_fetch_addr(ks->net_idx_, true, &rip, &rport) == 0)
+                    if (tcp__sock_fetch_addr(net_idx, net_gen, true, &rip, &rport) == 0)
                     {
                         if (out_src_ip)
                             *out_src_ip = rip;
@@ -116,12 +118,14 @@ int sock__send_core(struct vfs_node *node, const u8 *kbuf, int count, int msg_fl
         return unix__write(ks, kbuf, count, is_nonblock, is_nosig, 0, 0);
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM)
     {
-        if (ks->net_idx_ < 0)
+        u32 net_gen = 0;
+        int net_idx = sock__snap_tcp(ks, &net_gen);
+        if (net_idx < 0)
             return -err_notconn;
         int chunk = count > 65535 ? 65535 : count;
         while (1)
         {
-            int r = tcp__sock_send_nb(ks->net_idx_, kbuf, (u16)chunk, is_nonblock);
+            int r = tcp__sock_send_nb(net_idx, net_gen, kbuf, (u16)chunk, is_nonblock);
             if (r == -err_pipe && !is_nosig)
                 sock__raise_sigpipe();
             if (r != -err_again || is_nonblock)
@@ -191,10 +195,12 @@ static void sock_vfs_close(struct vfs_node *node)
         unix__close(ks);
     else if (ks->domain_ == KRNL_AF_INET)
     {
-        if (ks->type_ == KRNL_SOCK_STREAM && ks->net_idx_ >= 0)
-            tcp__sock_close(ks->net_idx_);
-        else if (ks->type_ == KRNL_SOCK_DGRAM && ks->net_idx_ >= 0)
-            udp__sock_close(ks->net_idx_);
+        u32 net_gen = 0;
+        int net_idx = sock__snap_tcp(ks, &net_gen);
+        if (ks->type_ == KRNL_SOCK_STREAM && net_idx >= 0)
+            tcp__sock_close(net_idx, net_gen);
+        else if (ks->type_ == KRNL_SOCK_DGRAM && net_idx >= 0)
+            udp__sock_close(net_idx);
     }
     mfree_kern(ks);
     node->ptr_ = 0;
@@ -224,10 +230,19 @@ static int sock_vfs_ioctl(struct vfs_node *node, u64 req, void *arg)
             bytes = unix__buf_used__(&pair->end_[ks->unix_side_]);
             spin_unlock_irqrestore(&pair->lock__, flags);
         }
-        else if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM && ks->net_idx_ >= 0)
-            bytes = tcp__sock_rx_avail(ks->net_idx_);
-        else if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_DGRAM && ks->net_idx_ >= 0)
-            bytes = udp__sock_rx_avail(ks->net_idx_);
+        else if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM)
+        {
+            u32 net_gen = 0;
+            int net_idx = sock__snap_tcp(ks, &net_gen);
+            if (net_idx >= 0)
+                bytes = tcp__sock_rx_avail(net_idx, net_gen);
+        }
+        else if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_DGRAM)
+        {
+            int net_idx = sock__snap_tcp(ks, 0);
+            if (net_idx >= 0)
+                bytes = udp__sock_rx_avail(net_idx);
+        }
         *(int *)arg = bytes;
         return 0;
     }
@@ -288,9 +303,11 @@ int sock__poll_events(struct vfs_node *node, i16 requested_events)
         return unix__poll_events(ks, requested_events);
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM)
     {
-        if (ks->net_idx_ < 0)
+        u32 net_gen = 0;
+        int net_idx = sock__snap_tcp(ks, &net_gen);
+        if (net_idx < 0)
             return (requested_events & POLLOUT_BIT) ? POLLOUT_BIT : 0;
-        int st = tcp__sock_poll_state(ks->net_idx_);
+        int st = tcp__sock_poll_state(net_idx, net_gen);
         if (st & (POLLIN_BIT | POLLERR_BIT | POLLHUP_BIT))
         {
             if ((st & POLLIN_BIT) && (requested_events & POLLIN_BIT))
@@ -564,8 +581,13 @@ u64 sys_shutdown_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 rc = 0;
     if (ks->domain_ == KRNL_AF_UNIX && ks->unix_pair_)
         rc = (u64)unix__shutdown(ks, how);
-    else if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM && ks->net_idx_ >= 0)
-        rc = (u64)tcp__sock_shutdown(ks->net_idx_, how);
+    else if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM)
+    {
+        u32 net_gen = 0;
+        int net_idx = sock__snap_tcp(ks, &net_gen);
+        if (net_idx >= 0)
+            rc = (u64)tcp__sock_shutdown(net_idx, net_gen, how);
+    }
     vfs__rel_node(node);
     return rc;
 }
@@ -668,10 +690,20 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
             val = 16384;
             break;
         case KRNL_SO_ERROR:
-            if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM && ks->net_idx_ >= 0)
+            if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM)
             {
-                net__poll();
-                val = tcp__sock_fetch_so_error(ks->net_idx_, true);
+                u32 net_gen = 0;
+                int net_idx = sock__snap_tcp(ks, &net_gen);
+                if (net_idx >= 0)
+                {
+                    net__poll();
+                    val = tcp__sock_fetch_so_error(net_idx, net_gen, true);
+                }
+                else
+                {
+                    val = ks->last_error_;
+                    ks->last_error_ = 0;
+                }
             }
             else
             {
@@ -739,9 +771,11 @@ static u64 sock_addr_query(int fd, void *user_addr, u32 *user_len, bool is_peer)
     }
     u32 ip = 0;
     u16 port = 0;
-    if (ks->type_ == KRNL_SOCK_STREAM && ks->net_idx_ >= 0)
+    u32 net_gen = 0;
+    int net_idx = sock__snap_tcp(ks, &net_gen);
+    if (ks->type_ == KRNL_SOCK_STREAM && net_idx >= 0)
     {
-        int r = tcp__sock_fetch_addr(ks->net_idx_, is_peer, &ip, &port);
+        int r = tcp__sock_fetch_addr(net_idx, net_gen, is_peer, &ip, &port);
         if (r < 0)
         {
             vfs__rel_node(node);
