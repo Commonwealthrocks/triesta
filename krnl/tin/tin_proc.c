@@ -1,5 +1,5 @@
 // tin_proc.c
-// last updated: 25/11/2026
+// last updated: 05/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "crypto/random.h"
@@ -601,6 +601,7 @@ u64 sys_tin__sandbox_apply(u64 arg1, u64 arg2, u64 arg3)
     u32 mask = (u32)arg1;
     if ((mask & ~0xFFU) != 0)
         return (u64)-err_inval;
+    mask = sandbox__expand_legacy_mask(mask);
     if (!cur_task->is_pledge_active_)
     {
         cur_task->is_pledge_active_ = 1;
@@ -903,6 +904,8 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
     child->is_posix_oz_ = cur_task->is_posix_oz_;
     child->is_pledge_active_ = cur_task->is_pledge_active_;
     child->pledge_flags_ = cur_task->pledge_flags_;
+    child->has_exec_pledge_ = cur_task->has_exec_pledge_;
+    child->exec_pledge_flags_ = cur_task->exec_pledge_flags_;
     child->is_unveil_active_ = cur_task->is_unveil_active_;
     child->is_unveil_locked_ = cur_task->is_unveil_locked_;
     child->unveil_count_ = cur_task->unveil_count_;
