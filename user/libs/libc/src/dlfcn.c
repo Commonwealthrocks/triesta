@@ -1,5 +1,5 @@
 // dlfcn.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <dlfcn.h>
 #include <elf.h>
 #include <errno.h>
@@ -17,8 +17,8 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #include "tcb.h"
-#define DL_MAX_OBJS 64
-#define DL_MAX_DEPS 32
+#define DL_MAX_OBJS 256
+#define DL_MAX_DEPS 128
 #define DL_PAGE_SIZE 4096ULL
 #define DT_GNU_HASH_TAG 0x6ffffef5LL
 #define ELF64_ST_BIND(i) ((u8)((i) >> 4))
@@ -875,8 +875,8 @@ static int open_so_file(const char *lib_name, const struct dl_obj *requester, ch
         if (fd >= 0)
             return fd;
     }
-    struct tin_dirent entries[64];
-    int count = triesta_readdir("/System/Libraries", entries, 64);
+    struct tin_dirent entries[256];
+    int count = triesta_readdir("/System/Libraries", entries, 256);
     for (int i = 0; i < count; i++)
     {
         if (!entries[i].is_dir)
