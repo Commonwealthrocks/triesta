@@ -1,5 +1,5 @@
 // chkdsk.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,10 +13,15 @@ static u64 scanned_bytes__ = 0;
 static bool is_verbose__ = false;
 static void scan_tree(const char *path)
 {
-    struct tin_dirent entries[64];
-    int count = triesta_readdir(path, entries, 64);
-    if (count <= 0)
+    struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
+    if (!entries)
         return;
+    int count = triesta_readdir(path, entries, 1024);
+    if (count <= 0)
+    {
+        free(entries);
+        return;
+    }
     for (int i = 0; i < count; i++)
     {
         if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0 || strcmp(entries[i].name, "lost+found") == 0)
@@ -40,6 +45,7 @@ static void scan_tree(const char *path)
                 printf("  file: %s (%u byte(s))\n", subpath, entries[i].size);
         }
     }
+    free(entries);
 }
 static bool fetch_kv_u64(const char *sec, const char *end, const char *key, u64 *out_val)
 {
@@ -97,8 +103,7 @@ int main(int argc, char **argv)
                 {"-f, /f", "fix errors on disk"},
                 {"-v, /v", "verbose file list"},
                 {"-r, /r", "surface scan"},
-                {"-h, --help, /?, /h", "display this help and exit"}
-            };
+                {"-h, --help, /?, /h", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"chkdsk", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
