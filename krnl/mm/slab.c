@@ -1,5 +1,5 @@
 // slab.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "slab.h"
 #include "pmm.h"
 #include "core/lock.h"
@@ -48,6 +48,8 @@ static inline u32 fetch_slab_off(u32 obj_sz)
 static struct slab_hdr *mk_slab__(struct slab_cache *cache)
 {
     void *page = pmm__malloc_page_raw_flags(PMM_NO_RECLAIM);
+    if (!page && is_irq_enabled())
+        page = pmm__malloc_page_raw_flags(0U);
     if (!page)
         return 0;
     memset(page, 0, 64);
@@ -266,6 +268,58 @@ void mfree_slab(void *ptr)
     }
 out:
     spin_unlock_irqrestore(&cache->lock__, flags);
+}
+int slab__shrink(int max_pages)
+{
+    if (max_pages <= 0)
+        return 0;
+    int freed = 0;
+    for (int i = 0; i < SLAB_CACHE_COUNT && freed < max_pages; i++)
+    {
+        struct slab_cache *c = &slab_caches__[i];
+        struct slab_hdr *reap_head = 0;
+        irq_flags_t flags = irq_save();
+        if (!smp__trylock(&c->lock__))
+        {
+            irq_restore(flags);
+            continue;
+        }
+        while (c->empty_ && freed < max_pages)
+        {
+            struct slab_hdr *s = c->empty_;
+            rm_slab_node__(&c->empty_, s);
+            __atomic_store_n(&s->magic_, 0ULL, __ATOMIC_RELEASE);
+            s->next_ = reap_head;
+            reap_head = s;
+            freed++;
+        }
+        spin_unlock_irqrestore(&c->lock__, flags);
+        while (reap_head)
+        {
+            struct slab_hdr *s = reap_head;
+            reap_head = s->next_;
+            pmm__mfree_page((void *)s);
+        }
+    }
+    return freed;
+}
+u64 slab__empty_pages(void)
+{
+    u64 total = 0;
+    for (int i = 0; i < SLAB_CACHE_COUNT; i++)
+    {
+        struct slab_cache *c = &slab_caches__[i];
+        irq_flags_t flags = irq_save();
+        if (!smp__trylock(&c->lock__))
+        {
+            irq_restore(flags);
+            continue;
+        }
+        for (struct slab_hdr *s = c->empty_; s; s = s->next_)
+            total++;
+        spin_unlock_irqrestore(&c->lock__, flags);
+    }
+    return total;
 }
 void slab__dump_stats(void)
 {
