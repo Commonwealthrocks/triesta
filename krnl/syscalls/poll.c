@@ -1,5 +1,5 @@
 // poll.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -25,6 +25,8 @@ struct pollfd
 #define POLLERR 0x0008
 #define POLLHUP 0x0010
 #define POLLNVAL 0x0020
+#define POLLRDNORM 0x0040
+#define POLLWRNORM 0x0100
 extern volatile u64 timer_ticks__;
 static struct wait_queue poll_wq__ = {SMP_SPINLOCK_INIT, 0};
 static volatile u64 poll_gen__ = 0;
@@ -44,54 +46,76 @@ void poll__wait_gen(u64 seen_gen, bool has_timeout, u64 wake_tick)
 }
 u32 poll__eval_node(struct vfs_node *node, int fd, u32 req_events)
 {
+    u32 base_req = req_events;
+    if (req_events & POLLRDNORM)
+        base_req |= POLLIN;
+    if (req_events & POLLWRNORM)
+        base_req |= POLLOUT;
+    u32 rev = 0;
     if (node && node->poll_)
     {
         u32 raw = node->poll_(node);
-        return raw & (req_events | POLLERR | POLLHUP | POLLNVAL);
+        rev = raw & (base_req | POLLERR | POLLHUP | POLLNVAL);
     }
-    if (node && node->is_pty_)
-        return (u32)pty__poll_events(node, (i16)req_events);
-    if (node && node->is_socket_)
-        return (u32)sock__poll_events(node, (i16)req_events);
-    if (node && is_pipe_node(node))
-        return (u32)pipe__poll_events(node, (i16)req_events);
-    u32 rev = 0;
-    if (req_events & POLLIN)
+    else if (node && node->is_pty_)
     {
-        if (fd == 0 && !node && !is_vfs_redirected(0))
+        rev = (u32)pty__poll_events(node, (i16)base_req);
+    }
+    else if (node && node->is_socket_)
+    {
+        rev = (u32)sock__poll_events(node, (i16)base_req);
+    }
+    else if (node && is_pipe_node(node))
+    {
+        rev = (u32)pipe__poll_events(node, (i16)base_req);
+    }
+    else
+    {
+        if (base_req & POLLIN)
         {
-            if (has_kbd_char())
-                rev |= POLLIN;
-        }
-        else if (node)
-        {
-            if (dev__is_tty(node))
+            if (fd == 0 && !node && !is_vfs_redirected(0))
             {
                 if (has_kbd_char())
                     rev |= POLLIN;
             }
-            else if (has_ipc_data(node))
+            else if (node)
             {
-                rev |= POLLIN;
-            }
-            else if (node->read_ && !can_ipc_write(node))
-            {
-                rev |= POLLIN;
+                if (dev__is_tty(node))
+                {
+                    if (has_kbd_char())
+                        rev |= POLLIN;
+                }
+                else if (has_ipc_data(node))
+                {
+                    rev |= POLLIN;
+                }
+                else if (node->read_ && !can_ipc_write(node))
+                {
+                    rev |= POLLIN;
+                }
             }
         }
-    }
-    if (req_events & POLLOUT)
-    {
-        if ((fd == 1 || fd == 2) && !node && !is_vfs_redirected(fd))
+        if (base_req & POLLOUT)
         {
-            rev |= POLLOUT;
-        }
-        else if (node)
-        {
-            if (can_ipc_write(node) || node->write_)
+            if ((fd == 1 || fd == 2) && !node && !is_vfs_redirected(fd))
+            {
                 rev |= POLLOUT;
+            }
+            else if (node)
+            {
+                if (can_ipc_write(node) || node->write_)
+                    rev |= POLLOUT;
+            }
         }
     }
+    if ((rev & POLLIN) && (req_events & POLLRDNORM))
+        rev |= POLLRDNORM;
+    if ((rev & POLLOUT) && (req_events & POLLWRNORM))
+        rev |= POLLWRNORM;
+    if (!(req_events & POLLIN))
+        rev &= ~(u32)POLLIN;
+    if (!(req_events & POLLOUT))
+        rev &= ~(u32)POLLOUT;
     return rev;
 }
 static int check_poll_fds(struct pollfd *fds, u64 nfds, u64 *out_next_tick)
