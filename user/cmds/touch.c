@@ -1,5 +1,5 @@
 // touch.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -12,11 +12,12 @@
 #include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: touch [options] <file...>\n");
-    printf("Update timestamps of each FILE to the current time, creating empty files as needed.\n\n");
-    printf("Options (supports both UNIX; and DOS / flags):\n");
-    printf("  -c, /c, /no-create   Do not create any files\n");
-    printf("  -h, --help, /?       Display this help and exit\n\n");
+    static const char *const usage[] = {"touch [options] <file...>"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-c, /c, /no-create", "do not create any files"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"touch", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
@@ -38,8 +39,7 @@ int main(int argc, char **argv)
     }
     if (nfiles == 0)
     {
-        printf("touch: missing file operand\n");
-        printf("Try 'touch --help' or 'touch /?' for more information.\n\n");
+        cmd__usage_err("touch", "missing file operand");
         return 1;
     }
     int ret = 0;
@@ -51,7 +51,7 @@ int main(int argc, char **argv)
         {
             if (utime(path, NULL) != 0)
             {
-                printf("touch: cannot update timestamps on '%s': %s\n\n", path, strerror(errno));
+                cmd__err_errno_line("touch", errno, "cannot update timestamps on '%s'", path);
                 ret = 1;
             }
         }
@@ -60,13 +60,15 @@ int main(int argc, char **argv)
             int wfd = open(path, O_WRONLY | O_CREAT, 0666);
             if (wfd < 0)
             {
-                printf("touch: cannot touch '%s': %s\n\n", path, strerror(errno));
+                cmd__err_errno_line("touch", errno, "cannot touch '%s'", path);
                 ret = 1;
             }
             else
                 close(wfd);
         }
     }
+    if (ret != 0)
+        fprintf(stderr, "\n");
     return ret;
 }
 
