@@ -1,5 +1,5 @@
 // r8169.c
-// last updated: 15/12/2026
+// last updated: 23/12/2026
 #include "r8169.h"
 #include "netdev.h"
 #include "pci.h"
@@ -137,20 +137,9 @@ static int r8169__send(void *ctx, const void *data, u16 len)
     c->tx_ring_[idx].opts1_ = R8169_DESC_OWN | R8169_DESC_FS | R8169_DESC_LS | eor | (u32)(send_len & 0x3FFFU);
     c->tx_cur_ = (u16)((idx + 1U) % R8169_NUM_TX);
     r8169_w8(c->mmio_, R8169_REG_TPPOLL, 0x40U);
-    start = tsc__fetch_us();
-    bool is_done = false;
-    while (tsc__fetch_us() - start < 500000ULL)
-    {
-        if (!(c->tx_ring_[idx].opts1_ & R8169_DESC_OWN))
-        {
-            is_done = true;
-            break;
-        }
-        __asm__ __volatile__("pause");
-    }
     spin_unlock_irqrestore(&c->lock_, flags);
     csprng__add_entropy_u64((u64)send_len ^ ((u64)idx << 16));
-    return is_done ? 0 : -err_timedout;
+    return 0;
 }
 static int r8169__poll(void *ctx, void *out_buf, usize out_cap)
 {
