@@ -61,6 +61,62 @@ struct acpi_madt_iso
     u32 gsi_;
     u16 flags_;
 } __attribute__((packed));
+struct acpi_gas
+{
+    u8 addr_space_id_;
+    u8 reg_bit_width_;
+    u8 reg_bit_offset_;
+    u8 access_size_;
+    u64 addr_;
+} __attribute__((packed));
+struct acpi_fadt
+{
+    struct acpi_sdt_hdr hdr_;
+    u32 firmware_ctrl_;
+    u32 dsdt_addr_;
+    u8 rsv0_;
+    u8 preferred_pm_profile_;
+    u16 sci_int_;
+    u32 smi_cmd_;
+    u8 acpi_enable_;
+    u8 acpi_disable_;
+    u8 s4bios_req_;
+    u8 pstate_cnt_;
+    u32 pm1a_evt_blk_;
+    u32 pm1b_evt_blk_;
+    u32 pm1a_cnt_blk_;
+    u32 pm1b_cnt_blk_;
+    u32 pm2_cnt_blk_;
+    u32 pm_tmr_blk_;
+    u32 gpe0_blk_;
+    u32 gpe1_blk_;
+    u8 pm1_evt_len_;
+    u8 pm1_cnt_len_;
+    u8 pm2_cnt_len_;
+    u8 pm_tmr_len_;
+    u8 gpe0_blk_len_;
+    u8 gpe1_blk_len_;
+    u8 gpe1_base_;
+    u8 cst_cnt_;
+    u16 p_lvl2_lat_;
+    u16 p_lvl3_lat_;
+    u16 flush_size_;
+    u16 flush_stride_;
+    u8 duty_offset_;
+    u8 duty_width_;
+    u8 day_alrm_;
+    u8 mon_alrm_;
+    u8 century_;
+    u16 iapc_boot_arch_;
+    u8 rsv1_;
+    u32 flags_;
+    struct acpi_gas reset_reg_;
+    u8 reset_value_;
+    u16 arm_boot_arch_;
+    u8 fadt_minor_ver_;
+    u64 x_firmware_ctrl_;
+    u64 x_dsdt_addr_;
+} __attribute__((packed));
 struct smp_cpu_info
 {
     u8 acpi_id_;
@@ -75,5 +131,8 @@ struct smp_cpu_info *acpi__fetch_cpu(int idx);
 u64 acpi__fetch_lapic_addr(void);
 u64 acpi__fetch_ioapic_addr(void);
 u64 acpi__fetch_vmgenid_phys(void);
+bool acpi__shutdown(void);
+bool acpi__reboot(void);
+u32 acpi__map_isa_irq(u8 isa_irq);
 
 // end
