@@ -1,8 +1,9 @@
 // dirname.c
-// last updated: 29/11/2026
+// last updated: 04/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
+#define CMD_NO_FS_PROBE 1
 #include "cmd_common.h"
 static void print_dir(const char *path, bool zero_end)
 {
