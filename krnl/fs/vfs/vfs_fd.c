@@ -12,13 +12,13 @@ static smp_spinlock_t fd_lock__ = SMP_SPINLOCK_INIT;
 struct vfs_node **vfs__fetch_cur_fds(void)
 {
     if (cur_task)
-        return cur_task->fds_;
+        return task__fds(cur_task);
     return fd_table__;
 }
 u8 *vfs__fetch_cur_fd_flags(void)
 {
     if (cur_task)
-        return cur_task->fd_flags_;
+        return task__fd_flags(cur_task);
     return fd_flags_table__;
 }
 void vfs__init(void)
@@ -84,7 +84,7 @@ struct vfs_node *vfs__get_fd(int fd)
     spin_unlock_irqrestore(&fd_lock__, flags);
     return node;
 }
-int vfs__alloc_fd(struct vfs_node *node)
+int vfs__install_fd(struct vfs_node *node, u8 fd_flags_val)
 {
     if (!node)
         return -err_inval;
@@ -99,13 +99,17 @@ int vfs__alloc_fd(struct vfs_node *node)
             if (node->refcount_ == 0)
                 node->refcount_ = 1;
             fds[i] = node;
-            fd_flags[i] = 0;
+            fd_flags[i] = fd_flags_val;
             spin_unlock_irqrestore(&fd_lock__, flags);
             return i;
         }
     }
     spin_unlock_irqrestore(&fd_lock__, flags);
     return -err_mfile;
+}
+int vfs__alloc_fd(struct vfs_node *node)
+{
+    return vfs__install_fd(node, 0);
 }
 void vfs__close(int fd)
 {
