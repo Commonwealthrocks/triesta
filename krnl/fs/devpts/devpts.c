@@ -1,6 +1,6 @@
 // devpts.c
-// last updated: 01/12/2026
-#include "devpts.h"
+// last updated: 14/12/2026
+#include "fs/devpts.h"
 #include "posix/errno.h"
 #include "core/task.h"
 #include "dlib/string.h"
