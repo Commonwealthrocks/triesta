@@ -518,18 +518,15 @@ void vfs__getcwd_win(char *out_buf, int buf_sz)
     if (!rel || (rel[0] == '/' && rel[1] == '\0') || rel[0] == '\0')
     {
         if (out_idx < buf_sz - 1)
-            out_buf[out_idx++] = '\\';
+            out_buf[out_idx++] = '/';
     }
     else
     {
         int in_idx = 0;
         if (rel[0] != '/' && out_idx < buf_sz - 1)
-            out_buf[out_idx++] = '\\';
+            out_buf[out_idx++] = '/';
         while (rel[in_idx] && out_idx < buf_sz - 1)
-        {
-            out_buf[out_idx++] = (rel[in_idx] == '/') ? '\\' : rel[in_idx];
-            in_idx++;
-        }
+            out_buf[out_idx++] = rel[in_idx++];
     }
     out_buf[out_idx] = '\0';
 }
