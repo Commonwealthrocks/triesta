@@ -1,5 +1,5 @@
 // chmod.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,11 +14,11 @@ static void print_help(void)
         "chmod [options] <octal | symbolic> <file...>",
         "chmod [options] --flags=<spec> [mode] <file...>"};
     static const struct cmd_opt_doc opts[] = {
-        {"-R, -r, /s, /r", "change files and directories recursively"},
-        {"-v, /v, /V", "output a diagnostic for every file processed"},
-        {"-c, /c", "report only when a change is made"},
+        {"-R, -r", "change files and directories recursively"},
+        {"-v", "output a diagnostic for every file processed"},
+        {"-c", "report only when a change is made"},
         {"--flags=<spec>", "also update inode flags (ex +r,-h,+i)"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"chmod", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -313,21 +313,6 @@ int main(int argc, char **argv)
             {
                 print_help();
                 return 0;
-            }
-            if (cmd__match_slash_ci(arg, "r") || cmd__match_slash_ci(arg, "s"))
-            {
-                is_recursive = true;
-                continue;
-            }
-            if (cmd__match_slash_ci(arg, "v"))
-            {
-                is_verbose = true;
-                continue;
-            }
-            if (cmd__match_slash_ci(arg, "c"))
-            {
-                is_changes = true;
-                continue;
             }
             if (arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
             {
