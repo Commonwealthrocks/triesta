@@ -1,5 +1,5 @@
 // tsc.c
-// last updated: 14/12/2026
+// last updated: 21/12/2026
 #include "arch/tsc.h"
 #include "drivers/hpet.h"
 #include "core/serial.h"
@@ -70,6 +70,7 @@ void tsc__init(void)
     }
     else
     {
+        bool is_cal_ok = false;
         const char *wait_src = 0;
         u64 t0 = fetch_rdtsc();
         u64 waited_us = hpet__calib_wait_us(10000ULL, &wait_src);
@@ -82,9 +83,10 @@ void tsc__init(void)
             {
                 tsc_khz__ = meas;
                 cal_src = wait_src ? wait_src : "ref";
+                is_cal_ok = true;
             }
         }
-        else if (is_cpuid16_khz(&khz))
+        if (!is_cal_ok && is_cpuid16_khz(&khz))
         {
             tsc_khz__ = khz;
             cal_src = "CPUID 0x16";
