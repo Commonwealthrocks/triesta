@@ -1,5 +1,5 @@
 // elf_reloc.c
-// last updated: 19/11/2026
+// last updated: 28/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -219,11 +219,17 @@ void elf__fetch_obj_init(u64 *pml4, u64 base, u64 dt_init, u64 dt_init_array, u6
     if (dt_init_array && dt_init_arraysz >= 8)
     {
         u64 cnt = dt_init_arraysz / 8ULL;
+        if (cnt > (u64)MAX_INIT_FINI_FNS)
+            cnt = (u64)MAX_INIT_FINI_FNS;
         for (u64 i = 0; i < cnt && out->num_inits_ < MAX_INIT_FINI_FNS; i++)
         {
+            u64 off = i * 8ULL;
+            if (dt_init_array > ELF_USER_VADDR_MAX - base || base + dt_init_array > ELF_USER_VADDR_MAX - off)
+                break;
             u64 fn = 0;
-            if (elf__read_vmm_virt(pml4, base + dt_init_array + (i * 8ULL), &fn, 8) == 0 &&
-                fn != 0)
+            if (elf__read_vmm_virt(pml4, base + dt_init_array + off, &fn, 8) != 0)
+                break;
+            if (fn != 0)
                 out->init_fns_[out->num_inits_++] = fn;
         }
     }
@@ -235,11 +241,17 @@ void elf__fetch_obj_fini(u64 *pml4, u64 base, u64 dt_fini, u64 dt_fini_array, u6
     if (dt_fini_array && dt_fini_arraysz >= 8)
     {
         u64 cnt = dt_fini_arraysz / 8ULL;
+        if (cnt > (u64)MAX_INIT_FINI_FNS)
+            cnt = (u64)MAX_INIT_FINI_FNS;
         for (u64 i = cnt; i > 0 && out->num_finis_ < MAX_INIT_FINI_FNS; i--)
         {
+            u64 off = (i - 1ULL) * 8ULL;
+            if (dt_fini_array > ELF_USER_VADDR_MAX - base || base + dt_fini_array > ELF_USER_VADDR_MAX - off)
+                break;
             u64 fn = 0;
-            if (elf__read_vmm_virt(pml4, base + dt_fini_array + ((i - 1) * 8ULL), &fn, 8) == 0 &&
-                fn != 0)
+            if (elf__read_vmm_virt(pml4, base + dt_fini_array + off, &fn, 8) != 0)
+                break;
+            if (fn != 0)
                 out->fini_fns_[out->num_finis_++] = fn;
         }
     }
