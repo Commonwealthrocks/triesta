@@ -1,5 +1,5 @@
 // crt0.c
-// last updated: 20/11/2026
+// last updated: 28/11/2026
 #include <stdlib.h>
 #include <triesta_types.h>
 #include <unistd.h>
@@ -32,7 +32,7 @@ static void run_static_finis(void)
     if (_fini)
         _fini();
 }
-int __libc_start_main(u64 *sp);
+__attribute__((no_stack_protector)) int __libc_start_main(u64 *sp);
 __asm__(".section .text.entry\n"
         ".global _start\n"
 #ifdef __ELF__
@@ -91,7 +91,7 @@ static int parse_fallback_cmdline(char *cmdline, char **argv, int cap)
     argv[argc] = NULL;
     return argc;
 }
-int __libc_start_main(u64 *sp)
+__attribute__((no_stack_protector)) int __libc_start_main(u64 *sp)
 {
     static char cmdline__[1024];
     static char *fallback_argv__[128];
