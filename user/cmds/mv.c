@@ -1,5 +1,5 @@
 // mv.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,11 +31,13 @@ int main(int argc, char **argv)
             is_verbose = true;
         else if (is_help_flag(argv[i]))
         {
-            printf("usage: mv [options] <source...> <destination>\n\n");
-            printf("Options:\n");
-            printf("  -f, /y, /f, -y  Force overwrite destination files\n");
-            printf("  -v, /v          Explain what is being done\n");
-            printf("  -h, /?, --help  Show this help message\n\n");
+            static const char *const usage[] = {"mv [options] <source...> <destination>"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-f, -y, /f, /y", "force overwrite destination files"},
+                {"-v, /v, /V", "explain what is being done"},
+                {"-h, --help, /?, /h", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"mv", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             return 0;
         }
         else if (num_targets < 128)
@@ -43,8 +45,7 @@ int main(int argc, char **argv)
     }
     if (num_targets < 2)
     {
-        printf("Usage: mv [-f | /y] [-v | /v] <source...> <destination>\n");
-        printf("move or rename files and directories.\n\n");
+        cmd__usage_err("mv", "missing file operand");
         return 1;
     }
     (void)is_force;
@@ -53,10 +54,11 @@ int main(int argc, char **argv)
     bool is_dst_dir = (stat(dst, &st_dst) == 0 && st_dst.is_dir);
     if (num_targets > 2 && !is_dst_dir)
     {
-        printf("\033[31mmv:\033[0m target '%s' is not a directory.\n\n", dst);
+        cmd__err("mv", "target '%s' is not a directory", dst);
         return 1;
     }
     int errs = 0;
+    bool printed_info = false;
     for (int s = 0; s < num_targets - 1; s++)
     {
         const char *src = targets[s];
@@ -67,12 +69,19 @@ int main(int argc, char **argv)
             snprintf(final_dst, sizeof(final_dst), "%s", dst);
         if (rename(src, final_dst) != 0)
         {
-            printf("\033[31mmv:\033[0m cannot move '%s' to '%s': %s.\n\n", src, final_dst, strerror(errno));
+            cmd__err_errno_line("mv", errno, "cannot move '%s' to '%s'", src, final_dst);
             errs++;
         }
         else if (is_verbose)
-            printf("\033[32mmv:\033[0m moved '%s' -> '%s'.\n\n", src, final_dst);
+        {
+            cmd__info_line("mv", "moved '%s' -> '%s'", src, final_dst);
+            printed_info = true;
+        }
     }
+    if (printed_info)
+        printf("\n");
+    if (errs > 0)
+        fprintf(stderr, "\n");
     return errs > 0 ? 1 : 0;
 }
 
