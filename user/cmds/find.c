@@ -1,5 +1,5 @@
 // find.c
-// last updated: 12/12/2026
+// last updated: 22/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <fnmatch.h>
@@ -41,6 +41,7 @@ static int ntoks__ = 0;
 static int max_depth__ = 1024;
 static int min_depth__ = 0;
 static bool has_action__ = false;
+static bool is_depth_first__ = false;
 static int eval_idx__ = 0;
 static bool pruned_cur__ = false;
 static int find_err__ = 0;
@@ -242,36 +243,40 @@ static void walk_find(const char *path, int depth)
         return;
     }
     pruned_cur__ = false;
-    if (depth >= min_depth__)
+    if (!is_depth_first__ && depth >= min_depth__)
     {
         eval_idx__ = 0;
         bool matched = (ntoks__ == 0) ? true : eval_or(path, &st);
         if (matched && !has_action__)
             printf("%s\n", path);
     }
-    if (pruned_cur__ || depth >= max_depth__)
-        return;
-    if (!(st.is_dir || S_ISDIR(st.st_mode)) || S_ISLNK(st.st_mode))
-        return;
-    if (cmd__is_drives_root_dir(path) || !cmd__walk_enter(&find_guard__, path, depth == 0))
-        return;
-    int count = 0;
-    struct tin_dirent *entries = cmd__alloc_readdir("find", path, 1024, &count, &find_err__);
-    if (!entries)
+    if (!pruned_cur__ && depth < max_depth__ &&
+        (st.is_dir || S_ISDIR(st.st_mode)) && !S_ISLNK(st.st_mode) &&
+        !cmd__is_drives_root_dir(path) && cmd__walk_enter(&find_guard__, path, depth == 0))
     {
+        int count = 0;
+        struct tin_dirent *entries = cmd__alloc_readdir("find", path, 1024, &count, &find_err__);
+        if (entries)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
+                    continue;
+                char child[1024];
+                cmd__join_path(child, sizeof(child), path, entries[i].name);
+                walk_find(child, depth + 1);
+            }
+            free(entries);
+        }
         cmd__walk_leave(&find_guard__);
-        return;
     }
-    for (int i = 0; i < count; i++)
+    if (is_depth_first__ && depth >= min_depth__)
     {
-        if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
-            continue;
-        char child[1024];
-        cmd__join_path(child, sizeof(child), path, entries[i].name);
-        walk_find(child, depth + 1);
+        eval_idx__ = 0;
+        bool matched = (ntoks__ == 0) ? true : eval_or(path, &st);
+        if (matched && !has_action__)
+            printf("%s\n", path);
     }
-    free(entries);
-    cmd__walk_leave(&find_guard__);
 }
 int main(int argc, char **argv)
 {
@@ -330,9 +335,12 @@ int main(int argc, char **argv)
             has_action__ = true;
             toks__[ntoks__++] = (struct find_tok){FOP_PRINT0, NULL, NULL, 0};
         }
+        else if (strcmp(a, "-depth") == 0)
+            is_depth_first__ = true;
         else if (strcmp(a, "-delete") == 0)
         {
             has_action__ = true;
+            is_depth_first__ = true;
             toks__[ntoks__++] = (struct find_tok){FOP_DELETE, NULL, NULL, 0};
         }
         else if (strcmp(a, "-prune") == 0)
