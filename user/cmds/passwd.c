@@ -1,5 +1,5 @@
 // passwd.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -74,15 +74,20 @@ int main(int argc, char **argv)
             printf("current password: ");
             char old_pass[128] = {0};
             if (cmd__read_password(old_pass, sizeof(old_pass)) != 0)
+            {
+                explicit_bzero(stored_hash, sizeof(stored_hash));
                 return 130;
+            }
             bool is_ok = (argon2id_verify_encoded(old_pass, stored_hash) == 0);
             explicit_bzero(old_pass, sizeof(old_pass));
+            explicit_bzero(stored_hash, sizeof(stored_hash));
             if (!is_ok)
             {
                 cmd__err("passwd", "authentication failure");
                 return 1;
             }
         }
+        explicit_bzero(stored_hash, sizeof(stored_hash));
     }
     printf("new password: ");
     char new_pass[128] = {0};
@@ -105,6 +110,11 @@ int main(int argc, char **argv)
     }
     if (new_pass[0] == '\0')
     {
+        if (ruid != 0)
+        {
+            cmd__err("passwd", "password cannot be empty");
+            return 1;
+        }
         ini_set_string(USERS_CONF, target_user, "password", "");
         cmd__info("passwd", "password cleared for user '%s'", target_user);
         return 0;
@@ -130,7 +140,9 @@ int main(int argc, char **argv)
     argon2id_encode(hash, ARGON2ID_HASHLEN, salt, ARGON2ID_SALTLEN, encoded);
     explicit_bzero(hash, sizeof(hash));
     explicit_bzero(salt, sizeof(salt));
-    if (ini_set_string(USERS_CONF, target_user, "password", encoded) != 0)
+    int wres = ini_set_string(USERS_CONF, target_user, "password", encoded);
+    explicit_bzero(encoded, sizeof(encoded));
+    if (wres != 0)
     {
         cmd__err("passwd", "failed to write user database");
         return 1;
