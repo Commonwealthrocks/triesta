@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -45,6 +45,7 @@ void shell__sync_path_policy_env(void);
 bool shell__apply_policy_var(const char *name, const char *val, bool *out_handled);
 void shell__fmt_prompt(char *out_buf, usize cap);
 bool shell__try_call_func(const char *cmd, int argc, char **argv, int *out_rc);
+bool has_shell_funcs(void);
 bool shell__is_func_defined(const char *name);
 bool shell__is_builtin_name(const char *name);
 bool is_shell_posix_builtin_done(int argc, char **argv, int *out_rc);
