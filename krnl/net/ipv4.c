@@ -1,5 +1,5 @@
 // ipv4.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "ipv4.h"
 #include "net.h"
 #include "arp.h"
@@ -36,6 +36,9 @@ void ipv4__recv(const void *payload, u16 len)
     if (hdr_len < (int)sizeof(struct ipv4_hdr) || hdr_len > (int)len)
         return;
     if (net__cksum(ip, hdr_len) != 0)
+        return;
+    u16 frag = net__ntohs(ip->frag_offset_);
+    if ((frag & 0x3FFFU) != 0)
         return;
     u16 total_len = net__ntohs(ip->len_);
     if (total_len < (u16)hdr_len || total_len > len)
