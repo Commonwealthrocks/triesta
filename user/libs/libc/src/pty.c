@@ -212,5 +212,12 @@ pid_t forkpty(int *amaster, char *name, const struct termios *termp, const struc
         close(master);
     return pid;
 }
+char *ctermid(char *s)
+{
+    static char ctermid_buf__[L_ctermid];
+    char *dst = s ? s : ctermid_buf__;
+    memcpy(dst, "/dev/tty", 9);
+    return dst;
+}
 
 // end
