@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "fs/ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -1642,14 +1642,14 @@ static int ramfs__set_flags(struct vfs_mount *mount, const char *path, u32 new_f
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
-static int ramfs__utime(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime)
+static int ramfs__utime(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime, bool is_follow)
 {
     (void)atime;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int idx = -1;
-    int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, 0, 0, true);
+    int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, 0, 0, is_follow);
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
