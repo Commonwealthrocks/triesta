@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -520,10 +520,9 @@ void task__yield(void)
     __asm__ __volatile__("sti\n\thlt\n\tcli");
     irq_restore(flags);
 }
-void task__unblock_all(void)
+// locked: caller holds global_task_lock__ ->
+void task__unblock_all_locked__(void)
 {
-    irq_flags_t flags;
-    spin_lock_irqsave(&global_task_lock__, &flags);
     if (task_queue__)
     {
         struct task *t = task_queue__;
@@ -540,6 +539,12 @@ void task__unblock_all(void)
     }
     if (main_task__.state_ == _task_blocked)
         main_task__.state_ = _task_running;
+}
+void task__unblock_all(void)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    task__unblock_all_locked__();
     spin_unlock_irqrestore(&global_task_lock__, flags);
 }
 
