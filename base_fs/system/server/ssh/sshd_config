@@ -1,0 +1,18 @@
+Port 22
+AddressFamily inet
+ListenAddress 0.0.0.0
+
+HostKey /System/Server/ssh/ssh_host_ed25519_key
+
+PermitRootLogin no
+PasswordAuthentication yes
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+
+StrictModes yes
+MaxAuthTries 4
+LoginGraceTime 60
+Subsystem sftp /System/Server/sftp-server.elf
+PidFile /System/Server/sshd.pid
