@@ -1,5 +1,5 @@
 // tin_ipc.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "core/wait.h"
@@ -785,6 +785,7 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
                 cur_task->state_ = _task_running;
                 break;
             }
+            smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
             __asm__ __volatile__("sti\n\thlt\n\tcli");
         }
         if (cur_task->state_ != _task_dead)
