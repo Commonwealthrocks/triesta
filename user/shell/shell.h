@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -18,6 +18,14 @@ extern bool shell_errexit__;
 extern int shell_loop_ctrl__;
 extern bool shell_func_returning__;
 extern int shell_func_retcode__;
+extern enum cmd_path_divisor shell_path_div__;
+extern enum cmd_path_display shell_path_disp__;
+bool shell__set_path_divisor(const char *val);
+bool shell__set_path_display(const char *val);
+enum cmd_path_display shell__eff_path_display(void);
+void shell__sync_path_policy_env(void);
+bool shell__apply_policy_var(const char *name, const char *val, bool *out_handled);
+void shell__fmt_prompt(char *out_buf, usize cap);
 bool shell__try_call_func(const char *cmd, int argc, char **argv, int *out_rc);
 extern const char *shell_arg0__;
 extern char **shell_pos_argv__;
@@ -63,9 +71,17 @@ int shell__exec_one_ex(char *input, bool is_bg);
 int shell__exec_script(const char *path);
 int shell__exec_cmd(char *input);
 #include "jobs.h"
+static inline bool is_shell_path_sep(char c)
+{
+    if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
+        return c == '/';
+    if (shell_path_div__ == CMD_DIV_BACKSLASH)
+        return c == '\\';
+    return c == '/' || c == '\\';
+}
 static inline bool is_shell_escape_char(char c)
 {
-    if (shell_posix_mode__ && c != '\0')
+    if ((shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH) && c != '\0')
         return true;
     return c == '"' || c == '\'' || c == '\\' || c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '(' || c == ')' || c == '$' || c == '*' || c == '?';
 }
