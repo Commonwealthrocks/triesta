@@ -1,5 +1,5 @@
 // mman.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <errno.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -60,11 +60,7 @@ int munlockall(void)
 }
 int msync(void *addr, size_t length, int flags)
 {
-    (void)addr;
-    (void)length;
-    (void)flags;
-    syscall0(SYS_SYNC);
-    return 0;
+    return (int)__syscall_ret(syscall3(SYS_MSYNC, (i64)addr, (i64)length, (i64)flags));
 }
 
 // end
