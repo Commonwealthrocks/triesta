@@ -1,5 +1,5 @@
 // chmod.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -314,17 +314,17 @@ int main(int argc, char **argv)
                 print_help();
                 return 0;
             }
-            if (strcmp(arg, "/r") == 0 || strcmp(arg, "/R") == 0 || strcmp(arg, "/s") == 0 || strcmp(arg, "/S") == 0)
+            if (cmd__match_slash_ci(arg, "r") || cmd__match_slash_ci(arg, "s"))
             {
                 is_recursive = true;
                 continue;
             }
-            if (strcmp(arg, "/v") == 0 || strcmp(arg, "/V") == 0)
+            if (cmd__match_slash_ci(arg, "v"))
             {
                 is_verbose = true;
                 continue;
             }
-            if (strcmp(arg, "/c") == 0)
+            if (cmd__match_slash_ci(arg, "c"))
             {
                 is_changes = true;
                 continue;
