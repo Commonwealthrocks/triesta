@@ -1,5 +1,5 @@
 // ls.c
-// last updated: 17/11/2026
+// last updated: 20/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +20,8 @@ static const char *fetch_classify_suffix(bool is_dir, u32 mode, bool is_classify
 {
     if (!is_classify)
         return "";
+    if (S_ISLNK(mode))
+        return "@";
     if (is_dir)
         return "/";
     if (mode & 0111)
@@ -37,13 +39,13 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
             char full_path[256];
             struct stat st;
             cmd__join_path(full_path, sizeof(full_path), dir_path, name);
-            if (stat(full_path, &st) == 0 && st.mode)
+            if (lstat(full_path, &st) == 0 && st.mode)
                 mode = st.mode;
         }
         else if (opts->is_classify_ && !is_dir)
         {
             struct stat st;
-            if (stat(name, &st) == 0 && st.mode)
+            if (lstat(name, &st) == 0 && st.mode)
                 mode = st.mode;
         }
         const char *suf = fetch_classify_suffix(is_dir, mode, opts->is_classify_);
@@ -73,10 +75,14 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
         struct stat st;
         u32 mode = is_dir ? 0755 : 0644;
         u32 uid = 0, gid = 0;
-        if (stat(full_path, &st) == 0)
+        bool entry_is_dir = is_dir;
+        if (lstat(full_path, &st) == 0)
         {
             if (st.mode)
+            {
                 mode = st.mode;
+                entry_is_dir = S_ISDIR(mode);
+            }
             uid = st.uid;
             gid = st.gid;
             size = st.size;
@@ -87,7 +93,7 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
         char flags_str[16];
         cmd__fmt_flags_short(raw_fl, flags_str, sizeof(flags_str));
         char mode_str[16];
-        cmd__fmt_mode(mode, is_dir, mode_str);
+        cmd__fmt_mode(mode, entry_is_dir, mode_str);
         char owner_str[32];
         char group_str[32];
         if (opts->is_numeric_)
@@ -100,8 +106,21 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
             cmd__uid_to_name(uid, owner_str, sizeof(owner_str));
             cmd__gid_to_name(gid, group_str, sizeof(group_str));
         }
-        const char *suf = fetch_classify_suffix(is_dir, mode, opts->is_classify_);
-        if (is_dir)
+        const char *suf = fetch_classify_suffix(entry_is_dir, mode, opts->is_classify_);
+        if (S_ISLNK(mode))
+        {
+            char target[256];
+            ssize_t tlen = readlink(full_path, target, sizeof(target) - 1);
+            if (tlen < 0)
+                tlen = 0;
+            target[tlen] = '\0';
+            printf("%s %s %2d %-8s %-8s %8u %s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, size, name, suf, target);
+            if (out_files)
+                (*out_files)++;
+            if (out_size)
+                (*out_size) += size;
+        }
+        else if (entry_is_dir)
         {
             printf("%s %s %2d %-8s %-8s %8u \033[34m%s\033[0m%s\n", mode_str, flags_str, 2, owner_str, group_str, size, name, suf);
             if (out_dirs)
@@ -129,7 +148,7 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
                 cmd__join_path(full_path, sizeof(full_path), dir_path, name);
             else
                 snprintf(full_path, sizeof(full_path), "%s", name);
-            if (stat(full_path, &st) == 0 && st.mode)
+            if (lstat(full_path, &st) == 0 && st.mode)
                 mode = st.mode;
         }
         suf = fetch_classify_suffix(is_dir, mode, true);
