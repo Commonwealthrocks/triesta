@@ -1604,6 +1604,11 @@ int task__kill_pid(int pid)
         return -err_perm;
     return task__send_sig_pid(pid, 15);
 }
+static volatile u64 oom_kill_cnt__ = 0;
+u64 task__oom_kill_count(void)
+{
+    return __atomic_load_n(&oom_kill_cnt__, __ATOMIC_RELAXED);
+}
 static bool is_oom_protected_task(const struct task *t)
 {
     if (!t || !t->is_ring3_ || t->state_ == _task_dead)
@@ -1615,28 +1620,46 @@ static bool is_oom_protected_task(const struct task *t)
         return true;
     return false;
 }
+static bool is_oom_soft_daemon(const struct task *t)
+{
+    if (!t)
+        return false;
+    if (strcmp(t->exe_path_, "/System/shell.elf") == 0 ||
+        strcmp(t->exe_path_, "/System/telnetd.elf") == 0 ||
+        strcmp(t->exe_path_, "/System/sshd.elf") == 0)
+        return true;
+    return false;
+}
 static u64 task__oom_score_locked(const struct task *t)
 {
-    u64 score = 0;
+    u64 rss_bytes = 0;
+    u64 vma_bytes = 0;
     u64 hend = task__heap_end(t);
     if (hend > 0x800000000ULL)
-        score += (hend - 0x800000000ULL);
+        vma_bytes += (hend - 0x800000000ULL);
     if (t->vm_)
     {
         if (smp__trylock(&t->vm_->vm_lock__))
         {
+            if (t->vm_->cr3_)
+                rss_bytes = vmm__count_user_pages((u64 *)t->vm_->cr3_) * PAGE_SIZE;
             for (const struct vm_area *v = t->vm_->vmas_; v; v = v->next_)
             {
                 if (v->end_ > v->start_)
-                    score += (v->end_ - v->start_);
+                    vma_bytes += (v->end_ - v->start_);
             }
             smp__unlock(&t->vm_->vm_lock__);
         }
         else if (t->vm_->mmap_end_ > 0x1000000000ULL)
         {
-            score += (t->vm_->mmap_end_ - 0x1000000000ULL);
+            vma_bytes += (t->vm_->mmap_end_ - 0x1000000000ULL);
         }
     }
+    u64 score = (rss_bytes > 0) ? rss_bytes : (vma_bytes / 16ULL);
+    if (score == 0)
+        score = PAGE_SIZE;
+    if (is_oom_soft_daemon(t))
+        score = (score > 4ULL) ? (score / 4ULL) : 1ULL;
     return score;
 }
 int task__oom_kill_largest(void)
@@ -1644,9 +1667,12 @@ int task__oom_kill_largest(void)
     int victim_tgid = -1;
     u64 best_score = 0;
     bool is_victim_cur = false;
+    bool is_victim_soft = true;
     char victim_name[64];
     victim_name[0] = '\0';
     int cur_tgid = cur_task ? cur_task->tgid_ : -1;
+    int seen_tgids[64];
+    int seen_cnt = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&global_task_lock__, &flags);
     if (task_queue__)
@@ -1661,22 +1687,46 @@ int task__oom_kill_largest(void)
                     has_kill = (__atomic_load_n(&curr->vm_->shared_pending_signals_, __ATOMIC_ACQUIRE) & (1U << 9)) != 0;
                 if (has_kill)
                 {
+                    int dying_tgid = curr->tgid_;
                     spin_unlock_irqrestore(&global_task_lock__, flags);
-                    return 0;
+                    return dying_tgid;
                 }
             }
             if (!is_oom_protected_task(curr))
             {
-                u64 sc = task__oom_score_locked(curr);
-                bool is_cur = (curr->tgid_ == cur_tgid);
-                if (victim_tgid < 0 || sc > best_score || (sc == best_score && is_cur && !is_victim_cur))
+                bool is_dup = false;
+                for (int s = 0; s < seen_cnt; s++)
                 {
-                    victim_tgid = curr->tgid_;
-                    best_score = sc;
-                    is_victim_cur = is_cur;
-                    const char *nm = curr->exe_path_[0] ? curr->exe_path_ : curr->cmdline_;
-                    strncpy(victim_name, nm, sizeof(victim_name) - 1U);
-                    victim_name[sizeof(victim_name) - 1U] = '\0';
+                    if (seen_tgids[s] == curr->tgid_)
+                    {
+                        is_dup = true;
+                        break;
+                    }
+                }
+                if (!is_dup)
+                {
+                    if (seen_cnt < 64)
+                        seen_tgids[seen_cnt++] = curr->tgid_;
+                    u64 sc = task__oom_score_locked(curr);
+                    bool is_cur = (curr->tgid_ == cur_tgid);
+                    bool is_soft = is_oom_soft_daemon(curr);
+                    bool is_better = false;
+                    if (victim_tgid < 0)
+                        is_better = true;
+                    else if (!is_soft && is_victim_soft)
+                        is_better = true;
+                    else if (is_soft == is_victim_soft && (sc > best_score || (sc == best_score && is_cur && !is_victim_cur)))
+                        is_better = true;
+                    if (is_better)
+                    {
+                        victim_tgid = curr->tgid_;
+                        best_score = sc;
+                        is_victim_cur = is_cur;
+                        is_victim_soft = is_soft;
+                        const char *nm = curr->exe_path_[0] ? curr->exe_path_ : curr->cmdline_;
+                        strncpy(victim_name, nm, sizeof(victim_name) - 1U);
+                        victim_name[sizeof(victim_name) - 1U] = '\0';
+                    }
                 }
             }
             curr = curr->global_next_;
@@ -1692,6 +1742,7 @@ int task__oom_kill_largest(void)
     if (is_hit_cur && cur_task)
         cur_task->pending_signals_ |= (1U << 9);
     spin_unlock_irqrestore(&global_task_lock__, flags);
+    __atomic_add_fetch(&oom_kill_cnt__, 1ULL, __ATOMIC_RELAXED);
     serial__puts("oom: killed pid ");
     serial__put_dec((u64)victim_tgid);
     if (victim_name[0])
@@ -1700,7 +1751,9 @@ int task__oom_kill_largest(void)
         serial__puts(victim_name);
         serial__puts(")");
     }
-    serial__puts("\n");
+    serial__puts(" rss=");
+    serial__put_dec(best_score / 1024ULL);
+    serial__puts("KB\n");
     return victim_tgid;
 }
 
