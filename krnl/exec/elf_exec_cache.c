@@ -1,5 +1,5 @@
 // elf_exec_cache.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -11,7 +11,7 @@ static int fetch_exec_cache_budget(void)
 {
     u64 total_mem = pmm__fetch_total_mem();
     if (total_mem >= 768ULL * 1024ULL * 1024ULL)
-        return 32768;
+        return 49152;
     if (total_mem >= 256ULL * 1024ULL * 1024ULL)
         return 12288;
     return 0;
@@ -148,7 +148,7 @@ int elf__map_cached_exec(u64 *new_pml4, const struct exec_cache_entry *entry)
             }
             else
             {
-                u64 p = (u64)pmm__malloc_page();
+                u64 p = (u64)pmm__malloc_page_raw();
                 if (!p)
                     return -err_nomem;
                 memcpy((void *)p, (const void *)cp->phys_, 4096);
@@ -161,13 +161,11 @@ int elf__map_cached_exec(u64 *new_pml4, const struct exec_cache_entry *entry)
         }
         else
         {
-            u64 p = (u64)pmm__malloc_page();
+            u64 p = cp->phys_ ? (u64)pmm__malloc_page_raw() : (u64)pmm__malloc_page();
             if (!p)
                 return -err_nomem;
             if (cp->phys_)
                 memcpy((void *)p, (const void *)cp->phys_, 4096);
-            else
-                memset((void *)p, 0, 4096);
             if (!vmm__map_page(new_pml4, curr_vaddr, p, page_flags))
             {
                 pmm__mfree_page((void *)p);
@@ -294,7 +292,7 @@ void elf__add_exec_cache(const char *path, const struct stat *st, const struct e
                 }
                 else
                 {
-                    cached_phys = (u64)pmm__malloc_page();
+                    cached_phys = (u64)pmm__malloc_page_raw();
                     if (!cached_phys)
                     {
                         is_ok = false;
@@ -305,7 +303,7 @@ void elf__add_exec_cache(const char *path, const struct stat *st, const struct e
             }
             else if (!is_page_zero((const void *)src_phys))
             {
-                cached_phys = (u64)pmm__malloc_page();
+                cached_phys = (u64)pmm__malloc_page_raw();
                 if (!cached_phys)
                 {
                     is_ok = false;
