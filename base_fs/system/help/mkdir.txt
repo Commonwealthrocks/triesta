@@ -5,7 +5,7 @@ SYNOPSIS
     mkdir [options] <dir...>
 
 OPTIONS
-    -p, /p          Create parent directories as needed
-    -v, /v          Verbose output
-    -h, /?, --help  Show usage information
+    -p              Create parent directories as needed
+    -v              Verbose output
+    -h, --help      Show usage information
 
