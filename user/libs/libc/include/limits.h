@@ -1,5 +1,5 @@
 // limits.h
-// last updated: 16/12/2026
+// last updated: 26/12/2026
 #pragma once
 #define CHAR_BIT 8
 #define MB_LEN_MAX 16
@@ -26,12 +26,36 @@
 #define LLONG_MIN (-9223372036854775807LL - 1LL)
 #define LLONG_MAX 9223372036854775807LL
 #define ULLONG_MAX 18446744073709551615ULL
-#define _POSIX_PATH_MAX 256
+#define _POSIX_ARG_MAX 4096
+#define _POSIX_CHILD_MAX 25
+#define _POSIX_HOST_NAME_MAX 255
+#define _POSIX_LINE_MAX 2048
+#define _POSIX_LOGIN_NAME_MAX 9
 #define _POSIX_NAME_MAX 255
-#define PATH_MAX 1024
+#define _POSIX_NGROUPS_MAX 8
+#define _POSIX_OPEN_MAX 20
+#define _POSIX_PATH_MAX 256
+#define _POSIX_PIPE_BUF 512
+#define _POSIX_RE_DUP_MAX 255
+#define _POSIX_SYMLINK_MAX 255
+#define _POSIX_SYMLOOP_MAX 8
+#define _POSIX_THREAD_KEYS_MAX 128
+#define _POSIX_TTY_NAME_MAX 9
+#define ARG_MAX 2097152
+#define CHILD_MAX 4096
+#define HOST_NAME_MAX 255
+#define LINE_MAX 4096
+#define LOGIN_NAME_MAX 64
+#define PATH_MAX 4096
 #define NAME_MAX 255
+#define NGROUPS_MAX 64
 #define PIPE_BUF 4096
-#define OPEN_MAX 256
+#define OPEN_MAX 1024
 #define IOV_MAX 1024
+#define RE_DUP_MAX 255
+#define SYMLOOP_MAX 40
+#define TTY_NAME_MAX 64
+#define PAGESIZE 4096
+#define PAGE_SIZE 4096
 
 // end
