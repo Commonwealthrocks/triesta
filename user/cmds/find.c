@@ -1,5 +1,5 @@
 // find.c
-// last updated: 01/12/2026
+// last updated: 12/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <fnmatch.h>
@@ -46,9 +46,7 @@ static bool pruned_cur__ = false;
 static int find_err__ = 0;
 static const char *path_base(const char *p)
 {
-    const char *s = strrchr(p, '/');
-    const char *b = strrchr(p, '\\');
-    const char *sep = (b && (!s || b > s)) ? b : s;
+    const char *sep = strrchr(p, '/');
     return sep ? (sep + 1) : p;
 }
 static bool match_ci(const char *pat, const char *str)
