@@ -1,0 +1,6 @@
+NAME
+    uname - print system and kernel identification
+
+SYNOPSIS
+    uname [-a | -s | -n | -r | -v | -m | -o]
+
