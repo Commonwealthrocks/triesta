@@ -1,5 +1,5 @@
 // fuzz_perm.c
-// last updated: 29/11/2026
+// last updated: 16/12/2026
 #include "fuzz_common.h"
 #include "types.h"
 #include "core/task.h"
@@ -87,9 +87,11 @@ char *vfs__fetch_cur_cwd(void)
     static char fallback__[4] = "/";
     return fallback__;
 }
-void vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int sz)
+int vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int sz)
 {
-    path__norm_full(path, cwd, out_path, sz);
+    int rc = path__norm_full(path, cwd, out_path, sz);
+    if (rc < 0)
+        return rc;
     if (cur_task && cur_task->is_ring3_ && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
     {
         char joined[256];
@@ -115,6 +117,20 @@ void vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int 
         strncpy(out_path, joined, (usize)(sz - 1));
         out_path[sz - 1] = '\0';
     }
+    return 0;
+}
+int vfs__resolve_canon(const char *path, bool follow_last, char *out_path, int sz)
+{
+    (void)follow_last;
+    return vfs__norm_task_path(path, vfs__fetch_cur_cwd(), out_path, sz);
+}
+struct vfs_mount *vfs__resolve_mount_ref(const char *path, const char **out_rel_path)
+{
+    return vfs__resolve_mount(path, out_rel_path);
+}
+void vfs__mount_dec_ref(struct vfs_mount *m)
+{
+    (void)m;
 }
 int vfs__resolve_drive(const char *label, char *out_mount, int cap)
 {
@@ -291,13 +307,14 @@ int vfs__read(int fd, u8 *buf, int count)
     }
     return 0;
 }
-void vfs__close(int fd)
+int vfs__close(int fd)
 {
     if (fd >= 0 && fd < 8)
     {
         fz_open_kind__[fd] = 0;
         fz_open_pos__[fd] = 0;
     }
+    return 0;
 }
 static int fz_users_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
 {
@@ -322,6 +339,16 @@ struct vfs_node *vfs__open_node_detached(const char *path, int flags)
     n->read_ = fz_users_read;
     n->size_ = (u32)(sizeof(fz_users_ini__) - 1);
     return n;
+}
+struct vfs_node *vfs__open_node_abs(const char *abs_path, int flags)
+{
+    return vfs__open_node_detached(abs_path, flags);
+}
+int vfs__node_pread(struct vfs_node *node, u64 offset, u8 *buf, int count)
+{
+    if (!node || !node->read_ || !buf || count <= 0)
+        return 0;
+    return node->read_(node, offset, (u32)count, buf);
 }
 void vfs__rel_node(struct vfs_node *node)
 {
