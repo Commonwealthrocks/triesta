@@ -1,5 +1,5 @@
 // socket.h
-// last updated: 17/11/2026
+// last updated: 28/11/2026
 #pragma once
 #include <stdint.h>
 #include <sys/types.h>
@@ -31,6 +31,7 @@
 #define SOCK_CLOEXEC 0x80000
 #define MSG_DONTWAIT 0x1
 #define MSG_PEEK 0x2
+#define MSG_TRUNC 0x20
 #define MSG_WAITALL 0x100
 #define MSG_NOSIGNAL 0x4000
 #define SHUT_RD 0
@@ -94,7 +95,7 @@ struct cmsghdr
 #define CMSG_DATA(cmsg) ((unsigned char *)(cmsg) + CMSG_ALIGN(sizeof(struct cmsghdr)))
 #define CMSG_FIRSTHDR(mhdr) ((mhdr)->msg_controllen >= sizeof(struct cmsghdr) ? (struct cmsghdr *)(mhdr)->msg_control : (struct cmsghdr *)0)
 #define CMSG_NXTHDR(mhdr, cmsg) __cmsg_nxthdr((mhdr), (cmsg))
-static inline struct cmsghdr *__cmsg_nxthdr(const struct msghdr *mhdr, const struct cmsghdr *cmsg)
+static __inline__ struct cmsghdr *__cmsg_nxthdr(const struct msghdr *mhdr, const struct cmsghdr *cmsg)
 {
     if (!cmsg)
         return CMSG_FIRSTHDR(mhdr);
