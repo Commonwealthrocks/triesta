@@ -1,18 +1,19 @@
 // syscall.c
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #include <sys/syscall.h>
 #include <triesta_types.h>
+#include "tcb.h"
 #undef errno
 int errno = 0;
 int *__errno_location(void)
 {
-    return &errno;
+    return &__libc_cur_tcb()->errno_val_;
 }
 i64 __syscall_ret(i64 ret)
 {
     if (ret < 0)
     {
-        errno = (int)(-ret);
+        *__errno_location() = (int)(-ret);
         return -1;
     }
     return ret;
@@ -20,7 +21,7 @@ i64 __syscall_ret(i64 ret)
 i64 __syscall_keep_ret(i64 ret)
 {
     if (ret < 0)
-        errno = (int)(-ret);
+        *__errno_location() = (int)(-ret);
     return ret;
 }
 i64 syscall0(i64 num)
