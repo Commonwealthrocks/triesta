@@ -1,5 +1,5 @@
 // task.h
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -41,6 +41,7 @@ struct task_vm
     int tgid_;
     smp_spinlock_t vm_lock__;
     smp_spinlock_t sig_lock__;
+    smp_spinlock_t sandbox_lock__;
     u64 cr3_;
     u64 heap_end_;
     u64 mmap_end_;
@@ -51,6 +52,12 @@ struct task_vm
     struct mmap_shared_region *mmap_shared_;
     struct vm_area *vmas_;
     u64 tin_sysinfo_va_;
+    bool is_unveil_active_;
+    bool is_unveil_locked_;
+    int unveil_count_;
+    char (*unveil_paths_)[256];
+    u32 unveil_perms_[16];
+    bool is_exec_in_progress_;
     void (*sig_handlers_[32])(int);
     void (*sig_restorers_[32])(void);
     u32 sig_action_masks_[32];
@@ -201,8 +208,14 @@ int task__pop_deliverable_sig(struct task *t);
 void task__fatal_sig(int signum);
 void task__stop_cur(int signum);
 int task__exec_quiesce_threads(void);
+void task__sync_tgid_creds(const struct task *src);
+void task__sync_tgid_fs(const struct task *src);
+void task__sync_tgid_sandbox(const struct task *src);
+int task__clone_unveil(struct task *dst, struct task *src);
+int task__enq_thread_synced(struct task *th, struct task *src);
 int task__send_sig_tgkill(int tgid, int tid, int signum);
 struct task_vm *task_vm__create(u64 cr3, int tgid, u64 heap_end, u64 mmap_end);
+void task_vm__put(struct task_vm *vm);
 void task_vm__release(struct task *t);
 void task__reap_dead_threads(void);
 void task__kill_thread_group(int tgid, struct task *except);
