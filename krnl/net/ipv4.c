@@ -1,5 +1,5 @@
 // ipv4.c
-// last updated: 18/11/2026
+// last updated: 25/11/2026
 #include "ipv4.h"
 #include "net.h"
 #include "arp.h"
@@ -25,7 +25,7 @@ u16 net__cksum(const void *data, int len)
         sum = (sum & 0xFFFFU) + (sum >> 16);
     return (u16)(~sum);
 }
-void ipv4__recv(const void *payload, u16 len)
+void ipv4__recv(const void *payload, u16 len, bool is_loopback)
 {
     if (len < sizeof(struct ipv4_hdr))
         return;
@@ -43,10 +43,12 @@ void ipv4__recv(const void *payload, u16 len)
     u16 total_len = net__ntohs(ip->len_);
     if (total_len < (u16)hdr_len || total_len > len)
         return;
+    if (!is_loopback && ((ip->dest_ip_ & 0xFFU) == 127U || (ip->src_ip_ & 0xFFU) == 127U))
+        return;
     u32 my_ip = net__fetch_ip();
     u32 my_mask = net__fetch_subnet();
     u32 bcast = (my_ip != 0 && my_mask != 0) ? (my_ip | ~my_mask) : 0xFFFFFFFFU;
-    bool is_dst_ok = (ip->dest_ip_ == 0xFFFFFFFFU) || (my_ip != 0 && (ip->dest_ip_ == my_ip || ip->dest_ip_ == bcast)) || ((ip->dest_ip_ & 0xFFU) == 127U && (ip->src_ip_ & 0xFFU) == 127U) || (my_ip == 0 && ip->protocol_ == IPV4_PROTO_UDP);
+    bool is_dst_ok = (ip->dest_ip_ == 0xFFFFFFFFU) || (my_ip != 0 && (ip->dest_ip_ == my_ip || ip->dest_ip_ == bcast)) || (is_loopback && (ip->dest_ip_ & 0xFFU) == 127U && (ip->src_ip_ & 0xFFU) == 127U) || (my_ip == 0 && ip->protocol_ == IPV4_PROTO_UDP);
     if (!is_dst_ok)
         return;
     const void *ip_payload = (const u8 *)payload + hdr_len;
