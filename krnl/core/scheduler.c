@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -50,21 +50,20 @@ void sched__finish(u64 *reg_stack)
     }
     if (cur_task && cur_task->is_ring3_ &&
         cur_task->state_ == _task_running &&
-        (cur_task->pending_signals_ & ~cur_task->blocked_signals_) &&
+        task__pending_unblocked(cur_task) &&
         reg_stack && (reg_stack[16] & 3) == 3)
     {
-        for (int s = 1; s < 32; s++)
+        void (**handlers)(int) = task__sig_handlers(cur_task);
+        for (;;)
         {
-            u32 mask = 1U << s;
-            if (!((cur_task->pending_signals_ & mask) &&
-                  !(cur_task->blocked_signals_ & mask)))
-                continue;
-            void (*handler)(int) = cur_task->sig_handlers_[s];
-            cur_task->pending_signals_ &= ~mask;
+            int s = task__pop_deliverable_sig(cur_task);
+            if (s <= 0)
+                break;
+            void (*handler)(int) = handlers[s];
             if (s != 9 && handler == (void (*)(int))1)
                 continue;
             if (s == 9 || (handler == 0 && is_sig_fatal_default(s)))
-                task__terminate_cur(128 + s, s);
+                task__fatal_sig(s);
             u64 h_addr = (u64)handler;
             if (h_addr >= 0x400000000ULL && h_addr < 0x8000000000ULL)
             {
