@@ -1,8 +1,9 @@
 #!/bin/sh
 ## sysroot.sh
-## last updated: 18/11/2026
+## last updated: 28/11/2026
 set -eu
 sysroot="${SYSROOT:?}"
+obj_dir="${OBJ_DIR:-binary_files}"
 rm -rf "$sysroot/usr/include" "$sysroot/usr/lib" "$sysroot/lib"
 mkdir -p "$sysroot/usr/include/ncursesw" "$sysroot/usr/include/curl" "$sysroot/usr/lib" "$sysroot/lib" "$sysroot/usr/share/terminfo"
 cp -r user/libs/libc/include/* user/libs/libcrypto/include/* "$sysroot/usr/include/"
@@ -32,5 +33,14 @@ for sub in panel menu form; do
     cp "$sysroot/lib/lib${sub}w.so" "$sysroot/lib/lib$sub.so"
 done
 cp -a pkgs/ncurses/terminfo/* "$sysroot/usr/share/terminfo/"
+for pkg in xz libarchive; do
+    pkg_usr="$obj_dir/pkgs/$pkg/usr"
+    if [ -d "$pkg_usr/include" ]; then
+        cp -a "$pkg_usr/include/"* "$sysroot/usr/include/"
+    fi
+    if [ -d "$pkg_usr/lib" ]; then
+        cp -a "$pkg_usr/lib/"* "$sysroot/usr/lib/"
+    fi
+done
 
 ## end
