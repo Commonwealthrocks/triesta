@@ -3,25 +3,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/ioctl.h>
-#include <sys/syscall.h>
 #include <termios.h>
 #include <triesta_types.h>
 #include <unistd.h>
-extern i64 syscall2(i64 num, i64 arg1, i64 arg2);
-extern i64 syscall3(i64 num, i64 arg1, i64 arg2, i64 arg3);
-int openpty(int *amaster, int *aslave, char *name, const struct termios *termp, const struct winsize *winp)
-{
-    (void)name;
-    int res = (int)syscall2(SYS_OPENPTY, (i64)amaster, (i64)aslave);
-    if (res != 0)
-        return -1;
-    if (termp && amaster && *amaster >= 0)
-        tcsetattr(*amaster, TCSANOW, termp);
-    if (winp && amaster && *amaster >= 0)
-        ioctl(*amaster, TIOCSWINSZ, (void *)winp);
-    return 0;
-}
 int tcgetattr(int fd, struct termios *termios_p)
 {
     if (!termios_p)
@@ -142,6 +128,43 @@ char *ptsname(int fd)
         return 0;
     }
     return ttyname(fd);
+}
+int openpty(int *amaster, int *aslave, char *name, const struct termios *termp, const struct winsize *winp)
+{
+    if (!amaster || !aslave)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0)
+        return -1;
+    int slave = -1;
+    const char *sname = 0;
+    if (grantpt(master) != 0 || unlockpt(master) != 0)
+        goto fail;
+    sname = ptsname(master);
+    if (!sname)
+        goto fail;
+    slave = open(sname, O_RDWR | O_NOCTTY);
+    if (slave < 0)
+        goto fail;
+    if (name)
+        strcpy(name, sname);
+    if (termp)
+        tcsetattr(slave, TCSANOW, termp);
+    if (winp)
+        ioctl(slave, TIOCSWINSZ, (void *)winp);
+    *amaster = master;
+    *aslave = slave;
+    return 0;
+fail:
+    {
+        int saved = errno;
+        close(master);
+        errno = saved;
+        return -1;
+    }
 }
 
 // end
