@@ -1,5 +1,5 @@
 // umount.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,7 +9,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "/?") == 0)
     {
-        printf("Usage: umount <mountpoint>\n");
+        printf("Usage: umount <mountpoint | drive:>\n");
         return (argc < 2) ? 1 : 0;
     }
     i64 res = syscall1(SYS_UMOUNT, (i64)argv[1]);
