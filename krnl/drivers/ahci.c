@@ -74,6 +74,7 @@ struct ahci_port_ctx
     smp_spinlock_t lock_;
     int port_idx_;
     bool has_64a_;
+    bool has_lba48_;
 };
 static struct ahci_port_ctx ahci_ports__[AHCI_MAX_PORTS];
 static int ahci_port_cnt__ = 0;
@@ -174,8 +175,19 @@ static void *ahci_alloc_dma(int pages, bool has_64a, bool is_zero)
     return is_zero ? pmm__malloc_pages_flags(pages, PMM_NO_RECLAIM) : pmm__malloc_pages_raw_flags(pages, PMM_NO_RECLAIM);
 }
 // locked: caller holds ctx->lock_ ->
+static void ahci_recover_port__(volatile u8 *port)
+{
+    ahci_stop_port(port);
+    ahci_w32(port, 0x30, 0xFFFFFFFFU);
+    ahci_w32(port, 0x10, 0xFFFFFFFFU);
+    ahci_comreset_port(port);
+    ahci_start_port(port);
+}
+// locked: caller holds ctx->lock_ ->
 static int ahci_exec_cmd__(struct ahci_port_ctx *ctx, u8 ata_cmd, u64 lba, u16 cnt, bool is_write, bool use_lba, u64 buf_phys, u32 bytes)
 {
+    if (bytes > 4U * 1024U * 1024U)
+        return -err_inval;
     volatile u8 *port = ctx->port_mmio_;
     u64 start = tsc__fetch_us();
     for (;;)
@@ -184,7 +196,10 @@ static int ahci_exec_cmd__(struct ahci_port_ctx *ctx, u8 ata_cmd, u64 lba, u16 c
         if (!(tfd & 0x88U))
             break;
         if (tsc__fetch_us() - start >= 5000000ULL)
+        {
+            ahci_recover_port__(port);
             return -err_io;
+        }
         __asm__ __volatile__("pause");
     }
     ahci_w32(port, 0x10, 0xFFFFFFFFU);
@@ -206,9 +221,16 @@ static int ahci_exec_cmd__(struct ahci_port_ctx *ctx, u8 ata_cmd, u64 lba, u16 c
     fis->lba0_ = (u8)(lba & 0xFFU);
     fis->lba1_ = (u8)((lba >> 8) & 0xFFU);
     fis->lba2_ = (u8)((lba >> 16) & 0xFFU);
-    fis->lba3_ = (u8)((lba >> 24) & 0xFFU);
-    fis->lba4_ = (u8)((lba >> 32) & 0xFFU);
-    fis->lba5_ = (u8)((lba >> 40) & 0xFFU);
+    if (use_lba && !ctx->has_lba48_ && (ata_cmd == 0xC8 || ata_cmd == 0xCA))
+    {
+        fis->device_ = (u8)(0x40U | ((lba >> 24) & 0x0FU));
+    }
+    else
+    {
+        fis->lba3_ = (u8)((lba >> 24) & 0xFFU);
+        fis->lba4_ = (u8)((lba >> 32) & 0xFFU);
+        fis->lba5_ = (u8)((lba >> 40) & 0xFFU);
+    }
     fis->countl_ = (u8)(cnt & 0xFFU);
     fis->counth_ = (u8)((cnt >> 8) & 0xFFU);
     if (bytes > 0)
@@ -227,16 +249,25 @@ static int ahci_exec_cmd__(struct ahci_port_ctx *ctx, u8 ata_cmd, u64 lba, u16 c
         u32 ci = ahci_r32(port, 0x38);
         u32 is = ahci_r32(port, 0x10);
         if (is & AHCI_PX_IS_TFES)
+        {
+            ahci_recover_port__(port);
             return -err_io;
+        }
         if (!(ci & 1U))
         {
+            __asm__ __volatile__("lfence" : : : "memory");
             u32 tfd = ahci_r32(port, 0x20);
             if (tfd & 0x01U)
+                return -err_io;
+            if (bytes > 0 && hdr->prdbc_ != bytes)
                 return -err_io;
             return 0;
         }
         if (tsc__fetch_us() - start >= 5000000ULL)
+        {
+            ahci_recover_port__(port);
             return -err_io;
+        }
         __asm__ __volatile__("pause");
     }
 }
@@ -245,11 +276,13 @@ static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
     struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)ctx_ptr;
     if (!ctx || !buf)
         return -err_inval;
-    if (lba + (u64)cnt < lba || lba + (u64)cnt > ctx->sectors_ || lba + (u64)cnt > (1ULL << 48))
+    u64 lba_max = ctx->has_lba48_ ? (1ULL << 48) : (1ULL << 28);
+    if (lba + (u64)cnt < lba || lba + (u64)cnt > ctx->sectors_ || lba + (u64)cnt > lba_max)
         return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ctx->lock_, &flags);
     u64 dma_limit = ctx->has_64a_ ? 0x1000000000ULL : 0x100000000ULL;
+    u8 rd_cmd = ctx->has_lba48_ ? 0x25 : 0xC8;
     u32 done = 0;
     while (done < cnt)
     {
@@ -258,9 +291,9 @@ static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
             chunk = 128U;
         u32 bytes = chunk * 512U;
         u8 *dst = buf + (usize)done * 512U;
-        bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst + (u64)bytes <= dma_limit);
+        bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst <= dma_limit - (u64)bytes);
         u64 dma_phys = can_direct ? (u64)dst : (u64)ctx->dma_buf_;
-        int rc = ahci_exec_cmd__(ctx, 0x25, lba + done, (u16)chunk, false, true, dma_phys, bytes);
+        int rc = ahci_exec_cmd__(ctx, rd_cmd, lba + done, (u16)chunk, false, true, dma_phys, bytes);
         if (rc != 0)
         {
             spin_unlock_irqrestore(&ctx->lock_, flags);
@@ -278,11 +311,13 @@ static int ahci__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
     struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)ctx_ptr;
     if (!ctx || !buf)
         return -err_inval;
-    if (lba + (u64)cnt < lba || lba + (u64)cnt > ctx->sectors_ || lba + (u64)cnt > (1ULL << 48))
+    u64 lba_max = ctx->has_lba48_ ? (1ULL << 48) : (1ULL << 28);
+    if (lba + (u64)cnt < lba || lba + (u64)cnt > ctx->sectors_ || lba + (u64)cnt > lba_max)
         return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ctx->lock_, &flags);
     u64 dma_limit = ctx->has_64a_ ? 0x1000000000ULL : 0x100000000ULL;
+    u8 wr_cmd = ctx->has_lba48_ ? 0x35 : 0xCA;
     u32 done = 0;
     while (done < cnt)
     {
@@ -291,11 +326,11 @@ static int ahci__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
             chunk = 128U;
         u32 bytes = chunk * 512U;
         const u8 *src = buf + (usize)done * 512U;
-        bool can_direct = is_contig && (((u64)src & 0xFFFULL) == 0) && ((u64)src + (u64)bytes <= dma_limit);
+        bool can_direct = is_contig && (((u64)src & 0xFFFULL) == 0) && ((u64)src <= dma_limit - (u64)bytes);
         u64 dma_phys = can_direct ? (u64)src : (u64)ctx->dma_buf_;
         if (!can_direct)
             memcpy(ctx->dma_buf_, src, bytes);
-        int rc = ahci_exec_cmd__(ctx, 0x35, lba + done, (u16)chunk, true, true, dma_phys, bytes);
+        int rc = ahci_exec_cmd__(ctx, wr_cmd, lba + done, (u16)chunk, true, true, dma_phys, bytes);
         if (rc != 0)
         {
             spin_unlock_irqrestore(&ctx->lock_, flags);
@@ -313,7 +348,7 @@ static void ahci__blk_flush(void *ctx_ptr)
         return;
     irq_flags_t flags;
     spin_lock_irqsave(&ctx->lock_, &flags);
-    ahci_exec_cmd__(ctx, 0xEA, 0, 0, false, true, 0, 0);
+    ahci_exec_cmd__(ctx, ctx->has_lba48_ ? 0xEA : 0xE7, 0, 0, false, true, 0, 0);
     spin_unlock_irqrestore(&ctx->lock_, flags);
 }
 void ahci__init_dev(u8 bus, u8 slot, u8 func)
@@ -323,8 +358,8 @@ void ahci__init_dev(u8 bus, u8 slot, u8 func)
     bool is_io = false;
     if (!pci__fetch_bar_size(bus, slot, func, 5, &abar_phys, &map_sz, &is_io) || is_io || !abar_phys)
         return;
-    if (map_sz < 8192ULL)
-        map_sz = 8192ULL;
+    if (map_sz < 0x180ULL)
+        return;
     if (map_sz > 65536ULL)
         map_sz = 65536ULL;
     pci__enable_bus_master(bus, slot, func);
@@ -342,6 +377,8 @@ void ahci__init_dev(u8 bus, u8 slot, u8 func)
     {
         if (!(pi & (1U << p)))
             continue;
+        if (0x100ULL + ((u64)p + 1ULL) * 0x80ULL > map_sz)
+            break;
         volatile u8 *port = abar + 0x100U + (u32)(p * 0x80U);
         u32 ssts = ahci_r32(port, 0x28);
         if (has_sss && (ssts & 0x0FU) != 3U)
@@ -402,6 +439,7 @@ void ahci__init_dev(u8 bus, u8 slot, u8 func)
         ctx->port_idx_ = p;
         ctx->has_64a_ = has_64a;
         ctx->lock_ = SMP_SPINLOCK_INIT;
+        memset(dma_buf, 0, 512);
         if (ahci_exec_cmd__(ctx, 0xEC, 0, 0, false, false, (u64)dma_buf, 512) != 0)
         {
             ahci_stop_port(port);
@@ -415,7 +453,8 @@ void ahci__init_dev(u8 bus, u8 slot, u8 func)
         bool has_lba48 = (id[83] & (1U << 10)) != 0;
         u64 lba48 = ((u64)id[103] << 48) | ((u64)id[102] << 32) | ((u64)id[101] << 16) | (u64)id[100];
         u64 lba28 = ((u64)id[61] << 16) | (u64)id[60];
-        ctx->sectors_ = (has_lba48 && lba48 != 0) ? lba48 : lba28;
+        ctx->has_lba48_ = has_lba48 && (lba48 != 0);
+        ctx->sectors_ = ctx->has_lba48_ ? lba48 : lba28;
         if (ctx->sectors_ == 0)
         {
             ahci_stop_port(port);
