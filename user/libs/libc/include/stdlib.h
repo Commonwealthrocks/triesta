@@ -1,7 +1,10 @@
 // stdlib.h
-// last updated: 27/11/2026
+// last updated: 29/11/2026
 #pragma once
 #include <stddef.h>
+#ifndef alloca
+#define alloca(size) __builtin_alloca(size)
+#endif
 #ifndef NULL
 #define NULL ((void *)0)
 #endif
@@ -28,9 +31,9 @@ typedef struct
 extern "C"
 {
 #endif
-    void exit(int status);
-    void _Exit(int status);
-    void abort(void);
+    void exit(int status) __attribute__((__noreturn__));
+    void _Exit(int status) __attribute__((__noreturn__));
+    void abort(void) __attribute__((__noreturn__));
     int atexit(void (*function)(void));
     void *malloc(unsigned long size);
     void free(void *ptr);
