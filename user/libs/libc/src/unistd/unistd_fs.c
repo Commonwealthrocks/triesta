@@ -1,8 +1,9 @@
 // unistd_fs.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <sys/syscall.h>
 static int run_stat(int sys_num, const char *path, struct stat *out_st, bool should_fill_ts, bool should_fill_rdev)
@@ -32,16 +33,42 @@ static char *run_getcwd(char *buf, int size, int win_mode)
             return buf;
         return 0;
     }
-    int cap = (size > 0) ? size : 256;
-    char *out = (char *)malloc((size_t)cap);
-    if (!out)
+    if (size > 0)
     {
-        errno = ENOMEM;
+        char *out = (char *)malloc((size_t)size);
+        if (!out)
+        {
+            errno = ENOMEM;
+            return 0;
+        }
+        if ((i64)__syscall_ret(syscall3(SYS_GETCWD, (i64)out, size, win_mode)) == 0)
+            return out;
+        free(out);
         return 0;
     }
-    if ((i64)__syscall_ret(syscall3(SYS_GETCWD, (i64)out, cap, win_mode)) == 0)
-        return out;
-    free(out);
+    int cap = 256;
+    while (cap <= PATH_MAX)
+    {
+        char *out = (char *)malloc((size_t)cap);
+        if (!out)
+        {
+            errno = ENOMEM;
+            return 0;
+        }
+        if ((i64)__syscall_ret(syscall3(SYS_GETCWD, (i64)out, cap, win_mode)) == 0)
+            return out;
+        int saved = errno;
+        free(out);
+        if (saved != ERANGE || cap >= PATH_MAX)
+        {
+            errno = saved;
+            return 0;
+        }
+        cap *= 2;
+        if (cap > PATH_MAX)
+            cap = PATH_MAX;
+    }
+    errno = ENAMETOOLONG;
     return 0;
 }
 char *getcwd(char *buf, int size)
@@ -69,7 +96,7 @@ static int run_fstatat(int dirfd, const char *pathname, struct stat *out_st, int
             return __fstat_ts2(dirfd, out_st);
         return should_fill_ts ? __fstat_ts(dirfd, out_st) : fstat(dirfd, out_st);
     }
-    char resolved[512];
+    char resolved[PATH_MAX];
     if (__resolve_at_path(dirfd, pathname, resolved, sizeof(resolved)) < 0)
         return -1;
     int sys_num = (flags & AT_SYMLINK_NOFOLLOW) ? SYS_LSTAT : SYS_STAT;
@@ -93,7 +120,7 @@ int mkdir(const char *path, mode_t mode)
 }
 int mkdirat(int dirfd, const char *pathname, mode_t mode)
 {
-    char resolved[512];
+    char resolved[PATH_MAX];
     if (__resolve_at_path(dirfd, pathname, resolved, sizeof(resolved)) < 0)
         return -1;
     return mkdir(resolved, mode);
@@ -116,7 +143,7 @@ int unlink(const char *path)
 }
 int unlinkat(int dirfd, const char *pathname, int flags)
 {
-    char resolved[512];
+    char resolved[PATH_MAX];
     if (__resolve_at_path(dirfd, pathname, resolved, sizeof(resolved)) < 0)
         return -1;
     if (flags & AT_REMOVEDIR)
@@ -154,6 +181,15 @@ int __lstat_ts2(const char *path, struct stat *buf)
 int triesta_readdir(const char *path, struct tin_dirent *entries, int max_entries)
 {
     return (int)__syscall_ret(syscall3(SYS_READDIR, (i64)path, (i64)entries, max_entries));
+}
+int triesta_readdir_off(const char *path, unsigned long long offset, struct tin_dirent *entries, int max_entries)
+{
+    struct sys_readdir_off_args args;
+    args.path_ = path;
+    args.entries_ = entries;
+    args.max_entries_ = (unsigned long long)(max_entries > 0 ? max_entries : 0);
+    args.offset_ = offset;
+    return (int)__syscall_ret(syscall1(SYS_READDIR_OFF, (i64)&args));
 }
 mode_t umask(mode_t mask)
 {
