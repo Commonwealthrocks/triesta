@@ -1,5 +1,5 @@
 // epoll.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "fs/epoll.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -79,7 +79,16 @@ static int epoll__collect_events(struct epoll_obj *ep, struct kepoll_event *out_
     if (!ep || maxevents <= 0)
         return 0;
     int cap = (maxevents > EPOLL_MAX_ITEMS) ? EPOLL_MAX_ITEMS : maxevents;
-    struct epoll_snap snaps[EPOLL_MAX_ITEMS];
+    struct epoll_snap *snaps = (struct epoll_snap *)malloc_kern(sizeof(struct epoll_snap) * EPOLL_MAX_ITEMS);
+    u32 *raw_ready = (u32 *)malloc_kern(sizeof(u32) * EPOLL_MAX_ITEMS);
+    if (!snaps || !raw_ready)
+    {
+        if (snaps)
+            mfree_kern(snaps);
+        if (raw_ready)
+            mfree_kern(raw_ready);
+        return 0;
+    }
     int nsnaps = 0;
     int rr_start = 0;
     irq_flags_t flags;
@@ -101,8 +110,11 @@ static int epoll__collect_events(struct epoll_obj *ep, struct kepoll_event *out_
         rr_start = ep->rr_cursor_ % nsnaps;
     spin_unlock_irqrestore(&epoll_lock__, flags);
     if (nsnaps == 0)
+    {
+        mfree_kern(snaps);
+        mfree_kern(raw_ready);
         return 0;
-    u32 raw_ready[EPOLL_MAX_ITEMS];
+    }
     for (int i = 0; i < nsnaps; i++)
     {
         u32 req = snaps[i].events_ & (EPOLLIN_BIT | EPOLLPRI_BIT | EPOLLOUT_BIT | EPOLLRDHUP_BIT);
@@ -152,6 +164,8 @@ static int epoll__collect_events(struct epoll_obj *ep, struct kepoll_event *out_
     spin_unlock_irqrestore(&epoll_lock__, flags);
     for (int i = 0; i < nsnaps; i++)
         vfs__rel_node(snaps[i].node_);
+    mfree_kern(snaps);
+    mfree_kern(raw_ready);
     return n_out;
 }
 static void epoll__commit_events(struct epoll_obj *ep, const struct epoll_commit *commits, int cnt)
@@ -227,6 +241,23 @@ static void epoll__close(struct vfs_node *node)
 static bool is_epoll_node(const struct vfs_node *node)
 {
     return (node && node->close_ == epoll__close && node->ptr_ != 0);
+}
+// locked: caller holds epoll_lock__ ->
+static bool is_epoll_nest_safe__(struct epoll_obj *root_ep, struct epoll_obj *sub_ep, int depth, int *visited)
+{
+    if (!sub_ep || sub_ep == root_ep || depth >= EPOLL_MAX_DEPTH)
+        return false;
+    if (++(*visited) > 64)
+        return false;
+    for (struct epoll_item *it = sub_ep->items_; it; it = it->next_)
+    {
+        if (is_epoll_node(it->node_))
+        {
+            if (!is_epoll_nest_safe__(root_ep, (struct epoll_obj *)it->node_->ptr_, depth + 1, visited))
+                return false;
+        }
+    }
+    return true;
 }
 void epoll__on_node_release(struct vfs_node *node)
 {
@@ -346,10 +377,13 @@ u64 sys_epoll_ctl_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     if (kargs.op_ == EPOLL_CTL_ADD)
     {
+        int visited = 0;
         if (found)
             rc = -err_exist;
         else if (ep->item_cnt_ >= EPOLL_MAX_ITEMS)
             rc = -err_nospc;
+        else if (is_epoll_node(t_node) && !is_epoll_nest_safe__(ep, (struct epoll_obj *)t_node->ptr_, 1, &visited))
+            rc = -err_loop;
         else
         {
             struct epoll_item *ni = (struct epoll_item *)malloc_kern(sizeof(struct epoll_item));
