@@ -34,6 +34,7 @@ static int saved_cx__ = CLIENT_X;
 static int saved_cy__ = CLIENT_Y;
 static bool is_cursor_hidden__ = false;
 static bool is_wrap_pend__ = false;
+static char last_emit_ch__ = ' ';
 static u8 *alt_screen_buf__ = 0;
 static bool is_alt_screen__ = false;
 static int alt_cx__ = CLIENT_X;
@@ -263,6 +264,7 @@ static void vt__emit_char__(char c, bool do_onlcr)
     {
         cursor_x__ += TERM_CELL_W;
     }
+    last_emit_ch__ = c;
 }
 void term__print_char(char c)
 {
@@ -590,6 +592,14 @@ void term__print(const char *str)
                         n = TERM_ROWS;
                     while (n-- > 0)
                         vt__scroll_one_line();
+                }
+                else if (cmd == 'b')
+                {
+                    int n = params[0] ? params[0] : 1;
+                    if (n > 4096)
+                        n = 4096;
+                    while (n-- > 0)
+                        vt__emit_char__(last_emit_ch__, do_onlcr);
                 }
                 else if (cmd == 'K')
                 {
