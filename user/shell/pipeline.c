@@ -569,62 +569,9 @@ static int pipe__apply_redir(const struct pipe_redir *r, int *out_saved1, int *o
         desc = "append writing (stdout+stderr)";
     }
     int fd = -1;
-    if (r->kind_ == REDIR_IN && is_shell_heredoc_expand_path(r->filename_))
+    if (r->kind_ == REDIR_IN && is_shell_heredoc_path(r->filename_))
     {
-        // expand unquoted heredoc body with live variables at execution time
-        int sfd = open(r->filename_, O_RDONLY);
-        if (sfd < 0)
-        {
-            pipe__report_open_err(r->filename_, desc, sfd);
-            return -err_noent;
-        }
-        char exp_path[64];
-        snprintf(exp_path, sizeof(exp_path), "/tmp/shheXXXXXX");
-        int dfd = mkstemp(exp_path);
-        if (dfd < 0)
-        {
-            close(sfd);
-            pipe__report_open_err(exp_path, "writing", dfd);
-            return -err_io;
-        }
-        unlink(exp_path);
-        char *lbuf = (char *)malloc(SHELL_LINE_MAX);
-        char *ebuf = (char *)malloc(SHELL_LINE_MAX);
-        if (lbuf && ebuf)
-        {
-            char rchunk[1024];
-            int lpos = 0;
-            int rn = 0;
-            while ((rn = read(sfd, rchunk, sizeof(rchunk))) > 0)
-            {
-                for (int k = 0; k < rn; k++)
-                {
-                    if (rchunk[k] == '\n')
-                    {
-                        lbuf[lpos] = '\0';
-                        shell__expand_heredoc(lbuf, ebuf, SHELL_LINE_MAX);
-                        write(dfd, ebuf, strlen(ebuf));
-                        write(dfd, "\n", 1);
-                        lpos = 0;
-                    }
-                    else if (lpos < SHELL_LINE_MAX - 1)
-                    {
-                        lbuf[lpos++] = rchunk[k];
-                    }
-                }
-            }
-            if (lpos > 0)
-            {
-                lbuf[lpos] = '\0';
-                shell__expand_heredoc(lbuf, ebuf, SHELL_LINE_MAX);
-                write(dfd, ebuf, strlen(ebuf));
-            }
-        }
-        free(lbuf);
-        free(ebuf);
-        close(sfd);
-        lseek(dfd, 0, SEEK_SET);
-        fd = dfd;
+        fd = shell__open_heredoc_fd(r->filename_);
     }
     else
     {
