@@ -1,0 +1,6 @@
+NAME
+    fetch, curl, wget - fetch content over HTTP or HTTPS
+
+SYNOPSIS
+    fetch <url> [-o outfile]
+
