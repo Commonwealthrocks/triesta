@@ -59,8 +59,9 @@ struct xhci_usb_dev
     u8 slot_id_;
     u8 port_;
     u8 root_port_;
-    u8 parent_slot_;
-    u8 parent_port_;
+    u8 parent_hub_slot_;
+    u8 tt_slot_;
+    u8 tt_port_;
     u8 depth_;
     u32 route_str_;
     u8 speed_;
@@ -74,10 +75,12 @@ struct xhci_usb_dev
     // hid keyboard fields
     u8 kbd_if_;
     u8 kbd_dci_;
-    u8 kbd_mps_;
+    u16 kbd_mps_;
     u8 kbd_prev_keys_[6];
     u8 kbd_leds_;
     bool has_led_dirty_;
+    bool kbd_needs_reset_;
+    u8 kbd_err_cnt_;
     bool is_caps_;
     bool is_numlock_;
     bool is_scroll_;
@@ -98,6 +101,7 @@ struct xhci_usb_dev
     struct xhci_ring bulk_in_ring_;
     struct xhci_ring bulk_out_ring_;
     u64 sectors_;
+    u64 sectors_512_;
     u32 sect_sz_;
     int blk_drive_;
     u8 *msc_dma_;
@@ -126,6 +130,9 @@ struct xhci_ctrl
     u32 evt_deq_;
     u8 evt_ccs_;
     volatile u32 hotplug_mask_;
+    u64 last_hub_poll_us_;
+    int deferred_unreg_[XHCI_MAX_DEVS];
+    int deferred_unreg_cnt_;
     smp_spinlock_t lock_;
     struct xhci_usb_dev devs_[XHCI_MAX_DEVS];
 };
@@ -147,20 +154,22 @@ static inline volatile u32 *xhci__ctx_ptr(u8 *base, int idx, u32 csz)
     return (volatile u32 *)(base + (u64)idx * csz);
 }
 void *xhci__alloc_dma(struct xhci_ctrl *c, int pages);
+void xhci__free_dma(void *ptr, int pages);
+void xhci__flush_deferred_unreg(struct xhci_ctrl *c);
 bool xhci__ring_init(struct xhci_ctrl *c, struct xhci_ring *r);
 u64 xhci__ring_push(struct xhci_ring *r, u64 param, u32 status, u32 ctrl);
 void xhci__ring_db(struct xhci_ctrl *c, u8 slot_id, u32 target);
-bool xhci__wait_evt(struct xhci_ctrl *c, u32 want_type, u8 want_slot, u8 want_ep, u64 timeout_us, struct xhci_trb *out_ev, u8 *out_cc);
+bool xhci__wait_evt(struct xhci_ctrl *c, u32 want_type, u8 want_slot, u8 want_ep, u64 want_trb, u64 timeout_us, struct xhci_trb *out_ev, u8 *out_cc);
 u8 xhci__enable_slot(struct xhci_ctrl *c);
 void xhci__disable_slot(struct xhci_ctrl *c, u8 slot_id);
 bool xhci__reset_ep(struct xhci_ctrl *c, u8 slot_id, u8 dci, struct xhci_ring *r);
 void xhci__setup_ep_ctx(volatile u32 *ep, u8 ep_type, u16 mps, u32 interval, u64 ring_phys, u16 avg_trb);
 bool xhci__ctrl_xfer(struct xhci_usb_dev *d, u8 req_type, u8 req, u16 val, u16 idx, u16 len, void *data, bool dir_in);
-bool xhci__bulk_xfer(struct xhci_usb_dev *d, bool is_in, void *buf, u32 len, u8 *out_cc);
+bool xhci__bulk_xfer(struct xhci_usb_dev *d, bool is_in, void *buf, u32 len, u8 *out_cc, u32 *out_actual);
 bool xhci__reset_root_port(struct xhci_ctrl *c, u8 port, u8 *out_speed);
 // usb core
-bool usb__attach_device(struct xhci_ctrl *c, u8 root_port, u8 port, u8 speed, u8 parent_slot, u8 parent_port, u32 route_str, u8 depth);
-void usb__detach_port(struct xhci_ctrl *c, u8 root_port, u8 parent_slot, u8 port);
+bool usb__attach_device(struct xhci_ctrl *c, u8 root_port, u8 port, u8 speed, u8 parent_hub_slot, u8 tt_slot, u8 tt_port, u32 route_str, u8 depth);
+void usb__detach_port(struct xhci_ctrl *c, u8 root_port, u8 parent_hub_slot, u8 port);
 // usb hid
 bool usb_hid__attach(struct xhci_usb_dev *d, u8 if_num, u8 dci, u16 mps, u8 interval);
 void usb_hid__on_xfer(struct xhci_usb_dev *d, u8 cc);
