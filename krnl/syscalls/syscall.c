@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #include "syscalls/syscall.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
@@ -138,6 +138,7 @@ extern u64 sys_mount_handler(u64, u64, u64);
 extern u64 sys_umount_handler(u64, u64, u64);
 extern u64 sys_setpgid_handler(u64, u64, u64);
 extern u64 sys_getpgid_handler(u64, u64, u64);
+extern u64 sys_posix_ctrl_handler(u64, u64, u64);
 void syscall__reg(int num, syscall_fn handler)
 {
     if (num >= 0 && num < 256)
@@ -269,6 +270,7 @@ void syscall__init(void)
     syscall__reg(SYS_SYMLINK, sys_symlink_handler);
     syscall__reg(SYS_READLINK, sys_readlink_handler);
     syscall__reg(SYS_LSTAT, sys_lstat_handler);
+    syscall__reg(SYS_POSIX_CTRL, sys_posix_ctrl_handler);
     syscall__reg(SYS_TIN_HANDLE_CLOSE, sys_tin__handle_close);
     syscall__reg(SYS_TIN_HANDLE_DUP, sys_tin__handle_dup);
     syscall__reg(SYS_TIN_HANDLE_INFO, sys_tin__handle_info);
