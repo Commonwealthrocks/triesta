@@ -108,6 +108,13 @@ struct vfs_node *tin_vfs__fetch_exe_node(struct tin_kobj *obj, char *out_label, 
     }
     return v->node_;
 }
+struct vfs_node *tin_vfs__borrow_node(struct tin_kobj *obj)
+{
+    if (!obj || (obj->kind_ != _tin_kind_file && obj->kind_ != _tin_kind_con))
+        return 0;
+    struct tin_vfs_obj *v = (struct tin_vfs_obj *)obj;
+    return v->node_;
+}
 static int copy_user_rel_path(const char *user_ptr, usize len, bool allow_empty, char *out_buf, usize cap)
 {
     if (len >= cap)
@@ -581,6 +588,20 @@ static u64 handle_io_rw(u64 arg1, bool is_write, bool is_pos)
     rc = hnd__get(tbl, req.h_, _tin_kind_none, need, &obj, 0, &hflags);
     if (rc != 0)
         return (u64)rc;
+    if (obj->kind_ == _tin_kind_sock)
+    {
+        if (is_pos)
+        {
+            tin_kobj__unref(obj);
+            return (u64)-err_spipe;
+        }
+        usize sdone = 0;
+        int sres = tin_sock__io_rw(obj, is_write, (hflags & TIN_ABI_FLAG_NONBLOCK) != 0, req.buf_, req.len_, &sdone);
+        tin_kobj__unref(obj);
+        if (sres == 0 && uaccess__to_user(req.out_n_, &sdone, sizeof(sdone)) != 0)
+            return (u64)-err_fault;
+        return (u64)sres;
+    }
     if (obj->kind_ != _tin_kind_file && obj->kind_ != _tin_kind_con)
     {
         tin_kobj__unref(obj);
@@ -768,14 +789,14 @@ u64 sys_tin__pipe_create(u64 arg1, u64 arg2, u64 arg3)
         wn->flags_ |= O_NONBLOCK;
     }
     tin_handle hs[2] = {0, 0};
-    rc = tin_vfs__wrap_node(tbl, rn, _tin_kind_file, "", 0, TIN_RIGHT_READ | TIN_RIGHT_WAIT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER, flags, &hs[0]);
+    rc = tin_vfs__wrap_node(tbl, rn, _tin_kind_file, "", 0, TIN_RIGHT_READ | TIN_RIGHT_STAT | TIN_RIGHT_WAIT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER, flags, &hs[0]);
     vfs__rel_node(rn);
     if (rc != 0)
     {
         vfs__rel_node(wn);
         return (u64)rc;
     }
-    rc = tin_vfs__wrap_node(tbl, wn, _tin_kind_file, "", 0, TIN_RIGHT_WRITE | TIN_RIGHT_WAIT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER, flags, &hs[1]);
+    rc = tin_vfs__wrap_node(tbl, wn, _tin_kind_file, "", 0, TIN_RIGHT_WRITE | TIN_RIGHT_STAT | TIN_RIGHT_WAIT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER, flags, &hs[1]);
     vfs__rel_node(wn);
     if (rc != 0)
     {
