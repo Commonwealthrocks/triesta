@@ -1,6 +1,7 @@
 // sock_core.c
-// last updated: 25/11/2026
+// last updated: 12/12/2026
 #include "sock_internal.h"
+#include "fs/devfs.h"
 #include "net/tcp.h"
 #include "net/udp.h"
 #include "net/net.h"
@@ -10,7 +11,7 @@ bool has_sock_signal(void)
 {
     if (!cur_task)
         return false;
-    return (cur_task->pending_signals_ & ~cur_task->blocked_signals_) != 0;
+    return task__pending_unblocked(cur_task) != 0;
 }
 void sock__raise_sigpipe(void)
 {
@@ -28,7 +29,7 @@ int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u
     bool is_nonblock = (node->flags_ & O_NONBLOCK) || (msg_flags & KRNL_MSG_DONTWAIT);
     bool is_peek = (msg_flags & KRNL_MSG_PEEK) != 0;
     if (ks->domain_ == KRNL_AF_UNIX)
-        return unix__read(ks, kbuf, count, is_nonblock, is_peek, 0, 0, 0);
+        return unix__read(ks, kbuf, count, is_nonblock, is_peek, 0, 0, 0, 0);
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM)
     {
         if (ks->net_idx_ < 0)
@@ -186,7 +187,7 @@ static void sock_vfs_close(struct vfs_node *node)
     if (!node || !node->ptr_)
         return;
     struct krnl_socket *ks = (struct krnl_socket *)node->ptr_;
-    if (ks->domain_ == KRNL_AF_UNIX && ks->unix_pair_)
+    if (ks->domain_ == KRNL_AF_UNIX)
         unix__close(ks);
     else if (ks->domain_ == KRNL_AF_INET)
     {
@@ -249,14 +250,13 @@ int sock__alloc_fd(struct krnl_socket *ks, int sock_type_flags, int *out_fd)
     node->is_socket_ = true;
     node->refcount_ = 1;
     node->ptr_ = ks;
-    int fd = vfs__alloc_fd(node);
+    u8 fd_flag = (sock_type_flags & KRNL_SOCK_CLOEXEC) ? FD_CLOEXEC : 0;
+    int fd = vfs__install_fd(node, fd_flag);
     if (fd < 0)
     {
         mfree_kern(node);
         return fd;
     }
-    if ((sock_type_flags & KRNL_SOCK_CLOEXEC) && cur_task)
-        cur_task->fd_flags_[fd] |= FD_CLOEXEC;
     *out_fd = fd;
     return 0;
 }
@@ -284,7 +284,7 @@ int sock__poll_events(struct vfs_node *node, i16 requested_events)
         return POLLNVAL_BIT;
     struct krnl_socket *ks = (struct krnl_socket *)node->ptr_;
     int rev = 0;
-    if (ks->domain_ == KRNL_AF_UNIX && ks->unix_pair_)
+    if (ks->domain_ == KRNL_AF_UNIX)
         return unix__poll_events(ks, requested_events);
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM)
     {
@@ -332,33 +332,10 @@ u64 sys_socket_handler(u64 arg1, u64 arg2, u64 arg3)
     ks->type_ = base_type;
     ks->protocol_ = protocol;
     ks->net_idx_ = -1;
-    if (domain == KRNL_AF_UNIX)
-    {
-        struct unix_pair *pair = (struct unix_pair *)malloc_kern(sizeof(struct unix_pair));
-        if (!pair)
-        {
-            mfree_kern(ks);
-            return (u64)-err_nomem;
-        }
-        memset(pair, 0, sizeof(struct unix_pair));
-        wq__init(&pair->wq_);
-        pair->open_mask_ = 1;
-        if (cur_task)
-        {
-            pair->cred_[0].pid_ = cur_task->pid_;
-            pair->cred_[0].uid_ = (u32)cur_task->euid_;
-            pair->cred_[0].gid_ = (u32)cur_task->egid_;
-            pair->cred_[1] = pair->cred_[0];
-        }
-        ks->unix_pair_ = pair;
-        ks->unix_side_ = 0;
-    }
     int fd = -1;
     int rc = sock__alloc_fd(ks, raw_type, &fd);
     if (rc < 0)
     {
-        if (ks->unix_pair_)
-            mfree_kern(ks->unix_pair_);
         mfree_kern(ks);
         return (u64)rc;
     }
@@ -413,6 +390,8 @@ u64 sys_sendmsg_handler(u64 arg1, u64 arg2, u64 arg3)
         for (int i = 0; i < kargs.num_fds_; i++)
         {
             pass_nodes[i] = vfs__get_fd(user_fds[i]);
+            if (!pass_nodes[i] && user_fds[i] >= 0 && user_fds[i] <= 2 && !is_vfs_redirected(user_fds[i]))
+                pass_nodes[i] = dev__mk_console_node(user_fds[i]);
             if (!pass_nodes[i])
             {
                 for (int r = 0; r < retained_cnt; r++)
@@ -513,12 +492,13 @@ u64 sys_recvmsg_handler(u64 arg1, u64 arg2, u64 arg3)
     struct vfs_node *got_nodes[UNIX_MAX_PASS_FDS];
     memset(got_nodes, 0, sizeof(got_nodes));
     int got_cnt = 0;
+    bool is_ctrunc = false;
     int res;
     if (ks->domain_ == KRNL_AF_UNIX)
     {
         bool is_nonblock = (snode->flags_ & O_NONBLOCK) || (kargs.flags_ & KRNL_MSG_DONTWAIT);
         bool is_peek = (kargs.flags_ & KRNL_MSG_PEEK) != 0;
-        res = unix__read(ks, kbuf, (int)kargs.len_, is_nonblock, is_peek, got_nodes, max_fds, &got_cnt);
+        res = unix__read(ks, kbuf, (int)kargs.len_, is_nonblock, is_peek, got_nodes, max_fds, &got_cnt, &is_ctrunc);
     }
     else
         res = sock__recv_core(snode, kbuf, (int)kargs.len_, kargs.flags_, 0, 0);
@@ -530,6 +510,7 @@ u64 sys_recvmsg_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_fault;
     }
     mfree_kern(kbuf);
+    u8 recv_fd_flag = (kargs.flags_ & KRNL_MSG_CMSG_CLOEXEC) ? FD_CLOEXEC : 0;
     if (kargs.num_fds_out_)
     {
         int out_fds[UNIX_MAX_PASS_FDS];
@@ -537,9 +518,10 @@ u64 sys_recvmsg_handler(u64 arg1, u64 arg2, u64 arg3)
         bool has_fault = false;
         for (int i = 0; i < got_cnt; i++)
         {
-            int new_fd = vfs__alloc_fd(got_nodes[i]);
+            int new_fd = vfs__install_fd(got_nodes[i], recv_fd_flag);
             if (new_fd < 0)
             {
+                is_ctrunc = true;
                 sock__rel_fd_batch(&got_nodes[i], got_cnt - i);
                 break;
             }
@@ -557,7 +539,15 @@ u64 sys_recvmsg_handler(u64 arg1, u64 arg2, u64 arg3)
         }
     }
     else if (got_cnt > 0)
+    {
+        is_ctrunc = true;
         sock__rel_fd_batch(got_nodes, got_cnt);
+    }
+    if (res >= 0 && kargs.msg_flags_out_)
+    {
+        i32 out_mf = is_ctrunc ? KRNL_MSG_CTRUNC : 0;
+        uaccess__to_user(kargs.msg_flags_out_, &out_mf, sizeof(i32));
+    }
     return (u64)res;
 }
 u64 sys_shutdown_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -725,12 +715,25 @@ static u64 sock_addr_query(int fd, void *user_addr, u32 *user_len, bool is_peer)
     }
     if (ks->domain_ == KRNL_AF_UNIX)
     {
-        vfs__rel_node(node);
-        u16 fam = KRNL_AF_UNIX;
-        u32 to_copy = ulen < 2 ? ulen : 2;
-        if (to_copy > 0 && uaccess__to_user(user_addr, &fam, to_copy) != 0)
-            return (u64)-err_fault;
+        struct krnl_sockaddr_un sun;
+        memset(&sun, 0, sizeof(sun));
+        sun.sun_family_ = KRNL_AF_UNIX;
         u32 outl = 2;
+        const char *upath = 0;
+        if (!is_peer && ks->unix_listener_)
+            upath = ks->unix_listener_->path_;
+        else if (is_peer && ks->unix_peer_path_[0] != '\0')
+            upath = ks->unix_peer_path_;
+        if (upath)
+        {
+            strncpy(sun.sun_path_, upath, sizeof(sun.sun_path_) - 1);
+            sun.sun_path_[sizeof(sun.sun_path_) - 1] = '\0';
+            outl = 2U + (u32)strlen(sun.sun_path_) + 1U;
+        }
+        vfs__rel_node(node);
+        u32 to_copy = ulen < outl ? ulen : outl;
+        if (to_copy > 0 && uaccess__to_user(user_addr, &sun, to_copy) != 0)
+            return (u64)-err_fault;
         uaccess__to_user(user_len, &outl, sizeof(u32));
         return 0;
     }
