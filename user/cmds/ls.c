@@ -1,5 +1,5 @@
 // ls.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,17 +146,23 @@ static void print_name_grid(const char *dir_path, const struct tin_dirent *entri
     if (count <= 0)
         return;
     bool use_color = (isatty(1) != 0);
-    static char items__[128][272];
-    static u32 modes__[128];
+    char (*items)[272] = (char (*)[272])malloc((usize)count * sizeof(*items));
+    u32 *modes = (u32 *)malloc((usize)count * sizeof(*modes));
+    if (!items || !modes)
+    {
+        free(items);
+        free(modes);
+        return;
+    }
     usize max_w = 0;
     for (int i = 0; i < count; i++)
     {
         bool is_d = (entries[i].is_dir != 0);
         u32 mode = (opts->is_classify_ || use_color) ? resolve_entry_mode(dir_path, entries[i].name, is_d) : (is_d ? 0755U : 0644U);
-        modes__[i] = mode;
+        modes[i] = mode;
         const char *suf = fetch_classify_suffix(is_d, mode, opts->is_classify_);
-        snprintf(items__[i], sizeof(items__[i]), "%s%s", entries[i].name, suf);
-        usize len = strlen(items__[i]);
+        snprintf(items[i], sizeof(items[i]), "%s%s", entries[i].name, suf);
+        usize len = strlen(items[i]);
         if (len > max_w)
             max_w = len;
     }
@@ -164,10 +170,12 @@ static void print_name_grid(const char *dir_path, const struct tin_dirent *entri
     {
         for (int i = 0; i < count; i++)
         {
-            const char *col = fetch_entry_color(entries[i].is_dir != 0, modes__[i], use_color);
+            const char *col = fetch_entry_color(entries[i].is_dir != 0, modes[i], use_color);
             const char *rst = (col[0] != '\0') ? "\033[0m" : "";
-            printf("%s%s%s\n", col, items__[i], rst);
+            printf("%s%s%s\n", col, items[i], rst);
         }
+        free(items);
+        free(modes);
         return;
     }
     usize col_w = max_w + 2;
@@ -183,34 +191,46 @@ static void print_name_grid(const char *dir_path, const struct tin_dirent *entri
             int idx = c * nrows + r;
             if (idx >= count)
                 break;
-            const char *col = fetch_entry_color(entries[idx].is_dir != 0, modes__[idx], use_color);
+            const char *col = fetch_entry_color(entries[idx].is_dir != 0, modes[idx], use_color);
             const char *rst = (col[0] != '\0') ? "\033[0m" : "";
             bool is_row_end = ((c + 1) * nrows + r >= count) || (c + 1 == ncols);
-            printf("%s%s%s", col, items__[idx], rst);
+            printf("%s%s%s", col, items[idx], rst);
             if (is_row_end)
                 putchar('\n');
             else
             {
-                usize vis_len = strlen(items__[idx]);
+                usize vis_len = strlen(items[idx]);
                 for (usize s = vis_len; s < col_w; s++)
                     putchar(' ');
             }
         }
     }
+    free(items);
+    free(modes);
 }
 static void list_dir(const char *path, const struct ls_opts *opts, bool show_header, bool *out_first, bool *out_printed, int *out_err)
 {
-    struct tin_dirent entries[128];
-    int count = triesta_readdir(path, entries, 128);
+    struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
+    struct tin_dirent *shown = (struct tin_dirent *)malloc(1024 * sizeof(*shown));
+    if (!entries || !shown)
+    {
+        free(entries);
+        free(shown);
+        if (out_err)
+            *out_err = 2;
+        return;
+    }
+    int count = triesta_readdir(path, entries, 1024);
     if (count < 0)
     {
         cmd__err_errno_line("ls", errno, "cannot access '%s'", path);
+        free(entries);
+        free(shown);
         if (out_err)
             *out_err = 2;
         return;
     }
     qsort(entries, (usize)count, sizeof(entries[0]), cmp_dirent_name);
-    struct tin_dirent shown[128];
     int shown_cnt = 0;
     for (int i = 0; i < count; i++)
     {
@@ -224,6 +244,7 @@ static void list_dir(const char *path, const struct ls_opts *opts, bool show_hea
             continue;
         shown[shown_cnt++] = entries[i];
     }
+    free(entries);
     if (show_header || opts->is_recursive_)
     {
         if (!*out_first)
@@ -263,6 +284,7 @@ static void list_dir(const char *path, const struct ls_opts *opts, bool show_hea
             list_dir(new_path, opts, true, out_first, out_printed, out_err);
         }
     }
+    free(shown);
 }
 static void print_usage(void)
 {
