@@ -330,6 +330,14 @@ void syscall__init(void)
     syscall__reg(SYS_TIN_NET_UDP_OPEN, sys_tin__net_udp_open);
     syscall__reg(SYS_TIN_NET_UDP_SENDTO, sys_tin__net_udp_sendto);
     syscall__reg(SYS_TIN_NET_UDP_RECVFROM, sys_tin__net_udp_recvfrom);
+    syscall__reg(SYS_TIN_MEM_MAP, sys_tin__mem_map);
+    syscall__reg(SYS_TIN_MEM_UNMAP, sys_tin__mem_unmap);
+    syscall__reg(SYS_TIN_MEM_PROTECT, sys_tin__mem_protect);
+    syscall__reg(SYS_TIN_SHM_CREATE, sys_tin__shm_create);
+    syscall__reg(SYS_TIN_SHM_SEAL, sys_tin__shm_seal);
+    syscall__reg(SYS_TIN_FUTEX_WAIT, sys_tin__futex_wait);
+    syscall__reg(SYS_TIN_FUTEX_WAKE, sys_tin__futex_wake);
+    syscall__reg(SYS_TIN_SYS_INFO, sys_tin__sys_info);
     syscall__init_core();
 }
 u64 sys_getppid_handler(u64 arg1, u64 arg2, u64 arg3)
