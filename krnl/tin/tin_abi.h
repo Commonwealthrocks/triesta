@@ -1,5 +1,5 @@
 // tin_abi.h
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #pragma once
 #include "types.h"
 #include "tin/tin_handle.h"
@@ -183,6 +183,13 @@ struct tin_spawn_inherit_data
     u32 dst_slot_;
     tin_rights rights_;
 };
+#define TIN_ABI_SPAWN_SETCRED (1U << 0)
+#define TIN_ABI_SPAWN_NEW_PGROUP (1U << 1)
+#define TIN_ABI_SPAWN_SETROOT (1U << 2)
+#define TIN_ABI_SPAWN_SETCWD (1U << 3)
+#define TIN_ABI_SPAWN_ALL ((1U << 4) - 1U)
+#define TIN_ABI_SIG_GROUP (1U << 0)
+#define TIN_ABI_SIG_ALL (1U << 0)
 struct tin_spawn_opts_data
 {
     usize size_;
@@ -196,6 +203,12 @@ struct tin_spawn_opts_data
     usize env_blob_len_;
     const struct tin_spawn_inherit_data *inherit_;
     u32 inherit_count_;
+    u32 uid_;
+    u32 gid_;
+    const char *root_dir_;
+    usize root_dir_len_;
+    const char *cwd_;
+    usize cwd_len_;
 };
 struct tin_startinfo_data
 {
