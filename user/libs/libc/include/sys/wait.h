@@ -1,14 +1,16 @@
 // wait.h
-// last updated: 17/11/2026
+// last updated: 01/12/2026
 #pragma once
-#define WNOHANG   1
-#define WUNTRACED 2
-#define WIFEXITED(s)   (((s) & 0x7f) == 0)
-#define WEXITSTATUS(s) (((s) & 0xff00) >> 8)
-#define WIFSIGNALED(s) (((signed char)(((s) & 0x7f) + 1) >> 1) > 0)
-#define WTERMSIG(s)    ((s) & 0x7f)
-#define WIFSTOPPED(s)  (((s) & 0xff) == 0x7f)
-#define WSTOPSIG(s)    WEXITSTATUS(s)
+#define WNOHANG    1
+#define WUNTRACED  2
+#define WCONTINUED 8
+#define WIFEXITED(s)    (((s) & 0x7f) == 0)
+#define WEXITSTATUS(s)  (((s) & 0xff00) >> 8)
+#define WIFSIGNALED(s)  (((signed char)(((s) & 0x7f) + 1) >> 1) > 0)
+#define WTERMSIG(s)     ((s) & 0x7f)
+#define WIFSTOPPED(s)   (((s) & 0xff) == 0x7f)
+#define WSTOPSIG(s)     WEXITSTATUS(s)
+#define WIFCONTINUED(s) ((s) == 0xffff)
 #ifdef __cplusplus
 extern "C" {
 #endif
