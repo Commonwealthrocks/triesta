@@ -1,5 +1,5 @@
 // elf_dyn_cache.c
-// last updated: 13/12/2026
+// last updated: 26/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -349,7 +349,7 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(struct vfs_node *node, cons
         fetch_cached_dyn_str(entry, entry->lib_tmpl_.dt_runpath_, entry->lib_tmpl_.runpath_, sizeof(entry->lib_tmpl_.runpath_));
     if (lib_tmpl->dt_strtab_ && num_needed > 0)
     {
-        for (int n = 0; n < num_needed && entry->num_needed_ < 32; n++)
+        for (int n = 0; n < num_needed && entry->num_needed_ < MAX_NEEDED_DEPS; n++)
         {
             u64 off = needed_offsets[n];
             char *dst = entry->needed_names_[entry->num_needed_];
