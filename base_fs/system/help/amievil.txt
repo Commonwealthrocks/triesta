@@ -1,0 +1,11 @@
+NAME
+    amievil - check whether the current session holds root privileges
+
+SYNOPSIS
+    amievil
+    amievil?
+
+DESCRIPTION
+    Reports current effective UID, privilege status (UID 0 vs standard user),
+    and how to elevate using krnl or su.
+
