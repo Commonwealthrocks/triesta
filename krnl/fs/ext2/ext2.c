@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -542,7 +542,7 @@ static int ext2__open_node(struct vfs_mount *mount, const char *path, int flags,
     return res;
 }
 // locked ->
-static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+static int ext2__readdir_off__(struct vfs_mount *mount, const char *path, u64 offset, struct vfs_dirent *entries, int max_entries)
 {
     if (!mount || !mount->fs_data_)
         return -err_inval;
@@ -558,6 +558,7 @@ static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs
         return -err_acces;
     u32 dir_sz = dir_inode.i_size_;
     u64 off = 0;
+    u64 seen = 0;
     int count = 0;
     u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
     if (!block_buf)
@@ -584,6 +585,13 @@ static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs
                 break;
             if (entry->inode_ != 0 && (u32)entry->name_len_ + 8U <= entry->rec_len_)
             {
+                if (seen < offset)
+                {
+                    seen++;
+                    in_block += entry->rec_len_;
+                    continue;
+                }
+                seen++;
                 int nlen = entry->name_len_ < 255 ? entry->name_len_ : 255;
                 memcpy(entries[count].name_, entry->name_, (usize)nlen);
                 entries[count].name_[nlen] = '\0';
@@ -1310,13 +1318,17 @@ static int ext2__readlink__(struct vfs_mount *mount, const char *path, char *out
     memcpy(out_buf, tmp, (usize)copy_n);
     return copy_n;
 }
-static int ext2__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+static int ext2__readdir_off(struct vfs_mount *mount, const char *path, u64 offset, struct vfs_dirent *entries, int max_entries)
 {
     struct kmutex *lk = ext2__mnt_lock(mount);
     kmutex__lock(lk);
-    int res = ext2__readdir__(mount, path, entries, max_entries);
+    int res = ext2__readdir_off__(mount, path, offset, entries, max_entries);
     kmutex__unlock(lk);
     return res;
+}
+static int ext2__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+{
+    return ext2__readdir_off(mount, path, 0, entries, max_entries);
 }
 static int ext2__stat(struct vfs_mount *mount, const char *path, struct stat *out_st)
 {
@@ -1364,7 +1376,7 @@ static void ext2__sync(struct vfs_mount *mount)
         return;
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
     kmutex__lock(&fs->lock_);
-    for (int i = 0; i < EXT2_INCORE_MAX; i++)
+    for (int i = 0; ext2_icache__ && i < EXT2_INCORE_MAX; i++)
     {
         u32 ino = 0;
         struct ext2_inode copy;
@@ -1395,7 +1407,7 @@ static void ext2__unmount(struct vfs_mount *mount)
     custody__inval_prefix(fs, "/");
     irq_flags_t iflags;
     spin_lock_irqsave(&ext2_icache_lock__, &iflags);
-    for (int i = 0; i < EXT2_INCORE_MAX; i++)
+    for (int i = 0; ext2_icache__ && i < EXT2_INCORE_MAX; i++)
     {
         if (ext2_icache__[i].is_used_ && ext2_icache__[i].fs_ == fs)
             ext2__icache_drop_locked__(&ext2_icache__[i]);
@@ -1445,6 +1457,7 @@ struct vfs_fs_ops ext2_fs_ops__ =
         .sync_ = ext2__sync,
         .open_node_ = ext2__open_node,
         .readdir_ = ext2__readdir,
+        .readdir_off_ = ext2__readdir_off,
         .mkdir_ = ext2__mkdir,
         .mkdir_mode_ = ext2__mkdir_mode,
         .unlink_ = ext2__unlink,
