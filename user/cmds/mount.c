@@ -1,5 +1,5 @@
 // mount.c
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -31,7 +31,7 @@ static void print_help(void)
         {"-a, --all", "mount filesystems configured in /System/Configuration/mounts.ini"},
         {"-t <fstype>", "filesystem type (auto, ext2, fat32)"},
         {"-o <opts>", "comma-separated options (ro, rw, nosuid, noexec, nodev, remount)"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"mount", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
