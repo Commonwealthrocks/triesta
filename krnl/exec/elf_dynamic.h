@@ -1,5 +1,5 @@
 // elf_dynamic.h
-// last updated: 30/11/2026
+// last updated: 03/12/2026
 #pragma once
 #include "exec/elf.h"
 #include "mm/vmm.h"
@@ -66,6 +66,6 @@ struct loaded_shared_lib
     bool has_soname_;
 };
 bool is_elf_dynamic(const struct elf64_phdr *phdrs, int phnum);
-int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, char *const envp[], bool is_secure, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, struct elf_init_fini_info *out_initfini);
+int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, u64 exec_base, int envc, char *const envp[], bool is_secure, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, struct elf_init_fini_info *out_initfini);
 
 // end
