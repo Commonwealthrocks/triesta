@@ -1,5 +1,5 @@
 // tin_net.c
-// last updated: 12/12/2026
+// last updated: 15/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "dlib/string.h"
@@ -26,6 +26,7 @@ struct tin_sock_obj
     struct tin_kobj base_;
     u32 mode_;
     int net_idx_;
+    u32 net_gen_;
     u32 local_ip_;
     u16 local_port_;
     u32 remote_ip_;
@@ -45,10 +46,11 @@ static void tin_sock__destroy(struct tin_kobj *obj)
     if (s->net_idx_ >= 0)
     {
         if (s->mode_ == _tin_sock_tcp_listen || s->mode_ == _tin_sock_tcp_stream)
-            tcp__sock_close(s->net_idx_);
+            tcp__sock_close(s->net_idx_, s->net_gen_);
         else if (s->mode_ == _tin_sock_udp)
             udp__sock_close(s->net_idx_);
         s->net_idx_ = -1;
+        s->net_gen_ = 0;
     }
     mfree_kern(s);
 }
@@ -58,7 +60,7 @@ static bool tin_sock__is_ready(struct tin_kobj *obj, u64 *out_next_tick)
     if (!s || s->net_idx_ < 0)
         return true;
     net__poll();
-    int st = (s->mode_ == _tin_sock_udp) ? udp__sock_poll_state(s->net_idx_) : tcp__sock_poll_state(s->net_idx_);
+    int st = (s->mode_ == _tin_sock_udp) ? udp__sock_poll_state(s->net_idx_) : tcp__sock_poll_state(s->net_idx_, s->net_gen_);
     if ((st & (POLLIN_BIT | POLLERR_BIT | POLLHUP_BIT)) != 0)
         return true;
     if (out_next_tick)
@@ -68,7 +70,7 @@ static bool tin_sock__is_ready(struct tin_kobj *obj, u64 *out_next_tick)
 static const struct tin_kobj_ops tin_sock_ops__ = {
     .destroy_ = tin_sock__destroy,
     .is_ready_ = tin_sock__is_ready};
-static struct tin_sock_obj *alloc_sock_obj(u32 mode, int idx)
+static struct tin_sock_obj *alloc_sock_obj(u32 mode, int idx, u32 gen)
 {
     struct tin_sock_obj *s = (struct tin_sock_obj *)malloc_kern(sizeof(*s));
     if (!s)
@@ -79,6 +81,7 @@ static struct tin_sock_obj *alloc_sock_obj(u32 mode, int idx)
     s->base_.ops_ = &tin_sock_ops__;
     s->mode_ = mode;
     s->net_idx_ = idx;
+    s->net_gen_ = gen;
     return s;
 }
 int tin_sock__io_rw(struct tin_kobj *obj, bool is_write, bool is_nonblock, void *user_buf, usize len, usize *out_n)
@@ -100,7 +103,7 @@ int tin_sock__io_rw(struct tin_kobj *obj, bool is_write, bool is_nonblock, void 
         for (;;)
         {
             net__poll();
-            int r = tcp__sock_recv_nb(s->net_idx_, kbuf, (u16)chunk, false);
+            int r = tcp__sock_recv_nb(s->net_idx_, s->net_gen_, kbuf, (u16)chunk, false);
             if (r >= 0)
             {
                 if (r > 0 && uaccess__to_user(user_buf, kbuf, (u64)r) != 0)
@@ -122,7 +125,7 @@ int tin_sock__io_rw(struct tin_kobj *obj, bool is_write, bool is_nonblock, void 
     for (;;)
     {
         net__poll();
-        int r = tcp__sock_send_nb(s->net_idx_, kbuf, (u16)chunk, is_nonblock);
+        int r = tcp__sock_send_nb(s->net_idx_, s->net_gen_, kbuf, (u16)chunk, is_nonblock);
         if (r >= 0)
         {
             *out_n = (usize)r;
@@ -154,16 +157,17 @@ u64 sys_tin__net_tcp_listen(u64 arg1, u64 arg2, u64 arg3)
     struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
         return (u64)-err_nomem;
-    int idx = tcp__sock_listen(addr.port_);
+    u32 gen = 0;
+    int idx = tcp__sock_listen(addr.port_, &gen);
     if (idx < 0)
         return (u64)idx;
-    struct tin_sock_obj *s = alloc_sock_obj(_tin_sock_tcp_listen, idx);
+    struct tin_sock_obj *s = alloc_sock_obj(_tin_sock_tcp_listen, idx, gen);
     if (!s)
     {
-        tcp__sock_close(idx);
+        tcp__sock_close(idx, gen);
         return (u64)-err_nomem;
     }
-    tcp__sock_fetch_addr(idx, false, &s->local_ip_, &s->local_port_);
+    tcp__sock_fetch_addr(idx, gen, false, &s->local_ip_, &s->local_port_);
     tin_rights rights = TIN_RIGHT_READ | TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER | TIN_RIGHT_WAIT;
     tin_handle out_h = TIN_HANDLE_INVALID;
     rc = hnd__alloc(tbl, &s->base_, rights, req.flags_, &out_h);
@@ -206,11 +210,12 @@ u64 sys_tin__net_tcp_accept(u64 arg1, u64 arg2, u64 arg3)
     bool nb = ((lflags | req.flags_) & TIN_ABI_FLAG_NONBLOCK) != 0;
     u32 cip = 0;
     u16 cport = 0;
+    u32 cgen = 0;
     int child_idx = -1;
     for (;;)
     {
         net__poll();
-        child_idx = tcp__sock_accept_nb(ls->net_idx_, &cip, &cport);
+        child_idx = tcp__sock_accept_nb(ls->net_idx_, ls->net_gen_, &cip, &cport, &cgen);
         if (child_idx >= 0)
             break;
         if (child_idx != -err_again || nb)
@@ -226,15 +231,15 @@ u64 sys_tin__net_tcp_accept(u64 arg1, u64 arg2, u64 arg3)
         task__sleep(2);
     }
     tin_kobj__unref(obj);
-    struct tin_sock_obj *cs = alloc_sock_obj(_tin_sock_tcp_stream, child_idx);
+    struct tin_sock_obj *cs = alloc_sock_obj(_tin_sock_tcp_stream, child_idx, cgen);
     if (!cs)
     {
-        tcp__sock_close(child_idx);
+        tcp__sock_close(child_idx, cgen);
         return (u64)-err_nomem;
     }
     cs->remote_ip_ = cip;
     cs->remote_port_ = cport;
-    tcp__sock_fetch_addr(child_idx, false, &cs->local_ip_, &cs->local_port_);
+    tcp__sock_fetch_addr(child_idx, cgen, false, &cs->local_ip_, &cs->local_port_);
     tin_rights rights = TIN_RIGHT_READ | TIN_RIGHT_WRITE | TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER | TIN_RIGHT_WAIT;
     tin_handle out_h = TIN_HANDLE_INVALID;
     rc = hnd__alloc(tbl, &cs->base_, rights, req.flags_, &out_h);
@@ -282,7 +287,8 @@ u64 sys_tin__net_tcp_connect(u64 arg1, u64 arg2, u64 arg3)
     struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
         return (u64)-err_nomem;
-    int idx = tcp__sock_connect(addr.ip_, addr.port_, 0);
+    u32 gen = 0;
+    int idx = tcp__sock_connect(addr.ip_, addr.port_, 0, &gen);
     if (idx < 0)
         return (u64)idx;
     if (!(req.flags_ & TIN_ABI_FLAG_NONBLOCK))
@@ -292,11 +298,11 @@ u64 sys_tin__net_tcp_connect(u64 arg1, u64 arg2, u64 arg3)
         while ((timer_ticks__ - start) < 2500ULL)
         {
             net__poll();
-            int st = tcp__sock_poll_state(idx);
+            int st = tcp__sock_poll_state(idx, gen);
             if (st & POLLERR_BIT)
             {
-                int e = tcp__sock_fetch_so_error(idx, true);
-                tcp__sock_close(idx);
+                int e = tcp__sock_fetch_so_error(idx, gen, true);
+                tcp__sock_close(idx, gen);
                 return (u64)-(e > 0 ? e : err_connrefused);
             }
             if (st & POLLOUT_BIT)
@@ -306,26 +312,26 @@ u64 sys_tin__net_tcp_connect(u64 arg1, u64 arg2, u64 arg3)
             }
             if (has_sig_pending())
             {
-                tcp__sock_close(idx);
+                tcp__sock_close(idx, gen);
                 return (u64)-err_intr;
             }
             task__sleep(1);
         }
         if (!conn_ok)
         {
-            tcp__sock_close(idx);
+            tcp__sock_close(idx, gen);
             return (u64)-err_timedout;
         }
     }
-    struct tin_sock_obj *s = alloc_sock_obj(_tin_sock_tcp_stream, idx);
+    struct tin_sock_obj *s = alloc_sock_obj(_tin_sock_tcp_stream, idx, gen);
     if (!s)
     {
-        tcp__sock_close(idx);
+        tcp__sock_close(idx, gen);
         return (u64)-err_nomem;
     }
     s->remote_ip_ = addr.ip_;
     s->remote_port_ = addr.port_;
-    tcp__sock_fetch_addr(idx, false, &s->local_ip_, &s->local_port_);
+    tcp__sock_fetch_addr(idx, gen, false, &s->local_ip_, &s->local_port_);
     tin_rights rights = TIN_RIGHT_READ | TIN_RIGHT_WRITE | TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER | TIN_RIGHT_WAIT;
     tin_handle out_h = TIN_HANDLE_INVALID;
     rc = hnd__alloc(tbl, &s->base_, rights, req.flags_, &out_h);
@@ -368,7 +374,7 @@ u64 sys_tin__net_udp_open(u64 arg1, u64 arg2, u64 arg3)
     int idx = udp__sock_bind(-1, port);
     if (idx < 0)
         return (u64)idx;
-    struct tin_sock_obj *s = alloc_sock_obj(_tin_sock_udp, idx);
+    struct tin_sock_obj *s = alloc_sock_obj(_tin_sock_udp, idx, 0);
     if (!s)
     {
         udp__sock_close(idx);
