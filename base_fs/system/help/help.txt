@@ -1,0 +1,17 @@
+NAME
+    help, man - display TriestaOS command reference and topic manuals
+
+SYNOPSIS
+    help [command]
+    man [command]
+
+DESCRIPTION
+    Without arguments, help prints the categorized TriestaOS command directory.
+    When given a command or builtin name, it prints its manual page from
+    /System/Help/<command>.txt.
+
+EXAMPLES
+    help
+    help chmod
+    man stat
+
