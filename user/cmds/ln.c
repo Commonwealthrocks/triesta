@@ -1,5 +1,5 @@
 // ln.c
-// last updated: 24/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,6 +30,8 @@ int main(int argc, char **argv)
 {
     bool is_symlink = false;
     bool is_force = false;
+    bool is_no_deref = false;
+    bool is_verbose = false;
     const char *pos[2];
     int npos = 0;
     bool end_opts = false;
@@ -54,6 +56,10 @@ int main(int argc, char **argv)
                     is_symlink = true;
                 else if (a[j] == 'f')
                     is_force = true;
+                else if (a[j] == 'n' || a[j] == 'T')
+                    is_no_deref = true;
+                else if (a[j] == 'v')
+                    is_verbose = true;
                 else
                 {
                     cmd__err("ln", "invalid option '-%c'", a[j]);
@@ -75,7 +81,7 @@ int main(int argc, char **argv)
         return 1;
     }
     const char *target = pos[0];
-    char link_buf[256];
+    char link_buf[1024];
     const char *dest = (npos == 2) ? pos[1] : path_basename(target);
     if (!dest || dest[0] == '\0')
     {
@@ -83,7 +89,8 @@ int main(int argc, char **argv)
         return 1;
     }
     struct stat st;
-    if (stat(dest, &st) == 0 && S_ISDIR(st.mode))
+    int st_rc = is_no_deref ? lstat(dest, &st) : stat(dest, &st);
+    if (st_rc == 0 && S_ISDIR(st.mode))
     {
         const char *b = path_basename(target);
         if (!b || b[0] == '\0')
@@ -109,6 +116,8 @@ int main(int argc, char **argv)
         cmd__err_errno("ln", errno, "failed to create %s link '%s'", is_symlink ? "symbolic" : "hard", dest);
         return 1;
     }
+    if (is_verbose)
+        printf("'%s' -> '%s'\n", dest, target);
     return 0;
 }
 
