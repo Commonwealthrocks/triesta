@@ -1,9 +1,10 @@
 // vfs_fd.c
-// last updated: 25/11/2026
+// last updated: 27/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
 #include "drivers/terminal.h"
+#include "fs/devfs.h"
 #include "mm/heap.h"
 #include "core/lock.h"
 static struct vfs_node *fd_table__[MAX_FD];
@@ -160,12 +161,17 @@ int vfs__dup2(int oldfd, int newfd)
         return -err_badf;
     if (newfd == oldfd)
     {
+        if (oldfd >= 0 && oldfd <= 2 && !is_vfs_redirected(oldfd))
+            return newfd;
         struct vfs_node *chk = vfs__get_fd(oldfd);
         if (!chk)
             return -err_badf;
         vfs__rel_node(chk);
         return newfd;
     }
+    struct vfs_node *con_fallback = 0;
+    if (oldfd >= 0 && oldfd <= 2 && !is_vfs_redirected(oldfd))
+        con_fallback = dev__mk_console_node(oldfd);
     irq_flags_t flags;
     spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
@@ -173,18 +179,37 @@ int vfs__dup2(int oldfd, int newfd)
     struct vfs_node *old_node = 0;
     if (oldfd != -1)
     {
-        if (oldfd < 0 || oldfd >= MAX_FD || !fds[oldfd])
+        if (oldfd < 0 || oldfd >= MAX_FD)
         {
             spin_unlock_irqrestore(&fd_lock__, flags);
+            if (con_fallback)
+                vfs__rel_node(con_fallback);
             return -err_badf;
         }
-        old_node = fds[oldfd];
-        __sync_add_and_fetch(&old_node->refcount_, 1);
+        if (fds[oldfd])
+        {
+            old_node = fds[oldfd];
+            __sync_add_and_fetch(&old_node->refcount_, 1);
+        }
+        else if (oldfd <= 2 && con_fallback)
+        {
+            old_node = con_fallback;
+            con_fallback = 0;
+        }
+        else
+        {
+            spin_unlock_irqrestore(&fd_lock__, flags);
+            if (con_fallback)
+                vfs__rel_node(con_fallback);
+            return -err_badf;
+        }
     }
     struct vfs_node *replaced = fds[newfd];
     fds[newfd] = old_node;
     fd_flags[newfd] = 0;
     spin_unlock_irqrestore(&fd_lock__, flags);
+    if (con_fallback)
+        vfs__rel_node(con_fallback);
     if (replaced)
         vfs__rel_node(replaced);
     return newfd;
@@ -193,27 +218,40 @@ int vfs__dup_min(int oldfd, int minfd, int cloexec)
 {
     if (minfd < 0 || minfd >= MAX_FD)
         return -err_inval;
+    struct vfs_node *con_fallback = 0;
+    if (oldfd >= 0 && oldfd <= 2 && !is_vfs_redirected(oldfd))
+        con_fallback = dev__mk_console_node(oldfd);
     irq_flags_t flags;
     spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
     u8 *fd_flags = vfs__fetch_cur_fd_flags();
-    if (oldfd < 0 || oldfd >= MAX_FD || !fds[oldfd])
+    if (oldfd < 0 || oldfd >= MAX_FD || (!fds[oldfd] && !(oldfd <= 2 && con_fallback)))
     {
         spin_unlock_irqrestore(&fd_lock__, flags);
+        if (con_fallback)
+            vfs__rel_node(con_fallback);
         return -err_badf;
     }
+    struct vfs_node *src_node = fds[oldfd] ? fds[oldfd] : con_fallback;
     for (int i = minfd; i < MAX_FD; i++)
     {
         if (fds[i] == 0)
         {
-            __sync_add_and_fetch(&fds[oldfd]->refcount_, 1);
-            fds[i] = fds[oldfd];
+            if (src_node != con_fallback)
+                __sync_add_and_fetch(&src_node->refcount_, 1);
+            else
+                con_fallback = 0;
+            fds[i] = src_node;
             fd_flags[i] = cloexec ? FD_CLOEXEC : 0;
             spin_unlock_irqrestore(&fd_lock__, flags);
+            if (con_fallback)
+                vfs__rel_node(con_fallback);
             return i;
         }
     }
     spin_unlock_irqrestore(&fd_lock__, flags);
+    if (con_fallback)
+        vfs__rel_node(con_fallback);
     return -err_mfile;
 }
 int vfs__fcntl(int fd, int cmd, i64 arg)
