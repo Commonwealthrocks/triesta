@@ -1,78 +1,249 @@
 // heredoc.c
-// last updated: 05/12/2026
+// last updated: 23/12/2026
 #include "shell.h"
+#include <errno.h>
 #include <stdlib.h>
-static char (*hd_exp_paths__)[64] = NULL;
-static int hd_exp_cnt__ = 0;
-static int hd_exp_cap__ = 0;
-static int hd__register_expand(const char *path)
+#define SHELL_HD_PREFIX "/__shhd__/"
+#define SHELL_HD_PIPE_MAX 61440U
+struct shell_hd_slot
 {
-    if (!path || !path[0])
-        return 0;
-    for (int i = 0; i < hd_exp_cnt__; i++)
-    {
-        if (strcmp(hd_exp_paths__[i], path) == 0)
-            return 0;
-    }
-    if (hd_exp_cnt__ >= hd_exp_cap__)
-    {
-        int ncap = (hd_exp_cap__ == 0) ? 128 : (hd_exp_cap__ * 2);
-        char (*np)[64] = (char (*)[64])realloc(hd_exp_paths__, (usize)ncap * 64U);
-        if (!np)
-            return -1;
-        hd_exp_paths__ = np;
-        hd_exp_cap__ = ncap;
-    }
-    snprintf(hd_exp_paths__[hd_exp_cnt__++], 64, "%s", path);
-    return 0;
-}
-static void hd__unregister_expand(const char *path)
+    char *body_;
+    usize len_;
+    bool is_expand_;
+    bool is_used_;
+};
+static struct shell_hd_slot *hd_slots__ = NULL;
+static int hd_slot_cap__ = 0;
+static int hd_alloc_slot(char *body, usize len, bool is_expand)
 {
-    if (!path || !path[0] || !hd_exp_paths__)
-        return;
-    for (int i = 0; i < hd_exp_cnt__; i++)
+    for (int i = 0; i < hd_slot_cap__; i++)
     {
-        if (strcmp(hd_exp_paths__[i], path) == 0)
+        if (!hd_slots__[i].is_used_)
         {
-            for (int j = i + 1; j < hd_exp_cnt__; j++)
-                memcpy(hd_exp_paths__[j - 1], hd_exp_paths__[j], 64);
-            hd_exp_cnt__--;
-            return;
+            hd_slots__[i].body_ = body;
+            hd_slots__[i].len_ = len;
+            hd_slots__[i].is_expand_ = is_expand;
+            hd_slots__[i].is_used_ = true;
+            return i;
         }
     }
+    int ncap = (hd_slot_cap__ == 0) ? 64 : (hd_slot_cap__ * 2);
+    struct shell_hd_slot *ns = (struct shell_hd_slot *)realloc(hd_slots__, (usize)ncap * sizeof(*ns));
+    if (!ns)
+        return -1;
+    for (int i = hd_slot_cap__; i < ncap; i++)
+    {
+        ns[i].body_ = NULL;
+        ns[i].len_ = 0;
+        ns[i].is_expand_ = false;
+        ns[i].is_used_ = false;
+    }
+    int id = hd_slot_cap__;
+    hd_slots__ = ns;
+    hd_slot_cap__ = ncap;
+    hd_slots__[id].body_ = body;
+    hd_slots__[id].len_ = len;
+    hd_slots__[id].is_expand_ = is_expand;
+    hd_slots__[id].is_used_ = true;
+    return id;
 }
-bool is_shell_heredoc_expand_path(const char *path)
+static void hd_free_slot(int id)
 {
-    if (!path || !path[0] || !hd_exp_paths__)
+    if (id < 0 || id >= hd_slot_cap__ || !hd_slots__[id].is_used_)
+        return;
+    free(hd_slots__[id].body_);
+    hd_slots__[id].body_ = NULL;
+    hd_slots__[id].len_ = 0;
+    hd_slots__[id].is_expand_ = false;
+    hd_slots__[id].is_used_ = false;
+}
+bool is_shell_heredoc_path(const char *path)
+{
+    if (!path)
         return false;
-    for (int i = 0; i < hd_exp_cnt__; i++)
-    {
-        if (strcmp(hd_exp_paths__[i], path) == 0)
-            return true;
-    }
-    return false;
+    return strncmp(path, SHELL_HD_PREFIX, sizeof(SHELL_HD_PREFIX) - 1) == 0;
 }
-void shell__heredoc_cleanup(char (*hd_paths)[64], int hd_cnt)
+static bool write_all_fd(int fd, const char *buf, usize len)
 {
-    for (int h = 0; h < hd_cnt; h++)
+    usize off = 0;
+    while (off < len)
     {
-        hd__unregister_expand(hd_paths[h]);
-        unlink(hd_paths[h]);
+        isize w = write(fd, buf + off, len - off);
+        if (w < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        if (w == 0)
+            return false;
+        off += (usize)w;
     }
-    free(hd_paths);
+    return true;
 }
-char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *out_hd_cnt)
+static int materialize_fd(const char *data, usize len)
 {
-    *out_hd_paths = NULL;
+    if (len <= SHELL_HD_PIPE_MAX)
+    {
+        int pfd[2];
+        if (pipe(pfd) == 0)
+        {
+            if (len == 0 || write_all_fd(pfd[1], data, len))
+            {
+                close(pfd[1]);
+                return pfd[0];
+            }
+            close(pfd[0]);
+            close(pfd[1]);
+        }
+    }
+    char tmp_path[64];
+    snprintf(tmp_path, sizeof(tmp_path), "/tmp/shhdXXXXXX");
+    int fd = mkstemp(tmp_path);
+    if (fd >= 0)
+    {
+        unlink(tmp_path);
+        if (len > 0 && !write_all_fd(fd, data, len))
+        {
+            close(fd);
+            return -1;
+        }
+        lseek(fd, 0, SEEK_SET);
+        return fd;
+    }
+    // fallback if /tmp is unavailable: feed large heredoc via child pipe
+    int pfd[2];
+    if (pipe(pfd) < 0)
+        return -1;
+    fflush(stdout);
+    fflush(stderr);
+    int pid = fork();
+    if (pid < 0)
+    {
+        close(pfd[0]);
+        close(pfd[1]);
+        return -1;
+    }
+    if (pid == 0)
+    {
+        close(pfd[0]);
+        write_all_fd(pfd[1], data, len);
+        close(pfd[1]);
+        _exit(0);
+    }
+    close(pfd[1]);
+    return pfd[0];
+}
+int shell__open_heredoc_fd(const char *path)
+{
+    if (!is_shell_heredoc_path(path))
+    {
+        errno = ENOENT;
+        return -1;
+    }
+    int id = atoi(path + (sizeof(SHELL_HD_PREFIX) - 1));
+    if (id < 0 || id >= hd_slot_cap__ || !hd_slots__[id].is_used_)
+    {
+        errno = ENOENT;
+        return -1;
+    }
+    const struct shell_hd_slot *slot = &hd_slots__[id];
+    const char *raw = slot->body_ ? slot->body_ : "";
+    if (!slot->is_expand_)
+        return materialize_fd(raw, slot->len_);
+    usize out_cap = slot->len_ + 1024U;
+    char *out = (char *)malloc(out_cap);
+    char *lbuf = (char *)malloc(SHELL_LINE_MAX);
+    char *ebuf = (char *)malloc(SHELL_LINE_MAX);
+    if (!out || !lbuf || !ebuf)
+    {
+        free(out);
+        free(lbuf);
+        free(ebuf);
+        errno = ENOMEM;
+        return -1;
+    }
+    usize out_len = 0;
+    usize pos = 0;
+    while (pos < slot->len_)
+    {
+        usize ls = pos;
+        while (pos < slot->len_ && raw[pos] != '\n')
+            pos++;
+        bool has_nl = (pos < slot->len_ && raw[pos] == '\n');
+        usize ll = pos - ls;
+        if (has_nl)
+            pos++;
+        if (ll >= SHELL_LINE_MAX)
+            ll = SHELL_LINE_MAX - 1;
+        memcpy(lbuf, raw + ls, ll);
+        lbuf[ll] = '\0';
+        shell__expand_heredoc(lbuf, ebuf, SHELL_LINE_MAX);
+        usize el = strlen(ebuf);
+        if (out_len + el + 2U >= out_cap)
+        {
+            usize ncap = (out_len + el + 1024U) * 2U;
+            char *nb = (char *)realloc(out, ncap);
+            if (!nb)
+            {
+                free(out);
+                free(lbuf);
+                free(ebuf);
+                errno = ENOMEM;
+                return -1;
+            }
+            out = nb;
+            out_cap = ncap;
+        }
+        if (el > 0)
+        {
+            memcpy(out + out_len, ebuf, el);
+            out_len += el;
+        }
+        if (has_nl)
+            out[out_len++] = '\n';
+    }
+    free(lbuf);
+    free(ebuf);
+    int fd = materialize_fd(out, out_len);
+    free(out);
+    return fd;
+}
+void shell__heredoc_cleanup(int *hd_ids, int hd_cnt, bool should_keep_slots)
+{
+    if (hd_ids && !should_keep_slots)
+    {
+        for (int h = 0; h < hd_cnt; h++)
+            hd_free_slot(hd_ids[h]);
+    }
+    free(hd_ids);
+}
+static bool ensure_buf(char **io_buf, usize *io_cap, usize need)
+{
+    if (need <= *io_cap)
+        return true;
+    usize ncap = (need + 1024U) * 2U;
+    char *nb = (char *)realloc(*io_buf, ncap);
+    if (!nb)
+        return false;
+    *io_buf = nb;
+    *io_cap = ncap;
+    return true;
+}
+char *ctrl__rewrite_heredocs(const char *src, int **out_hd_ids, int *out_hd_cnt)
+{
+    *out_hd_ids = NULL;
     *out_hd_cnt = 0;
     int hd_cap = 0;
     usize len = strlen(src);
-    usize cap = len + 1024;
+    usize cap = len + 1024U;
     char *out = (char *)malloc(cap);
     if (!out)
         return NULL;
     usize o = 0;
     usize i = 0;
+    char q = 0;
+    bool is_in_bt = false;
     while (i < len)
     {
         usize line_start = i;
@@ -82,10 +253,8 @@ char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *ou
         if (i < len && src[i] == '\n')
             i++;
         usize hd_pos = (usize)-1;
-        char q = 0;
-        bool is_in_bt = false;
         int paren = 0;
-        for (usize k = line_start; k + 1 < line_end; k++)
+        for (usize k = line_start; k < line_end; k++)
         {
             char c = src[k];
             if (q)
@@ -131,9 +300,9 @@ char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *ou
             }
             if (paren > 0)
                 continue;
-            if (c == '#')
+            if (c == '#' && (k == line_start || src[k - 1] == ' ' || src[k - 1] == '\t' || src[k - 1] == ';'))
                 break;
-            if (c == '<' && src[k + 1] == '<' && (k + 2 >= line_end || src[k + 2] != '<'))
+            if (c == '<' && k + 1 < line_end && src[k + 1] == '<' && (k + 2 >= line_end || src[k + 2] != '<'))
             {
                 hd_pos = k;
                 break;
@@ -142,16 +311,10 @@ char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *ou
         if (hd_pos == (usize)-1)
         {
             usize chunk = line_end - line_start + (line_end < len ? 1U : 0U);
-            if (o + chunk + 1 >= cap)
+            if (!ensure_buf(&out, &cap, o + chunk + 1U))
             {
-                cap = (o + chunk + 1024) * 2;
-                char *nb = (char *)realloc(out, cap);
-                if (!nb)
-                {
-                    free(out);
-                    return NULL;
-                }
-                out = nb;
+                free(out);
+                return NULL;
             }
             memcpy(out + o, src + line_start, line_end - line_start);
             o += line_end - line_start;
@@ -199,16 +362,10 @@ char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *ou
         if (dlen == 0)
         {
             usize chunk = line_end - line_start + (line_end < len ? 1U : 0U);
-            if (o + chunk + 1 >= cap)
+            if (!ensure_buf(&out, &cap, o + chunk + 1U))
             {
-                cap = (o + chunk + 1024) * 2;
-                char *nb = (char *)realloc(out, cap);
-                if (!nb)
-                {
-                    free(out);
-                    return NULL;
-                }
-                out = nb;
+                free(out);
+                return NULL;
             }
             memcpy(out + o, src + line_start, line_end - line_start);
             o += line_end - line_start;
@@ -216,10 +373,10 @@ char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *ou
                 out[o++] = '\n';
             continue;
         }
-        char tmp_path[64];
-        snprintf(tmp_path, sizeof(tmp_path), is_quoted_delim ? "/tmp/shhdXXXXXX" : "/tmp/shhxXXXXXX");
-        int hfd = mkstemp(tmp_path);
-        if (hfd < 0)
+        usize bcap = 256U;
+        usize blen = 0;
+        char *body = (char *)malloc(bcap);
+        if (!body)
         {
             free(out);
             return NULL;
@@ -239,44 +396,48 @@ char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *ou
             if ((int)(ble - chk_s) == dlen && strncmp(src + chk_s, delim, (usize)dlen) == 0)
                 break;
             usize raw_len = ble - chk_s;
-            if (raw_len > 0)
-                write(hfd, src + chk_s, raw_len);
-            write(hfd, "\n", 1);
-        }
-        close(hfd);
-        if (*out_hd_cnt >= hd_cap)
-        {
-            int ncap = (hd_cap == 0) ? 32 : (hd_cap * 2);
-            char (*np)[64] = (char (*)[64])realloc(*out_hd_paths, (usize)ncap * 64U);
-            if (!np)
+            if (!ensure_buf(&body, &bcap, blen + raw_len + 2U))
             {
-                unlink(tmp_path);
+                free(body);
                 free(out);
                 return NULL;
             }
-            *out_hd_paths = np;
-            hd_cap = ncap;
+            if (raw_len > 0)
+            {
+                memcpy(body + blen, src + chk_s, raw_len);
+                blen += raw_len;
+            }
+            body[blen++] = '\n';
         }
-        snprintf((*out_hd_paths)[*out_hd_cnt], 64, "%s", tmp_path);
-        (*out_hd_cnt)++;
-        if (!is_quoted_delim && hd__register_expand(tmp_path) != 0)
+        body[blen] = '\0';
+        int slot_id = hd_alloc_slot(body, blen, !is_quoted_delim);
+        if (slot_id < 0)
         {
+            free(body);
             free(out);
             return NULL;
         }
-        char rep[96];
-        int rlen = snprintf(rep, sizeof(rep), " < %s ", tmp_path);
-        usize need = (hd_pos - line_start) + (usize)rlen + (line_end - p) + 2;
-        if (o + need >= cap)
+        if (*out_hd_cnt >= hd_cap)
         {
-            cap = (o + need + 1024) * 2;
-            char *nb = (char *)realloc(out, cap);
-            if (!nb)
+            int ncap = (hd_cap == 0) ? 32 : (hd_cap * 2);
+            int *np = (int *)realloc(*out_hd_ids, (usize)ncap * sizeof(int));
+            if (!np)
             {
+                hd_free_slot(slot_id);
                 free(out);
                 return NULL;
             }
-            out = nb;
+            *out_hd_ids = np;
+            hd_cap = ncap;
+        }
+        (*out_hd_ids)[(*out_hd_cnt)++] = slot_id;
+        char rep[64];
+        int rlen = snprintf(rep, sizeof(rep), " < %s%d ", SHELL_HD_PREFIX, slot_id);
+        usize need = (hd_pos - line_start) + (usize)rlen + (line_end - p) + 2U;
+        if (!ensure_buf(&out, &cap, o + need))
+        {
+            free(out);
+            return NULL;
         }
         memcpy(out + o, src + line_start, hd_pos - line_start);
         o += hd_pos - line_start;
