@@ -1,5 +1,5 @@
 // bcache.c
-// last updated: 06/12/2026
+// last updated: 09/12/2026
 #include "bcache.h"
 #include "blkdev.h"
 #include "dlib/string.h"
@@ -396,10 +396,30 @@ static void bcache__readahead__(int drive, u64 start_lba, irq_flags_t *flags, bo
         i++;
     }
 }
-static bool is_bcache_bypass_drive(int drive)
+static int bcache__prep_drive(int drive, u64 lba, u64 cnt, int *out_drive, u64 *out_lba, bool *out_bypass)
 {
     const struct blk_dev *bd = blk__fetch_dev(drive);
-    return bd && strcmp(bd->ctrl_, "loop") == 0;
+    if (!bd)
+    {
+        *out_drive = drive;
+        *out_lba = lba;
+        *out_bypass = false;
+        return 0;
+    }
+    if (cnt > 0 && (lba + cnt < lba || lba + cnt > bd->total_sects_))
+        return -err_inval;
+    if (bd->is_part_ && bd->parent_drive_ >= 0)
+    {
+        *out_drive = bd->parent_drive_;
+        *out_lba = bd->part_start_lba_ + lba;
+        const struct blk_dev *pbd = blk__fetch_dev(bd->parent_drive_);
+        *out_bypass = (bd->is_bcache_bypass_ || (pbd && pbd->is_bcache_bypass_));
+        return 0;
+    }
+    *out_drive = drive;
+    *out_lba = lba;
+    *out_bypass = bd->is_bcache_bypass_;
+    return 0;
 }
 int bcache__read_sects(int drive, u64 lba, u8 cnt, u8 *buf)
 {
@@ -407,14 +427,12 @@ int bcache__read_sects(int drive, u64 lba, u8 cnt, u8 *buf)
         return 0;
     int phys_drv = drive;
     u64 phys_lba = lba;
-    if (blk__fetch_dev(drive))
-    {
-        if (blk__resolve_phys(drive, lba, (u64)cnt, &phys_drv, &phys_lba) != 0)
-            return -err_inval;
-    }
+    bool is_bypass = false;
+    if (bcache__prep_drive(drive, lba, (u64)cnt, &phys_drv, &phys_lba, &is_bypass) != 0)
+        return -err_inval;
     drive = phys_drv;
     lba = phys_lba;
-    if (!is_bcache_init__ || is_bcache_bypass_drive(drive))
+    if (!is_bcache_init__ || is_bypass)
         return blk__read_sects(drive, lba, cnt, buf, false);
     irq_flags_t flags;
     spin_lock_irqsave(&bcache_lock__, &flags);
@@ -485,14 +503,12 @@ int bcache__read_bytes(int drive, u64 lba, u32 byte_off, u32 len, u8 *buf)
     u64 span_sects = ((u64)sec_byte + (u64)len + (SECTOR_SIZE - 1U)) / SECTOR_SIZE;
     int phys_drv = drive;
     u64 phys_lba = cur_lba;
-    if (blk__fetch_dev(drive))
-    {
-        if (blk__resolve_phys(drive, cur_lba, span_sects, &phys_drv, &phys_lba) != 0)
-            return -err_inval;
-    }
+    bool is_bypass = false;
+    if (bcache__prep_drive(drive, cur_lba, span_sects, &phys_drv, &phys_lba, &is_bypass) != 0)
+        return -err_inval;
     drive = phys_drv;
     cur_lba = phys_lba;
-    if (!is_bcache_init__ || is_bcache_bypass_drive(drive))
+    if (!is_bcache_init__ || is_bypass)
     {
         u8 sec_buf[SECTOR_SIZE];
         u32 done = 0;
@@ -574,14 +590,12 @@ int bcache__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
         return 0;
     int phys_drv = drive;
     u64 phys_lba = lba;
-    if (blk__fetch_dev(drive))
-    {
-        if (blk__resolve_phys(drive, lba, (u64)cnt, &phys_drv, &phys_lba) != 0)
-            return -err_inval;
-    }
+    bool is_bypass = false;
+    if (bcache__prep_drive(drive, lba, (u64)cnt, &phys_drv, &phys_lba, &is_bypass) != 0)
+        return -err_inval;
     drive = phys_drv;
     lba = phys_lba;
-    if (!is_bcache_init__ || is_bcache_bypass_drive(drive))
+    if (!is_bcache_init__ || is_bypass)
         return blk__write_sects(drive, lba, cnt, buf);
     irq_flags_t flags;
     spin_lock_irqsave(&bcache_lock__, &flags);
