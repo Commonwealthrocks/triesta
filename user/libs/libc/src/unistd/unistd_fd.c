@@ -1,5 +1,5 @@
 // unistd_fd.c
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -494,29 +494,23 @@ int flock(int fd, int operation)
 }
 ssize_t pread(int fd, void *buf, size_t count, off_t offset)
 {
-    off_t cur = lseek(fd, 0, SEEK_CUR);
-    if (cur < 0)
-        return -1;
-    if (lseek(fd, offset, SEEK_SET) < 0)
-        return -1;
-    ssize_t n = read(fd, buf, count);
-    int saved = errno;
-    lseek(fd, cur, SEEK_SET);
-    errno = saved;
-    return n;
+    struct sys_pio_args args;
+    args.fd = fd;
+    args.pad = 0;
+    args.buf = buf;
+    args.count = (unsigned long long)count;
+    args.offset = (long long)offset;
+    return (ssize_t)__syscall_ret(syscall1(SYS_PREAD, (i64)&args));
 }
 ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
 {
-    off_t cur = lseek(fd, 0, SEEK_CUR);
-    if (cur < 0)
-        return -1;
-    if (lseek(fd, offset, SEEK_SET) < 0)
-        return -1;
-    ssize_t n = write(fd, buf, count);
-    int saved = errno;
-    lseek(fd, cur, SEEK_SET);
-    errno = saved;
-    return n;
+    struct sys_pio_args args;
+    args.fd = fd;
+    args.pad = 0;
+    args.buf = (void *)(uintptr_t)buf;
+    args.count = (unsigned long long)count;
+    args.offset = (long long)offset;
+    return (ssize_t)__syscall_ret(syscall1(SYS_PWRITE, (i64)&args));
 }
 
 // end
