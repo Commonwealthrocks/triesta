@@ -56,6 +56,7 @@ void loop__init(void)
     for (int i = 0; i < MAX_LOOP_DEVICES; i++)
     {
         loop_devs__[i].is_active_ = false;
+        loop_devs__[i].is_attaching_ = false;
         loop_devs__[i].minor_ = i;
         loop_devs__[i].blk_drive_ = -1;
         loop_devs__[i].is_ro_ = false;
@@ -77,7 +78,7 @@ static int loop__attach_node(int minor, struct vfs_node *node, const char *path_
 {
     struct loop_dev *dev = &loop_devs__[minor];
     dev_lock__acq(&dev->lock_);
-    if (dev->is_active_)
+    if (dev->is_active_ || dev->is_attaching_)
     {
         dev_lock__rel(&dev->lock_);
         return -err_busy;
@@ -88,12 +89,14 @@ static int loop__attach_node(int minor, struct vfs_node *node, const char *path_
     dev->sz_ = sz;
     dev->is_ro_ = is_ro;
     dev->blk_drive_ = -1;
+    dev->is_attaching_ = true;
     dev->is_active_ = true;
     dev_lock__rel(&dev->lock_);
     int bdrv = loop__register_blk(minor, sz);
     if (bdrv < 0)
     {
         dev_lock__acq(&dev->lock_);
+        dev->is_attaching_ = false;
         dev->is_active_ = false;
         dev->backing_node_ = 0;
         dev->backing_file_[0] = '\0';
@@ -104,6 +107,7 @@ static int loop__attach_node(int minor, struct vfs_node *node, const char *path_
     }
     dev_lock__acq(&dev->lock_);
     dev->blk_drive_ = bdrv;
+    dev->is_attaching_ = false;
     dev_lock__rel(&dev->lock_);
     return 0;
 }
@@ -112,22 +116,30 @@ int loop__attach(int minor, const char *file_path)
     if (minor < 0 || minor >= MAX_LOOP_DEVICES || !file_path || !file_path[0])
         return -err_inval;
     char canon[256];
-    if (vfs__resolve_canon(file_path, true, canon, sizeof(canon)) != 0)
-        return -err_noent;
+    int cres = vfs__resolve_canon(file_path, true, canon, sizeof(canon));
+    if (cres != 0)
+        return cres;
     struct stat st;
-    if (vfs__stat(canon, &st) != 0)
+    if (vfs__stat_abs(canon, &st) != 0)
         return -err_noent;
     if (st.is_dir_ || (st.mode_ & 0170000U) == 0040000U)
         return -err_isdir;
+    if ((st.mode_ & 0170000U) != 0100000U)
+        return -err_inval;
     bool is_ro = false;
-    struct vfs_node *node = vfs__open_node_detached(canon, O_RDWR);
+    struct vfs_node *node = vfs__open_node_abs(canon, O_RDWR);
     if (!node)
     {
-        node = vfs__open_node_detached(canon, O_RDONLY);
+        node = vfs__open_node_abs(canon, O_RDONLY);
         is_ro = true;
     }
     if (!node)
         return -err_noent;
+    if ((node->mode_ & 0170000U) != 0100000U)
+    {
+        vfs__rel_node(node);
+        return -err_inval;
+    }
     u64 sz = node->size_ ? node->size_ : (u64)st.size_;
     int rc = loop__attach_node(minor, node, canon, sz, is_ro);
     if (rc != 0)
@@ -141,7 +153,7 @@ int loop__attach_fd(int minor, int fd)
     struct vfs_node *node = vfs__get_fd(fd);
     if (!node)
         return -err_badf;
-    if ((node->mode_ & 0170000U) == 0040000U || node->is_pty_ || node->is_socket_ || !node->read_)
+    if ((node->mode_ & 0170000U) != 0100000U || node->is_pty_ || node->is_socket_ || !node->read_)
     {
         vfs__rel_node(node);
         return -err_inval;
@@ -165,6 +177,11 @@ int loop__detach(int minor)
         dev_lock__rel(&dev->lock_);
         return -err_nodev;
     }
+    if (dev->is_attaching_)
+    {
+        dev_lock__rel(&dev->lock_);
+        return -err_busy;
+    }
     int bdrv = dev->blk_drive_;
     dev_lock__rel(&dev->lock_);
     if (bdrv >= 0)
@@ -178,6 +195,11 @@ int loop__detach(int minor)
     {
         dev_lock__rel(&dev->lock_);
         return -err_nodev;
+    }
+    if (dev->is_attaching_)
+    {
+        dev_lock__rel(&dev->lock_);
+        return -err_busy;
     }
     bdrv = dev->blk_drive_;
     if (bdrv >= 0 && is_vfs_blk_mounted(bdrv))
@@ -235,9 +257,14 @@ int loop__write(int minor, u64 off, const u8 *buf, u32 sz)
         dev_lock__rel(&dev->lock_);
         return -err_perm;
     }
+    if (off >= dev->sz_)
+    {
+        dev_lock__rel(&dev->lock_);
+        return -err_nospc;
+    }
+    if ((u64)sz > dev->sz_ - off)
+        sz = (u32)(dev->sz_ - off);
     int nwritten = dev->backing_node_->write_(dev->backing_node_, off, sz, buf);
-    if (nwritten > 0 && off + (u64)nwritten > dev->sz_)
-        dev->sz_ = off + (u64)nwritten;
     dev_lock__rel(&dev->lock_);
     return nwritten;
 }
@@ -251,6 +278,11 @@ int loop__fetch_sz(int minor, u64 *out_sz)
     {
         dev_lock__rel(&dev->lock_);
         return -err_nodev;
+    }
+    if (dev->is_attaching_)
+    {
+        dev_lock__rel(&dev->lock_);
+        return -err_busy;
     }
     *out_sz = dev->sz_;
     dev_lock__rel(&dev->lock_);
