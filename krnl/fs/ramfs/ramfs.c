@@ -1,20 +1,18 @@
 // ramfs.c
 // last updated: 14/12/2026
-#include "ramfs.h"
+#include "fs/ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
 #include "core/task.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
-#include "fs/ext2.h"
 #define RAMFS_MAX_NODES 4096
 #define RAMFS_MAX_DENTRIES 8192
 #define RAMFS_CHUNK_PAGES 256U
 #define RAMFS_MAX_CHUNKS 128U
 #define RAMFS_MAX_BYTES (128ULL * 1024ULL * 1024ULL)
 #define RAMFS_MAX_SYMLINK_DEPTH 8
-extern u32 ext2__fetch_unix_time(void);
 struct ramfs_inode
 {
     bool is_used_;
@@ -328,7 +326,7 @@ static int ramfs__alloc_inode__(int parent_dir_ino, bool is_dir, bool is_symlink
             ramfs_inodes__[i].mode_ = mode;
             ramfs_inodes__[i].uid_ = cur_task ? (u32)cur_task->euid_ : 0;
             ramfs_inodes__[i].gid_ = cur_task ? (u32)cur_task->gid_ : 0;
-            ramfs_inodes__[i].mtime_ = ext2__fetch_unix_time();
+            ramfs_inodes__[i].mtime_ = vfs__fetch_unix_time();
             ramfs_inodes__[i].nlink_ = 1;
             return i;
         }
@@ -667,7 +665,7 @@ static int ramfs__node_fchmod(struct vfs_node *node, u32 mode)
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
         mode &= ~06000U;
     e->mode_ = mode & 07777U;
-    e->mtime_ = ext2__fetch_unix_time();
+    e->mtime_ = vfs__fetch_unix_time();
     node->mode_ = (node->mode_ & ~07777U) | (e->mode_ & 07777U);
     node->mtime_ = e->mtime_;
     spin_unlock_irqrestore(&ramfs_lock__, flags);
@@ -699,17 +697,20 @@ static int ramfs__node_fchown(struct vfs_node *node, u32 uid, u32 gid)
         e->uid_ = uid;
     if (gid != (u32)-1)
         e->gid_ = gid;
-    e->mtime_ = ext2__fetch_unix_time();
+    e->mtime_ = vfs__fetch_unix_time();
     node->uid_ = e->uid_;
     node->gid_ = e->gid_;
     node->mtime_ = e->mtime_;
     spin_unlock_irqrestore(&ramfs_lock__, flags);
     return 0;
 }
-static int ramfs__node_truncate(struct vfs_node *node, u32 new_sz)
+static int ramfs__node_truncate(struct vfs_node *node, u64 new_sz_64)
 {
     if (!node || !node->ptr_)
         return -err_badf;
+    if (new_sz_64 > 0x7FFFFFFFULL)
+        return -err_inval;
+    u32 new_sz = (u32)new_sz_64;
     struct ramfs_inode *e = (struct ramfs_inode *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&ramfs_lock__, &flags);
@@ -875,7 +876,7 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
         {
             if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
                 ramfs_inodes__[idx].mode_ &= ~06000U;
-            ramfs_inodes__[idx].mtime_ = ext2__fetch_unix_time();
+            ramfs_inodes__[idx].mtime_ = vfs__fetch_unix_time();
             ramfs__free_file_pages__(&ramfs_inodes__[idx]);
             ramfs_inodes__[idx].size_ = 0;
         }
@@ -1211,7 +1212,7 @@ static int ramfs_fill_stat(struct vfs_mount *mount, const char *path, struct sta
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return is_ramfs_fatal_lookup_err(rres) ? rres : -err_noent;
     }
-    u32 ftype = ramfs_inodes__[idx].is_symlink_ ? EXT2_S_IFLNK : (ramfs_inodes__[idx].is_dir_ ? 0040000U : 0100000U);
+    u32 ftype = ramfs_inodes__[idx].is_symlink_ ? 0120000U : (ramfs_inodes__[idx].is_dir_ ? 0040000U : 0100000U);
     out_st->size_ = ramfs_inodes__[idx].size_;
     out_st->is_dir_ = ramfs_inodes__[idx].is_dir_ ? 1 : 0;
     out_st->mode_ = ftype | (ramfs_inodes__[idx].mode_ & 07777U);
@@ -1507,7 +1508,7 @@ static int ramfs__utime(struct vfs_mount *mount, const char *path, u32 atime, u3
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_acces;
     }
-    ramfs_inodes__[idx].mtime_ = mtime ? mtime : ext2__fetch_unix_time();
+    ramfs_inodes__[idx].mtime_ = mtime ? mtime : vfs__fetch_unix_time();
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
