@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 24/11/2026
+## last updated: 28/11/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -99,8 +99,59 @@ mk_ext2() {
     ln -f "$stg/System/Libraries/curl/lib/libcurl.so" "$stg/System/Libraries/libcurl.so"
     cp -alf "$stg/System/Libraries/curl/include/curl/"* "$stg/System/POSIX/Include/curl/"
     cp -alf "$stg/System/Libraries/curl/lib/"* "$stg/System/POSIX/Lib/"
-    if [ -f "$HOME/triesta-toolchain/build/make/make" ]; then
+    if [ -f "$OBJ_DIR/pkgs/make/usr/bin/make" ]; then
+        cp "$OBJ_DIR/pkgs/make/usr/bin/make" "$stg/System/Commands/make.elf"
+        ln -f "$stg/System/Commands/make.elf" "$stg/System/Commands/make"
+    elif [ -f "$HOME/triesta-toolchain/build/make/make" ]; then
         cp "$HOME/triesta-toolchain/build/make/make" "$stg/System/Commands/make.elf"
+        ln -f "$stg/System/Commands/make.elf" "$stg/System/Commands/make"
+    fi
+    xz_pkg="$OBJ_DIR/pkgs/xz/usr"
+    if [ -d "$xz_pkg/bin" ]; then
+        cp "$xz_pkg/bin/xz" "$stg/System/Commands/xz"
+        ln -f "$stg/System/Commands/xz" "$stg/System/Commands/unxz"
+        ln -f "$stg/System/Commands/xz" "$stg/System/Commands/xzcat"
+        ln -f "$stg/System/Commands/xz" "$stg/System/Commands/lzma"
+        mkdir -p "$stg/System/Libraries/xz/include" "$stg/System/Libraries/xz/lib"
+        cp -a "$xz_pkg/include/"* "$stg/System/Libraries/xz/include/"
+        cp -a "$xz_pkg/lib/liblzma.a" "$stg/System/Libraries/xz/lib/"
+        cp -alf "$stg/System/Libraries/xz/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/xz/lib/"* "$stg/System/POSIX/Lib/"
+    fi
+    arc_pkg="$OBJ_DIR/pkgs/libarchive/usr"
+    if [ -d "$arc_pkg/bin" ]; then
+        cp "$arc_pkg/bin/bsdtar" "$stg/System/Commands/bsdtar"
+        ln -f "$stg/System/Commands/bsdtar" "$stg/System/Commands/tar"
+        cp "$arc_pkg/bin/bsdcpio" "$stg/System/Commands/bsdcpio"
+        mkdir -p "$stg/System/Libraries/libarchive/include" "$stg/System/Libraries/libarchive/lib"
+        cp -a "$arc_pkg/include/"* "$stg/System/Libraries/libarchive/include/"
+        cp -a "$arc_pkg/lib/libarchive.a" "$stg/System/Libraries/libarchive/lib/"
+        cp -alf "$stg/System/Libraries/libarchive/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/libarchive/lib/"* "$stg/System/POSIX/Lib/"
+    fi
+    gz_pkg="$OBJ_DIR/pkgs/gzip/usr"
+    if [ -f "$gz_pkg/bin/gzip" ]; then
+        cp "$gz_pkg/bin/gzip" "$stg/System/Commands/gzip"
+        ln -f "$stg/System/Commands/gzip" "$stg/System/Commands/gunzip"
+        ln -f "$stg/System/Commands/gzip" "$stg/System/Commands/zcat"
+        ln -f "$stg/System/Commands/gzip" "$stg/System/Commands/uncompress"
+    fi
+    ninja_pkg="$OBJ_DIR/pkgs/ninja/usr"
+    if [ -f "$ninja_pkg/bin/ninja" ]; then
+        cp "$ninja_pkg/bin/ninja" "$stg/System/Commands/ninja"
+    fi
+    cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
+    if [ -d "$cmake_pkg/bin" ]; then
+        for bin in cmake ctest cpack; do
+            if [ -f "$cmake_pkg/bin/$bin" ]; then
+                cp "$cmake_pkg/bin/$bin" "$stg/System/Commands/$bin"
+            fi
+        done
+        if [ -d "$cmake_pkg/share" ]; then
+            mkdir -p "$stg/System/POSIX/Share" "$stg/System/share"
+            cp -a "$cmake_pkg/share/"* "$stg/System/POSIX/Share/"
+            cp -alf "$stg/System/POSIX/Share/"* "$stg/System/share/"
+        fi
     fi
     binutils_pkg="$OBJ_DIR/pkgs/gnu_binutils/usr"
     gcc_pkg="$OBJ_DIR/pkgs/gcc/usr"
@@ -131,6 +182,9 @@ mk_ext2() {
                  "$stg/System/Libraries/gcc/lib" "$stg/System/Libraries/gcc/libexec"
         cp -a "$gcc_pkg/bin/"* "$stg/System/Libraries/gcc/bin/"
         ln -f "$stg/System/Libraries/gcc/bin/"* "$stg/System/Commands/"
+        if [ -f "$stg/System/Commands/gcc" ] && [ ! -f "$stg/System/Commands/cc" ]; then
+            ln -f "$stg/System/Commands/gcc" "$stg/System/Commands/cc"
+        fi
         [ -d "$gcc_pkg/include" ] && cp -a "$gcc_pkg/include/"* "$stg/System/Libraries/gcc/include/"
         [ -d "$gcc_pkg/lib" ] && cp -a "$gcc_pkg/lib/"* "$stg/System/Libraries/gcc/lib/"
         [ -d "$gcc_pkg/libexec" ] && cp -a "$gcc_pkg/libexec/"* "$stg/System/Libraries/gcc/libexec/"
@@ -154,7 +208,7 @@ mk_ext2() {
     chmod 644 "$stg/System/Configuration/posix.ini"
     chown 0:0 "$stg/System/Configuration/posix.ini"
     rm -f rootfs.ext2
-    /usr/sbin/mke2fs -F -t ext2 -b 4096 -d "$stg" rootfs.ext2 512M
+    /usr/sbin/mke2fs -F -t ext2 -b 4096 -d "$stg" rootfs.ext2 768M
 }
 stamp_posix_ini() {
     stg_root="$1"
