@@ -1,5 +1,5 @@
 // smp.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "smp.h"
 #include "apic.h"
 #include "acpi.h"
@@ -20,6 +20,9 @@ static smp_spinlock_t tlb_lock__ = SMP_SPINLOCK_INIT;
 static smp_spinlock_t ipi_lock__ = SMP_SPINLOCK_INIT;
 static volatile u64 tlb_gen__ = 0;
 static volatile u64 tlb_acked_gen__[MAX_CPUS];
+static volatile u64 tlb_req_cr3__ = 0;
+static volatile u64 tlb_req_vaddr__ = 0;
+static volatile u64 tlb_req_pages__ = 0;
 int smp__fetch_cpu_id(void)
 {
     i32 id;
@@ -288,26 +291,43 @@ void smp__broadcast_ipi(u8 vector, int include_self)
     lapic__send_icr(0U, shorthand | vector);
     spin_unlock_irqrestore(&ipi_lock__, flags);
 }
+static void flush_local_tlb_range(u64 target_cr3, u64 vaddr, u64 num_pages)
+{
+    u64 cur_cr3;
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cur_cr3));
+    extern u64 *kern_pml4__;
+    bool is_global = (target_cr3 == 0) || ((target_cr3 & ~0xFFFULL) == ((u64)kern_pml4__ & ~0xFFFULL));
+    if (!is_global && (cur_cr3 & ~0xFFFULL) != (target_cr3 & ~0xFFFULL))
+        return;
+    if (vaddr != 0 && num_pages >= 1ULL && num_pages <= 16ULL)
+    {
+        for (u64 i = 0; i < num_pages; i++)
+        {
+            u64 va = vaddr + (i << 12);
+            __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
+        }
+    }
+    else
+    {
+        __asm__ __volatile__("mov %0, %%cr3" : : "r"(cur_cr3) : "memory");
+    }
+}
 void smp__tlb_ack(void)
 {
     int cid = smp__fetch_cpu_id();
     u64 gen = __atomic_load_n(&tlb_gen__, __ATOMIC_ACQUIRE);
+    u64 req_cr3 = __atomic_load_n(&tlb_req_cr3__, __ATOMIC_RELAXED);
+    u64 req_va = __atomic_load_n(&tlb_req_vaddr__, __ATOMIC_RELAXED);
+    u64 req_pgs = __atomic_load_n(&tlb_req_pages__, __ATOMIC_RELAXED);
+    flush_local_tlb_range(req_cr3, req_va, req_pgs);
     if (cid >= 0 && cid < MAX_CPUS)
         __atomic_store_n(&tlb_acked_gen__[cid], gen, __ATOMIC_RELEASE);
     lapic__eoi();
 }
-void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
+void smp__tlb_shootdown_range(u64 target_cr3, u64 vaddr, u64 num_pages)
 {
     preempt__disable();
-    u64 cur_cr3;
-    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cur_cr3));
-    if (target_cr3 == 0 || (cur_cr3 & ~0xFFFULL) == (target_cr3 & ~0xFFFULL))
-    {
-        if (vaddr == 0)
-            __asm__ __volatile__("mov %0, %%cr3" : : "r"(cur_cr3) : "memory");
-        else
-            __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
-    }
+    flush_local_tlb_range(target_cr3, vaddr, num_pages);
     if (__atomic_load_n(&smp_online_cores__, __ATOMIC_ACQUIRE) <= 1)
     {
         preempt__enable();
@@ -331,6 +351,9 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
     if (target_mask != 0)
     {
         smp__lock(&tlb_lock__);
+        __atomic_store_n(&tlb_req_cr3__, target_cr3, __ATOMIC_RELAXED);
+        __atomic_store_n(&tlb_req_vaddr__, vaddr, __ATOMIC_RELAXED);
+        __atomic_store_n(&tlb_req_pages__, num_pages, __ATOMIC_RELAXED);
         u64 want_gen = __atomic_add_fetch(&tlb_gen__, 1ULL, __ATOMIC_SEQ_CST);
         for (int c = 0; c < smp_total_cores__ && c < MAX_CPUS; c++)
         {
@@ -356,6 +379,10 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
         smp__unlock(&tlb_lock__);
     }
     preempt__enable();
+}
+void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
+{
+    smp__tlb_shootdown_range(target_cr3, vaddr, vaddr ? 1ULL : 0ULL);
 }
 void smp__broadcast_tlb(u64 vaddr)
 {
