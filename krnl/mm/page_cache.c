@@ -1,5 +1,5 @@
 // page_cache.c
-// last updated: 13/12/2026
+// last updated: 16/12/2026
 #include "page_cache.h"
 #include "heap.h"
 #include "pmm.h"
@@ -194,15 +194,20 @@ void page_cache__truncate(u32 dev, u32 ino, u64 new_len)
 }
 void page_cache__reap_unused(void)
 {
-    if (page_cache__count() == 0)
-        return;
+    page_cache__shrink(0x7FFFFFFF);
+}
+int page_cache__shrink(int max_pages)
+{
+    if (max_pages <= 0 || page_cache__count() == 0)
+        return 0;
     struct pc_entry *reap_head = 0;
+    int reaped = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&pc_lock__, &flags);
-    for (u32 b = 0; b < PC_HASH_BUCKETS; b++)
+    for (u32 b = 0; b < PC_HASH_BUCKETS && reaped < max_pages; b++)
     {
         struct pc_entry **pp = &pc_buckets__[b];
-        while (*pp)
+        while (*pp && reaped < max_pages)
         {
             struct pc_entry *cur = *pp;
             if (pmm__fetch_ref(cur->phys_) <= 1U)
@@ -211,6 +216,7 @@ void page_cache__reap_unused(void)
                 cur->hash_next_ = reap_head;
                 reap_head = cur;
                 __atomic_sub_fetch(&pc_count__, 1U, __ATOMIC_RELEASE);
+                reaped++;
                 continue;
             }
             pp = &cur->hash_next_;
@@ -224,6 +230,7 @@ void page_cache__reap_unused(void)
         pmm__mfree_page((void *)victim->phys_);
         mfree_kern(victim);
     }
+    return reaped;
 }
 
 // end
