@@ -1,5 +1,5 @@
 // chkdsk.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,16 +17,10 @@ static void scan_tree(const char *path)
     if (!cmd__walk_enter(&chkdsk_guard__, path, chkdsk_guard__.depth_ == 0))
         return;
     bool in_drives_dir = cmd__is_drives_root_dir(path);
-    struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
+    int count = 0;
+    struct tin_dirent *entries = cmd__alloc_readdir("chkdsk", path, 1024, &count, NULL);
     if (!entries)
     {
-        cmd__walk_leave(&chkdsk_guard__);
-        return;
-    }
-    int count = triesta_readdir(path, entries, 1024);
-    if (count <= 0)
-    {
-        free(entries);
         cmd__walk_leave(&chkdsk_guard__);
         return;
     }
