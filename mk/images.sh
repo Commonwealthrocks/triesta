@@ -338,6 +338,15 @@ mk_rootfs() {
         cp -alf "$stg/System/Libraries/sqlite3/lib/"* "$stg/System/POSIX/Lib/"
         [ -f "$sql_pkg/lib/pkgconfig/sqlite3.pc" ] && cp -a "$sql_pkg/lib/pkgconfig/sqlite3.pc" "$stg/System/POSIX/Lib/pkgconfig/"
     fi
+    rl_pkg="$OBJ_DIR/pkgs/readline/usr"
+    if [ -f "$rl_pkg/lib/libreadline.a" ]; then
+        mkdir -p "$stg/System/Libraries/readline/include" "$stg/System/Libraries/readline/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        cp -a "$rl_pkg/include/"* "$stg/System/Libraries/readline/include/"
+        cp -a "$rl_pkg/lib/"lib*.a "$stg/System/Libraries/readline/lib/"
+        cp -alf "$stg/System/Libraries/readline/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/readline/lib/"* "$stg/System/POSIX/Lib/"
+        [ -f "$rl_pkg/lib/pkgconfig/readline.pc" ] && cp -a "$rl_pkg/lib/pkgconfig/readline.pc" "$stg/System/POSIX/Lib/pkgconfig/"
+    fi
     lua_pkg="$OBJ_DIR/pkgs/lua/usr"
     if [ -f "$lua_pkg/bin/lua" ]; then
         cp "$lua_pkg/bin/lua" "$stg/System/Commands/lua"
