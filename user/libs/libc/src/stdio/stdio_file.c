@@ -1,0 +1,625 @@
+// stdio_file.c
+// last updated: 17/11/2026
+#include "stdio_internal.h"
+#include <stdlib.h>
+#include <string.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <triesta_types.h>
+#include <unistd.h>
+static struct _FILE std_files__[3] = {
+    {0, _F_READ | _F_STATIC, -1, 0, 0, _OP_NONE, {0}},
+    {1, _F_WRITE | _F_STATIC, -1, 0, 0, _OP_NONE, {0}},
+    {2, _F_WRITE | _F_STATIC | _F_UNBUF, -1, 0, 0, _OP_NONE, {0}}};
+#define MAX_STREAM_TRACK 64
+static struct _FILE *open_streams__[MAX_STREAM_TRACK];
+struct _FILE *__stdio_resolve_file(FILE *stream)
+{
+    if (stream == stdin)
+        return &std_files__[0];
+    if (stream == stdout)
+        return &std_files__[1];
+    if (stream == stderr)
+        return &std_files__[2];
+    return (struct _FILE *)stream;
+}
+static void track_stream(struct _FILE *f)
+{
+    for (int i = 0; i < MAX_STREAM_TRACK; i++)
+    {
+        if (!open_streams__[i])
+        {
+            open_streams__[i] = f;
+            return;
+        }
+    }
+}
+static void untrack_stream(struct _FILE *f)
+{
+    for (int i = 0; i < MAX_STREAM_TRACK; i++)
+    {
+        if (open_streams__[i] == f)
+        {
+            open_streams__[i] = 0;
+            return;
+        }
+    }
+}
+static int flush_write_buf(struct _FILE *f)
+{
+    if (!f || !(f->flags_ & _F_WRITE))
+        return 0;
+    if (f->last_op_ == _OP_WRITE && f->buf_pos_ > 0)
+    {
+        int written = 0;
+        while (written < f->buf_pos_)
+        {
+            int w = write(f->fd_, f->buf_ + written, f->buf_pos_ - written);
+            if (w <= 0)
+            {
+                f->flags_ |= _F_ERR;
+                f->buf_pos_ = 0;
+                return EOF;
+            }
+            written += w;
+        }
+        f->buf_pos_ = 0;
+    }
+    return 0;
+}
+int fflush(FILE *stream)
+{
+    if (!stream)
+    {
+        flush_write_buf(&std_files__[1]);
+        flush_write_buf(&std_files__[2]);
+        for (int i = 0; i < MAX_STREAM_TRACK; i++)
+        {
+            if (open_streams__[i])
+                flush_write_buf(open_streams__[i]);
+        }
+        return 0;
+    }
+    if (stream == stdout)
+        return flush_write_buf(&std_files__[1]);
+    if (stream == stderr)
+        return flush_write_buf(&std_files__[2]);
+    if (stream == stdin)
+        return 0;
+    return flush_write_buf(__stdio_resolve_file(stream));
+}
+static int parse_fopen_mode(const char *mode, int *out_open_flags, int *out_file_flags)
+{
+    if (!mode || !mode[0])
+        return -1;
+    int plus = 0;
+    for (int i = 1; mode[i]; i++)
+    {
+        if (mode[i] == '+')
+            plus = 1;
+    }
+    if (mode[0] == 'r')
+    {
+        *out_open_flags = plus ? O_RDWR : O_RDONLY;
+        *out_file_flags = plus ? (_F_READ | _F_WRITE) : _F_READ;
+        return 0;
+    }
+    if (mode[0] == 'w')
+    {
+        *out_open_flags = (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_TRUNC;
+        *out_file_flags = plus ? (_F_READ | _F_WRITE) : _F_WRITE;
+        return 0;
+    }
+    if (mode[0] == 'a')
+    {
+        *out_open_flags = (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_APPEND;
+        *out_file_flags = plus ? (_F_READ | _F_WRITE) : _F_WRITE;
+        return 0;
+    }
+    return -1;
+}
+FILE *fdopen(int fd, const char *mode)
+{
+    int open_flags = 0;
+    int file_flags = 0;
+    if (fd < 0 || parse_fopen_mode(mode, &open_flags, &file_flags) != 0)
+    {
+        errno = EINVAL;
+        return 0;
+    }
+    (void)open_flags;
+    struct _FILE *f = (struct _FILE *)malloc(sizeof(struct _FILE));
+    if (!f)
+    {
+        errno = ENOMEM;
+        return 0;
+    }
+    f->fd_ = fd;
+    f->flags_ = file_flags;
+    f->ungetc_ch_ = -1;
+    f->buf_pos_ = 0;
+    f->buf_len_ = 0;
+    f->last_op_ = _OP_NONE;
+    track_stream(f);
+    return f;
+}
+FILE *fopen(const char *pathname, const char *mode)
+{
+    int open_flags = 0;
+    int file_flags = 0;
+    if (!pathname || parse_fopen_mode(mode, &open_flags, &file_flags) != 0)
+    {
+        errno = EINVAL;
+        return 0;
+    }
+    int fd = open(pathname, open_flags, 0644);
+    if (fd < 0)
+        return 0;
+    FILE *f = fdopen(fd, mode);
+    if (!f)
+        close(fd);
+    return f;
+}
+FILE *freopen(const char *pathname, const char *mode, FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f || !pathname)
+    {
+        errno = EINVAL;
+        return 0;
+    }
+    flush_write_buf(f);
+    if (f->fd_ >= 0 && !(f->flags_ & _F_STATIC))
+        close(f->fd_);
+    int open_flags = 0;
+    int file_flags = 0;
+    if (parse_fopen_mode(mode, &open_flags, &file_flags) != 0)
+    {
+        errno = EINVAL;
+        return 0;
+    }
+    int fd = open(pathname, open_flags, 0644);
+    if (fd < 0)
+        return 0;
+    if (f->flags_ & _F_STATIC)
+    {
+        if (fd != f->fd_)
+        {
+            if (dup2(fd, f->fd_) < 0)
+            {
+                close(fd);
+                return 0;
+            }
+            close(fd);
+        }
+        f->flags_ = file_flags | _F_STATIC;
+        if (f == &std_files__[2])
+            f->flags_ |= _F_UNBUF;
+    }
+    else
+    {
+        f->fd_ = fd;
+        f->flags_ = file_flags;
+    }
+    f->ungetc_ch_ = -1;
+    f->buf_pos_ = 0;
+    f->buf_len_ = 0;
+    f->last_op_ = _OP_NONE;
+    return stream;
+}
+int fclose(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return EOF;
+    int err = flush_write_buf(f);
+    int r = (f->fd_ >= 0) ? close(f->fd_) : 0;
+    if (!(f->flags_ & _F_STATIC))
+    {
+        untrack_stream(f);
+        free(f);
+    }
+    else
+    {
+        f->buf_pos_ = 0;
+        f->buf_len_ = 0;
+        f->ungetc_ch_ = -1;
+    }
+    return (err == EOF || r < 0) ? EOF : 0;
+}
+int fgetc(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f || !(f->flags_ & _F_READ))
+        return EOF;
+    if (f->last_op_ == _OP_WRITE)
+        flush_write_buf(f);
+    f->last_op_ = _OP_READ;
+    if (f->ungetc_ch_ >= 0)
+    {
+        int c = f->ungetc_ch_;
+        f->ungetc_ch_ = -1;
+        f->flags_ &= ~_F_EOF;
+        return c;
+    }
+    if (f->buf_pos_ >= f->buf_len_)
+    {
+        int n = read(f->fd_, (char *)f->buf_, sizeof(f->buf_));
+        if (n == 0)
+        {
+            f->flags_ |= _F_EOF;
+            return EOF;
+        }
+        if (n < 0)
+        {
+            f->flags_ |= _F_ERR;
+            return EOF;
+        }
+        f->buf_pos_ = 0;
+        f->buf_len_ = n;
+    }
+    return (unsigned char)f->buf_[f->buf_pos_++];
+}
+int getc(FILE *stream)
+{
+    return fgetc(stream);
+}
+int getchar(void)
+{
+    return fgetc(stdin);
+}
+int ungetc(int c, FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f || c == EOF || f->ungetc_ch_ >= 0)
+        return EOF;
+    f->ungetc_ch_ = (unsigned char)c;
+    f->flags_ &= ~_F_EOF;
+    return f->ungetc_ch_;
+}
+char *fgets(char *s, int size, FILE *stream)
+{
+    if (!s || size <= 0)
+        return 0;
+    int i = 0;
+    while (i < size - 1)
+    {
+        int c = fgetc(stream);
+        if (c == EOF)
+        {
+            if (i == 0)
+                return 0;
+            break;
+        }
+        s[i++] = (char)c;
+        if (c == '\n')
+            break;
+    }
+    s[i] = '\0';
+    return s;
+}
+static void discard_read_buf(struct _FILE *f)
+{
+    long long unread = (long long)(f->buf_len_ - f->buf_pos_) + (f->ungetc_ch_ >= 0 ? 1 : 0);
+    if (unread > 0)
+        lseek(f->fd_, -unread, SEEK_CUR);
+    f->buf_pos_ = 0;
+    f->buf_len_ = 0;
+    f->ungetc_ch_ = -1;
+}
+int fputc(int c, FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f || !(f->flags_ & _F_WRITE))
+        return EOF;
+    if (f->last_op_ == _OP_READ)
+        discard_read_buf(f);
+    f->last_op_ = _OP_WRITE;
+    unsigned char ch = (unsigned char)c;
+    if (f->flags_ & _F_UNBUF)
+    {
+        if (write(f->fd_, &ch, 1) != 1)
+        {
+            f->flags_ |= _F_ERR;
+            return EOF;
+        }
+        return ch;
+    }
+    if (f->buf_pos_ >= (int)sizeof(f->buf_))
+    {
+        if (flush_write_buf(f) == EOF)
+            return EOF;
+    }
+    f->buf_[f->buf_pos_++] = ch;
+    if ((f == &std_files__[1] && ch == '\n') || f->buf_pos_ >= (int)sizeof(f->buf_))
+    {
+        if (flush_write_buf(f) == EOF)
+            return EOF;
+    }
+    return ch;
+}
+int putc(int c, FILE *stream)
+{
+    return fputc(c, stream);
+}
+int putchar(int c)
+{
+    return fputc(c, stdout);
+}
+int fputs(const char *s, FILE *stream)
+{
+    if (!s)
+        return EOF;
+    while (*s)
+    {
+        if (fputc(*s++, stream) == EOF)
+            return EOF;
+    }
+    return 0;
+}
+int puts(const char *s)
+{
+    if (fputs(s, stdout) == EOF)
+        return EOF;
+    if (fputc('\n', stdout) == EOF)
+        return EOF;
+    return 0;
+}
+size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f || !ptr || size == 0 || nmemb == 0 || !(f->flags_ & _F_READ))
+        return 0;
+    if (f->last_op_ == _OP_WRITE)
+        flush_write_buf(f);
+    f->last_op_ = _OP_READ;
+    size_t total = size * nmemb;
+    size_t done = 0;
+    unsigned char *dst = (unsigned char *)ptr;
+    if (f->ungetc_ch_ >= 0 && done < total)
+    {
+        dst[done++] = (unsigned char)f->ungetc_ch_;
+        f->ungetc_ch_ = -1;
+    }
+    while (done < total)
+    {
+        int avail = f->buf_len_ - f->buf_pos_;
+        if (avail > 0)
+        {
+            size_t take = (total - done < (size_t)avail) ? (total - done) : (size_t)avail;
+            memcpy(dst + done, f->buf_ + f->buf_pos_, take);
+            f->buf_pos_ += (int)take;
+            done += take;
+        }
+        else if (total - done >= sizeof(f->buf_))
+        {
+            size_t chunk = total - done;
+            if (chunk > 0x7FFF0000U)
+                chunk = 0x7FFF0000U;
+            int n = read(f->fd_, (char *)(dst + done), (int)chunk);
+            if (n == 0)
+            {
+                f->flags_ |= _F_EOF;
+                break;
+            }
+            if (n < 0)
+            {
+                f->flags_ |= _F_ERR;
+                break;
+            }
+            done += (size_t)n;
+        }
+        else
+        {
+            int n = read(f->fd_, (char *)f->buf_, sizeof(f->buf_));
+            if (n == 0)
+            {
+                f->flags_ |= _F_EOF;
+                break;
+            }
+            if (n < 0)
+            {
+                f->flags_ |= _F_ERR;
+                break;
+            }
+            f->buf_pos_ = 0;
+            f->buf_len_ = n;
+        }
+    }
+    return done / size;
+}
+size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f || !ptr || size == 0 || nmemb == 0 || !(f->flags_ & _F_WRITE))
+        return 0;
+    if (f->last_op_ == _OP_READ)
+        discard_read_buf(f);
+    f->last_op_ = _OP_WRITE;
+    size_t total = size * nmemb;
+    size_t done = 0;
+    const unsigned char *src = (const unsigned char *)ptr;
+    if (f->flags_ & _F_UNBUF)
+    {
+        while (done < total)
+        {
+            size_t chunk = total - done;
+            if (chunk > 0x7FFF0000U)
+                chunk = 0x7FFF0000U;
+            int w = write(f->fd_, src + done, (int)chunk);
+            if (w <= 0)
+            {
+                f->flags_ |= _F_ERR;
+                break;
+            }
+            done += (size_t)w;
+        }
+        return done / size;
+    }
+    while (done < total)
+    {
+        int space = (int)sizeof(f->buf_) - f->buf_pos_;
+        if (space == 0)
+        {
+            if (flush_write_buf(f) == EOF)
+                break;
+            space = (int)sizeof(f->buf_);
+        }
+        size_t chunk = total - done;
+        if (chunk > (size_t)space)
+            chunk = (size_t)space;
+        memcpy(f->buf_ + f->buf_pos_, src + done, chunk);
+        f->buf_pos_ += (int)chunk;
+        done += chunk;
+    }
+    if (f == &std_files__[1] && flush_write_buf(f) == EOF)
+        return 0;
+    return done / size;
+}
+int fseek(FILE *stream, long offset, int whence)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return -1;
+    if (f->last_op_ == _OP_WRITE)
+    {
+        if (flush_write_buf(f) == EOF)
+            return -1;
+    }
+    else if (f->last_op_ == _OP_READ && whence == SEEK_CUR)
+        offset -= (long)(f->buf_len_ - f->buf_pos_ + (f->ungetc_ch_ >= 0 ? 1 : 0));
+    f->buf_pos_ = 0;
+    f->buf_len_ = 0;
+    f->ungetc_ch_ = -1;
+    f->last_op_ = _OP_NONE;
+    f->flags_ &= ~_F_EOF;
+    return (lseek(f->fd_, (long long)offset, whence) < 0) ? -1 : 0;
+}
+long ftell(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return -1L;
+    long long pos = lseek(f->fd_, 0, SEEK_CUR);
+    if (pos < 0)
+        return -1L;
+    if (f->last_op_ == _OP_READ)
+        pos -= (long long)(f->buf_len_ - f->buf_pos_ + (f->ungetc_ch_ >= 0 ? 1 : 0));
+    else if (f->last_op_ == _OP_WRITE)
+        pos += (long long)f->buf_pos_;
+    return (long)pos;
+}
+void rewind(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return;
+    fseek(stream, 0L, SEEK_SET);
+    f->flags_ &= ~(_F_ERR | _F_EOF);
+}
+int feof(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    return f ? ((f->flags_ & _F_EOF) != 0) : 0;
+}
+int ferror(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    return f ? ((f->flags_ & _F_ERR) != 0) : 0;
+}
+void clearerr(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (f)
+        f->flags_ &= ~(_F_EOF | _F_ERR);
+}
+int fileno(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    return f ? f->fd_ : -1;
+}
+void perror(const char *s)
+{
+    const char *err = strerror(errno);
+    if (s && s[0])
+        fprintf(stderr, "%s: %s\n", s, err);
+    else
+        fprintf(stderr, "%s\n", err);
+}
+int remove(const char *pathname)
+{
+    if (!pathname)
+        return -1;
+    if (unlink(pathname) == 0)
+        return 0;
+    return rmdir(pathname);
+}
+FILE *tmpfile(void)
+{
+    char tmpl[] = "/tmp/tmpf_XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0)
+        return NULL;
+    unlink(tmpl);
+    FILE *fp = fdopen(fd, "w+");
+    if (!fp)
+        close(fd);
+    return fp;
+}
+int setvbuf(FILE *stream, char *buf, int mode, size_t size)
+{
+    (void)buf;
+    (void)size;
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return -1;
+    if (mode == _IONBF)
+        f->flags_ |= _F_UNBUF;
+    else
+        f->flags_ &= ~_F_UNBUF;
+    return 0;
+}
+void setbuf(FILE *stream, char *buf)
+{
+    setvbuf(stream, buf, buf ? _IOFBF : _IONBF, BUFSIZ);
+}
+int fseeko(FILE *stream, off_t offset, int whence)
+{
+    return fseek(stream, (long)offset, whence);
+}
+off_t ftello(FILE *stream)
+{
+    return (off_t)ftell(stream);
+}
+int fgetpos(FILE *stream, fpos_t *pos)
+{
+    if (!pos)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    off_t p = ftello(stream);
+    if (p < 0)
+        return -1;
+    *pos = (fpos_t)p;
+    return 0;
+}
+int fsetpos(FILE *stream, const fpos_t *pos)
+{
+    if (!pos)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    return fseeko(stream, (off_t)(*pos), SEEK_SET);
+}
+char *tmpnam(char *s)
+{
+    static char buf__[L_tmpnam];
+    static usize seq__ = 0;
+    char *out = s ? s : buf__;
+    snprintf(out, L_tmpnam, "/tmp/tn_%d_%lu", getpid(), (unsigned long)seq__++);
+    return out;
+}
+
+// end
