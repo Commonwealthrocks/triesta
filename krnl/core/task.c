@@ -598,6 +598,17 @@ int task__send_sig(struct task *task, int signum)
         return 0;
     }
     void (*h)(int) = task->sig_handlers_[signum];
+    if (task->pid_ == 1 && h == 0)
+    {
+        if (task->state_ == _task_blocked ||
+            task->state_ == _task_sleeping ||
+            task->state_ == _task_waiting)
+            task->state_ = _task_running;
+        if (task->assigned_cpu_ != smp__fetch_cpu_id())
+            smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
+        irq_restore(flags);
+        return 0;
+    }
     if (signum != 9 && (h == (void (*)(int))1 || (h == 0 && !is_sig_fatal_default(signum))))
     {
         irq_restore(flags);
