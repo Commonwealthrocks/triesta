@@ -1,5 +1,5 @@
 // sock_inet.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -11,62 +11,102 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     int fd = (int)arg1;
     u32 addrlen = (u32)arg3;
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, 0);
-    if (!ks)
+    struct vfs_node *node = 0;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
+    if (!ks || !node)
         return (u64)-err_notsock;
+    u64 rc = (u64)-err_opnotsupp;
     if (ks->domain_ != KRNL_AF_INET)
-        return (u64)-err_afnosupport;
+    {
+        rc = (u64)-err_afnosupport;
+        goto cleanup;
+    }
     if (!arg2 || addrlen < sizeof(struct krnl_sockaddr_in))
-        return (u64)-err_inval;
+    {
+        rc = (u64)-err_inval;
+        goto cleanup;
+    }
     struct krnl_sockaddr_in sin;
     if (uaccess__from_user(&sin, (const void *)arg2, sizeof(sin)) != 0)
-        return (u64)-err_fault;
+    {
+        rc = (u64)-err_fault;
+        goto cleanup;
+    }
     if (sin.sin_family_ != KRNL_AF_INET)
-        return (u64)-err_afnosupport;
+    {
+        rc = (u64)-err_afnosupport;
+        goto cleanup;
+    }
     u16 port = net__ntohs(sin.sin_port_);
     if (port > 0 && port < 1024 && cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
-        return (u64)-err_acces;
+    {
+        rc = (u64)-err_acces;
+        goto cleanup;
+    }
     if (ks->type_ == KRNL_SOCK_STREAM)
     {
         if (port > 0 && is_tcp_port_busy(port))
-            return (u64)-err_addrinuse;
+        {
+            rc = (u64)-err_addrinuse;
+            goto cleanup;
+        }
         ks->local_ip_ = sin.sin_addr_ ? sin.sin_addr_ : net__fetch_ip();
         ks->local_port_ = port;
         ks->is_bound_ = true;
-        return 0;
+        rc = 0;
+        goto cleanup;
     }
     if (ks->type_ == KRNL_SOCK_DGRAM)
     {
         int b = udp__sock_bind(ks->net_idx_, port);
         if (b < 0)
-            return (u64)b;
+        {
+            rc = (u64)b;
+            goto cleanup;
+        }
         ks->net_idx_ = b;
         ks->local_ip_ = sin.sin_addr_ ? sin.sin_addr_ : net__fetch_ip();
         ks->local_port_ = udp__sock_fetch_port(b);
         ks->is_bound_ = true;
-        return 0;
+        rc = 0;
+        goto cleanup;
     }
-    return (u64)-err_opnotsupp;
+cleanup:
+    vfs__rel_node(node);
+    return rc;
 }
 u64 sys_listen_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
     int fd = (int)arg1;
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, 0);
-    if (!ks)
+    struct vfs_node *node = 0;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
+    if (!ks || !node)
         return (u64)-err_notsock;
+    u64 rc = 0;
     if (ks->domain_ != KRNL_AF_INET || ks->type_ != KRNL_SOCK_STREAM)
-        return (u64)-err_opnotsupp;
+    {
+        rc = (u64)-err_opnotsupp;
+        goto cleanup;
+    }
     if (ks->net_idx_ >= 0)
-        return (u64)-err_inval;
+    {
+        rc = (u64)-err_inval;
+        goto cleanup;
+    }
     int idx = tcp__sock_listen(ks->local_port_);
     if (idx < 0)
-        return (u64)idx;
+    {
+        rc = (u64)idx;
+        goto cleanup;
+    }
     ks->net_idx_ = idx;
     ks->is_bound_ = true;
     tcp__sock_fetch_addr(idx, false, &ks->local_ip_, &ks->local_port_);
-    return 0;
+cleanup:
+    vfs__rel_node(node);
+    return rc;
 }
 u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -78,7 +118,10 @@ u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!ks || !lnode)
         return (u64)-err_notsock;
     if (ks->domain_ != KRNL_AF_INET || ks->type_ != KRNL_SOCK_STREAM || ks->net_idx_ < 0)
+    {
+        vfs__rel_node(lnode);
         return (u64)-err_inval;
+    }
     bool is_nonblock = (lnode->flags_ & O_NONBLOCK) != 0;
     u32 cip = 0;
     u16 cport = 0;
@@ -89,13 +132,23 @@ u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
         if (child_tcp >= 0)
             break;
         if (child_tcp != -err_again)
+        {
+            vfs__rel_node(lnode);
             return (u64)child_tcp;
+        }
         if (is_nonblock)
+        {
+            vfs__rel_node(lnode);
             return (u64)-err_again;
+        }
         if (has_sock_signal())
+        {
+            vfs__rel_node(lnode);
             return (u64)-err_intr;
+        }
         task__sleep(2);
     }
+    vfs__rel_node(lnode);
     struct krnl_socket *cks = (struct krnl_socket *)malloc_kern(sizeof(struct krnl_socket));
     if (!cks)
     {
@@ -150,26 +203,45 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
     struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
     if (!ks || !node)
         return (u64)-err_notsock;
+    u64 rc = 0;
     if (ks->domain_ != KRNL_AF_INET)
-        return (u64)-err_afnosupport;
+    {
+        rc = (u64)-err_afnosupport;
+        goto cleanup;
+    }
     if (!arg2 || addrlen < sizeof(struct krnl_sockaddr_in))
-        return (u64)-err_inval;
+    {
+        rc = (u64)-err_inval;
+        goto cleanup;
+    }
     struct krnl_sockaddr_in sin;
     if (uaccess__from_user(&sin, (const void *)arg2, sizeof(sin)) != 0)
-        return (u64)-err_fault;
+    {
+        rc = (u64)-err_fault;
+        goto cleanup;
+    }
     if (sin.sin_family_ != KRNL_AF_INET)
-        return (u64)-err_afnosupport;
+    {
+        rc = (u64)-err_afnosupport;
+        goto cleanup;
+    }
     u32 dip = sin.sin_addr_;
     u16 dport = net__ntohs(sin.sin_port_);
     if (dport == 0)
-        return (u64)-err_inval;
+    {
+        rc = (u64)-err_inval;
+        goto cleanup;
+    }
     if (ks->type_ == KRNL_SOCK_DGRAM)
     {
         if (ks->net_idx_ < 0)
         {
             int b = udp__sock_bind(-1, ks->local_port_);
             if (b < 0)
-                return (u64)b;
+            {
+                rc = (u64)b;
+                goto cleanup;
+            }
             ks->net_idx_ = b;
             ks->is_bound_ = true;
             ks->local_port_ = udp__sock_fetch_port(b);
@@ -177,7 +249,8 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
         ks->remote_ip_ = dip;
         ks->remote_port_ = dport;
         ks->is_connected_ = true;
-        return 0;
+        rc = 0;
+        goto cleanup;
     }
     if (ks->net_idx_ >= 0)
     {
@@ -187,21 +260,28 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
             if (st & POLLERR_BIT)
             {
                 int e = tcp__sock_fetch_so_error(ks->net_idx_, true);
-                return (u64)-(e > 0 ? e : err_connrefused);
+                rc = (u64)-(e > 0 ? e : err_connrefused);
+                goto cleanup;
             }
             if (st & POLLOUT_BIT)
             {
                 ks->has_conn_in_prog_ = false;
                 ks->is_connected_ = true;
-                return 0;
+                rc = 0;
+                goto cleanup;
             }
-            return (u64)-err_already;
+            rc = (u64)-err_already;
+            goto cleanup;
         }
-        return (u64)-err_isconn;
+        rc = (u64)-err_isconn;
+        goto cleanup;
     }
     int idx = tcp__sock_connect(dip, dport, ks->local_port_);
     if (idx < 0)
-        return (u64)idx;
+    {
+        rc = (u64)idx;
+        goto cleanup;
+    }
     ks->net_idx_ = idx;
     ks->remote_ip_ = dip;
     ks->remote_port_ = dport;
@@ -213,15 +293,18 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
         if (st & POLLOUT_BIT)
         {
             ks->is_connected_ = true;
-            return 0;
+            rc = 0;
+            goto cleanup;
         }
         if (st & POLLERR_BIT)
         {
             int e = tcp__sock_fetch_so_error(idx, true);
-            return (u64)-(e > 0 ? e : err_connrefused);
+            rc = (u64)-(e > 0 ? e : err_connrefused);
+            goto cleanup;
         }
         ks->has_conn_in_prog_ = true;
-        return (u64)-err_inprogress;
+        rc = (u64)-err_inprogress;
+        goto cleanup;
     }
     u64 start = timer_ticks__;
     while ((timer_ticks__ - start) < 2500)
@@ -231,18 +314,26 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
         if (st & POLLERR_BIT)
         {
             int e = tcp__sock_fetch_so_error(idx, true);
-            return (u64)-(e > 0 ? e : err_connrefused);
+            rc = (u64)-(e > 0 ? e : err_connrefused);
+            goto cleanup;
         }
         if (st & POLLOUT_BIT)
         {
             ks->is_connected_ = true;
-            return 0;
+            rc = 0;
+            goto cleanup;
         }
         if (has_sock_signal())
-            return (u64)-err_intr;
+        {
+            rc = (u64)-err_intr;
+            goto cleanup;
+        }
         task__sleep(1);
     }
-    return (u64)-err_timedout;
+    rc = (u64)-err_timedout;
+cleanup:
+    vfs__rel_node(node);
+    return rc;
 }
 u64 sys_sendto_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -251,13 +342,16 @@ u64 sys_sendto_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_sendto_args kargs;
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (!fds || kargs.fd_ < 0 || kargs.fd_ >= MAX_FD || !fds[kargs.fd_] || !fds[kargs.fd_]->is_socket_)
+    struct vfs_node *snode = 0;
+    if (!sock__fetch_by_fd(kargs.fd_, &snode) || !snode)
         return (u64)-err_notsock;
     if (kargs.len_ > 65535ULL)
         kargs.len_ = 65535ULL;
     if (kargs.len_ > 0 && !is_user_ptr_valid(kargs.buf_, kargs.len_))
+    {
+        vfs__rel_node(snode);
         return (u64)-err_fault;
+    }
     bool has_dest = false;
     u32 dip = 0;
     u16 dport = 0;
@@ -265,25 +359,40 @@ u64 sys_sendto_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         struct krnl_sockaddr_in sin;
         if (uaccess__from_user(&sin, kargs.dest_addr_, sizeof(sin)) != 0)
+        {
+            vfs__rel_node(snode);
             return (u64)-err_fault;
+        }
         if (sin.sin_family_ != KRNL_AF_INET)
+        {
+            vfs__rel_node(snode);
             return (u64)-err_afnosupport;
+        }
         dip = sin.sin_addr_;
         dport = net__ntohs(sin.sin_port_);
         has_dest = true;
     }
     if (kargs.len_ == 0)
-        return (u64)sock__send_core(fds[kargs.fd_], (const u8 *)"", 0, kargs.flags_, has_dest, dip, dport);
+    {
+        int r0 = sock__send_core(snode, (const u8 *)"", 0, kargs.flags_, has_dest, dip, dport);
+        vfs__rel_node(snode);
+        return (u64)r0;
+    }
     u8 *kbuf = (u8 *)malloc_kern(kargs.len_);
     if (!kbuf)
+    {
+        vfs__rel_node(snode);
         return (u64)-err_nomem;
+    }
     if (uaccess__from_user(kbuf, kargs.buf_, kargs.len_) != 0)
     {
         mfree_kern(kbuf);
+        vfs__rel_node(snode);
         return (u64)-err_fault;
     }
-    int res = sock__send_core(fds[kargs.fd_], kbuf, (int)kargs.len_, kargs.flags_, has_dest, dip, dport);
+    int res = sock__send_core(snode, kbuf, (int)kargs.len_, kargs.flags_, has_dest, dip, dport);
     mfree_kern(kbuf);
+    vfs__rel_node(snode);
     return (u64)res;
 }
 u64 sys_recvfrom_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -293,21 +402,31 @@ u64 sys_recvfrom_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_recvfrom_args kargs;
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (!fds || kargs.fd_ < 0 || kargs.fd_ >= MAX_FD || !fds[kargs.fd_] || !fds[kargs.fd_]->is_socket_)
+    struct vfs_node *snode = 0;
+    if (!sock__fetch_by_fd(kargs.fd_, &snode) || !snode)
         return (u64)-err_notsock;
     if (kargs.len_ == 0)
+    {
+        vfs__rel_node(snode);
         return 0;
+    }
     if (kargs.len_ > 65535ULL)
         kargs.len_ = 65535ULL;
     if (!kargs.buf_)
+    {
+        vfs__rel_node(snode);
         return (u64)-err_fault;
+    }
     u8 *kbuf = (u8 *)malloc_kern(kargs.len_);
     if (!kbuf)
+    {
+        vfs__rel_node(snode);
         return (u64)-err_nomem;
+    }
     u32 sip = 0;
     u16 sport = 0;
-    int res = sock__recv_core(fds[kargs.fd_], kbuf, (int)kargs.len_, kargs.flags_, &sip, &sport);
+    int res = sock__recv_core(snode, kbuf, (int)kargs.len_, kargs.flags_, &sip, &sport);
+    vfs__rel_node(snode);
     if (res > 0)
     {
         if (uaccess__to_user(kargs.buf_, kbuf, (u64)res) != 0)
