@@ -5,6 +5,7 @@
 #include "posix/fcntl.h"
 #include "posix/termios.h"
 #include "core/io.h"
+#include "core/serial.h"
 #include "core/task.h"
 #include "crypto/random.h"
 #include "dlib/string.h"
@@ -60,11 +61,21 @@ int devfs__strcasecmp(const char *a, const char *b)
 }
 static inline void ser_wait_empty(void)
 {
-    while ((inb(0x3F8 + 5) & 0x20) == 0)
-        ;
+    if (!has_serial_uart__)
+        return;
+    int timeout = 200000;
+    while (--timeout > 0)
+    {
+        u8 lsr = inb(0x3F8 + 5);
+        if (lsr == 0xFFU || (lsr & 0x20U) != 0)
+            break;
+        __asm__ __volatile__("pause");
+    }
 }
 static inline void ser_write_byte(char c)
 {
+    if (!has_serial_uart__)
+        return;
     ser_wait_empty();
     outb(0x3F8, (u8)c);
 }
@@ -380,18 +391,20 @@ static int dev__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
         return console__tty_read(buf, sz, (node->flags_ & O_NONBLOCK) != 0);
     case _dev_com1:
     {
+        if (!has_serial_uart__)
+            return -err_nodev;
         if (node->flags_ & O_NONBLOCK)
         {
-            if ((inb(0x3F8 + 5) & 1) == 0)
+            if (!has_serial_rx())
                 return -err_again;
         }
-        while ((inb(0x3F8 + 5) & 1) == 0)
+        while (!has_serial_rx())
         {
             if (cur_task && task__pending_unblocked(cur_task) != 0)
                 return -err_intr;
             __asm__ __volatile__("hlt");
         }
-        buf[0] = inb(0x3F8);
+        buf[0] = (u8)serial__read_byte();
         return 1;
     }
     case _dev_clock:
@@ -523,6 +536,11 @@ static int dev__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf
         return (int)sz;
     }
     case _dev_com1:
+        if (!has_serial_uart__)
+            return -err_nodev;
+        for (u32 i = 0; i < sz; i++)
+            ser_write_byte((char)buf[i]);
+        return (int)sz;
     case _dev_prn:
     case _dev_log:
         for (u32 i = 0; i < sz; i++)
