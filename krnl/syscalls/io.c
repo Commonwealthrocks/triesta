@@ -1,5 +1,5 @@
 // io.c
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -306,24 +306,81 @@ u64 sys_rename_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_acces;
     return (u64)vfs__rename(kold, knew);
 }
-u64 sys_stat_handler(u64 arg1, u64 arg2, u64 arg3)
+static u64 run_stat_syscall(u64 user_path, u64 user_st, bool is_lstat)
 {
-    (void)arg3;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
+    if (uaccess__str_from_user(kpath, (const char *)user_path, sizeof(kpath)) < 0)
         return (u64)-err_fault;
-    void *user_st = (void *)arg2;
-    if (!user_st)
+    void *dst = (void *)user_st;
+    if (!dst)
         return (u64)-err_fault;
     if (!is_unveil_ok(cur_task, kpath, UNVEIL_READ))
         return (u64)-err_acces;
     struct stat kst;
-    int res = vfs__stat(kpath, &kst);
+    int res = is_lstat ? vfs__lstat(kpath, &kst) : vfs__stat(kpath, &kst);
     if (res < 0)
         return (u64)res;
-    if (uaccess__to_user(user_st, &kst, sizeof(struct stat)) != 0)
+    if (uaccess__to_user(dst, &kst, sizeof(struct stat)) != 0)
         return (u64)-err_fault;
     return 0;
+}
+u64 sys_stat_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg3;
+    return run_stat_syscall(arg1, arg2, false);
+}
+u64 sys_lstat_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg3;
+    return run_stat_syscall(arg1, arg2, true);
+}
+u64 sys_link_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg3;
+    char kold[256];
+    char knew[256];
+    if (uaccess__str_from_user(kold, (const char *)arg1, sizeof(kold)) < 0 ||
+        uaccess__str_from_user(knew, (const char *)arg2, sizeof(knew)) < 0)
+        return (u64)-err_fault;
+    if (!is_unveil_ok(cur_task, kold, UNVEIL_READ))
+        return (u64)-err_acces;
+    if (!is_unveil_ok(cur_task, knew, UNVEIL_CREATE | UNVEIL_WRITE))
+        return (u64)-err_acces;
+    return (u64)vfs__link(kold, knew);
+}
+u64 sys_symlink_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg3;
+    char ktarget[256];
+    char klink[256];
+    if (uaccess__str_from_user(ktarget, (const char *)arg1, sizeof(ktarget)) < 0 ||
+        uaccess__str_from_user(klink, (const char *)arg2, sizeof(klink)) < 0)
+        return (u64)-err_fault;
+    if (!is_unveil_ok(cur_task, klink, UNVEIL_CREATE | UNVEIL_WRITE))
+        return (u64)-err_acces;
+    return (u64)vfs__symlink(ktarget, klink);
+}
+u64 sys_readlink_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    char kpath[256];
+    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
+        return (u64)-err_fault;
+    void *user_buf = (void *)arg2;
+    i64 bufsiz = (i64)arg3;
+    if (!user_buf)
+        return (u64)-err_fault;
+    if (bufsiz <= 0)
+        return (u64)-err_inval;
+    if (!is_unveil_ok(cur_task, kpath, UNVEIL_READ))
+        return (u64)-err_acces;
+    char kbuf[256];
+    int cap = (bufsiz > (i64)sizeof(kbuf)) ? (int)sizeof(kbuf) : (int)bufsiz;
+    int len = vfs__readlink(kpath, kbuf, cap);
+    if (len < 0)
+        return (u64)len;
+    if (len > 0 && uaccess__to_user(user_buf, kbuf, (u64)len) != 0)
+        return (u64)-err_fault;
+    return (u64)len;
 }
 u64 sys_getargs_handler(u64 arg1, u64 arg2, u64 arg3)
 {
