@@ -1,5 +1,5 @@
 // cp.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +19,6 @@ static int copy_file(const char *src, const char *dst, bool is_verbose, bool is_
     struct stat st_src;
     bool has_stat = (stat(src, &st_src) == 0);
     u32 dst_mode = has_stat && st_src.mode ? (st_src.mode & 07777U) : 0644U;
-    // strip suid/sgid by default unless preserving as root
     if (!is_preserve || geteuid() != 0)
         dst_mode &= 0777U;
     int fd_src = open(src, O_RDONLY);
@@ -83,17 +82,42 @@ static int copy_file(const char *src, const char *dst, bool is_verbose, bool is_
 static struct cmd_dir_guard cp_guard__;
 static u32 cp_dst_root_dev__ = 0;
 static u32 cp_dst_root_ino__ = 0;
-static int copy_entry(const char *src, const char *dst, bool is_recursive, bool is_verbose, bool is_preserve)
+static int copy_symlink(const char *src, const char *dst, bool is_verbose)
+{
+    char target[PATH_MAX];
+    ssize_t len = readlink(src, target, sizeof(target) - 1);
+    if (len < 0)
+    {
+        cmd__err_errno_line("cp", errno, "cannot read symlink '%s'", src);
+        return 1;
+    }
+    target[len] = '\0';
+    (void)unlink(dst);
+    if (symlink(target, dst) != 0)
+    {
+        cmd__err_errno_line("cp", errno, "cannot create symlink '%s'", dst);
+        return 1;
+    }
+    if (is_verbose)
+        cmd__info_line("cp", "copied symlink '%s' -> '%s'", src, dst);
+    return 0;
+}
+static int copy_entry(const char *src, const char *dst, bool is_recursive, bool is_verbose, bool is_preserve, bool is_no_deref)
 {
     struct stat st;
-    int sres = (cp_guard__.depth_ > 0) ? lstat(src, &st) : stat(src, &st);
+    int sres = (is_no_deref || cp_guard__.depth_ > 0) ? lstat(src, &st) : stat(src, &st);
     if (sres != 0)
     {
         cmd__err_errno_line("cp", errno, "cannot stat '%s'", src);
         return 1;
     }
-    if (cp_guard__.depth_ > 0 && S_ISLNK(st.mode))
-        return 0;
+    if (S_ISLNK(st.mode))
+    {
+        if (is_no_deref)
+            return copy_symlink(src, dst, is_verbose);
+        if (cp_guard__.depth_ > 0)
+            return 0;
+    }
     if (!st.is_dir)
         return (copy_file(src, dst, is_verbose, is_preserve) >= 0) ? 0 : 1;
     if (!is_recursive)
@@ -172,7 +196,7 @@ static int copy_entry(const char *src, const char *dst, bool is_recursive, bool 
             continue;
         cmd__join_path(src_path, sizeof(src_path), src, entries[i].name);
         cmd__join_path(dst_path, sizeof(dst_path), dst, entries[i].name);
-        if (copy_entry(src_path, dst_path, is_recursive, is_verbose, is_preserve) != 0)
+        if (copy_entry(src_path, dst_path, is_recursive, is_verbose, is_preserve, is_no_deref) != 0)
             errs++;
     }
     free(entries);
@@ -195,6 +219,7 @@ int main(int argc, char **argv)
     bool is_verbose = false;
     bool is_force = false;
     bool is_preserve = false;
+    bool is_no_deref = false;
     bool end_opts = false;
     const char **targets = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
     if (!targets)
@@ -242,7 +267,7 @@ int main(int argc, char **argv)
             }
             if (a[0] == '-' && a[1] != '\0' && a[1] != '-')
             {
-                bool r = is_recursive, v = is_verbose, f = is_force, p = is_preserve, ok = true;
+                bool r = is_recursive, v = is_verbose, f = is_force, p = is_preserve, nd = is_no_deref, ok = true;
                 for (int j = 1; a[j]; j++)
                 {
                     if (a[j] == 'r' || a[j] == 'R')
@@ -251,12 +276,15 @@ int main(int argc, char **argv)
                     {
                         r = true;
                         p = true;
+                        nd = true;
                     }
                     else if (a[j] == 'p')
                         p = true;
+                    else if (a[j] == 'P' || a[j] == 'd')
+                        nd = true;
                     else if (a[j] == 'v')
                         v = true;
-                    else if (a[j] == 'y' || a[j] == 'f' || a[j] == 'P' || a[j] == 'd')
+                    else if (a[j] == 'y' || a[j] == 'f')
                         f = true;
                     else
                     {
@@ -270,6 +298,7 @@ int main(int argc, char **argv)
                     is_verbose = v;
                     is_force = f;
                     is_preserve = p;
+                    is_no_deref = nd;
                     continue;
                 }
             }
@@ -301,7 +330,7 @@ int main(int argc, char **argv)
             cmd__join_path(final_dst, sizeof(final_dst), dst, fetch_basename(src));
         else
             snprintf(final_dst, sizeof(final_dst), "%s", dst);
-        if (copy_entry(src, final_dst, is_recursive, is_verbose, is_preserve) != 0)
+        if (copy_entry(src, final_dst, is_recursive, is_verbose, is_preserve, is_no_deref) != 0)
             errs++;
     }
     free(targets);
