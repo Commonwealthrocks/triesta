@@ -1,0 +1,6 @@
+NAME
+    grep - print lines matching a pattern
+
+SYNOPSIS
+    grep [-i] [-n] [-v] [-c] [-l] <pattern> [files...]
+
