@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 03/12/2026
+// last updated: 04/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -183,7 +183,7 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     }
     return status;
 }
-static void exec__expand_aliases(char *buf, usize cap)
+static void exec__expand_alias_at(char *buf, usize cap, int word_offset)
 {
     if (alias__count() == 0)
         return;
@@ -192,9 +192,10 @@ static void exec__expand_aliases(char *buf, usize cap)
         return;
     char visited[8][64];
     int nvis = 0;
+    int pos = word_offset;
     for (int depth = 0; depth < 8; depth++)
     {
-        int i = 0;
+        int i = pos;
         while (buf[i] == ' ' || buf[i] == '\t')
             i++;
         if (buf[i] == '\0' || buf[i] == '"' || buf[i] == '\'' || buf[i] == '\\')
@@ -212,26 +213,57 @@ static void exec__expand_aliases(char *buf, usize cap)
         char word[64];
         memcpy(word, buf + start, (usize)wlen);
         word[wlen] = '\0';
-        bool seen = false;
+        bool is_seen = false;
         for (int v = 0; v < nvis; v++)
         {
             if (strcmp(visited[v], word) == 0)
             {
-                seen = true;
+                is_seen = true;
                 break;
             }
         }
-        if (seen)
+        if (is_seen)
             break;
         const char *rep = alias__lookup(word);
         if (!rep)
             break;
         snprintf(visited[nvis++], sizeof(visited[0]), "%s", word);
-        snprintf(next_buf, cap, "%s%s", rep, buf + i);
+        usize rlen = strlen(rep);
+        snprintf(next_buf, cap, "%.*s%s%s", start, buf, rep, buf + i);
         snprintf(buf, cap, "%s", next_buf);
+        if (rlen > 0 && (rep[rlen - 1] == ' ' || rep[rlen - 1] == '\t'))
+        {
+            pos = start + (int)rlen;
+            nvis = 0;
+        }
     }
 done:
     free(next_buf);
+}
+static void exec__expand_aliases(char *buf, usize cap)
+{
+    if (alias__count() == 0)
+        return;
+    exec__expand_alias_at(buf, cap, 0);
+    int i = 0;
+    while (buf[i] == ' ' || buf[i] == '\t')
+        i++;
+    int start = i;
+    while (buf[i] && buf[i] != ' ' && buf[i] != '\t')
+        i++;
+    if (i - start == 4 && strncmp(buf + start, "krnl", 4) == 0)
+    {
+        while (buf[i] == ' ' || buf[i] == '\t')
+            i++;
+        if (buf[i] == '-' && buf[i + 1] == '-' && (buf[i + 2] == ' ' || buf[i + 2] == '\t'))
+        {
+            i += 2;
+            while (buf[i] == ' ' || buf[i] == '\t')
+                i++;
+        }
+        if (buf[i] != '\0' && buf[i] != '-' && buf[i] != '/')
+            exec__expand_alias_at(buf, cap, i);
+    }
 }
 static void exec__print_unrecognized(const char *cmd)
 {
@@ -699,14 +731,28 @@ int shell__exec_one_ex(char *input, bool is_bg)
     }
     else
     {
-        if (has_policy_err && is_policy_touched)
+        if (has_policy_err)
         {
-            shell_path_div__ = saved_div;
-            shell_path_disp__ = saved_disp;
-            shell__sync_path_policy_env();
+            for (int s = nsaved - 1; s >= 0; s--)
+            {
+                if (saved[s].has_old_ && saved[s].old_val_)
+                    setenv(saved[s].name_, saved[s].old_val_, 1);
+                else
+                    unsetenv(saved[s].name_);
+                free(saved[s].old_val_);
+            }
+            if (is_policy_touched)
+            {
+                shell_path_div__ = saved_div;
+                shell_path_disp__ = saved_disp;
+                shell__sync_path_policy_env();
+            }
         }
-        for (int s = 0; s < nsaved; s++)
-            free(saved[s].old_val_);
+        else
+        {
+            for (int s = 0; s < nsaved; s++)
+                free(saved[s].old_val_);
+        }
     }
     free(aliased);
     free(cmd_expanded);
