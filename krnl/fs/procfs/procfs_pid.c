@@ -263,15 +263,16 @@ char *proc__gen_pid_fd(int pid, u32 *out_len, int *out_err)
                      (u32)t->egid_ == (u32)t->sgid_))
                 {
                     is_allowed = true;
-                    for (int i = 0; i < MAX_FD; i++)
+                    struct vfs_node **tfds = task__fds(t);
+                    for (int i = 0; tfds && i < MAX_FD; i++)
                     {
-                        if (t->fds_[i])
+                        if (tfds[i])
                         {
                             fds[fd_count].fd_ = i;
-                            strncpy(fds[fd_count].name_, t->fds_[i]->name_[0] ? t->fds_[i]->name_ : "<anon>", 63);
+                            strncpy(fds[fd_count].name_, tfds[i]->name_[0] ? tfds[i]->name_ : "<anon>", 63);
                             fds[fd_count].name_[63] = '\0';
-                            fds[fd_count].pos_ = t->fds_[i]->position_;
-                            fds[fd_count].size_ = t->fds_[i]->size_;
+                            fds[fd_count].pos_ = tfds[i]->position_;
+                            fds[fd_count].size_ = tfds[i]->size_;
                             fd_count++;
                         }
                     }
