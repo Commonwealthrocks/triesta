@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -28,11 +28,21 @@ int shell__exec_script(const char *path)
         if (len + 1024 >= cap)
         {
             usize ncap = cap * 2;
-            if (ncap > 16 * 1024 * 1024)
-                break;
+            if (ncap > 64 * 1024 * 1024)
+            {
+                fprintf(stderr, "sh: %s: script too large\n", path);
+                free(buf);
+                close(fd);
+                return 1;
+            }
             char *nb = (char *)realloc(buf, ncap);
             if (!nb)
-                break;
+            {
+                fprintf(stderr, "sh: %s: out of memory\n", path);
+                free(buf);
+                close(fd);
+                return 1;
+            }
             buf = nb;
             cap = ncap;
         }
@@ -484,7 +494,7 @@ bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
             snprintf(out_path, cap, "%s", cmd);
             return true;
         }
-        char try_elf[256];
+        char try_elf[PATH_MAX];
         snprintf(try_elf, sizeof(try_elf), "%s.elf", cmd);
         if (stat(try_elf, &st) == 0 && !st.is_dir && !S_ISDIR(st.st_mode))
         {
@@ -496,10 +506,11 @@ bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
     const char *path_env = getenv("PATH");
     if (!path_env || path_env[0] == '\0')
         path_env = "/usr/bin:/bin:/System/Commands";
-    char path_buf[512];
-    strncpy(path_buf, path_env, sizeof(path_buf) - 1);
-    path_buf[sizeof(path_buf) - 1] = '\0';
+    char *path_buf = strdup(path_env);
+    if (!path_buf)
+        return false;
     char *dir = path_buf;
+    bool is_found = false;
     while (*dir)
     {
         while (*dir == ' ' || *dir == ';' || *dir == ':')
@@ -518,7 +529,7 @@ bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
         usize dlen = strlen(dir);
         while (dlen > 1 && dir[dlen - 1] == '/')
             dlen--;
-        char dir_clean[128];
+        char dir_clean[PATH_MAX];
         if (dlen >= sizeof(dir_clean))
             dlen = sizeof(dir_clean) - 1;
         memcpy(dir_clean, dir, dlen);
@@ -527,19 +538,21 @@ bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
         const char *exts[3] = {".elf", "", ".exe"};
         for (int ei = 0; ei < 3; ei++)
         {
-            char cand[256];
+            char cand[PATH_MAX];
             snprintf(cand, sizeof(cand), "%s%s%s%s", dir_clean, fmt_sep, cmd, exts[ei]);
             if (stat(cand, &st) == 0 && !st.is_dir && !S_ISDIR(st.st_mode))
             {
                 snprintf(out_path, cap, "%s", cand);
-                return true;
+                is_found = true;
+                break;
             }
         }
-        if (save == '\0')
+        if (is_found || save == '\0')
             break;
         dir = next + 1;
     }
-    return false;
+    free(path_buf);
+    return is_found;
 }
 int shell__exec_external(char *input, bool is_bg)
 {
@@ -547,25 +560,25 @@ int shell__exec_external(char *input, bool is_bg)
         input++;
     if (!*input)
         return 0;
-    char cmd[256];
+    char cmd[PATH_MAX];
     int i = 0;
     if (input[0] == '"' || input[0] == '\'')
     {
         char q = input[0];
         int j = 1;
-        while (input[j] && input[j] != q && i < 255)
+        while (input[j] && input[j] != q && i < PATH_MAX - 1)
             cmd[i++] = input[j++];
     }
     else
     {
-        while (input[i] && input[i] != ' ' && input[i] != '\t' && i < 255)
+        while (input[i] && input[i] != ' ' && input[i] != '\t' && i < PATH_MAX - 1)
         {
             cmd[i] = input[i];
             i++;
         }
     }
     cmd[i] = '\0';
-    char exec_path[256];
+    char exec_path[PATH_MAX];
     if (shell__resolve_exec_path(cmd, exec_path, sizeof(exec_path)))
         return exec__run_binary(exec_path, input, is_bg);
     exec__print_unrecognized(cmd);
@@ -621,18 +634,18 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
         free(abuf);
         free(av);
     }
-    char cmd[256];
+    char cmd[PATH_MAX];
     int i = 0;
     if (input[0] == '"' || input[0] == '\'')
     {
         char q = input[0];
         int j = 1;
-        while (input[j] && input[j] != q && i < 255)
+        while (input[j] && input[j] != q && i < PATH_MAX - 1)
             cmd[i++] = input[j++];
     }
     else
     {
-        while (input[i] && input[i] != ' ' && input[i] != '\t' && i < 255)
+        while (input[i] && input[i] != ' ' && input[i] != '\t' && i < PATH_MAX - 1)
         {
             cmd[i] = input[i];
             i++;
@@ -657,13 +670,18 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
             close(fd_s);
             if (is_bg)
             {
-                char sh_cmd[256];
-                snprintf(sh_cmd, sizeof(sh_cmd), "shell %s", input);
-                int pid = spawn("/System/shell.elf", sh_cmd);
-                if (pid > 0)
+                usize slen = strlen(input) + 8;
+                char *sh_cmd = (char *)malloc(slen);
+                if (sh_cmd)
                 {
-                    jobs__add(pid, input);
-                    return 0;
+                    snprintf(sh_cmd, slen, "shell %s", input);
+                    int pid = spawn("/System/shell.elf", sh_cmd);
+                    free(sh_cmd);
+                    if (pid > 0)
+                    {
+                        jobs__add(pid, input);
+                        return 0;
+                    }
                 }
             }
             return shell__exec_script(cmd);
@@ -683,7 +701,7 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
         int err = exec__run_binary(cmd, input, is_bg);
         if (err < 0)
         {
-            char try_elf[256];
+            char try_elf[PATH_MAX];
             snprintf(try_elf, sizeof(try_elf), "%s.elf", cmd);
             err = exec__run_binary(try_elf, input, is_bg);
         }
@@ -697,9 +715,9 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
     const char *path_env = getenv("PATH");
     if (!path_env || path_env[0] == '\0')
         path_env = "/usr/bin:/bin:/System/Commands";
-    char path_buf[512];
-    strncpy(path_buf, path_env, sizeof(path_buf) - 1);
-    path_buf[sizeof(path_buf) - 1] = '\0';
+    char *path_buf = strdup(path_env);
+    if (!path_buf)
+        return 1;
     char *dir = path_buf;
     while (*dir)
     {
@@ -719,25 +737,29 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
         usize dlen = strlen(dir);
         while (dlen > 1 && dir[dlen - 1] == '/')
             dlen--;
-        char dir_clean[128];
+        char dir_clean[PATH_MAX];
         if (dlen >= sizeof(dir_clean))
             dlen = sizeof(dir_clean) - 1;
         memcpy(dir_clean, dir, dlen);
         dir_clean[dlen] = '\0';
         const char *fmt_sep = (dlen == 1 && dir_clean[0] == '/') ? "" : "/";
-        char exec_path[256];
+        char exec_path[PATH_MAX];
         const char *exts[3] = {"", ".elf", ".exe"};
         for (int ei = 0; ei < 3; ei++)
         {
             snprintf(exec_path, sizeof(exec_path), "%s%s%s%s", dir_clean, fmt_sep, actual_cmd, exts[ei]);
             int err = exec__run_binary(exec_path, input, is_bg);
             if (err >= 0)
+            {
+                free(path_buf);
                 return err;
+            }
         }
         if (save == '\0')
             break;
         dir = next + 1;
     }
+    free(path_buf);
     exec__print_unrecognized(cmd);
     return 127;
 }
@@ -844,8 +866,9 @@ int shell__exec_one_ex(char *input, bool is_bg)
         char *old_val_;
         bool has_old_;
     };
-    struct saved_env saved[16];
+    struct saved_env *saved = NULL;
     int nsaved = 0;
+    int saved_cap = 0;
     enum cmd_path_display saved_disp = shell_path_disp__;
     bool is_policy_touched = false;
     bool has_policy_err = false;
@@ -853,12 +876,24 @@ int shell__exec_one_ex(char *input, bool is_bg)
     has_shell_cmdsub__ = false;
     shell_cmdsub_rc__ = 0;
     has_shell_nounset_err__ = false;
-    while (nsaved < 16 && exec__parse_raw_env_prefix(&raw_p, ename, sizeof(ename), env_val, SHELL_LINE_MAX) == 0)
+    while (exec__parse_raw_env_prefix(&raw_p, ename, sizeof(ename), env_val, SHELL_LINE_MAX) == 0)
     {
         if (has_shell_nounset_err__)
         {
             has_policy_err = true;
             break;
+        }
+        if (nsaved >= saved_cap)
+        {
+            int ncap = (saved_cap > 0) ? (saved_cap * 2) : 16;
+            struct saved_env *ns = (struct saved_env *)realloc(saved, (usize)ncap * sizeof(*ns));
+            if (!ns)
+            {
+                has_policy_err = true;
+                break;
+            }
+            saved = ns;
+            saved_cap = ncap;
         }
         snprintf(saved[nsaved].name_, sizeof(saved[nsaved].name_), "%s", ename);
         const char *prev = getenv(ename);
@@ -950,6 +985,7 @@ int shell__exec_one_ex(char *input, bool is_bg)
                 free(saved[s].old_val_);
         }
     }
+    free(saved);
     if (is_using_pool)
     {
         is_exec_scratch_busy__ = false;
