@@ -1,7 +1,8 @@
 // task.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
+#include "security/sandbox.h"
 #include "tin/tin_obj.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
@@ -350,8 +351,9 @@ void task_vm__put(struct task_vm *vm)
     close_fd_array(vm->fds_, vm->fd_flags_);
     if (vm->unveil_paths_)
     {
-        mfree_kern(vm->unveil_paths_);
+        sandbox__free_unveil_paths(vm->unveil_paths_, vm->unveil_count_);
         vm->unveil_paths_ = 0;
+        vm->unveil_count_ = 0;
     }
     if (is_user_cr3)
     {
@@ -556,8 +558,9 @@ void rm_task_unlinked(struct task *t)
         mfree_kern((void *)t->stack_base_);
     if (t->unveil_paths_)
     {
-        mfree_kern(t->unveil_paths_);
+        sandbox__free_unveil_paths(t->unveil_paths_, t->unveil_count_);
         t->unveil_paths_ = 0;
+        t->unveil_count_ = 0;
     }
     if (t->tin_blob_)
     {
@@ -844,7 +847,7 @@ void task__sync_tgid_creds(const struct task *src)
                 curr->suid_ = src->suid_;
                 curr->sgid_ = src->sgid_;
                 curr->ngroups_ = src->ngroups_;
-                for (int i = 0; i < 16; i++)
+                for (int i = 0; i < TASK_MAX_GROUPS; i++)
                     curr->groups_[i] = src->groups_[i];
                 memcpy(curr->username_, src->username_, sizeof(curr->username_));
                 curr->is_posix_allowed_ = src->is_posix_allowed_;
@@ -911,8 +914,8 @@ int task__clone_unveil(struct task *dst, struct task *src)
     bool is_active = false;
     bool is_locked = false;
     int cnt = 0;
-    u32 perms[16];
-    char (*paths_copy)[256] = 0;
+    u32 perms[TASK_MAX_UNVEIL];
+    char **paths_copy = 0;
     bool has_paths = false;
     memset(perms, 0, sizeof(perms));
     if (src->vm_)
@@ -922,18 +925,17 @@ int task__clone_unveil(struct task *dst, struct task *src)
         is_active = src->vm_->is_unveil_active_;
         is_locked = src->vm_->is_unveil_locked_;
         cnt = src->vm_->unveil_count_;
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < TASK_MAX_UNVEIL; i++)
             perms[i] = src->vm_->unveil_perms_[i];
         has_paths = (src->vm_->unveil_paths_ != 0);
         if (has_paths)
         {
-            paths_copy = (char (*)[256])malloc_kern(16 * 256);
+            paths_copy = sandbox__clone_unveil_paths(src->vm_->unveil_paths_, cnt);
             if (!paths_copy)
             {
                 spin_unlock_irqrestore(&src->vm_->sandbox_lock__, sf);
                 return -err_nomem;
             }
-            memcpy(paths_copy, src->vm_->unveil_paths_, 16 * 256);
         }
         spin_unlock_irqrestore(&src->vm_->sandbox_lock__, sf);
     }
@@ -942,14 +944,13 @@ int task__clone_unveil(struct task *dst, struct task *src)
         is_active = src->is_unveil_active_;
         is_locked = src->is_unveil_locked_;
         cnt = src->unveil_count_;
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < TASK_MAX_UNVEIL; i++)
             perms[i] = src->unveil_perms_[i];
         if (src->unveil_paths_)
         {
-            paths_copy = (char (*)[256])malloc_kern(16 * 256);
+            paths_copy = sandbox__clone_unveil_paths(src->unveil_paths_, cnt);
             if (!paths_copy)
                 return -err_nomem;
-            memcpy(paths_copy, src->unveil_paths_, 16 * 256);
         }
     }
     dst->is_unveil_active_ = is_active;
@@ -958,23 +959,25 @@ int task__clone_unveil(struct task *dst, struct task *src)
     {
         irq_flags_t df;
         spin_lock_irqsave(&dst->vm_->sandbox_lock__, &df);
+        char **old_paths = dst->vm_->unveil_paths_;
+        int old_cnt = dst->vm_->unveil_count_;
         dst->vm_->is_unveil_active_ = is_active;
         dst->vm_->is_unveil_locked_ = is_locked;
         dst->vm_->unveil_count_ = cnt;
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < TASK_MAX_UNVEIL; i++)
             dst->vm_->unveil_perms_[i] = perms[i];
-        if (dst->vm_->unveil_paths_)
-            mfree_kern(dst->vm_->unveil_paths_);
         dst->vm_->unveil_paths_ = paths_copy;
         spin_unlock_irqrestore(&dst->vm_->sandbox_lock__, df);
+        if (old_paths)
+            sandbox__free_unveil_paths(old_paths, old_cnt);
     }
     else
     {
-        dst->unveil_count_ = cnt;
-        for (int i = 0; i < 16; i++)
-            dst->unveil_perms_[i] = perms[i];
         if (dst->unveil_paths_)
-            mfree_kern(dst->unveil_paths_);
+            sandbox__free_unveil_paths(dst->unveil_paths_, dst->unveil_count_);
+        dst->unveil_count_ = cnt;
+        for (int i = 0; i < TASK_MAX_UNVEIL; i++)
+            dst->unveil_perms_[i] = perms[i];
         dst->unveil_paths_ = paths_copy;
     }
     return 0;
@@ -997,7 +1000,7 @@ int task__enq_thread_synced(struct task *th, struct task *src)
     th->suid_ = src->suid_;
     th->sgid_ = src->sgid_;
     th->ngroups_ = src->ngroups_;
-    for (int i = 0; i < 16; i++)
+    for (int i = 0; i < TASK_MAX_GROUPS; i++)
         th->groups_[i] = src->groups_[i];
     memcpy(th->username_, src->username_, sizeof(th->username_));
     th->is_posix_allowed_ = src->is_posix_allowed_;
