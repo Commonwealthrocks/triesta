@@ -23,6 +23,7 @@ struct blk_dev
     blk_wr_fn write_fn_;
     blk_flush_fn flush_fn_;
     void *ctx_;
+    volatile u32 active_io_;
 };
 void blk__init(void);
 int blk__register(int slot, const char *name, const char *ctrl, u64 total_sects, u32 sect_sz, blk_rw_fn read_fn, blk_wr_fn write_fn, blk_flush_fn flush_fn, void *ctx);
