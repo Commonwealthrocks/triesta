@@ -1,0 +1,6 @@
+NAME
+    tee - read from stdin and write to stdout and files
+
+SYNOPSIS
+    tee [-a] [files...]
+
