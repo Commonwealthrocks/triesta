@@ -3,6 +3,7 @@
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
+#include "posix/errno.h"
 #include "types.h"
 static int path__len(const char *s)
 {
@@ -306,7 +307,7 @@ void path__set_posix_aliases(const char prefixes[][64], const char targets[][128
         dyn_aliases__[i] = sorted[i];
     spin_unlock_irqrestore(&alias_lock__, f);
 }
-static void path__apply_posix_aliases(char *path, int out_sz)
+static int path__apply_posix_aliases(char *path, int out_sz)
 {
     struct posix_alias
     {
@@ -351,16 +352,18 @@ static void path__apply_posix_aliases(char *path, int out_sz)
             char rewritten[512];
             int tlen = dyn_aliases__[i].target_len_;
             int tail_len = path__len(path + plen);
-            if (tlen + tail_len + 1 <= (int)sizeof(rewritten) && tlen + tail_len + 1 <= out_sz)
+            if (tlen + tail_len + 1 > (int)sizeof(rewritten) || tlen + tail_len + 1 > out_sz)
             {
-                for (int k = 0; k < tlen; k++)
-                    rewritten[k] = dyn_aliases__[i].target_[k];
-                for (int k = 0; k <= tail_len; k++)
-                    rewritten[tlen + k] = path[plen + k];
-                path__copy(path, rewritten, out_sz);
+                spin_unlock_irqrestore(&alias_lock__, f);
+                return -err_nametoolong;
             }
+            for (int k = 0; k < tlen; k++)
+                rewritten[k] = dyn_aliases__[i].target_[k];
+            for (int k = 0; k <= tail_len; k++)
+                rewritten[tlen + k] = path[plen + k];
+            path__copy(path, rewritten, out_sz);
             spin_unlock_irqrestore(&alias_lock__, f);
-            return;
+            return 0;
         }
     }
     spin_unlock_irqrestore(&alias_lock__, f);
@@ -381,17 +384,17 @@ static void path__apply_posix_aliases(char *path, int out_sz)
             char rewritten[512];
             int tlen = defaults[i].target_len_;
             int tail_len = path__len(path + plen);
-            if (tlen + tail_len + 1 <= (int)sizeof(rewritten) && tlen + tail_len + 1 <= out_sz)
-            {
-                for (int k = 0; k < tlen; k++)
-                    rewritten[k] = defaults[i].target_[k];
-                for (int k = 0; k <= tail_len; k++)
-                    rewritten[tlen + k] = path[plen + k];
-                path__copy(path, rewritten, out_sz);
-            }
-            return;
+            if (tlen + tail_len + 1 > (int)sizeof(rewritten) || tlen + tail_len + 1 > out_sz)
+                return -err_nametoolong;
+            for (int k = 0; k < tlen; k++)
+                rewritten[k] = defaults[i].target_[k];
+            for (int k = 0; k <= tail_len; k++)
+                rewritten[tlen + k] = path[plen + k];
+            path__copy(path, rewritten, out_sz);
+            return 0;
         }
     }
+    return 0;
 }
 static void path__rewrite_c_drive_alias(char *path, int out_sz)
 {
@@ -413,37 +416,59 @@ static void path__rewrite_c_drive_alias(char *path, int out_sz)
         path__copy(path, tmp, out_sz);
     }
 }
-static void path__join_buf(const char *base, const char *tail, char *out, int out_sz)
+static int path__join_buf(const char *base, const char *tail, char *out, int out_sz)
 {
     int ci = 0;
     if (base && base[0])
     {
         int blen = path__len(base);
-        for (int i = 0; i < blen && ci < out_sz - 2; i++)
+        if (blen >= out_sz)
+        {
+            out[0] = '\0';
+            return -err_nametoolong;
+        }
+        for (int i = 0; i < blen; i++)
             out[ci++] = base[i];
     }
     if (tail && tail[0])
     {
         if (ci > 0 && !is_sep(out[ci - 1]) && !is_sep(tail[0]))
+        {
+            if (ci >= out_sz - 1)
+            {
+                out[0] = '\0';
+                return -err_nametoolong;
+            }
             out[ci++] = '/';
+        }
         else if (ci > 0 && is_sep(out[ci - 1]) && is_sep(tail[0]))
+        {
             tail++;
+        }
         int k = 0;
-        while (tail[k] && ci < out_sz - 1)
+        while (tail[k])
+        {
+            if (ci >= out_sz - 1)
+            {
+                out[0] = '\0';
+                return -err_nametoolong;
+            }
             out[ci++] = tail[k++];
+        }
     }
     if (ci == 0 && out_sz >= 2)
         out[ci++] = '/';
     out[ci] = '\0';
+    return 0;
 }
-void path__norm(const char *in_path, char *out_path, int out_sz)
+int path__norm(const char *in_path, char *out_path, int out_sz)
 {
     if (!in_path || !out_path || out_sz < 2)
-        return;
+        return -err_inval;
     int out_idx = 0;
     out_path[out_idx++] = '/';
     int in_idx = 0;
-    while (in_path[in_idx] != '\0' && out_idx < out_sz - 1)
+    while (in_path[in_idx] != '\0')
     {
         if (in_path[in_idx] == '/')
         {
@@ -454,6 +479,11 @@ void path__norm(const char *in_path, char *out_path, int out_sz)
         while (in_path[in_idx] != '\0' && in_path[in_idx] != '/')
             in_idx++;
         int len = in_idx - start;
+        if (len > 255)
+        {
+            out_path[0] = '\0';
+            return -err_nametoolong;
+        }
         if (len == 1 && in_path[start] == '.')
         {
             // skip current dir marker
@@ -469,7 +499,10 @@ void path__norm(const char *in_path, char *out_path, int out_sz)
         {
             int need = len + (out_idx > 1 ? 1 : 0);
             if (out_idx + need >= out_sz)
-                break;
+            {
+                out_path[0] = '\0';
+                return -err_nametoolong;
+            }
             if (out_idx > 1)
                 out_path[out_idx++] = '/';
             for (int i = 0; i < len; i++)
@@ -485,14 +518,18 @@ void path__norm(const char *in_path, char *out_path, int out_sz)
         if (out_idx > 1 && out_path[out_idx - 1] == '/')
             out_idx--;
         if (out_idx >= out_sz)
-            out_idx = out_sz - 1;
+        {
+            out_path[0] = '\0';
+            return -err_nametoolong;
+        }
         out_path[out_idx] = '\0';
     }
+    return 0;
 }
-void path__norm_full(const char *in_path, const char *cwd, char *out_path, int out_sz)
+int path__norm_full(const char *in_path, const char *cwd, char *out_path, int out_sz)
 {
     if (!in_path || !out_path || out_sz < 2)
-        return;
+        return -err_inval;
     int pfx_len = 0;
     char drv_label[12] = {0};
     char drv_id[12] = {0};
@@ -535,14 +572,19 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
         char canon[32];
         if (is_reserved_dev_token(dev_target, canon))
         {
+            int dlen = 5 + path__len(canon);
+            if (dlen >= out_sz)
+            {
+                out_path[0] = '\0';
+                return -err_nametoolong;
+            }
             path__copy(out_path, "/dev/", out_sz);
             int cur_len = path__len(out_path);
             int ci = 0;
             while (canon[ci] && cur_len < out_sz - 1)
                 out_path[cur_len++] = canon[ci++];
             out_path[cur_len] = '\0';
-            path__apply_posix_aliases(out_path, out_sz);
-            return;
+            return path__apply_posix_aliases(out_path, out_sz);
         }
     }
     const char *p = has_drv ? (in_path + pfx_len) : in_path;
@@ -559,14 +601,19 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
         char canon[32];
         if (is_dos_dev_token(last_comp, canon))
         {
+            int dlen = 5 + path__len(canon);
+            if (dlen >= out_sz)
+            {
+                out_path[0] = '\0';
+                return -err_nametoolong;
+            }
             path__copy(out_path, "/dev/", out_sz);
             int cur_len = path__len(out_path);
             int ci = 0;
             while (canon[ci] && cur_len < out_sz - 1)
                 out_path[cur_len++] = canon[ci++];
             out_path[cur_len] = '\0';
-            path__apply_posix_aliases(out_path, out_sz);
-            return;
+            return path__apply_posix_aliases(out_path, out_sz);
         }
     }
     char combined[512];
@@ -577,20 +624,25 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
         char drv_mp[64];
         if (vfs__resolve_drive(drv_label, drv_mp, (int)sizeof(drv_mp)) != 0)
         {
-            // unmounted drive: never silently alias onto C:
+            // unmounted drive; NEVER fucking ever silently alias onto C:/!!!
             char sentinel[32];
             path__copy(sentinel, "/__unmounted__/", (int)sizeof(sentinel));
             int sl = path__len(sentinel);
             for (int k = 0; drv_id[k] && sl < (int)sizeof(sentinel) - 1; k++)
                 sentinel[sl++] = drv_id[k];
             sentinel[sl] = '\0';
-            path__join_buf(sentinel, tail, combined, (int)sizeof(combined));
-            path__norm(combined, out_path, out_sz);
-            return;
+            int jrc = path__join_buf(sentinel, tail, combined, (int)sizeof(combined));
+            if (jrc < 0)
+            {
+                out_path[0] = '\0';
+                return jrc;
+            }
+            return path__norm(combined, out_path, out_sz);
         }
+        int jrc = 0;
         if (tail[0] == '\0' || is_sep(tail[0]))
         {
-            path__join_buf(drv_mp, tail, combined, (int)sizeof(combined));
+            jrc = path__join_buf(drv_mp, tail, combined, (int)sizeof(combined));
         }
         else
         {
@@ -599,13 +651,23 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
             if (cwd && cwd[0] && vfs__match_drive_for_path(cwd, cwd_label, (int)sizeof(cwd_label), 0) == 0 &&
                 is_str_case_eq(cwd_label, drv_label))
                 base = cwd;
-            path__join_buf(base, tail, combined, (int)sizeof(combined));
+            jrc = path__join_buf(base, tail, combined, (int)sizeof(combined));
+        }
+        if (jrc < 0)
+        {
+            out_path[0] = '\0';
+            return jrc;
         }
         path_to_norm = combined;
     }
     else if (in_path[0] != '/' && in_path[0] != '\0')
     {
-        path__join_buf((cwd && cwd[0]) ? cwd : "/", in_path, combined, (int)sizeof(combined));
+        int jrc = path__join_buf((cwd && cwd[0]) ? cwd : "/", in_path, combined, (int)sizeof(combined));
+        if (jrc < 0)
+        {
+            out_path[0] = '\0';
+            return jrc;
+        }
         path_to_norm = combined;
     }
     else if (in_path[0] == '\0')
@@ -614,17 +676,27 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
         path_to_norm = combined;
     }
     char work[512];
-    path__norm(path_to_norm, work, (int)sizeof(work));
+    int nrc = path__norm(path_to_norm, work, (int)sizeof(work));
+    if (nrc < 0)
+    {
+        out_path[0] = '\0';
+        return nrc;
+    }
     for (int pass = 0; pass < 128; pass++)
     {
         char before[512];
         path__copy(before, work, (int)sizeof(before));
-        path__apply_posix_aliases(work, (int)sizeof(work));
+        int arc = path__apply_posix_aliases(work, (int)sizeof(work));
+        if (arc < 0)
+        {
+            out_path[0] = '\0';
+            return arc;
+        }
         path__rewrite_c_drive_alias(work, (int)sizeof(work));
         if (is_str_case_eq(before, work))
             break;
     }
-    path__norm(work, out_path, out_sz);
+    return path__norm(work, out_path, out_sz);
 }
 
 // end
