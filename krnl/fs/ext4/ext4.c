@@ -1,5 +1,5 @@
 // ext4.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -98,7 +98,7 @@ static int ext4__node_truncate(struct vfs_node *node, u64 new_sz)
 {
     if (!node || !node->ptr_)
         return -err_badf;
-    if ((i64)new_sz < 0 || new_sz > 0x7FFFFFFFULL)
+    if ((i64)new_sz < 0)
         return -err_inval;
     struct ext4_file_handle *fh = (struct ext4_file_handle *)node->ptr_;
     if (fh->fs_ && fh->fs_->is_ro_forced_)
@@ -517,7 +517,7 @@ static void ext4__sync(struct vfs_mount *mount)
     kmutex__lock(&fs->lock_);
     irq_flags_t iflags;
     spin_lock_irqsave(&ext4_icache_lock__, &iflags);
-    for (int i = 0; i < EXT4_INCORE_MAX; i++)
+    for (int i = 0; ext4_icache__ && i < EXT4_INCORE_MAX; i++)
     {
         if (ext4_icache__[i].fs_ == fs && ext4_icache__[i].is_dirty_ && !ext4_icache__[i].is_unlinked_)
         {
@@ -547,7 +547,7 @@ void ext4__invalidate_drive(int drive)
 {
     irq_flags_t flags;
     spin_lock_irqsave(&ext4_icache_lock__, &flags);
-    for (int i = 0; i < EXT4_INCORE_MAX; i++)
+    for (int i = 0; ext4_icache__ && i < EXT4_INCORE_MAX; i++)
     {
         if (ext4_icache__[i].fs_ && ext4_icache__[i].fs_->drive_ == drive)
         {
@@ -725,7 +725,7 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
     kmutex__unlock(lk);
     return 0;
 }
-static int ext4__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+static int ext4__readdir_off(struct vfs_mount *mount, const char *path, u64 offset, struct vfs_dirent *entries, int max_entries)
 {
     if (!mount || !mount->fs_data_ || !entries || max_entries <= 0)
         return -err_inval;
@@ -758,6 +758,7 @@ static int ext4__readdir(struct vfs_mount *mount, const char *path, struct vfs_d
     }
     u32 num_blks = ext4__dir_num_blks(fs, &in);
     int cnt = 0;
+    u64 seen = 0;
     for (u32 b = 0; b < num_blks && cnt < max_entries; b++)
     {
         u64 pblk = 0;
@@ -781,6 +782,13 @@ static int ext4__readdir(struct vfs_mount *mount, const char *path, struct vfs_d
                 bool is_dotdot = (de->name_len_ == 2 && de->name_[0] == '.' && de->name_[1] == '.');
                 if (!is_dot && !is_dotdot)
                 {
+                    if (seen < offset)
+                    {
+                        seen++;
+                        off += de->rec_len_;
+                        continue;
+                    }
+                    seen++;
                     u8 nlen = (de->name_len_ < 255U) ? de->name_len_ : 254U;
                     memcpy(entries[cnt].name_, de->name_, nlen);
                     entries[cnt].name_[nlen] = '\0';
@@ -804,6 +812,10 @@ static int ext4__readdir(struct vfs_mount *mount, const char *path, struct vfs_d
     mfree_kern(blk);
     kmutex__unlock(lk);
     return cnt;
+}
+static int ext4__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+{
+    return ext4__readdir_off(mount, path, 0, entries, max_entries);
 }
 static int ext4__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode)
 {
@@ -1624,6 +1636,7 @@ struct vfs_fs_ops ext4_fs_ops__ = {
     .sync_ = ext4__sync,
     .open_node_ = ext4__open_node,
     .readdir_ = ext4__readdir,
+    .readdir_off_ = ext4__readdir_off,
     .mkdir_ = ext4__mkdir,
     .mkdir_mode_ = ext4__mkdir_mode,
     .unlink_ = ext4__unlink,
