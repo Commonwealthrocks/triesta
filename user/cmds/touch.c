@@ -1,5 +1,5 @@
 // touch.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -14,8 +14,8 @@ static void print_help(void)
 {
     static const char *const usage[] = {"touch [options] <file...>"};
     static const struct cmd_opt_doc opts[] = {
-        {"-c, /c, /no-create", "do not create any files"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-c, --no-create", "do not create any files"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"touch", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -38,7 +38,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (!end_opts && (cmd__match_slash_ci(arg, "c") || cmd__match_slash_ci(arg, "no-create") || strcmp(arg, "--no-create") == 0))
+        if (!end_opts && strcmp(arg, "--no-create") == 0)
         {
             is_no_create = true;
             continue;
