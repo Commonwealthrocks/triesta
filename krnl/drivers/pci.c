@@ -37,8 +37,11 @@ static bool pci__bus_has_mcfg(u8 bus, u64 *out_bus_phys)
         const struct acpi_mcfg_alloc *m = acpi__fetch_mcfg(i);
         if (m && m->seg_group_ == 0 && bus >= m->start_bus_ && bus <= m->end_bus_)
         {
+            u64 bus_off = (u64)bus << 20;
+            if (m->base_addr_ > ~0ULL - bus_off)
+                return false;
             if (out_bus_phys)
-                *out_bus_phys = m->base_addr_ + ((u64)(bus - m->start_bus_) << 20);
+                *out_bus_phys = m->base_addr_ + bus_off;
             return true;
         }
     }
@@ -57,7 +60,9 @@ static volatile u8 *pci__ecam_bus_va(u8 bus)
     volatile u8 *mapped = (volatile u8 *)vmm__map_mmio(bus_phys, 0x100000ULL);
     if (!mapped)
         return 0;
-    __atomic_store_n(&ecam_bus_va__[bus], mapped, __ATOMIC_RELEASE);
+    volatile u8 *expected = 0;
+    if (!__atomic_compare_exchange_n(&ecam_bus_va__[bus], &expected, mapped, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+        return expected;
     return mapped;
 }
 bool is_pci_ecam_active(void)
@@ -133,13 +138,42 @@ void pci__write_cfg32(u8 bus, u8 slot, u8 func, u8 off, u32 val)
 {
     pci__write_ext_cfg32(bus, slot, func, (u16)off, val);
 }
+void pci__write_cfg8(u8 bus, u8 slot, u8 func, u8 off, u8 val)
+{
+    if (slot >= 32U || func >= 8U)
+        return;
+    volatile u8 *bus_va = pci__ecam_bus_va(bus);
+    if (bus_va)
+    {
+        u64 dev_off = ((u64)slot << 15) | ((u64)func << 12) | (u64)off;
+        *(volatile u8 *)(bus_va + dev_off) = val;
+        return;
+    }
+    u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (u32)(off & 0xFCU) | 0x80000000U;
+    irq_flags_t flags;
+    spin_lock_irqsave(&pci_cfg_lock__, &flags);
+    outl(PCI_CFG_ADDRESS, addr);
+    outb((u16)(PCI_CFG_DATA + (off & 3U)), val);
+    spin_unlock_irqrestore(&pci_cfg_lock__, flags);
+}
 void pci__write_cfg16(u8 bus, u8 slot, u8 func, u8 off, u16 val)
 {
-    u8 aligned = (u8)(off & 0xFCU);
-    u32 shift = (u32)(off & 2U) * 8U;
-    u32 cur = pci__fetch_cfg32(bus, slot, func, aligned);
-    cur = (cur & ~(0xFFFFU << shift)) | ((u32)val << shift);
-    pci__write_cfg32(bus, slot, func, aligned, cur);
+    if (slot >= 32U || func >= 8U)
+        return;
+    u8 aligned16 = (u8)(off & 0xFEU);
+    volatile u8 *bus_va = pci__ecam_bus_va(bus);
+    if (bus_va)
+    {
+        u64 dev_off = ((u64)slot << 15) | ((u64)func << 12) | (u64)aligned16;
+        *(volatile u16 *)(bus_va + dev_off) = val;
+        return;
+    }
+    u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (u32)(off & 0xFCU) | 0x80000000U;
+    irq_flags_t flags;
+    spin_lock_irqsave(&pci_cfg_lock__, &flags);
+    outl(PCI_CFG_ADDRESS, addr);
+    outw((u16)(PCI_CFG_DATA + (aligned16 & 2U)), val);
+    spin_unlock_irqrestore(&pci_cfg_lock__, flags);
 }
 void pci__enable_bus_master(u8 bus, u8 slot, u8 func)
 {
@@ -171,47 +205,104 @@ bool pci__fetch_bar(u8 bus, u8 slot, u8 func, int bar_idx, u64 *out_phys, bool *
     *out_phys = addr;
     return addr != 0;
 }
+// locked: caller holds pci_cfg_lock__ ->
+static u32 pci__raw_read32__(volatile u8 *bus_va, u8 bus, u8 slot, u8 func, u8 off)
+{
+    u8 aligned = (u8)(off & 0xFCU);
+    if (bus_va)
+    {
+        u64 dev_off = ((u64)slot << 15) | ((u64)func << 12) | (u64)aligned;
+        return *(const volatile u32 *)(bus_va + dev_off);
+    }
+    u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (u32)aligned | 0x80000000U;
+    outl(PCI_CFG_ADDRESS, addr);
+    return inl(PCI_CFG_DATA);
+}
+// locked: caller holds pci_cfg_lock__ ->
+static void pci__raw_write32__(volatile u8 *bus_va, u8 bus, u8 slot, u8 func, u8 off, u32 val)
+{
+    u8 aligned = (u8)(off & 0xFCU);
+    if (bus_va)
+    {
+        u64 dev_off = ((u64)slot << 15) | ((u64)func << 12) | (u64)aligned;
+        *(volatile u32 *)(bus_va + dev_off) = val;
+        return;
+    }
+    u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (u32)aligned | 0x80000000U;
+    outl(PCI_CFG_ADDRESS, addr);
+    outl(PCI_CFG_DATA, val);
+}
+// locked: caller holds pci_cfg_lock__ ->
+static void pci__raw_write16__(volatile u8 *bus_va, u8 bus, u8 slot, u8 func, u8 off, u16 val)
+{
+    u8 aligned16 = (u8)(off & 0xFEU);
+    if (bus_va)
+    {
+        u64 dev_off = ((u64)slot << 15) | ((u64)func << 12) | (u64)aligned16;
+        *(volatile u16 *)(bus_va + dev_off) = val;
+        return;
+    }
+    u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (u32)(off & 0xFCU) | 0x80000000U;
+    outl(PCI_CFG_ADDRESS, addr);
+    outw((u16)(PCI_CFG_DATA + (aligned16 & 2U)), val);
+}
 bool pci__fetch_bar_size(u8 bus, u8 slot, u8 func, int bar_idx, u64 *out_phys, u64 *out_size, bool *out_is_io)
 {
-    if (!out_phys || !out_size || !out_is_io || bar_idx < 0 || bar_idx > 5)
+    if (!out_phys || !out_size || !out_is_io || bar_idx < 0 || bar_idx > 5 || slot >= 32U || func >= 8U)
         return false;
+    volatile u8 *bus_va = pci__ecam_bus_va(bus);
     u8 reg = (u8)(0x10 + bar_idx * 4);
-    irq_flags_t flags = irq_save();
-    u16 orig_cmd = pci__fetch_cfg16(bus, slot, func, 0x04);
-    u32 orig_lo = pci__fetch_cfg32(bus, slot, func, reg);
+    irq_flags_t flags;
+    spin_lock_irqsave(&pci_cfg_lock__, &flags);
+    if (bar_idx > 0)
+    {
+        u32 prev_lo = pci__raw_read32__(bus_va, bus, slot, func, (u8)(reg - 4));
+        if (prev_lo != 0xFFFFFFFFU && !(prev_lo & 1U) && ((prev_lo >> 1) & 0x3U) == 2U)
+        {
+            spin_unlock_irqrestore(&pci_cfg_lock__, flags);
+            return false;
+        }
+    }
+    u16 orig_cmd = (u16)(pci__raw_read32__(bus_va, bus, slot, func, 0x04) & 0xFFFFU);
+    u32 orig_lo = pci__raw_read32__(bus_va, bus, slot, func, reg);
     if (orig_lo == 0 || orig_lo == 0xFFFFFFFFU)
     {
-        irq_restore(flags);
+        spin_unlock_irqrestore(&pci_cfg_lock__, flags);
         return false;
     }
     bool is_io = (orig_lo & 1U) != 0;
     bool is_64 = (!is_io && ((orig_lo >> 1) & 0x3U) == 2U && bar_idx < 5);
-    u32 orig_hi = is_64 ? pci__fetch_cfg32(bus, slot, func, (u8)(reg + 4)) : 0U;
-    pci__write_cfg16(bus, slot, func, 0x04, (u16)(orig_cmd & ~0x0003U));
-    pci__write_cfg32(bus, slot, func, reg, 0xFFFFFFFFU);
-    u32 mask_lo = pci__fetch_cfg32(bus, slot, func, reg);
+    u32 orig_hi = is_64 ? pci__raw_read32__(bus_va, bus, slot, func, (u8)(reg + 4)) : 0U;
+    pci__raw_write16__(bus_va, bus, slot, func, 0x04, (u16)(orig_cmd & ~0x0003U));
+    pci__raw_write32__(bus_va, bus, slot, func, reg, 0xFFFFFFFFU);
+    u32 mask_lo = pci__raw_read32__(bus_va, bus, slot, func, reg);
     u32 mask_hi = 0xFFFFFFFFU;
     if (is_64)
     {
-        pci__write_cfg32(bus, slot, func, (u8)(reg + 4), 0xFFFFFFFFU);
-        mask_hi = pci__fetch_cfg32(bus, slot, func, (u8)(reg + 4));
-        pci__write_cfg32(bus, slot, func, (u8)(reg + 4), orig_hi);
+        pci__raw_write32__(bus_va, bus, slot, func, (u8)(reg + 4), 0xFFFFFFFFU);
+        mask_hi = pci__raw_read32__(bus_va, bus, slot, func, (u8)(reg + 4));
+        pci__raw_write32__(bus_va, bus, slot, func, (u8)(reg + 4), orig_hi);
     }
-    pci__write_cfg32(bus, slot, func, reg, orig_lo);
-    pci__write_cfg16(bus, slot, func, 0x04, orig_cmd);
-    irq_restore(flags);
+    pci__raw_write32__(bus_va, bus, slot, func, reg, orig_lo);
+    pci__raw_write16__(bus_va, bus, slot, func, 0x04, orig_cmd);
+    spin_unlock_irqrestore(&pci_cfg_lock__, flags);
     *out_is_io = is_io;
     if (is_io)
     {
+        u32 io_mask = mask_lo & ~0x3U;
+        if (io_mask == 0 || mask_lo == 0xFFFFFFFFU)
+            return false;
         *out_phys = (u64)(orig_lo & ~0x3U);
-        u32 sz32 = ~(mask_lo & ~0x3U) + 1U;
-        *out_size = (u64)(sz32 & 0xFFFFU);
-        return *out_phys != 0;
+        u32 sz32 = (~io_mask + 1U) & 0xFFFFU;
+        *out_size = (u64)sz32;
+        return *out_phys != 0 && *out_size != 0;
     }
     u64 addr = (u64)(orig_lo & ~0xFULL);
     if (is_64)
         addr |= ((u64)orig_hi << 32);
     u64 mask64 = ((u64)mask_hi << 32) | (u64)(mask_lo & ~0xFULL);
+    if (mask64 == 0 || (mask_lo & ~0xFULL) == 0)
+        return false;
     *out_phys = addr;
     *out_size = (~mask64) + 1ULL;
     return addr != 0 && *out_size != 0;
@@ -233,10 +324,10 @@ static u8 pci__cap_offset(u8 bus, u8 slot, u8 func, u8 target_id)
 }
 bool pci__enable_msix_vecs(u8 bus, u8 slot, u8 func, u8 base_vec, int count, u32 apic_id)
 {
-    if (count <= 0)
+    if (count <= 0 || (u32)base_vec < 32U || (u32)base_vec + (u32)count > 256U)
         return false;
     u8 cap = pci__cap_offset(bus, slot, func, PCI_CAP_MSIX);
-    if (cap == 0)
+    if (cap < 0x40U || cap > 0xF4U)
         return false;
     u16 ctrl = pci__fetch_cfg16(bus, slot, func, (u8)(cap + 2));
     u32 table_sz = (u32)(ctrl & 0x07FFU) + 1U;
@@ -245,22 +336,28 @@ bool pci__enable_msix_vecs(u8 bus, u8 slot, u8 func, u8 base_vec, int count, u32
     u32 tbl_reg = pci__fetch_cfg32(bus, slot, func, (u8)(cap + 4));
     int bir = (int)(tbl_reg & 0x7U);
     u32 tbl_off = tbl_reg & ~0x7U;
+    if (bir < 0 || bir > 5)
+        return false;
     u64 bar_phys = 0;
+    u64 bar_size = 0;
     bool is_io = false;
-    if (!pci__fetch_bar(bus, slot, func, bir, &bar_phys, &is_io) || is_io || bar_phys == 0)
+    if (!pci__fetch_bar_size(bus, slot, func, bir, &bar_phys, &bar_size, &is_io) || is_io || bar_phys == 0 || bar_size == 0)
+        return false;
+    u64 tbl_bytes = (u64)table_sz * 16ULL;
+    if ((u64)tbl_off > bar_size || tbl_bytes > bar_size - (u64)tbl_off || bar_phys > ~0ULL - (u64)tbl_off)
+        return false;
+    volatile u32 *tbl = (volatile u32 *)vmm__map_mmio(bar_phys + (u64)tbl_off, tbl_bytes);
+    if (!tbl)
         return false;
     u16 cmd = pci__fetch_cfg16(bus, slot, func, 0x04);
     pci__write_cfg16(bus, slot, func, 0x04, (u16)((cmd | 0x02U) | (1U << 10)));
     u8 msi_cap = pci__cap_offset(bus, slot, func, PCI_CAP_MSI);
-    if (msi_cap != 0)
+    if (msi_cap >= 0x40U && msi_cap <= 0xF4U)
     {
         u16 msi_ctrl = pci__fetch_cfg16(bus, slot, func, (u8)(msi_cap + 2));
         if (msi_ctrl & 1U)
             pci__write_cfg16(bus, slot, func, (u8)(msi_cap + 2), (u16)(msi_ctrl & ~1U));
     }
-    volatile u32 *tbl = (volatile u32 *)vmm__map_mmio(bar_phys + (u64)tbl_off, (u64)table_sz * 16ULL);
-    if (!tbl)
-        return false;
     ctrl |= (u16)((1U << 15) | (1U << 14));
     pci__write_cfg16(bus, slot, func, (u8)(cap + 2), ctrl);
     for (u32 i = 0; i < table_sz; i++)
@@ -294,36 +391,43 @@ bool pci__enable_msix(u8 bus, u8 slot, u8 func, u8 vector, u32 apic_id)
 bool is_pci_msix_enabled(u8 bus, u8 slot, u8 func)
 {
     u8 cap = pci__cap_offset(bus, slot, func, PCI_CAP_MSIX);
-    if (cap == 0)
+    if (cap < 0x40U || cap > 0xF4U)
         return false;
     return (pci__fetch_cfg16(bus, slot, func, (u8)(cap + 2)) & (1U << 15)) != 0;
 }
 bool pci__enable_msi(u8 bus, u8 slot, u8 func, u8 vector, u8 apic_id)
 {
+    if (vector < 32U)
+        return false;
     u8 cap_ptr = pci__cap_offset(bus, slot, func, PCI_CAP_MSI);
-    if (cap_ptr == 0)
+    if (cap_ptr < 0x40U || cap_ptr > 0xF4U)
+        return false;
+    u16 ctrl = pci__fetch_cfg16(bus, slot, func, (u8)(cap_ptr + 2));
+    bool is_64 = (ctrl & (1U << 7)) != 0;
+    bool has_pvm = (ctrl & (1U << 8)) != 0;
+    u32 cap_sz = is_64 ? (has_pvm ? 24U : 16U) : (has_pvm ? 20U : 12U);
+    if ((u32)cap_ptr + cap_sz > 256U)
         return false;
     u8 msix_cap = pci__cap_offset(bus, slot, func, PCI_CAP_MSIX);
-    if (msix_cap != 0)
+    if (msix_cap >= 0x40U && msix_cap <= 0xF4U)
     {
         u16 msix_ctrl = pci__fetch_cfg16(bus, slot, func, (u8)(msix_cap + 2));
         if (msix_ctrl & (1U << 15))
             pci__write_cfg16(bus, slot, func, (u8)(msix_cap + 2), (u16)(msix_ctrl & ~(1U << 15)));
     }
-    u16 ctrl = pci__fetch_cfg16(bus, slot, func, (u8)(cap_ptr + 2));
     u32 msg_addr = 0xFEE00000U | ((u32)apic_id << 12);
     pci__write_cfg32(bus, slot, func, (u8)(cap_ptr + 4), msg_addr);
-    if (ctrl & (1U << 7))
+    if (is_64)
     {
         pci__write_cfg32(bus, slot, func, (u8)(cap_ptr + 8), 0);
         pci__write_cfg16(bus, slot, func, (u8)(cap_ptr + 12), vector);
-        if (ctrl & (1U << 8))
+        if (has_pvm)
             pci__write_cfg32(bus, slot, func, (u8)(cap_ptr + 16), 0);
     }
     else
     {
         pci__write_cfg16(bus, slot, func, (u8)(cap_ptr + 8), vector);
-        if (ctrl & (1U << 8))
+        if (has_pvm)
             pci__write_cfg32(bus, slot, func, (u8)(cap_ptr + 12), 0);
     }
     ctrl = (u16)((ctrl & ~0x0070U) | 0x0001U);
