@@ -1,5 +1,5 @@
 // install.c
-// last updated: 29/11/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -18,12 +18,11 @@ static int mk_parents(const char *path, mode_t mode)
     strcpy(tmp, path);
     for (usize i = 1; i < len; i++)
     {
-        if (tmp[i] == '/' || tmp[i] == '\\')
+        if (tmp[i] == '/')
         {
-            char sv = tmp[i];
             tmp[i] = '\0';
             mkdir(tmp, 0755);
-            tmp[i] = sv;
+            tmp[i] = '/';
         }
     }
     if (mkdir(tmp, mode) != 0 && errno != EEXIST)
@@ -33,9 +32,7 @@ static int mk_parents(const char *path, mode_t mode)
 }
 static const char *path_base(const char *p)
 {
-    const char *s = strrchr(p, '/');
-    const char *b = strrchr(p, '\\');
-    const char *sep = (b && (!s || b > s)) ? b : s;
+    const char *sep = strrchr(p, '/');
     return sep ? (sep + 1) : p;
 }
 static int install_file(const char *src, const char *dst, mode_t mode, bool is_verbose)
