@@ -210,7 +210,7 @@ static char *gen_storage_text(u32 *out_len)
         db_append(&db, " MiB\n");
     }
     struct vfs_mount *mounts[64];
-    int mcnt = vfs__fetch_mounts(mounts, 64);
+    int mcnt = vfs__fetch_mounts_ref(mounts, 64);
     for (int i = 0; i < mcnt; i++)
     {
         struct vfs_mount *m = mounts[i];
@@ -250,20 +250,28 @@ static char *gen_storage_text(u32 *out_len)
         if (is_ext2)
         {
             struct ext2_fs_info *fs = (struct ext2_fs_info *)m->fs_data_;
-            u64 total_bytes = (u64)fs->sb_.s_blocks_count_ * fs->blk_sz_;
-            u32 used_blks = fs->sb_.s_blocks_count_ - fs->sb_.s_free_blocks_count_;
-            u32 used_inodes = fs->sb_.s_inodes_count_ - fs->sb_.s_free_inodes_count_;
-            db_append_kv_u64(&db, "blk_sz:       ", fs->blk_sz_);
-            db_append_kv_u64(&db, "total_blks:   ", fs->sb_.s_blocks_count_);
-            db_append_kv_u64(&db, "free_blks:    ", fs->sb_.s_free_blocks_count_);
-            db_append_kv_u64(&db, "used_blks:    ", used_blks);
-            db_append_kv_u64(&db, "total_inodes: ", fs->sb_.s_inodes_count_);
-            db_append_kv_u64(&db, "free_inodes:  ", fs->sb_.s_free_inodes_count_);
-            db_append_kv_u64(&db, "used_inodes:  ", used_inodes);
-            db_append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
+            irq_flags_t lf;
+            spin_lock_irqsave(&fs->lock_, &lf);
+            u32 blk_sz = fs->blk_sz_;
+            u32 tot_blks = fs->sb_.s_blocks_count_;
+            u32 free_blks = fs->sb_.s_free_blocks_count_;
+            u32 tot_inos = fs->sb_.s_inodes_count_;
+            u32 free_inos = fs->sb_.s_free_inodes_count_;
             char label[17];
             memcpy(label, fs->sb_.s_volume_name_, 16);
             label[16] = '\0';
+            spin_unlock_irqrestore(&fs->lock_, lf);
+            u64 total_bytes = (u64)tot_blks * blk_sz;
+            u32 used_blks = (tot_blks >= free_blks) ? (tot_blks - free_blks) : 0;
+            u32 used_inodes = (tot_inos >= free_inos) ? (tot_inos - free_inos) : 0;
+            db_append_kv_u64(&db, "blk_sz:       ", blk_sz);
+            db_append_kv_u64(&db, "total_blks:   ", tot_blks);
+            db_append_kv_u64(&db, "free_blks:    ", free_blks);
+            db_append_kv_u64(&db, "used_blks:    ", used_blks);
+            db_append_kv_u64(&db, "total_inodes: ", tot_inos);
+            db_append_kv_u64(&db, "free_inodes:  ", free_inos);
+            db_append_kv_u64(&db, "used_inodes:  ", used_inodes);
+            db_append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
             db_append(&db, "label:        ");
             db_append(&db, label[0] ? label : "(none)");
             db_append(&db, "\n");
@@ -271,22 +279,30 @@ static char *gen_storage_text(u32 *out_len)
         else
         {
             struct fat32_fs_info *fs = (struct fat32_fs_info *)m->fs_data_;
-            u32 clust_bytes = (u32)fs->bpb_.bytes_per_sector_ * fs->bpb_.sectors_per_cluster_;
-            u32 used_clust = (fs->total_clusters_ >= fs->free_clusters_) ? (fs->total_clusters_ - fs->free_clusters_) : 0;
-            u64 total_bytes = (u64)fs->total_clusters_ * clust_bytes;
-            db_append_kv_u64(&db, "sector_sz:    ", fs->bpb_.bytes_per_sector_);
-            db_append_kv_u64(&db, "clust_sz:     ", clust_bytes);
-            db_append_kv_u64(&db, "total_clust:  ", fs->total_clusters_);
-            db_append_kv_u64(&db, "free_clust:   ", fs->free_clusters_);
-            db_append_kv_u64(&db, "used_clust:   ", used_clust);
-            db_append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
-            db_append(&db, "vol_id:       ");
-            db_append_u64(&db, (fs->bpb_.volume_id_ >> 16) & 0xFFFFU, 16, 4, true);
-            db_append(&db, "-");
-            db_append_u64(&db, fs->bpb_.volume_id_ & 0xFFFFU, 16, 4, true);
+            irq_flags_t lf;
+            spin_lock_irqsave(&fs->lock_, &lf);
+            u16 bps = fs->bpb_.bytes_per_sector_;
+            u8 spc = fs->bpb_.sectors_per_cluster_;
+            u32 tot_cl = fs->total_clusters_;
+            u32 free_cl = fs->free_clusters_;
+            u32 vol_id = fs->bpb_.volume_id_;
             char label[12];
             memcpy(label, fs->bpb_.volume_label_, 11);
             label[11] = '\0';
+            spin_unlock_irqrestore(&fs->lock_, lf);
+            u32 clust_bytes = (u32)bps * spc;
+            u32 used_clust = (tot_cl >= free_cl) ? (tot_cl - free_cl) : 0;
+            u64 total_bytes = (u64)tot_cl * clust_bytes;
+            db_append_kv_u64(&db, "sector_sz:    ", bps);
+            db_append_kv_u64(&db, "clust_sz:     ", clust_bytes);
+            db_append_kv_u64(&db, "total_clust:  ", tot_cl);
+            db_append_kv_u64(&db, "free_clust:   ", free_cl);
+            db_append_kv_u64(&db, "used_clust:   ", used_clust);
+            db_append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
+            db_append(&db, "vol_id:       ");
+            db_append_u64(&db, (vol_id >> 16) & 0xFFFFU, 16, 4, true);
+            db_append(&db, "-");
+            db_append_u64(&db, vol_id & 0xFFFFU, 16, 4, true);
             for (int k = 10; k >= 0 && label[k] == ' '; k--)
                 label[k] = '\0';
             db_append(&db, "\nlabel:        ");
@@ -294,6 +310,8 @@ static char *gen_storage_text(u32 *out_len)
             db_append(&db, "\n");
         }
     }
+    for (int i = 0; i < mcnt; i++)
+        vfs__mount_dec_ref(mounts[i]);
     *out_len = db.len_;
     return db.data_;
 }
