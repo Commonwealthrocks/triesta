@@ -14,7 +14,7 @@ VER="$(tr -d ' \r\n' < "$PKG_DIR/VERSION")"
 
 BINUTILS_TOOLS="addr2line ar as c++filt elfedit ld ld.bfd nm objcopy objdump ranlib readelf size strings strip"
 
-stage_from_prebuilt() {
+sfp_() {
     mkdir -p "$OUT_DIR/bin" "$OUT_DIR/x86_64-pc-triesta"
     for tool in $BINUTILS_TOOLS; do
         if [ -f "$SRC_PKG/bin/$tool" ]; then
@@ -26,7 +26,7 @@ stage_from_prebuilt() {
     fi
 }
 
-build_from_source() {
+mk_from_src() {
     TARBALL="$TC_SRC/binutils-$VER.tar.xz"
     [ -f "$TARBALL" ] || { echo "missing $TARBALL"; exit 1; }
     WORK="$OBJ_DIR/pkgs/_src_binutils"
@@ -65,9 +65,9 @@ build_from_source() {
 
 rm -rf "$OUT_DIR"
 if [ "${REBUILD_TOOLCHAIN:-0}" = "1" ]; then
-    build_from_source
+    mk_from_src
 elif [ -d "$SRC_PKG/bin" ]; then
-    stage_from_prebuilt
+    sfp_
 else
     echo "note: $SRC_PKG not found; skipping gnu_binutils staging"
     mkdir -p "$OUT_DIR"
