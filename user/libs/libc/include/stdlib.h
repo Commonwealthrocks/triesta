@@ -1,5 +1,5 @@
 // stdlib.h
-// last updated: 29/11/2026
+// last updated: 01/12/2026
 #pragma once
 #include <stddef.h>
 #ifndef alloca
@@ -80,6 +80,9 @@ extern "C"
     const char *getprogname(void);
     void setprogname(const char *progname);
     int getloadavg(double loadavg[], int nelem);
+    int posix_openpt(int flags);
+    int grantpt(int fd);
+    int unlockpt(int fd);
     char *ptsname(int fd);
     int __cxa_atexit(void (*func)(void *), void *arg, void *dso_handle);
     void __cxa_finalize(void *dso_handle);
