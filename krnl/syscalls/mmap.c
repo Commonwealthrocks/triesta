@@ -34,21 +34,18 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)MAP_FAILED;
     if (!cur_task || !cur_task->cr3_)
         return (u64)MAP_FAILED;
+    if ((kargs.prot_ & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC))
+        return (u64)MAP_FAILED;
     bool is_file_backed = !(kargs.flags_ & MAP_ANONYMOUS);
-    u32 orig_pos = 0;
+    struct vfs_node *file_node = 0;
     if (is_file_backed)
     {
-        if (kargs.offset_ < 0 || kargs.fd_ < 0 || kargs.fd_ >= MAX_FD ||
-            !cur_task->fds_[kargs.fd_])
+        if (kargs.offset_ < 0 || kargs.fd_ < 0 || kargs.fd_ >= MAX_FD)
             return (u64)MAP_FAILED;
-        if ((cur_task->fds_[kargs.fd_]->flags_ & 3U) == O_WRONLY)
+        file_node = cur_task->fds_[kargs.fd_];
+        if (!file_node || (file_node->flags_ & 3U) == O_WRONLY || !file_node->read_)
             return (u64)MAP_FAILED;
-        orig_pos = cur_task->fds_[kargs.fd_]->position_;
-        if (vfs__seek2(kargs.fd_, kargs.offset_, SEEK_SET) < 0)
-        {
-            cur_task->fds_[kargs.fd_]->position_ = orig_pos;
-            return (u64)MAP_FAILED;
-        }
+        __sync_add_and_fetch(&file_node->refcount_, 1);
     }
     u64 vaddr = 0;
     u64 aligned_len = (kargs.length_ + 4095ULL) & ~4095ULL;
@@ -58,8 +55,8 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         if (vaddr < MMAP_MIN_ADDR || vaddr > MMAP_MAX_ADDR - aligned_len ||
             (vaddr & 0xFFFULL) != 0)
         {
-            if (is_file_backed)
-                cur_task->fds_[kargs.fd_]->position_ = orig_pos;
+            if (file_node)
+                vfs__rel_node(file_node);
             return (u64)MAP_FAILED;
         }
     }
@@ -70,17 +67,11 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         vaddr = (cur_task->mmap_end_ + 4095ULL) & ~4095ULL;
         if (vaddr > MMAP_MAX_ADDR - aligned_len)
         {
-            if (is_file_backed)
-                cur_task->fds_[kargs.fd_]->position_ = orig_pos;
+            if (file_node)
+                vfs__rel_node(file_node);
             return (u64)MAP_FAILED;
         }
         cur_task->mmap_end_ = vaddr + aligned_len;
-    }
-    if ((kargs.prot_ & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC))
-    {
-        if (is_file_backed)
-            cur_task->fds_[kargs.fd_]->position_ = orig_pos;
-        return (u64)MAP_FAILED;
     }
     u64 num_pages = (kargs.length_ + 4095ULL) / 4096ULL;
     u64 vmm_flags = PAGE_PRESENT | PAGE_USER;
@@ -96,16 +87,24 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             term__print("mmap: out of physical memory\n");
             for (u64 j = 0; j < i; j++)
                 vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
-            if (is_file_backed)
-                cur_task->fds_[kargs.fd_]->position_ = orig_pos;
+            if (file_node)
+                vfs__rel_node(file_node);
             return (u64)MAP_FAILED;
         }
         memset(phys, 0, 4096);
         if (is_file_backed)
         {
             u64 remaining = kargs.length_ - i * 4096ULL;
-            int to_read = (remaining > 4096ULL) ? 4096 : (int)remaining;
-            vfs__read(kargs.fd_, (u8 *)phys, to_read);
+            u32 to_read = (remaining > 4096ULL) ? 4096U : (u32)remaining;
+            int r = file_node->read_(file_node, (u64)kargs.offset_ + i * 4096ULL, to_read, (u8 *)phys);
+            if (r < 0)
+            {
+                pmm__mfree_page(phys);
+                for (u64 j = 0; j < i; j++)
+                    vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
+                vfs__rel_node(file_node);
+                return (u64)MAP_FAILED;
+            }
         }
         if (kargs.flags_ & MAP_FIXED)
             vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + i * 4096ULL);
@@ -114,13 +113,13 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             pmm__mfree_page(phys);
             for (u64 j = 0; j < i; j++)
                 vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
-            if (is_file_backed)
-                cur_task->fds_[kargs.fd_]->position_ = orig_pos;
+            if (file_node)
+                vfs__rel_node(file_node);
             return (u64)MAP_FAILED;
         }
     }
-    if (is_file_backed)
-        cur_task->fds_[kargs.fd_]->position_ = orig_pos;
+    if (file_node)
+        vfs__rel_node(file_node);
     return vaddr;
 }
 u64 sys_munmap_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -156,49 +155,7 @@ u64 sys_mprotect_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!cur_task || !cur_task->cr3_)
         return (u64)-err_nomem;
     u64 num_pages = (length + 4095ULL) / 4096ULL;
-    u64 *pml4 = (u64 *)cur_task->cr3_;
-    for (u64 i = 0; i < num_pages; i++)
-    {
-        u64 page_vaddr = addr + i * 4096ULL;
-        u64 *pte = vmm__fetch_pte(pml4, page_vaddr);
-        if (!pte || !(*pte & PAGE_PRESENT) || !(*pte & PAGE_USER))
-            return (u64)-err_nomem;
-    }
-    for (u64 i = 0; i < num_pages; i++)
-    {
-        u64 page_vaddr = addr + i * 4096ULL;
-        u64 *pte = vmm__fetch_pte(pml4, page_vaddr);
-        if (!pte || !(*pte & PAGE_PRESENT))
-            return (u64)-err_nomem;
-        u64 val = *pte;
-        u64 paddr = val & PTE_ADDR_MASK;
-        if (prot & PROT_WRITE)
-        {
-            if ((val & PAGE_COW) || (!(val & PAGE_SHARED) && pmm__fetch_ref(paddr) > 1))
-            {
-                void *new_page = pmm__malloc_page();
-                if (!new_page)
-                    return (u64)-err_nomem;
-                memcpy(new_page, (const void *)paddr, 4096);
-                pmm__dec_ref(paddr);
-                val = ((u64)new_page & PTE_ADDR_MASK) | (val & ~PTE_ADDR_MASK);
-            }
-            val &= ~PAGE_COW;
-            val |= PAGE_WRITE;
-        }
-        else
-        {
-            val &= ~(PAGE_WRITE | PAGE_COW);
-        }
-        if (prot & PROT_EXEC)
-            val &= ~PAGE_NX;
-        else
-            val |= PAGE_NX;
-        *pte = val;
-        __asm__ __volatile__("invlpg (%0)" : : "r"(page_vaddr) : "memory");
-    }
-    smp__tlb_shootdown((u64)pml4, 0);
-    return 0;
+    return (u64)vmm__mprotect_pages((u64 *)cur_task->cr3_, addr, num_pages, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
 }
 
 // end
