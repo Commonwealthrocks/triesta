@@ -1,5 +1,5 @@
 // regex.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <ctype.h>
 #include <regex.h>
 #include <stdbool.h>
@@ -7,10 +7,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define RX_MAX_OPS 2048U
-#define RX_MAX_GROUPS 32U
-#define RX_MAX_DEPTH 32
-#define RX_MAX_STEPS 200000U
+#define RX_MAX_OPS 16384U
+#define RX_MAX_GROUPS 128U
+#define RX_MAX_DEPTH 128
+#define RX_MAX_STEPS 2000000U
 enum rx_op_kind
 {
     _rx_lit = 0,
@@ -87,7 +87,7 @@ static int rx_emit(struct rx_parser *ps, struct rx_inst ins)
 static int rx_alloc_cset(struct rx_parser *ps)
 {
     struct rx_prog *pr = ps->prog_;
-    if (pr->cset_len_ >= 256U)
+    if (pr->cset_len_ >= 1024U)
     {
         ps->err_ = REG_ESPACE;
         return -1;
@@ -429,7 +429,7 @@ static int rx_parse_piece(struct rx_parser *ps)
             while (ps->pos_ < ps->len_ && isdigit((unsigned char)ps->pat_[ps->pos_]))
             {
                 min_v = min_v * 10U + (uint32_t)(ps->pat_[ps->pos_++] - '0');
-                if (min_v > 64U)
+                if (min_v > 255U)
                 {
                     ps->err_ = REG_BADBR;
                     return -1;
@@ -446,7 +446,7 @@ static int rx_parse_piece(struct rx_parser *ps)
                     while (ps->pos_ < ps->len_ && isdigit((unsigned char)ps->pat_[ps->pos_]))
                     {
                         max_v = max_v * 10U + (uint32_t)(ps->pat_[ps->pos_++] - '0');
-                        if (max_v > 64U)
+                        if (max_v > 255U)
                         {
                             ps->err_ = REG_BADBR;
                             return -1;
@@ -623,7 +623,7 @@ static int rx_parse_alt(struct rx_parser *ps)
     }
     return 0;
 }
-#define RX_MAX_VM_DEPTH 64
+#define RX_MAX_VM_DEPTH 512
 struct rx_exec_ctx
 {
     const struct rx_prog *prog_;
@@ -632,6 +632,8 @@ struct rx_exec_ctx
     size_t end_off_;
     int eflags_;
     uint32_t steps_;
+    size_t nsave_;
+    regoff_t *backup_pool_;
     uint32_t visit_pc_[RX_MAX_VM_DEPTH];
     size_t visit_sp_[RX_MAX_VM_DEPTH];
     regoff_t saved_[RX_MAX_GROUPS * 2U];
@@ -734,11 +736,11 @@ static bool rx_run_vm(struct rx_exec_ctx *ctx, uint32_t pc, size_t sp, int depth
             }
             ctx->visit_pc_[depth] = pc;
             ctx->visit_sp_[depth] = sp;
-            regoff_t backup[RX_MAX_GROUPS * 2U];
-            memcpy(backup, ctx->saved_, sizeof(backup));
+            regoff_t *backup = ctx->backup_pool_ + (size_t)depth * ctx->nsave_;
+            memcpy(backup, ctx->saved_, ctx->nsave_ * sizeof(regoff_t));
             if (rx_run_vm(ctx, ins->target1_, sp, depth + 1))
                 return true;
-            memcpy(ctx->saved_, backup, sizeof(backup));
+            memcpy(ctx->saved_, backup, ctx->nsave_ * sizeof(regoff_t));
             pc = ins->target2_;
             break;
         }
@@ -814,29 +816,41 @@ int regexec(const regex_t *preg, const char *string, size_t nmatch, regmatch_t p
     {
         end_off = strlen(string);
     }
-    struct rx_exec_ctx ctx;
-    ctx.prog_ = pr;
-    ctx.str_ = string;
-    ctx.start_off_ = start_off;
-    ctx.end_off_ = end_off;
-    ctx.eflags_ = eflags;
-    ctx.steps_ = 0;
+    size_t nsave = (pr->nsub_ + 1U) * 2U;
+    if (nsave > RX_MAX_GROUPS * 2U)
+        nsave = RX_MAX_GROUPS * 2U;
+    struct rx_exec_ctx *ctx = (struct rx_exec_ctx *)malloc(sizeof(*ctx));
+    regoff_t *pool = (regoff_t *)malloc((size_t)RX_MAX_VM_DEPTH * nsave * sizeof(regoff_t));
+    if (!ctx || !pool)
+    {
+        free(ctx);
+        free(pool);
+        return REG_ESPACE;
+    }
+    ctx->prog_ = pr;
+    ctx->str_ = string;
+    ctx->start_off_ = start_off;
+    ctx->end_off_ = end_off;
+    ctx->eflags_ = eflags;
+    ctx->steps_ = 0;
+    ctx->nsave_ = nsave;
+    ctx->backup_pool_ = pool;
     for (size_t sp = start_off; sp <= end_off; sp++)
     {
-        if (ctx.steps_ >= RX_MAX_STEPS)
+        if (ctx->steps_ >= RX_MAX_STEPS)
             break;
-        for (size_t i = 0; i < RX_MAX_GROUPS * 2U; i++)
-            ctx.saved_[i] = -1;
-        if (rx_run_vm(&ctx, 0U, sp, 0))
+        for (size_t i = 0; i < nsave; i++)
+            ctx->saved_[i] = -1;
+        if (rx_run_vm(ctx, 0U, sp, 0))
         {
             if (!(pr->cflags_ & REG_NOSUB) && pmatch && nmatch > 0)
             {
                 for (size_t i = 0; i < nmatch; i++)
                 {
-                    if (i < RX_MAX_GROUPS)
+                    if (i * 2U + 1U < nsave)
                     {
-                        pmatch[i].rm_so = ctx.saved_[i * 2U];
-                        pmatch[i].rm_eo = ctx.saved_[i * 2U + 1U];
+                        pmatch[i].rm_so = ctx->saved_[i * 2U];
+                        pmatch[i].rm_eo = ctx->saved_[i * 2U + 1U];
                     }
                     else
                     {
@@ -845,9 +859,13 @@ int regexec(const regex_t *preg, const char *string, size_t nmatch, regmatch_t p
                     }
                 }
             }
+            free(pool);
+            free(ctx);
             return 0;
         }
     }
+    free(pool);
+    free(ctx);
     return REG_NOMATCH;
 }
 size_t regerror(int errcode, const regex_t *preg, char *errbuf, size_t errbuf_size)
