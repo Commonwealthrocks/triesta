@@ -1,0 +1,6 @@
+NAME
+    which - locate an executable in PATH
+
+SYNOPSIS
+    which [-a] <command...>
+
