@@ -192,55 +192,90 @@ static char *drv__gen_storage(u32 *out_len)
         drv__append_u64(&db, (bd->total_sects_ * (u64)bd->sect_sz_) / (1024ULL * 1024ULL), 10, 0, false);
         drv__append(&db, " MiB\n");
     }
-    struct vfs_mount *root_m = vfs__fetch_root_mount();
-    if (root_m && root_m->fs_data_ && root_m->ops_ && root_m->ops_->name_ && strcmp(root_m->ops_->name_, "ext2") == 0)
+    struct vfs_mount *mounts[64];
+    int mcnt = vfs__fetch_mounts(mounts, 64);
+    for (int i = 0; i < mcnt; i++)
     {
-        struct ext2_fs_info *fs = (struct ext2_fs_info *)root_m->fs_data_;
-        u64 total_bytes = (u64)fs->sb_.s_blocks_count_ * fs->blk_sz_;
-        u32 used_blks = fs->sb_.s_blocks_count_ - fs->sb_.s_free_blocks_count_;
-        u32 used_inodes = fs->sb_.s_inodes_count_ - fs->sb_.s_free_inodes_count_;
-        const struct blk_dev *root_bd = blk__fetch_dev(root_m->drive_);
-        drv__append(&db, "\n[drive: c:]\nmount:        /\ndev:          ");
-        drv__append(&db, root_bd ? root_bd->name_ : "ata");
-        drv__append(&db, "\nfs:           ext2\n");
-        drv__append_kv_u64(&db, "blk_sz:       ", fs->blk_sz_);
-        drv__append_kv_u64(&db, "total_blks:   ", fs->sb_.s_blocks_count_);
-        drv__append_kv_u64(&db, "free_blks:    ", fs->sb_.s_free_blocks_count_);
-        drv__append_kv_u64(&db, "used_blks:    ", used_blks);
-        drv__append_kv_u64(&db, "total_inodes: ", fs->sb_.s_inodes_count_);
-        drv__append_kv_u64(&db, "free_inodes:  ", fs->sb_.s_free_inodes_count_);
-        drv__append_kv_u64(&db, "used_inodes:  ", used_inodes);
-        drv__append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
-        char label[17];
-        memcpy(label, fs->sb_.s_volume_name_, 16);
-        label[16] = '\0';
-        drv__append(&db, "label:        ");
-        drv__append(&db, label[0] ? label : "(none)");
+        struct vfs_mount *m = mounts[i];
+        if (!m || !m->ops_ || !m->ops_->name_)
+            continue;
+        bool is_ext2 = (strcmp(m->ops_->name_, "ext2") == 0 && m->fs_data_);
+        bool is_fat32 = (strcmp(m->ops_->name_, "fat32") == 0 && m->fs_data_);
+        if (!is_ext2 && !is_fat32)
+            continue;
+        const struct blk_dev *bd = blk__fetch_dev(m->drive_);
+        drv__append(&db, "\n[drive: ");
+        if (m->drive_label_[0])
+        {
+            char low[16];
+            int k = 0;
+            while (m->drive_label_[k] && k < 15)
+            {
+                char ch = m->drive_label_[k];
+                if (ch >= 'A' && ch <= 'Z')
+                    ch = (char)(ch + 32);
+                low[k++] = ch;
+            }
+            low[k] = '\0';
+            drv__append(&db, low);
+        }
+        else
+        {
+            drv__append(&db, bd ? bd->name_ : "blk");
+        }
+        drv__append(&db, "]\nmount:        ");
+        drv__append(&db, m->mount_point_);
+        drv__append(&db, "\ndev:          ");
+        drv__append(&db, bd ? bd->name_ : "blk");
+        drv__append(&db, "\nfs:           ");
+        drv__append(&db, m->ops_->name_);
         drv__append(&db, "\n");
-    }
-    struct fat32_bpb *bpb = fat32__fetch_bpb();
-    if (bpb && bpb->sectors_per_cluster_ > 0)
-    {
-        u32 clust_bytes = (u32)bpb->bytes_per_sector_ * bpb->sectors_per_cluster_;
-        u32 total_clust = bpb->total_sectors_32_ / bpb->sectors_per_cluster_;
-        u64 total_bytes = (u64)bpb->total_sectors_32_ * bpb->bytes_per_sector_;
-        drv__append(&db, "\n[drive: d:]\nmount:        /D\ndev:          ata1 (0x170)\nfs:           fat32\n");
-        drv__append_kv_u64(&db, "sector_sz:    ", bpb->bytes_per_sector_);
-        drv__append_kv_u64(&db, "clust_sz:     ", clust_bytes);
-        drv__append_kv_u64(&db, "total_clust:  ", total_clust);
-        drv__append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
-        drv__append(&db, "vol_id:       ");
-        drv__append_u64(&db, (bpb->volume_id_ >> 16) & 0xFFFFU, 16, 4, true);
-        drv__append(&db, "-");
-        drv__append_u64(&db, bpb->volume_id_ & 0xFFFFU, 16, 4, true);
-        char label[12];
-        memcpy(label, bpb->volume_label_, 11);
-        label[11] = '\0';
-        for (int i = 10; i >= 0 && label[i] == ' '; i--)
-            label[i] = '\0';
-        drv__append(&db, "\nlabel:        ");
-        drv__append(&db, label[0] ? label : "(none)");
-        drv__append(&db, "\n");
+        if (is_ext2)
+        {
+            struct ext2_fs_info *fs = (struct ext2_fs_info *)m->fs_data_;
+            u64 total_bytes = (u64)fs->sb_.s_blocks_count_ * fs->blk_sz_;
+            u32 used_blks = fs->sb_.s_blocks_count_ - fs->sb_.s_free_blocks_count_;
+            u32 used_inodes = fs->sb_.s_inodes_count_ - fs->sb_.s_free_inodes_count_;
+            drv__append_kv_u64(&db, "blk_sz:       ", fs->blk_sz_);
+            drv__append_kv_u64(&db, "total_blks:   ", fs->sb_.s_blocks_count_);
+            drv__append_kv_u64(&db, "free_blks:    ", fs->sb_.s_free_blocks_count_);
+            drv__append_kv_u64(&db, "used_blks:    ", used_blks);
+            drv__append_kv_u64(&db, "total_inodes: ", fs->sb_.s_inodes_count_);
+            drv__append_kv_u64(&db, "free_inodes:  ", fs->sb_.s_free_inodes_count_);
+            drv__append_kv_u64(&db, "used_inodes:  ", used_inodes);
+            drv__append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
+            char label[17];
+            memcpy(label, fs->sb_.s_volume_name_, 16);
+            label[16] = '\0';
+            drv__append(&db, "label:        ");
+            drv__append(&db, label[0] ? label : "(none)");
+            drv__append(&db, "\n");
+        }
+        else
+        {
+            struct fat32_fs_info *fs = (struct fat32_fs_info *)m->fs_data_;
+            u32 clust_bytes = (u32)fs->bpb_.bytes_per_sector_ * fs->bpb_.sectors_per_cluster_;
+            u32 used_clust = (fs->total_clusters_ >= fs->free_clusters_) ? (fs->total_clusters_ - fs->free_clusters_) : 0;
+            u64 total_bytes = (u64)fs->total_clusters_ * clust_bytes;
+            drv__append_kv_u64(&db, "sector_sz:    ", fs->bpb_.bytes_per_sector_);
+            drv__append_kv_u64(&db, "clust_sz:     ", clust_bytes);
+            drv__append_kv_u64(&db, "total_clust:  ", fs->total_clusters_);
+            drv__append_kv_u64(&db, "free_clust:   ", fs->free_clusters_);
+            drv__append_kv_u64(&db, "used_clust:   ", used_clust);
+            drv__append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
+            drv__append(&db, "vol_id:       ");
+            drv__append_u64(&db, (fs->bpb_.volume_id_ >> 16) & 0xFFFFU, 16, 4, true);
+            drv__append(&db, "-");
+            drv__append_u64(&db, fs->bpb_.volume_id_ & 0xFFFFU, 16, 4, true);
+            char label[12];
+            memcpy(label, fs->bpb_.volume_label_, 11);
+            label[11] = '\0';
+            for (int k = 10; k >= 0 && label[k] == ' '; k--)
+                label[k] = '\0';
+            drv__append(&db, "\nlabel:        ");
+            drv__append(&db, label[0] ? label : "(none)");
+            drv__append(&db, "\n");
+        }
     }
     *out_len = db.len_;
     return db.data_;
