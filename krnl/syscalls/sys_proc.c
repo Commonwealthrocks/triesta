@@ -6,6 +6,7 @@
 #include "security/sandbox.h"
 #include "core/lock.h"
 #include "core/task.h"
+#include "core/futex.h"
 #include "core/wait.h"
 #include "drivers/loop.h"
 #include "mm/pmm.h"
@@ -26,6 +27,8 @@ u64 sys_exit_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
+    if (cur_task)
+        task__kill_thread_group(cur_task->tgid_, cur_task);
     task__terminate_cur((int)arg1, 0);
     return 0;
 }
@@ -114,18 +117,34 @@ u64 sys_brk_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 new_brk = arg1;
     if (!cur_task)
         return 0;
+    irq_flags_t vm_flags = 0;
+    if (cur_task->vm_)
+        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+    u64 cur_heap = task__heap_end(cur_task);
     if (new_brk == 0)
-        return cur_task->heap_end_;
-    if (new_brk < USER_HEAP_BASE || new_brk > USER_MAX_HEAP)
-        return cur_task->heap_end_;
-    if (new_brk < cur_task->heap_end_ && cur_task->cr3_)
     {
-        u64 old_top = (cur_task->heap_end_ + 4095ULL) & ~4095ULL;
+        if (cur_task->vm_)
+            spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+        return cur_heap;
+    }
+    if (new_brk < USER_HEAP_BASE || new_brk > USER_MAX_HEAP)
+    {
+        if (cur_task->vm_)
+            spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+        return cur_heap;
+    }
+    if (new_brk < cur_heap && cur_task->cr3_)
+    {
+        u64 old_top = (cur_heap + 4095ULL) & ~4095ULL;
         u64 new_top = (new_brk + 4095ULL) & ~4095ULL;
         for (u64 pg = new_top; pg < old_top; pg += 4096ULL)
             vmm__unmap_page((u64 *)cur_task->cr3_, pg);
     }
     cur_task->heap_end_ = new_brk;
+    if (cur_task->vm_)
+        cur_task->vm_->heap_end_ = new_brk;
+    if (cur_task->vm_)
+        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
     return new_brk;
 }
 u64 sys_getpid_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -159,7 +178,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
             struct task *curr = task_queue__;
             do
             {
-                bool is_match = (target_pid == -1) ? (curr->ppid_ == cur_task->pid_) : (curr->pid_ == target_pid && curr->ppid_ == cur_task->pid_);
+                bool is_match = !curr->is_thread_ && ((target_pid == -1) ? (curr->ppid_ == cur_task->pid_) : (curr->pid_ == target_pid && curr->ppid_ == cur_task->pid_));
                 if (is_match && curr != cur_task)
                 {
                     has_match = true;
@@ -234,12 +253,16 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_nomem;
     memset(child, 0, sizeof(struct task));
     child->pid_ = task__alloc_pid();
+    child->tgid_ = child->pid_;
+    child->is_thread_ = 0;
     child->ppid_ = cur_task->pid_;
     child->state_ = _task_running;
     child->is_ring3_ = 1;
     child->entry_ = cur_task->entry_;
-    child->heap_end_ = cur_task->heap_end_;
-    child->mmap_end_ = cur_task->mmap_end_;
+    u64 cur_heap = task__heap_end(cur_task);
+    u64 cur_mmap = task__mmap_end(cur_task);
+    child->heap_end_ = cur_heap;
+    child->mmap_end_ = cur_mmap;
     strncpy(child->cmdline_, cur_task->cmdline_, sizeof(child->cmdline_) - 1);
     strncpy(child->cwd_, cur_task->cwd_, sizeof(child->cwd_) - 1);
     child->uid_ = cur_task->uid_;
@@ -299,21 +322,34 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         for (int i = 0; i < 16; i++)
             child->unveil_perms_[i] = cur_task->unveil_perms_[i];
     }
-    for (int i = 0; i < MAX_FD; i++)
+    struct task_vm *child_vm = task_vm__create(0, child->pid_, cur_heap, cur_mmap);
+    if (!child_vm)
     {
-        child->fds_[i] = cur_task->fds_[i];
-        child->fd_flags_[i] = cur_task->fd_flags_[i];
-        if (child->fds_[i])
-            __sync_add_and_fetch(&child->fds_[i]->refcount_, 1);
+        if (child->unveil_paths_)
+            mfree_kern(child->unveil_paths_);
+        mfree_kern(child);
+        return (u64)-err_nomem;
+    }
+    irq_flags_t vm_flags = 0;
+    if (cur_task->vm_)
+        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+    struct vfs_node **parent_fds = task__fds(cur_task);
+    u8 *parent_fd_flags = task__fd_flags(cur_task);
+    for (int i = 0; parent_fds && i < MAX_FD; i++)
+    {
+        child_vm->fds_[i] = parent_fds[i];
+        child_vm->fd_flags_[i] = parent_fd_flags ? parent_fd_flags[i] : 0;
+        if (child_vm->fds_[i])
+            __sync_add_and_fetch(&child_vm->fds_[i]->refcount_, 1);
     }
     child->cr3_ = (u64)mk_pml4_cow((u64 *)cur_task->cr3_);
+    if (cur_task->vm_)
+        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+    child_vm->cr3_ = child->cr3_;
+    child->vm_ = child_vm;
     if (!child->cr3_)
     {
-        for (int i = 0; i < MAX_FD; i++)
-        {
-            if (child->fds_[i])
-                __sync_sub_and_fetch(&child->fds_[i]->refcount_, 1);
-        }
+        task_vm__release(child);
         if (child->unveil_paths_)
             mfree_kern(child->unveil_paths_);
         mfree_kern(child);
@@ -322,12 +358,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 child_kstack_mem = (u64)malloc_kern(KSTACK_SIZE);
     if (!child_kstack_mem)
     {
-        for (int i = 0; i < MAX_FD; i++)
-        {
-            if (child->fds_[i])
-                __sync_sub_and_fetch(&child->fds_[i]->refcount_, 1);
-        }
-        rm_pml4((u64 *)child->cr3_);
+        task_vm__release(child);
         if (child->unveil_paths_)
             mfree_kern(child->unveil_paths_);
         mfree_kern(child);
@@ -341,12 +372,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 user_rip = parent_kstack[-3];
     if (user_rip >= 0x8000000000ULL || user_rsp > 0x8000000000ULL)
     {
-        for (int i = 0; i < MAX_FD; i++)
-        {
-            if (child->fds_[i])
-                __sync_sub_and_fetch(&child->fds_[i]->refcount_, 1);
-        }
-        rm_pml4((u64 *)child->cr3_);
+        task_vm__release(child);
         mfree_kern((void *)child_kstack_mem);
         if (child->unveil_paths_)
             mfree_kern(child->unveil_paths_);
@@ -481,6 +507,198 @@ u64 sys_execve_handler(u64 arg1, u64 arg2, u64 arg3)
     mfree_kern(kargv);
     mfree_kern(kenvp);
     return (u64)res;
+}
+u64 sys_thread_create_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    if (!cur_task || !cur_task->is_ring3_ || !cur_task->vm_ || !cur_task->cr3_)
+        return (u64)-err_perm;
+    task__reap_dead_threads();
+    struct sys_thread_args kargs;
+    if (!arg1 || uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
+        return (u64)-err_fault;
+    if (kargs.entry_ < 0x400000000ULL || kargs.entry_ >= 0x8000000000ULL ||
+        kargs.stack_top_ < 0x400001000ULL || kargs.stack_top_ > 0x8000000000ULL ||
+        (kargs.tls_base_ != 0 && (kargs.tls_base_ < 0x400000000ULL || kargs.tls_base_ >= 0x8000000000ULL)))
+        return (u64)-err_inval;
+    if (kargs.tid_futex_)
+    {
+        if (((u64)kargs.tid_futex_ & 3ULL) != 0 ||
+            (u64)kargs.tid_futex_ < 0x400000000ULL ||
+            (u64)kargs.tid_futex_ > 0x8000000000ULL - sizeof(int))
+            return (u64)-err_fault;
+    }
+    u64 user_rsp = (kargs.stack_top_ & ~0xFULL) - 8ULL;
+    u64 zero_ret = 0;
+    if (uaccess__to_user((void *)user_rsp, &zero_ret, sizeof(zero_ret)) != 0)
+        return (u64)-err_fault;
+    struct task *th = (struct task *)malloc_kern(sizeof(struct task));
+    if (!th)
+        return (u64)-err_nomem;
+    memset(th, 0, sizeof(struct task));
+    th->pid_ = task__alloc_pid();
+    th->tgid_ = cur_task->tgid_;
+    th->ppid_ = cur_task->ppid_;
+    th->is_thread_ = 1;
+    th->is_ring3_ = 1;
+    th->state_ = _task_running;
+    th->entry_ = (void (*)(void))kargs.entry_;
+    th->vm_ = cur_task->vm_;
+    __sync_add_and_fetch(&cur_task->vm_->refcount_, 1);
+    th->cr3_ = cur_task->vm_->cr3_;
+    th->heap_end_ = cur_task->vm_->heap_end_;
+    th->mmap_end_ = cur_task->vm_->mmap_end_;
+    th->clear_tid_ptr_ = (u64)kargs.tid_futex_;
+    strncpy(th->cmdline_, cur_task->cmdline_, sizeof(th->cmdline_) - 1);
+    strncpy(th->cwd_, cur_task->cwd_, sizeof(th->cwd_) - 1);
+    th->uid_ = cur_task->uid_;
+    th->gid_ = cur_task->gid_;
+    th->euid_ = cur_task->euid_;
+    th->egid_ = cur_task->egid_;
+    th->suid_ = cur_task->suid_;
+    th->sgid_ = cur_task->sgid_;
+    th->sid_ = cur_task->sid_;
+    th->pgid_ = cur_task->pgid_;
+    th->ctty_pty_id_ = cur_task->ctty_pty_id_;
+    th->ngroups_ = cur_task->ngroups_;
+    for (int gi = 0; gi < 16; gi++)
+        th->groups_[gi] = cur_task->groups_[gi];
+    strncpy(th->root_dir_, cur_task->root_dir_, 255);
+    th->root_dir_[255] = '\0';
+    strncpy(th->username_, cur_task->username_, 31);
+    th->username_[31] = '\0';
+    th->is_posix_allowed_ = cur_task->is_posix_allowed_;
+    th->is_posix_oz_ = cur_task->is_posix_oz_;
+    th->umask_ = cur_task->umask_;
+    fpu__init_task(th->fpu_state_);
+    th->user_fs_base_ = kargs.tls_base_;
+    th->user_gs_base_ = 0;
+    for (int i = 0; i < 32; i++)
+    {
+        th->sig_handlers_[i] = cur_task->sig_handlers_[i];
+        th->sig_restorers_[i] = cur_task->sig_restorers_[i];
+        th->sig_action_masks_[i] = cur_task->sig_action_masks_[i];
+        th->sig_action_flags_[i] = cur_task->sig_action_flags_[i];
+    }
+    th->blocked_signals_ = cur_task->blocked_signals_;
+    th->is_pledge_active_ = cur_task->is_pledge_active_;
+    th->pledge_flags_ = cur_task->pledge_flags_;
+    th->is_unveil_active_ = cur_task->is_unveil_active_;
+    th->is_unveil_locked_ = cur_task->is_unveil_locked_;
+    th->unveil_count_ = cur_task->unveil_count_;
+    if (cur_task->unveil_paths_)
+    {
+        th->unveil_paths_ = (char (*)[256])malloc_kern(16 * 256);
+        if (!th->unveil_paths_)
+        {
+            task_vm__release(th);
+            mfree_kern(th);
+            return (u64)-err_nomem;
+        }
+        for (int i = 0; i < 16; i++)
+        {
+            strncpy(th->unveil_paths_[i], cur_task->unveil_paths_[i], 255);
+            th->unveil_paths_[i][255] = '\0';
+            th->unveil_perms_[i] = cur_task->unveil_perms_[i];
+        }
+    }
+    else
+    {
+        for (int i = 0; i < 16; i++)
+            th->unveil_perms_[i] = cur_task->unveil_perms_[i];
+    }
+    u64 th_kstack_mem = (u64)malloc_kern(KSTACK_SIZE);
+    if (!th_kstack_mem)
+    {
+        task_vm__release(th);
+        if (th->unveil_paths_)
+            mfree_kern(th->unveil_paths_);
+        mfree_kern(th);
+        return (u64)-err_nomem;
+    }
+    th->kernel_stack_ = th_kstack_mem + KSTACK_SIZE;
+    th->stack_base_ = 0;
+    if (kargs.tid_futex_)
+    {
+        int tid_val = th->pid_;
+        if (uaccess__to_user(kargs.tid_futex_, &tid_val, sizeof(int)) != 0)
+        {
+            task_vm__release(th);
+            mfree_kern((void *)th_kstack_mem);
+            if (th->unveil_paths_)
+                mfree_kern(th->unveil_paths_);
+            mfree_kern(th);
+            return (u64)-err_fault;
+        }
+    }
+    u64 *sp = (u64 *)th->kernel_stack_;
+    *(--sp) = 0x23;
+    *(--sp) = user_rsp;
+    *(--sp) = 0x202ULL;
+    *(--sp) = 0x2B;
+    *(--sp) = kargs.entry_;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = kargs.arg_;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    *(--sp) = 0;
+    th->rsp_ = (u64)sp;
+    task__enq(th);
+    return (u64)th->pid_;
+}
+u64 sys_thread_exit_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    if (cur_task)
+        cur_task->is_thread_ = 1;
+    task__terminate_cur((int)arg1, 0);
+    return 0;
+}
+u64 sys_futex_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    u64 uaddr = arg1;
+    int op = (int)(arg2 & 0xFFFFFFFFU);
+    i32 val = (i32)(arg2 >> 32);
+    if (op == FUTEX_WAIT)
+        return (u64)futex__wait(uaddr, val, arg3);
+    if (op == FUTEX_WAKE)
+        return (u64)futex__wake(uaddr, val);
+    return (u64)-err_inval;
+}
+u64 sys_gettid_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    return cur_task ? (u64)cur_task->pid_ : 1;
+}
+u64 sys_set_tls_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    if (!cur_task || !cur_task->is_ring3_)
+        return (u64)-err_perm;
+    if ((i64)arg1 == -1)
+        return cur_task->user_fs_base_;
+    if (arg1 != 0 && (arg1 < 0x400000000ULL || arg1 >= 0x8000000000ULL))
+        return (u64)-err_inval;
+    cur_task->user_fs_base_ = arg1;
+    u32 lo = (u32)(arg1 & 0xFFFFFFFFU);
+    u32 hi = (u32)(arg1 >> 32);
+    __asm__ __volatile__("wrmsr" : : "c"(0xC0000100U), "a"(lo), "d"(hi));
+    return 0;
 }
 
 // end
