@@ -1,0 +1,856 @@
+// ext2.c
+// last updated: 17/11/2026
+#include "ext2_internal.h"
+#include "posix/errno.h"
+#include "arch/smp.h"
+#include "core/serial.h"
+#include "custody.h"
+#include "dlib/string.h"
+#include "drivers/bcache.h"
+#include "mm/heap.h"
+smp_spinlock_t ext2_lock__ = SMP_SPINLOCK_INIT;
+static bool is_ext2_write_blocked(u32 i_flags, bool is_append_write)
+{
+    if (i_flags & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_READONLY))
+        return true;
+    if ((i_flags & TRIESTA_FL_APPEND) && !is_append_write)
+        return true;
+    return false;
+}
+static int ext2__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
+{
+    if (!node || !node->ptr_)
+        return -err_inval;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ext2_lock__, &flags);
+    struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    int res = ext2__inode_read_data(fh->fs_, &fh->ic_->inode_, off, sz, out_buf);
+    spin_unlock_irqrestore(&ext2_lock__, flags);
+    return res;
+}
+static int ext2__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
+{
+    if (!node || !node->ptr_)
+        return -err_inval;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ext2_lock__, &flags);
+    struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    if (is_ext2_write_blocked(fh->ic_->inode_.i_flags_, (node->flags_ & O_APPEND) != 0))
+    {
+        spin_unlock_irqrestore(&ext2_lock__, flags);
+        return -err_perm;
+    }
+    int written = ext2__inode_write_data(fh->fs_, fh->ino_, &fh->ic_->inode_, off, sz, buf);
+    if (written > 0)
+    {
+        fh->ic_->is_dirty_ = true;
+        node->size_ = fh->ic_->inode_.i_size_;
+    }
+    spin_unlock_irqrestore(&ext2_lock__, flags);
+    return written;
+}
+static int ext2__node_truncate(struct vfs_node *node, u32 new_sz)
+{
+    if (!node || !node->ptr_)
+        return -err_badf;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ext2_lock__, &flags);
+    struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    struct ext2_incore_inode *ic = fh->ic_;
+    if (!ic)
+    {
+        spin_unlock_irqrestore(&ext2_lock__, flags);
+        return -err_badf;
+    }
+    if (ic->inode_.i_mode_ & EXT2_S_IFDIR)
+    {
+        spin_unlock_irqrestore(&ext2_lock__, flags);
+        return -err_isdir;
+    }
+    if (is_ext2_write_blocked(ic->inode_.i_flags_, false))
+    {
+        spin_unlock_irqrestore(&ext2_lock__, flags);
+        return -err_perm;
+    }
+    if (new_sz == 0)
+    {
+        ext2__inode_trunc(fh->fs_, fh->ino_, &ic->inode_);
+    }
+    else if (new_sz < ic->inode_.i_size_)
+    {
+        ic->inode_.i_size_ = new_sz;
+        ic->inode_.i_mtime_ = ext2__fetch_unix_time();
+        ext2__write_inode(fh->fs_, fh->ino_, &ic->inode_);
+    }
+    else if (new_sz > ic->inode_.i_size_)
+    {
+        u8 zeros[512];
+        memset(zeros, 0, sizeof(zeros));
+        u32 cur = ic->inode_.i_size_;
+        while (cur < new_sz)
+        {
+            u32 chunk = new_sz - cur;
+            if (chunk > sizeof(zeros))
+                chunk = sizeof(zeros);
+            int w = ext2__inode_write_data(fh->fs_, fh->ino_, &ic->inode_, cur, chunk, zeros);
+            if (w <= 0)
+            {
+                spin_unlock_irqrestore(&ext2_lock__, flags);
+                return -err_nospc;
+            }
+            cur += (u32)w;
+        }
+    }
+    ic->is_dirty_ = true;
+    node->size_ = ic->inode_.i_size_;
+    if (node->position_ > node->size_)
+        node->position_ = node->size_;
+    spin_unlock_irqrestore(&ext2_lock__, flags);
+    return 0;
+}
+static void ext2__node_close(struct vfs_node *node)
+{
+    if (!node || !node->ptr_)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ext2_lock__, &flags);
+    struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    struct ext2_incore_inode *ic = fh->ic_;
+    if (ic)
+    {
+        if (ic->is_dirty_ || (node->flags_ & (O_WRONLY | O_RDWR)))
+        {
+            ext2__write_inode(fh->fs_, fh->ino_, &ic->inode_);
+            ic->is_dirty_ = false;
+        }
+        if (fh->path_[0] != '\0' && !ic->is_unlinked_)
+            custody__insert(fh->path_, fh->ino_, &ic->inode_);
+        ic->refcount_--;
+        if (ic->refcount_ <= 0)
+        {
+            if (ic->is_unlinked_ && ic->inode_.i_links_count_ == 0)
+            {
+                ext2__inode_trunc(fh->fs_, fh->ino_, &ic->inode_);
+                ext2__free_inode(fh->fs_, fh->ino_, (ic->inode_.i_mode_ & EXT2_S_IFDIR) != 0);
+            }
+            ic->is_used_ = false;
+        }
+    }
+    mfree_kern(node->ptr_);
+    node->ptr_ = 0;
+    spin_unlock_irqrestore(&ext2_lock__, flags);
+}
+static int ext2__mount(int drive, struct vfs_mount *mount)
+{
+    u8 sb_buf[1024];
+    if (bcache__read_sects(drive, 2, 2, sb_buf) != 0)
+        return -err_io;
+    struct ext2_superblock *sb = (struct ext2_superblock *)sb_buf;
+    if (sb->s_magic_ != EXT2_MAGIC)
+        return -err_inval;
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)malloc_kern(sizeof(struct ext2_fs_info));
+    if (!fs)
+        return -err_nomem;
+    memcpy(&fs->sb_, sb, sizeof(struct ext2_superblock));
+    fs->drive_ = drive;
+    fs->blk_sz_ = 1024U << sb->s_log_block_size_;
+    fs->sects_per_blk_ = fs->blk_sz_ / 512U;
+    fs->num_groups_ = (sb->s_blocks_count_ + sb->s_blocks_per_group_ - 1) / sb->s_blocks_per_group_;
+    fs->inode_sz_ = (sb->s_rev_level_ >= 1 && sb->s_inode_size_ > 0) ? sb->s_inode_size_ : 128;
+    u32 bgd_block = (fs->blk_sz_ == 1024) ? 2 : 1;
+    u32 bgd_bytes = fs->num_groups_ * (u32)sizeof(struct ext2_bgd);
+    u32 bgd_blocks_cnt = (bgd_bytes + fs->blk_sz_ - 1) / fs->blk_sz_;
+    u8 *bgd_buf = (u8 *)malloc_kern(bgd_blocks_cnt * fs->blk_sz_);
+    if (!bgd_buf)
+    {
+        mfree_kern(fs);
+        return -err_nomem;
+    }
+    for (u32 b = 0; b < bgd_blocks_cnt; b++)
+    {
+        if (ext2__read_blk(fs, bgd_block + b, bgd_buf + (b * fs->blk_sz_)) != 0)
+        {
+            mfree_kern(bgd_buf);
+            mfree_kern(fs);
+            return -err_io;
+        }
+    }
+    fs->bgd_ = (struct ext2_bgd *)bgd_buf;
+    mount->fs_data_ = fs;
+    return 0;
+}
+// locked ->
+static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_inval;
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u32 ino = 0;
+    struct ext2_inode inode;
+    int resolve_res = ext2__resolve_path(fs, path, &ino, &inode);
+    if (resolve_res != 0)
+    {
+        if (resolve_res == -err_notdir || resolve_res == -err_io)
+            return resolve_res;
+        if (!(flags & O_CREAT))
+            return (resolve_res < 0) ? resolve_res : -err_noent;
+        char parent_path[256];
+        char name[256];
+        ext2__split_path(path, parent_path, name);
+        u32 parent_ino = 0;
+        struct ext2_inode parent_inode;
+        int pres = ext2__resolve_path(fs, parent_path, &parent_ino, &parent_inode);
+        if (pres != 0)
+            return pres;
+        if (!(parent_inode.i_mode_ & EXT2_S_IFDIR))
+            return -err_notdir;
+        if (ext2__check_perm(&parent_inode, O_WRONLY, cur_task) != 0)
+            return -err_acces;
+        if (is_ext2_write_blocked(parent_inode.i_flags_, true))
+            return -err_perm;
+        ino = ext2__alloc_inode(fs, false);
+        if (ino == 0)
+            return -err_nospc;
+        memset(&inode, 0, sizeof(inode));
+        u32 um = (cur_task && cur_task->is_ring3_) ? (u32)(cur_task->umask_ & 0777U) : 022U;
+        u32 create_mode = (flags & 0x20000000U) ? (u32)((flags >> 20) & 0777U) : (0666U & ~um);
+        inode.i_mode_ = (u16)(EXT2_S_IFREG | create_mode);
+        inode.i_uid_ = cur_task ? (u16)cur_task->euid_ : 0;
+        inode.i_gid_ = cur_task ? (u16)cur_task->gid_ : 0;
+        inode.i_links_count_ = 1;
+        inode.i_size_ = 0;
+        inode.i_blocks_ = 0;
+        inode.i_mtime_ = ext2__fetch_unix_time();
+        ext2__write_inode(fs, ino, &inode);
+        if (ext2__dir_add_entry(fs, parent_ino, &parent_inode, name, ino, EXT2_FT_REG_FILE) != 0)
+        {
+            ext2__free_inode(fs, ino, false);
+            return -err_nospc;
+        }
+        custody__insert(path, ino, &inode);
+    }
+    else
+    {
+        if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
+            return -err_exist;
+        if ((inode.i_mode_ & EXT2_S_IFDIR) && (flags & (O_WRONLY | O_RDWR | O_TRUNC)))
+            return -err_isdir;
+        if (ext2__check_perm(&inode, flags, cur_task) != 0)
+            return -err_acces;
+        if (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND))
+        {
+            bool is_app = ((flags & O_APPEND) != 0) && !(flags & O_TRUNC);
+            if (is_ext2_write_blocked(inode.i_flags_, is_app))
+                return -err_perm;
+        }
+        if ((flags & O_TRUNC) && !(inode.i_mode_ & EXT2_S_IFDIR))
+        {
+            if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+                inode.i_mode_ &= (u16)~06000U;
+            inode.i_mtime_ = ext2__fetch_unix_time();
+            ext2__inode_trunc(fs, ino, &inode);
+            struct ext2_incore_inode *live = ext2__find_incore__(fs, ino);
+            if (live)
+                live->inode_ = inode;
+            custody__insert(path, ino, &inode);
+        }
+    }
+    struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+    if (!node)
+        return -err_nomem;
+    memset(node, 0, sizeof(struct vfs_node));
+    struct ext2_file_handle *fh = (struct ext2_file_handle *)malloc_kern(sizeof(struct ext2_file_handle));
+    if (!fh)
+    {
+        mfree_kern(node);
+        return -err_nomem;
+    }
+    struct ext2_incore_inode *ic = ext2__iget__(fs, ino, &inode);
+    if (!ic)
+    {
+        mfree_kern(fh);
+        mfree_kern(node);
+        return -err_nfile;
+    }
+    fh->fs_ = fs;
+    fh->ino_ = ino;
+    fh->ic_ = ic;
+    strncpy(fh->path_, path, 127);
+    fh->path_[127] = '\0';
+    const char *base = path;
+    for (int i = 0; path[i]; i++)
+    {
+        if (path[i] == '/' && path[i + 1] != '\0')
+            base = &path[i + 1];
+    }
+    strncpy(node->name_, base, 255);
+    node->flags_ = (u32)flags;
+    node->size_ = ic->inode_.i_size_;
+    node->inode_ = ino;
+    node->position_ = 0;
+    node->mode_ = ic->inode_.i_mode_;
+    node->uid_ = ic->inode_.i_uid_;
+    node->gid_ = ic->inode_.i_gid_;
+    node->mtime_ = ic->inode_.i_mtime_;
+    node->dev_ = (u32)(fs->drive_ + 1);
+    node->read_ = ext2__node_read;
+    node->write_ = ext2__node_write;
+    node->close_ = ext2__node_close;
+    node->truncate_ = ext2__node_truncate;
+    node->ptr_ = fh;
+    *out_node = node;
+    return 0;
+}
+static int ext2__open_node(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node)
+{
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    int res = ext2__open_node__(mount, path, flags, out_node);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return res;
+}
+// locked ->
+static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_inval;
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u32 dir_ino = 0;
+    struct ext2_inode dir_inode;
+    int dres = ext2__resolve_path(fs, path, &dir_ino, &dir_inode);
+    if (dres != 0)
+        return dres;
+    if (!(dir_inode.i_mode_ & EXT2_S_IFDIR))
+        return -err_notdir;
+    u32 dir_sz = dir_inode.i_size_;
+    u32 off = 0;
+    int count = 0;
+    u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
+    if (!block_buf)
+        return -err_nomem;
+    while (off < dir_sz && count < max_entries)
+    {
+        u32 block_idx = off / fs->blk_sz_;
+        u32 phys_blk = ext2__fetch_blk_lba(fs, &dir_inode, block_idx);
+        if (phys_blk == 0)
+        {
+            off += fs->blk_sz_;
+            continue;
+        }
+        if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
+        {
+            mfree_kern(block_buf);
+            return count;
+        }
+        u32 in_block = 0;
+        while (in_block < fs->blk_sz_ && (off + in_block) < dir_sz && count < max_entries)
+        {
+            struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
+            if (entry->rec_len_ == 0)
+                break;
+            if (entry->inode_ != 0)
+            {
+                int nlen = entry->name_len_ < 63 ? entry->name_len_ : 63;
+                memcpy(entries[count].name_, entry->name_, (usize)nlen);
+                entries[count].name_[nlen] = '\0';
+                entries[count].is_dir_ = (entry->file_type_ == EXT2_FT_DIR);
+                struct ext2_inode file_ino;
+                if (ext2__read_inode(fs, entry->inode_, &file_ino) == 0)
+                    entries[count].size_ = file_ino.i_size_;
+                else
+                    entries[count].size_ = 0;
+                count++;
+            }
+            in_block += entry->rec_len_;
+        }
+        off += fs->blk_sz_;
+    }
+    mfree_kern(block_buf);
+    return count;
+}
+// locked ->
+static int ext2__mkdir__(struct vfs_mount *mount, const char *path, u32 mode)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_inval;
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    char parent_path[256];
+    char name[256];
+    ext2__split_path(path, parent_path, name);
+    u32 parent_ino = 0;
+    struct ext2_inode parent_inode;
+    int pres = ext2__resolve_path(fs, parent_path, &parent_ino, &parent_inode);
+    if (pres != 0)
+        return pres;
+    if (!(parent_inode.i_mode_ & EXT2_S_IFDIR))
+        return -err_notdir;
+    if (ext2__check_perm(&parent_inode, O_WRONLY, cur_task) != 0)
+        return -err_acces;
+    if (is_ext2_write_blocked(parent_inode.i_flags_, true))
+        return -err_perm;
+    u32 dummy_ino = 0;
+    u8 dummy_type = 0;
+    if (ext2__grp_dir(fs, &parent_inode, name, &dummy_ino, &dummy_type) == 0)
+        return -err_exist;
+    u32 new_ino = ext2__alloc_inode(fs, true);
+    if (new_ino == 0)
+        return -err_nospc;
+    u32 dir_block = ext2__alloc_blk(fs);
+    if (dir_block == 0)
+    {
+        ext2__free_inode(fs, new_ino, true);
+        return -err_nospc;
+    }
+    u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
+    if (!block_buf)
+    {
+        ext2__free_blk(fs, dir_block);
+        ext2__free_inode(fs, new_ino, true);
+        return -err_nomem;
+    }
+    memset(block_buf, 0, fs->blk_sz_);
+    struct ext2_dir_entry_2 *dot = (struct ext2_dir_entry_2 *)block_buf;
+    dot->inode_ = new_ino;
+    dot->rec_len_ = 12;
+    dot->name_len_ = 1;
+    dot->file_type_ = EXT2_FT_DIR;
+    dot->name_[0] = '.';
+    struct ext2_dir_entry_2 *dotdot = (struct ext2_dir_entry_2 *)(block_buf + 12);
+    dotdot->inode_ = parent_ino;
+    dotdot->rec_len_ = (u16)(fs->blk_sz_ - 12);
+    dotdot->name_len_ = 2;
+    dotdot->file_type_ = EXT2_FT_DIR;
+    dotdot->name_[0] = '.';
+    dotdot->name_[1] = '.';
+    ext2__write_blk(fs, dir_block, block_buf);
+    mfree_kern(block_buf);
+    struct ext2_inode new_inode;
+    memset(&new_inode, 0, sizeof(new_inode));
+    u32 um = (cur_task && cur_task->is_ring3_) ? (u32)(cur_task->umask_ & 0777U) : 022U;
+    u32 dir_mode = ((mode ? (mode & 0777U) : 0777U) & ~um) & 0777U;
+    new_inode.i_mode_ = (u16)(EXT2_S_IFDIR | dir_mode);
+    new_inode.i_uid_ = cur_task ? (u16)cur_task->euid_ : 0;
+    new_inode.i_gid_ = cur_task ? (u16)cur_task->gid_ : 0;
+    new_inode.i_size_ = fs->blk_sz_;
+    new_inode.i_blocks_ = fs->blk_sz_ / 512U;
+    new_inode.i_links_count_ = 2;
+    new_inode.i_block_[0] = dir_block;
+    new_inode.i_mtime_ = ext2__fetch_unix_time();
+    ext2__write_inode(fs, new_ino, &new_inode);
+    if (ext2__dir_add_entry(fs, parent_ino, &parent_inode, name, new_ino, EXT2_FT_DIR) != 0)
+    {
+        ext2__free_blk(fs, dir_block);
+        ext2__free_inode(fs, new_ino, true);
+        return -err_nospc;
+    }
+    parent_inode.i_links_count_++;
+    ext2__write_inode(fs, parent_ino, &parent_inode);
+    custody__insert(path, new_ino, &new_inode);
+    return 0;
+}
+static int ext2__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode)
+{
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    int res = ext2__mkdir__(mount, path, mode);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return res;
+}
+static int ext2__mkdir(struct vfs_mount *mount, const char *path)
+{
+    return ext2__mkdir_mode(mount, path, 0777U);
+}
+// locked ->
+static int ext2__unlink__(struct vfs_mount *mount, const char *path)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_inval;
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    char parent_path[256];
+    char name[256];
+    ext2__split_path(path, parent_path, name);
+    u32 parent_ino = 0;
+    struct ext2_inode parent_inode;
+    int pres = ext2__resolve_path(fs, parent_path, &parent_ino, &parent_inode);
+    if (pres != 0)
+        return pres;
+    if (ext2__check_perm(&parent_inode, O_WRONLY, cur_task) != 0)
+        return -err_acces;
+    u32 target_ino = 0;
+    u8 target_type = 0;
+    if (ext2__grp_dir(fs, &parent_inode, name, &target_ino, &target_type) != 0)
+        return -err_noent;
+    struct ext2_inode target_inode;
+    if (ext2__read_inode(fs, target_ino, &target_inode) != 0)
+        return -err_io;
+    if (parent_inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+        return -err_perm;
+    if (target_inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
+        return -err_perm;
+    if ((parent_inode.i_mode_ & 01000) && cur_task && cur_task->is_ring3_ &&
+        cur_task->euid_ != 0)
+    {
+        if (cur_task->euid_ != parent_inode.i_uid_ && cur_task->euid_ != target_inode.i_uid_)
+            return -err_acces;
+    }
+    if (target_type == EXT2_FT_DIR)
+    {
+        if (!is_ext2_dir_empty(fs, &target_inode))
+            return -err_notempty;
+        if (parent_inode.i_links_count_ > 2)
+            parent_inode.i_links_count_--;
+        ext2__write_inode(fs, parent_ino, &parent_inode);
+    }
+    if (ext2__dir_rm_entry(fs, parent_ino, &parent_inode, name) != 0)
+        return -err_io;
+    if (target_inode.i_links_count_ > 0)
+        target_inode.i_links_count_--;
+    struct ext2_incore_inode *live = ext2__find_incore__(fs, target_ino);
+    if (target_inode.i_links_count_ == 0)
+    {
+        if (live && live->refcount_ > 0)
+        {
+            live->inode_.i_links_count_ = 0;
+            live->is_unlinked_ = true;
+            ext2__write_inode(fs, target_ino, &live->inode_);
+        }
+        else
+        {
+            ext2__inode_trunc(fs, target_ino, &target_inode);
+            ext2__free_inode(fs, target_ino, target_type == EXT2_FT_DIR);
+        }
+    }
+    else
+    {
+        if (live)
+            live->inode_.i_links_count_ = target_inode.i_links_count_;
+        ext2__write_inode(fs, target_ino, &target_inode);
+    }
+    custody__inval_prefix(path);
+    return 0;
+}
+static int ext2__unlink(struct vfs_mount *mount, const char *path)
+{
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    int res = ext2__unlink__(mount, path);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return res;
+}
+// locked ->
+static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const char *new_path)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_inval;
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    char old_parent[256];
+    char old_name[256];
+    char new_parent[256];
+    char new_name[256];
+    ext2__split_path(old_path, old_parent, old_name);
+    ext2__split_path(new_path, new_parent, new_name);
+    u32 p_old_ino = 0;
+    u32 p_new_ino = 0;
+    struct ext2_inode p_old_inode;
+    struct ext2_inode p_new_inode;
+    int ores = ext2__resolve_path(fs, old_parent, &p_old_ino, &p_old_inode);
+    if (ores != 0)
+        return ores;
+    int nres = ext2__resolve_path(fs, new_parent, &p_new_ino, &p_new_inode);
+    if (nres != 0)
+        return nres;
+    if (!(p_old_inode.i_mode_ & EXT2_S_IFDIR) || !(p_new_inode.i_mode_ & EXT2_S_IFDIR))
+        return -err_notdir;
+    if (ext2__check_perm(&p_old_inode, O_WRONLY, cur_task) != 0)
+        return -err_acces;
+    if (ext2__check_perm(&p_new_inode, O_WRONLY, cur_task) != 0)
+        return -err_acces;
+    if ((p_old_inode.i_flags_ | p_new_inode.i_flags_) & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+        return -err_perm;
+    u32 target_ino = 0;
+    u8 target_type = 0;
+    if (ext2__grp_dir(fs, &p_old_inode, old_name, &target_ino, &target_type) != 0)
+        return -err_noent;
+    struct ext2_inode target_inode;
+    if (ext2__read_inode(fs, target_ino, &target_inode) == 0)
+    {
+        if (target_inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
+            return -err_perm;
+        if ((p_old_inode.i_mode_ & 01000) && cur_task && cur_task->is_ring3_ &&
+            cur_task->euid_ != 0)
+        {
+            if (cur_task->euid_ != p_old_inode.i_uid_ &&
+                cur_task->euid_ != target_inode.i_uid_)
+                return -err_acces;
+        }
+    }
+    u32 dest_ino = 0;
+    u8 dest_type = 0;
+    if (ext2__grp_dir(fs, &p_new_inode, new_name, &dest_ino, &dest_type) == 0)
+    {
+        int ures = ext2__unlink__(mount, new_path);
+        if (ures < 0)
+            return ures;
+        ext2__read_inode(fs, p_new_ino, &p_new_inode);
+    }
+    if (ext2__dir_add_entry(fs, p_new_ino, &p_new_inode, new_name, target_ino, target_type) != 0)
+        return -err_nospc;
+    if (p_old_ino == p_new_ino)
+        ext2__read_inode(fs, p_old_ino, &p_old_inode);
+    ext2__dir_rm_entry(fs, p_old_ino, &p_old_inode, old_name);
+    if (target_type == EXT2_FT_DIR && p_old_ino != p_new_ino)
+    {
+        struct ext2_inode dir_ino_data;
+        if (ext2__read_inode(fs, target_ino, &dir_ino_data) == 0)
+        {
+            u32 dir_block = ext2__fetch_blk_lba(fs, &dir_ino_data, 0);
+            if (dir_block != 0)
+            {
+                u8 *bbuf = (u8 *)malloc_kern(fs->blk_sz_);
+                if (bbuf)
+                {
+                    if (ext2__read_blk(fs, dir_block, bbuf) == 0)
+                    {
+                        struct ext2_dir_entry_2 *dot = (struct ext2_dir_entry_2 *)bbuf;
+                        struct ext2_dir_entry_2 *dotdot =
+                            (struct ext2_dir_entry_2 *)(bbuf + dot->rec_len_);
+                        dotdot->inode_ = p_new_ino;
+                        ext2__write_blk(fs, dir_block, bbuf);
+                    }
+                    mfree_kern(bbuf);
+                }
+            }
+        }
+        if (p_old_inode.i_links_count_ > 2)
+            p_old_inode.i_links_count_--;
+        ext2__write_inode(fs, p_old_ino, &p_old_inode);
+        p_new_inode.i_links_count_++;
+        ext2__write_inode(fs, p_new_ino, &p_new_inode);
+    }
+    custody__inval_prefix(old_path);
+    custody__inval_prefix(new_path);
+    return 0;
+}
+static int ext2__rename(struct vfs_mount *mount, const char *old_path, const char *new_path)
+{
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    int res = ext2__rename__(mount, old_path, new_path);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return res;
+}
+// locked ->
+static void ext2__commit_inode__(struct ext2_fs_info *fs, const char *path, u32 ino, const struct ext2_inode *inode)
+{
+    ext2__write_inode(fs, ino, inode);
+    struct ext2_incore_inode *live = ext2__find_incore__(fs, ino);
+    if (live)
+        live->inode_ = *inode;
+    custody__insert(path, ino, inode);
+}
+static int ext2__chmod(struct vfs_mount *mount, const char *path, u32 mode)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_inval;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u32 ino = 0;
+    struct ext2_inode inode;
+    int rres = ext2__resolve_path(fs, path, &ino, &inode);
+    if (rres != 0)
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return rres;
+    }
+    if (inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
+        cur_task->euid_ != inode.i_uid_)
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        mode &= ~06000U;
+    inode.i_mode_ = (u16)((inode.i_mode_ & ~07777U) | (mode & 07777U));
+    inode.i_mtime_ = ext2__fetch_unix_time();
+    ext2__commit_inode__(fs, path, ino, &inode);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return 0;
+}
+static int ext2__chown(struct vfs_mount *mount, const char *path, u32 uid, u32 gid)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_inval;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u32 ino = 0;
+    struct ext2_inode inode;
+    int rres = ext2__resolve_path(fs, path, &ino, &inode);
+    if (rres != 0)
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return rres;
+    }
+    if (inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return -err_perm;
+    }
+    if (uid != (u32)-1)
+        inode.i_uid_ = (u16)uid;
+    if (gid != (u32)-1)
+        inode.i_gid_ = (u16)gid;
+    inode.i_mtime_ = ext2__fetch_unix_time();
+    ext2__commit_inode__(fs, path, ino, &inode);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return 0;
+}
+static int ext2__get_flags(struct vfs_mount *mount, const char *path, u32 *out_flags)
+{
+    if (!mount || !mount->fs_data_ || !out_flags)
+        return -err_inval;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u32 ino = 0;
+    struct ext2_inode inode;
+    int rres = ext2__resolve_path(fs, path, &ino, &inode);
+    if (rres == 0)
+        *out_flags = inode.i_flags_;
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return rres;
+}
+static int ext2__set_flags(struct vfs_mount *mount, const char *path, u32 new_flags)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_inval;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u32 ino = 0;
+    struct ext2_inode inode;
+    int rres = ext2__resolve_path(fs, path, &ino, &inode);
+    if (rres != 0)
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return rres;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+    {
+        if (cur_task->euid_ != inode.i_uid_)
+        {
+            spin_unlock_irqrestore(&ext2_lock__, lflags);
+            return -err_perm;
+        }
+        u32 root_only = TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND;
+        if (((inode.i_flags_ ^ new_flags) & root_only) != 0)
+        {
+            spin_unlock_irqrestore(&ext2_lock__, lflags);
+            return -err_perm;
+        }
+    }
+    u32 allowed = TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_NODUMP | TRIESTA_FL_HIDDEN | TRIESTA_FL_SYSTEM | TRIESTA_FL_READONLY;
+    inode.i_flags_ = (inode.i_flags_ & ~allowed) | (new_flags & allowed);
+    ext2__commit_inode__(fs, path, ino, &inode);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return 0;
+}
+static int ext2__utime(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime)
+{
+    if (!mount || !mount->fs_data_)
+        return -err_inval;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u32 ino = 0;
+    struct ext2_inode inode;
+    int rres = ext2__resolve_path(fs, path, &ino, &inode);
+    if (rres != 0)
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return rres;
+    }
+    if (inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
+        cur_task->euid_ != inode.i_uid_ && ext2__check_perm(&inode, O_WRONLY, cur_task) != 0)
+    {
+        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        return -err_acces;
+    }
+    u32 now = ext2__fetch_unix_time();
+    inode.i_atime_ = atime ? atime : now;
+    inode.i_mtime_ = mtime ? mtime : now;
+    ext2__commit_inode__(fs, path, ino, &inode);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return 0;
+}
+// locked ->
+static int ext2__stat__(struct vfs_mount *mount, const char *path, struct stat *out_st)
+{
+    if (!mount || !mount->fs_data_ || !out_st)
+        return -err_inval;
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u32 ino = 0;
+    struct ext2_inode inode;
+    int sres = ext2__resolve_path(fs, path, &ino, &inode);
+    if (sres != 0)
+        return sres;
+    out_st->size_ = inode.i_size_;
+    out_st->is_dir_ = (inode.i_mode_ & EXT2_S_IFDIR) ? 1 : 0;
+    out_st->mode_ = inode.i_mode_;
+    out_st->uid_ = inode.i_uid_;
+    out_st->gid_ = inode.i_gid_;
+    out_st->mtime_ = inode.i_mtime_;
+    out_st->st_dev_ = (u32)(fs->drive_ + 1);
+    out_st->st_ino_ = ino;
+    return 0;
+}
+static int ext2__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+{
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    int res = ext2__readdir__(mount, path, entries, max_entries);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return res;
+}
+static int ext2__stat(struct vfs_mount *mount, const char *path, struct stat *out_st)
+{
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    int res = ext2__stat__(mount, path, out_st);
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    return res;
+}
+struct vfs_fs_ops ext2_fs_ops__ =
+    {
+        .name_ = "ext2",
+        .mount_ = ext2__mount,
+        .open_node_ = ext2__open_node,
+        .readdir_ = ext2__readdir,
+        .mkdir_ = ext2__mkdir,
+        .mkdir_mode_ = ext2__mkdir_mode,
+        .unlink_ = ext2__unlink,
+        .rename_ = ext2__rename,
+        .stat_ = ext2__stat,
+        .chmod_ = ext2__chmod,
+        .chown_ = ext2__chown,
+        .get_flags_ = ext2__get_flags,
+        .set_flags_ = ext2__set_flags,
+        .utime_ = ext2__utime};
+
+// end
