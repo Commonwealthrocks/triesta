@@ -120,9 +120,83 @@ static int ext2__node_truncate(struct vfs_node *node, u32 new_sz)
         mfree_kern(zeros);
     }
     ic->is_dirty_ = true;
+    custody__update_ino(fh->fs_, fh->ino_, &ic->inode_);
     node->size_ = ic->inode_.i_size_;
     if (node->position_ > node->size_)
         node->position_ = node->size_;
+    spin_unlock_irqrestore(lk, flags);
+    return 0;
+}
+static int ext2__node_fchmod(struct vfs_node *node, u32 mode)
+{
+    if (!node || !node->ptr_)
+        return -err_badf;
+    struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    smp_spinlock_t *lk = fh->fs_ ? &fh->fs_->lock_ : &ext2_lock__;
+    irq_flags_t flags;
+    spin_lock_irqsave(lk, &flags);
+    struct ext2_incore_inode *ic = fh->ic_;
+    if (!ic)
+    {
+        spin_unlock_irqrestore(lk, flags);
+        return -err_badf;
+    }
+    if (ic->inode_.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+    {
+        spin_unlock_irqrestore(lk, flags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
+        cur_task->euid_ != ic->inode_.i_uid_)
+    {
+        spin_unlock_irqrestore(lk, flags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        mode &= ~06000U;
+    ic->inode_.i_mode_ = (u16)((ic->inode_.i_mode_ & ~07777U) | (mode & 07777U));
+    ic->inode_.i_mtime_ = ext2__fetch_unix_time();
+    ext2__write_inode(fh->fs_, fh->ino_, &ic->inode_);
+    custody__update_ino(fh->fs_, fh->ino_, &ic->inode_);
+    node->mode_ = ic->inode_.i_mode_;
+    node->mtime_ = ic->inode_.i_mtime_;
+    spin_unlock_irqrestore(lk, flags);
+    return 0;
+}
+static int ext2__node_fchown(struct vfs_node *node, u32 uid, u32 gid)
+{
+    if (!node || !node->ptr_)
+        return -err_badf;
+    struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    smp_spinlock_t *lk = fh->fs_ ? &fh->fs_->lock_ : &ext2_lock__;
+    irq_flags_t flags;
+    spin_lock_irqsave(lk, &flags);
+    struct ext2_incore_inode *ic = fh->ic_;
+    if (!ic)
+    {
+        spin_unlock_irqrestore(lk, flags);
+        return -err_badf;
+    }
+    if (ic->inode_.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+    {
+        spin_unlock_irqrestore(lk, flags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+    {
+        spin_unlock_irqrestore(lk, flags);
+        return -err_perm;
+    }
+    if (uid != (u32)-1)
+        ic->inode_.i_uid_ = (u16)uid;
+    if (gid != (u32)-1)
+        ic->inode_.i_gid_ = (u16)gid;
+    ic->inode_.i_mtime_ = ext2__fetch_unix_time();
+    ext2__write_inode(fh->fs_, fh->ino_, &ic->inode_);
+    custody__update_ino(fh->fs_, fh->ino_, &ic->inode_);
+    node->uid_ = ic->inode_.i_uid_;
+    node->gid_ = ic->inode_.i_gid_;
+    node->mtime_ = ic->inode_.i_mtime_;
     spin_unlock_irqrestore(lk, flags);
     return 0;
 }
@@ -142,6 +216,8 @@ static void ext2__node_close(struct vfs_node *node)
         {
             ext2__write_inode(fh->fs_, fh->ino_, &ic->inode_);
             ic->is_dirty_ = false;
+            if (!ic->is_unlinked_)
+                custody__update_ino(fh->fs_, fh->ino_, &ic->inode_);
         }
         if (fh->path_[0] != '\0' && !ic->is_unlinked_)
             custody__insert(fh->fs_, fh->path_, fh->ino_, &ic->inode_);
@@ -175,7 +251,7 @@ static int ext2__mount(int drive, struct vfs_mount *mount)
     if (bcache__read_sects(drive, 2, 2, sb_buf) != 0)
         return -err_io;
     struct ext2_superblock *sb = (struct ext2_superblock *)sb_buf;
-    if (sb->s_magic_ != EXT2_MAGIC || sb->s_log_block_size_ > 6 || sb->s_blocks_per_group_ == 0 || sb->s_inodes_per_group_ == 0 || sb->s_blocks_count_ == 0)
+    if (sb->s_magic_ != EXT2_MAGIC || sb->s_log_block_size_ > 2 || sb->s_blocks_per_group_ == 0 || sb->s_inodes_per_group_ == 0 || sb->s_blocks_count_ == 0)
         return -err_inval;
     u32 blk_sz = 1024U << sb->s_log_block_size_;
     if (sb->s_blocks_per_group_ > blk_sz * 8U || sb->s_inodes_per_group_ > blk_sz * 8U || sb->s_first_data_block_ >= sb->s_blocks_count_)
@@ -365,6 +441,7 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
             struct ext2_incore_inode *live = ext2__find_incore__(fs, ino);
             if (live)
                 live->inode_ = inode;
+            custody__update_ino(fs, ino, &inode);
             custody__insert(fs, path, ino, &inode);
         }
     }
@@ -410,6 +487,8 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
     node->write_ = ext2__node_write;
     node->close_ = ext2__node_close;
     node->truncate_ = ext2__node_truncate;
+    node->fchmod_ = ext2__node_fchmod;
+    node->fchown_ = ext2__node_fchown;
     node->ptr_ = fh;
     *out_node = node;
     return 0;
