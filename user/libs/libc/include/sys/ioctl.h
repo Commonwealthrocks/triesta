@@ -1,5 +1,5 @@
 // ioctl.h
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #pragma once
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414
@@ -22,7 +22,7 @@ struct winsize
 extern "C"
 {
 #endif
-    int ioctl(int fd, unsigned long request, void *arg);
+    int ioctl(int fd, unsigned long request, ...);
 #ifdef __cplusplus
 }
 #endif
