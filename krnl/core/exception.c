@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -87,7 +87,7 @@ void exception_handler(struct exc_regs *regs)
         if (!is_handled)
         {
             u64 cur_heap = task__heap_end(cur_task);
-            bool is_stack = (cr2 >= (0x8000000000ULL - 0x800000ULL) && cr2 < 0x8000000000ULL);
+            bool is_stack = (cr2 >= (0x8000000000ULL - 0x2000000ULL) && cr2 < 0x8000000000ULL);
             bool is_heap = (cur_heap > 0x800000000ULL && cr2 >= 0x800000000ULL && cr2 < cur_heap);
             if ((regs->err_code_ & 1) == 0 && cr2 >= 0x400000000ULL && cr2 < 0x8000000000ULL)
             {
