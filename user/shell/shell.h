@@ -8,6 +8,9 @@
 #define HISTORY_MAX 256
 #define SHELL_MAX_ALIASES 64
 #define SHELL_LINE_MAX 32768
+#define SHELL_VARNAME_MAX 512
+#define SHELL_CTL_ESC '\x01'
+#define SHELL_CTL_DELIM '\x02'
 extern char shell_history__[HISTORY_MAX][1024];
 extern int shell_history_cnt__;
 extern int shell_last_exit__;
@@ -81,6 +84,7 @@ i64 shell__eval_arith(const char *expr);
 int shell__split_argv(const char *input, char *out_storage, usize storage_sz, char **out_argv, int max_args);
 int shell__split_ifs(const char *input, char *out_buf, usize cap, char **out_argv, int max_args);
 int shell__normalize_exit(int rc);
+char *shell__find_chain_op(char *str, int *out_op);
 bool shell__try_posix_ctrl(char *input, int *out_rc);
 int shell__exec_posix_block(const char *src);
 void shell__sync_cwd(void);
