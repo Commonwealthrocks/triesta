@@ -1,5 +1,5 @@
 // fat32_write.inc
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 // locked fat32_lock__ ->
 static u32 fat32__alloc_cluster__(struct fat32_fs_info *fs)
 {
@@ -233,6 +233,7 @@ static u32 fat32__create_entry__(struct fat32_fs_info *fs, u32 parent_cluster, c
 {
     return fat32__create_entry_ext__(fs, parent_cluster, name, is_dir, 0, 0, 0, is_dir);
 }
+static int fat32__unlink__(struct fat32_fs_info *fs, const char *path);
 // locked fat32_lock__ ->
 static int fat32__rename__(struct fat32_fs_info *fs, const char *old_path, const char *new_path)
 {
@@ -289,8 +290,20 @@ static int fat32__rename__(struct fat32_fs_info *fs, const char *old_path, const
     }
     if (p_cluster_new == 0 || new_filename[0] == '\0')
         return -err_noent;
-    if (fat32__resolve_path__(fs, new_path, 0, 0) != 0)
-        return -err_exist;
+    bool dest_is_dir = false;
+    u32 dest_cluster = fat32__resolve_path__(fs, new_path, 0, &dest_is_dir);
+    if (dest_cluster != 0)
+    {
+        if (dest_cluster == target_cluster)
+            return 0;
+        if (is_dir && !dest_is_dir)
+            return -err_notdir;
+        if (!is_dir && dest_is_dir)
+            return -err_isdir;
+        int ures = fat32__unlink__(fs, new_path);
+        if (ures < 0)
+            return ures;
+    }
     u32 cluster_size = (u32)fs->bpb_.sectors_per_cluster_ * fs->bpb_.bytes_per_sector_;
     u8 *cluster_buf = (u8 *)malloc_kern(cluster_size);
     if (!cluster_buf)
