@@ -1,5 +1,5 @@
 // kill.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -70,7 +70,12 @@ int main(int argc, char **argv)
     int sig = SIGTERM;
     bool has_sig = false;
     bool is_end_opts = false;
-    int pids[64];
+    int *pids = (int *)malloc(sizeof(int) * (usize)(argc > 1 ? argc : 1));
+    if (!pids)
+    {
+        cmd__err_errno("kill", ENOMEM, "out of memory");
+        return 1;
+    }
     int npids = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -113,25 +118,28 @@ int main(int argc, char **argv)
                 continue;
             }
             int pv = 0;
-            if (is_pid_token(a, &pv) && npids < 64)
+            if (is_pid_token(a, &pv))
             {
                 pids[npids++] = pv;
                 continue;
             }
             cmd__err("kill", "invalid signal or PID '%s'", a);
+            free(pids);
             return 1;
         }
         int pv = 0;
-        if (is_pid_token(a, &pv) && npids < 64)
+        if (is_pid_token(a, &pv))
             pids[npids++] = pv;
         else
         {
             cmd__err("kill", "invalid PID '%s'", a);
+            free(pids);
             return 1;
         }
     }
     if (npids == 0)
     {
+        free(pids);
         cmd__err("kill", "invalid or missing PID");
         return 1;
     }
