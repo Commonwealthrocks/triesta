@@ -1,11 +1,12 @@
 // uname.c
-// last updated: 02/12/2026
+// last updated: 04/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/utsname.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#define CMD_NO_FS_PROBE 1
 #include "cmd_common.h"
 static void print_help(void)
 {
