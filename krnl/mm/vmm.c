@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "vmm.h"
 #include "page_cache.h"
 #include "pmm.h"
@@ -80,7 +80,7 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
 {
     if (!parent_pml4)
         return 0;
-    u64 *new_pml4 = (u64 *)pmm__malloc_page();
+    u64 *new_pml4 = (u64 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
     if (!new_pml4)
         return 0;
     for (int i = 0; i < 512; i++)
@@ -93,7 +93,7 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
             continue;
         }
         u64 *old_pdpt = (u64 *)(parent_pml4[i] & PTE_ADDR_MASK);
-        u64 *new_pdpt = (u64 *)pmm__malloc_page();
+        u64 *new_pdpt = (u64 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
         if (!new_pdpt)
         {
             rm_pml4(new_pml4);
@@ -112,7 +112,7 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
             if (!(old_pdpt[j] & PAGE_PRESENT))
                 continue;
             u64 *old_pd = (u64 *)(old_pdpt[j] & PTE_ADDR_MASK);
-            u64 *new_pd = (u64 *)pmm__malloc_page();
+            u64 *new_pd = (u64 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
             if (!new_pd)
             {
                 rm_pml4(new_pml4);
@@ -129,7 +129,7 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
                     continue;
                 }
                 u64 *old_pt = (u64 *)(old_pd[k] & PTE_ADDR_MASK);
-                u64 *new_pt = (u64 *)pmm__malloc_page();
+                u64 *new_pt = (u64 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
                 if (!new_pt)
                 {
                     rm_pml4(new_pml4);
@@ -204,7 +204,7 @@ bool vmm__handle_cow(u64 *pml4, u64 fault_addr)
     u64 deferred_free = 0;
     if (pmm__fetch_ref(old_paddr) > 1)
     {
-        void *new_page = pmm__malloc_page_raw();
+        void *new_page = pmm__malloc_page_raw_flags(PMM_NO_RECLAIM);
         if (!new_page)
         {
             spin_unlock_irqrestore(&cow_lock__, flags);
@@ -276,7 +276,7 @@ static bool vmm__map_page_locked(u64 *pml4, u64 vaddr, u64 paddr, u64 flags, u64
     u64 inter_flags = PAGE_PRESENT | PAGE_WRITE | (is_user_tree ? PAGE_USER : 0ULL);
     if (!(pml4[pml4_idx] & PAGE_PRESENT))
     {
-        u64 *pdpt = (u64 *)pmm__malloc_page();
+        u64 *pdpt = (u64 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
         if (!pdpt)
             return false;
         pml4[pml4_idx] = ((u64)pdpt & ~0xFFFULL) | inter_flags;
@@ -291,7 +291,7 @@ static bool vmm__map_page_locked(u64 *pml4, u64 vaddr, u64 paddr, u64 flags, u64
     u64 *pdpt = (u64 *)(pml4[pml4_idx] & PTE_ADDR_MASK);
     if (!(pdpt[pdpt_idx] & PAGE_PRESENT))
     {
-        u64 *pd = (u64 *)pmm__malloc_page();
+        u64 *pd = (u64 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
         if (!pd)
             return false;
         pdpt[pdpt_idx] = ((u64)pd & PTE_ADDR_MASK) | inter_flags;
@@ -308,7 +308,7 @@ static bool vmm__map_page_locked(u64 *pml4, u64 vaddr, u64 paddr, u64 flags, u64
         return false;
     if (!(pd[pd_idx] & PAGE_PRESENT))
     {
-        u64 *pt = (u64 *)pmm__malloc_page();
+        u64 *pt = (u64 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
         if (!pt)
             return false;
         pd[pd_idx] = ((u64)pt & PTE_ADDR_MASK) | inter_flags;
@@ -389,7 +389,7 @@ bool vmm__try_alloc_demand_page(u64 *pml4, u64 fault_addr, u64 page_flags)
         spin_unlock_irqrestore(&cow_lock__, flags);
         return is_ok;
     }
-    void *phys = pmm__malloc_page();
+    void *phys = pmm__malloc_page_flags(PMM_NO_RECLAIM);
     if (!phys)
     {
         spin_unlock_irqrestore(&cow_lock__, flags);
