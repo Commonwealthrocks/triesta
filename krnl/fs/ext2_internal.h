@@ -1,5 +1,5 @@
 // ext2_internal.h
-// last updated: 03/12/2026
+// last updated: 04/12/2026
 #pragma once
 #include "ext2.h"
 #include "core/task.h"
@@ -39,6 +39,7 @@ void ext2__free_blk(struct ext2_fs_info *fs, u32 blk_num);
 u32 ext2__alloc_inode(struct ext2_fs_info *fs, bool is_dir);
 void ext2__free_inode(struct ext2_fs_info *fs, u32 ino, bool is_dir);
 void ext2__inode_trunc(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode);
+void ext2__inode_trunc_to(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u32 new_sz);
 u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u32 blk_idx);
 int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64 off, u32 count, u8 *out_buf);
 int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u64 off, u32 count, const u8 *buf);
@@ -47,6 +48,7 @@ int ext2__resolve_path(struct ext2_fs_info *fs, const char *path, u32 *out_ino, 
 int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow_last, int depth, u32 *out_ino, struct ext2_inode *out_inode, char *out_resolved, int resolved_cap);
 int ext2__read_symlink_target(struct ext2_fs_info *fs, struct ext2_inode *inode, char *out_buf, int buf_cap);
 int ext2__dir_add_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode *dir_inode, const char *name, u32 target_ino, u8 file_type);
+int ext2__dir_replace_entry(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const char *name, u32 target_ino, u8 file_type);
 int ext2__dir_rm_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode *dir_inode, const char *name);
 void ext2__split_path(const char *path, char *out_parent, char *out_name);
 bool is_ext2_dir_empty(struct ext2_fs_info *fs, struct ext2_inode *dir_inode);
