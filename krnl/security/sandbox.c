@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -238,6 +238,11 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_PLEDGE:
     case SYS_UNVEIL:
     case SYS_UMASK:
+    case SYS_THREAD_CREATE:
+    case SYS_THREAD_EXIT:
+    case SYS_FUTEX:
+    case SYS_GETTID:
+    case SYS_SET_TLS:
         req = PLEDGE_STDIO;
         break;
     case SYS_OPEN:
@@ -246,6 +251,8 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
         req = PLEDGE_RPATH;
         break;
     case SYS_STAT:
+    case SYS_LSTAT:
+    case SYS_READLINK:
     case SYS_READDIR:
     case SYS_CHDIR:
     case SYS_ACCESS:
@@ -255,6 +262,8 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_RMDIR:
     case SYS_UNLINK:
     case SYS_RENAME:
+    case SYS_LINK:
+    case SYS_SYMLINK:
         req = PLEDGE_CPATH;
         break;
     case SYS_DNS_RESOLVE:
