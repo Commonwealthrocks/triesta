@@ -1,5 +1,5 @@
 // whoami.c
-// last updated: 25/11/2026
+// last updated: 12/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
@@ -11,7 +11,7 @@ int main(int argc, char **argv)
     {
         static const char *const usage[] = {"whoami [options]"};
         static const struct cmd_opt_doc opts[] = {
-            {"-h, --help, /?, /h", "display this help and exit"}};
+            {"-h, --help", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"whoami", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
         return 0;
