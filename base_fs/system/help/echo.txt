@@ -1,0 +1,6 @@
+NAME
+    echo - print text arguments to standard output
+
+SYNOPSIS
+    echo [-n] [string...]
+
