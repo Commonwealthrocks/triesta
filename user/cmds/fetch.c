@@ -1,5 +1,5 @@
 // fetch.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <stdio.h>
@@ -9,10 +9,15 @@
 #include <tls.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: fetch [-i|--insecure] <url>\n");
-    printf("Download content over HTTP or verified TLS (HTTPS).\n");
+    static const char *const usage[] = {"fetch [options] <url>"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-i, --insecure", "disable TLS certificate verification"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"fetch", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static int tcp_connect_host(const char *host, u16 port)
 {
@@ -57,7 +62,7 @@ int main(int argc, char **argv)
     }
     if (!url)
     {
-        print_help();
+        cmd__usage_err("fetch", "missing URL operand");
         return 1;
     }
     bool is_tls = false;
@@ -77,7 +82,7 @@ int main(int argc, char **argv)
     }
     else
     {
-        fprintf(stderr, "fetch: unsupported URL scheme (use http:// or https://)\n");
+        cmd__err("fetch", "unsupported URL scheme (use http:// or https://)");
         return 1;
     }
     const char *slash = strchr(p, '/');
@@ -85,7 +90,7 @@ int main(int argc, char **argv)
     usize auth_len = slash ? (usize)(slash - p) : strlen(p);
     if (auth_len == 0 || auth_len >= 256)
     {
-        fprintf(stderr, "fetch: invalid host in URL\n");
+        cmd__err("fetch", "invalid host in URL");
         return 1;
     }
     char authority[256];
@@ -98,7 +103,7 @@ int main(int argc, char **argv)
         usize hlen = (usize)(colon - authority);
         if (hlen == 0 || hlen >= sizeof(host))
         {
-            fprintf(stderr, "fetch: invalid hostname\n");
+            cmd__err("fetch", "invalid hostname");
             return 1;
         }
         memcpy(host, authority, hlen);
@@ -106,7 +111,7 @@ int main(int argc, char **argv)
         long parsed_port = strtol(colon + 1, NULL, 10);
         if (parsed_port <= 0 || parsed_port > 65535)
         {
-            fprintf(stderr, "fetch: invalid port '%s'\n", colon + 1);
+            cmd__err("fetch", "invalid port '%s'", colon + 1);
             return 1;
         }
         port = (u16)parsed_port;
@@ -116,7 +121,7 @@ int main(int argc, char **argv)
     int sock = tcp_connect_host(host, port);
     if (sock < 0)
     {
-        fprintf(stderr, "fetch: failed to connect to %s:%u\n", host, (u32)port);
+        cmd__err("fetch", "failed to connect to %s:%u", host, (u32)port);
         return 1;
     }
     tls_ctx *tls = NULL;
@@ -125,7 +130,7 @@ int main(int argc, char **argv)
         tls = tls_connect_ex(sock, host, TRIESTA_DEFAULT_CA_BUNDLE, should_verify ? 1 : 0);
         if (!tls)
         {
-            fprintf(stderr, "fetch: TLS connection/verification failed for %s\n", host);
+            cmd__err("fetch", "TLS connection or verification failed for %s", host);
             close(sock);
             return 1;
         }
@@ -134,7 +139,7 @@ int main(int argc, char **argv)
     int req_len = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: TriestaOS-fetch/2.0\r\nConnection: close\r\n\r\n", path, authority);
     if (req_len <= 0 || (usize)req_len >= sizeof(req))
     {
-        fprintf(stderr, "fetch: HTTP request too large\n");
+        cmd__err("fetch", "HTTP request too large");
         if (tls)
             tls_close(tls);
         close(sock);
@@ -143,7 +148,7 @@ int main(int argc, char **argv)
     i64 sent = is_tls ? tls_send(tls, req, (usize)req_len) : send(sock, req, (usize)req_len, 0);
     if (sent < 0)
     {
-        fprintf(stderr, "fetch: failed to send request\n");
+        cmd__err("fetch", "failed to send request");
         if (tls)
             tls_close(tls);
         close(sock);
