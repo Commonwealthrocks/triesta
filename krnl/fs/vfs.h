@@ -1,8 +1,9 @@
 // vfs.h
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
+#include "core/wait.h"
 #define O_RDONLY 0x0000
 #define O_WRONLY 0x0001
 #define O_RDWR 0x0002
@@ -79,7 +80,8 @@ struct vfs_node
     int is_pty_;
     int is_socket_;
     int refcount_;
-    smp_spinlock_t io_lock__;
+    u32 epoll_watch_cnt_;
+    struct kmutex io_lock__;
     struct vfs_mount *mount_;
     char vfs_path_[256];
     void *ptr_;
@@ -224,6 +226,10 @@ int vfs__match_drive_for_path(const char *canon_path, char *out_label, int label
 struct vfs_mount *vfs__find_mount_by_drive(const char *label_or_id);
 bool is_vfs_mount_alive(const struct vfs_mount *m, u32 mount_id);
 u32 poll__eval_node(struct vfs_node *node, int fd, u32 req_events);
+void poll__notify(void);
+u64 poll__fetch_gen(void);
+void poll__wait_gen(u64 seen_gen, bool has_timeout, u64 wake_tick);
+u64 timerfd__next_wake_tick(struct vfs_node *node);
 u32 vfs__fetch_unix_time(void);
 
 // end
