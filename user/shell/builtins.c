@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -1089,7 +1089,10 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             char *p = input + 5;
             while (*p == ' ')
                 p++;
-            jid = (*p == '%') ? atoi(p + 1) : atoi(p);
+            if (*p == '%' && (p[1] == '+' || p[1] == '%' || p[1] == '\0'))
+                jid = 0;
+            else
+                jid = (*p == '%') ? atoi(p + 1) : atoi(p);
         }
         *out_exit_code = jobs__wait(jid);
         return true;
@@ -1114,7 +1117,10 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             char *p = input + 3;
             while (*p == ' ')
                 p++;
-            jid = (*p == '%') ? atoi(p + 1) : atoi(p);
+            if (*p == '%' && (p[1] == '+' || p[1] == '%' || p[1] == '\0'))
+                jid = 0;
+            else
+                jid = (*p == '%') ? atoi(p + 1) : atoi(p);
         }
         *out_exit_code = is_bg ? jobs__bg(jid) : jobs__fg(jid);
         return true;
