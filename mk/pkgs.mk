@@ -1,5 +1,5 @@
 ## pkgs.mk
-## last updated: 26/12/2026
+## last updated: 27/12/2026
 PKG_LIBC_ISYSTEM = -isystem user/libs/libc/include -isystem user/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
 PKG_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(PKG_LIBC_ISYSTEM)
 PKG_PIC_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(PKG_LIBC_ISYSTEM)
@@ -338,6 +338,10 @@ JQ_STAMP = $(OBJ_DIR)/pkgs/jq.stamp
 FILE_STAMP = $(OBJ_DIR)/pkgs/file.stamp
 VIM_STAMP = $(OBJ_DIR)/pkgs/vim.stamp
 RSYNC_STAMP = $(OBJ_DIR)/pkgs/rsync.stamp
+SOCAT_STAMP = $(OBJ_DIR)/pkgs/socat.stamp
+IPERF3_STAMP = $(OBJ_DIR)/pkgs/iperf3.stamp
+LIGHTTPD_STAMP = $(OBJ_DIR)/pkgs/lighttpd.stamp
+VALKEY_STAMP = $(OBJ_DIR)/pkgs/valkey.stamp
 $(MAKE_STAMP): pkgs/make/VERSION pkgs/make/build.sh
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/make/build.sh
@@ -469,6 +473,22 @@ $(VIM_STAMP): pkgs/vim/VERSION pkgs/vim/SHA256 pkgs/vim/build.sh | $(LIBNCURSES_
 $(RSYNC_STAMP): pkgs/rsync/VERSION pkgs/rsync/SHA256 pkgs/rsync/build.sh | $(LIBZ_A) $(ZSTD_STAMP) $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/rsync/build.sh
+	@touch $@
+$(SOCAT_STAMP): pkgs/socat/VERSION pkgs/socat/SHA256 pkgs/socat/build.sh | $(READLINE_STAMP) $(LIBNCURSES_A) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/socat/build.sh
+	@touch $@
+$(IPERF3_STAMP): pkgs/iperf3/VERSION pkgs/iperf3/SHA256 pkgs/iperf3/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/iperf3/build.sh
+	@touch $@
+$(LIGHTTPD_STAMP): pkgs/lighttpd/VERSION pkgs/lighttpd/SHA256 pkgs/lighttpd/build.sh | $(LIBMBEDTLS_A) $(LIBZ_A) $(ZSTD_STAMP) $(PCRE2_STAMP) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/lighttpd/build.sh
+	@touch $@
+$(VALKEY_STAMP): pkgs/valkey/VERSION pkgs/valkey/SHA256 pkgs/valkey/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/valkey/build.sh
 	@touch $@
 
 ## end
