@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -915,6 +915,37 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             {"-h, --help, /?", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"exit", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
+        *out_exit_code = 0;
+        return true;
+    }
+    if (strcmp(input, "return") == 0 || has_prefix(input, "return ") || has_prefix(input, "return\t"))
+    {
+        const char *arg = input + 6;
+        while (*arg == ' ' || *arg == '\t')
+            arg++;
+        int code = shell_last_exit__;
+        if (*arg)
+            code = (int)(strtol(arg, NULL, 10) & 0xFF);
+        shell_func_returning__ = true;
+        shell_func_retcode__ = code;
+        *out_exit_code = code;
+        return true;
+    }
+    if (has_prefix(input, "local "))
+    {
+        char *abuf = (char *)malloc(SHELL_LINE_MAX);
+        char **av = (char **)malloc(128 * sizeof(char *));
+        if (abuf && av)
+        {
+            int ac = shell__split_argv(input + 6, abuf, SHELL_LINE_MAX, av, 128);
+            for (int k = 0; k < ac; k++)
+            {
+                if (strchr(av[k], '='))
+                    builtin__set_env_assign(av[k]);
+            }
+        }
+        free(abuf);
+        free(av);
         *out_exit_code = 0;
         return true;
     }
