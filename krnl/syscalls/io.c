@@ -9,6 +9,7 @@
 #include "security/sandbox.h"
 #include "fs/vfs.h"
 #include "fs/devfs.h"
+#include "fs/flock.h"
 #include "fs/pipe.h"
 #include "core/serial.h"
 #include "mm/heap.h"
@@ -717,7 +718,29 @@ u64 sys_dup_handler(u64 arg1, u64 arg2, u64 arg3)
 }
 u64 sys_fcntl_handler(u64 arg1, u64 arg2, u64 arg3)
 {
-    return (u64)vfs__fcntl((int)arg1, (int)arg2, (i64)arg3);
+    int fd = (int)arg1;
+    int cmd = (int)arg2;
+    if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW)
+    {
+        struct kflock *user_fl = (struct kflock *)arg3;
+        if (!user_fl)
+            return (u64)-err_fault;
+        struct kflock kfl;
+        if (uaccess__from_user(&kfl, user_fl, sizeof(kfl)) != 0)
+            return (u64)-err_fault;
+        struct vfs_node *node = vfs__get_fd(fd);
+        if (!node)
+            return (u64)-err_badf;
+        int rc = flock__posix(node, cmd, &kfl);
+        vfs__rel_node(node);
+        if (rc == 0 && cmd == F_GETLK)
+        {
+            if (uaccess__to_user(user_fl, &kfl, sizeof(kfl)) != 0)
+                return (u64)-err_fault;
+        }
+        return (u64)rc;
+    }
+    return (u64)vfs__fcntl(fd, cmd, (i64)arg3);
 }
 u64 sys_rmdir_handler(u64 arg1, u64 arg2, u64 arg3)
 {
