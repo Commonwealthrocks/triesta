@@ -1,0 +1,142 @@
+// session.c
+// last updated: 17/11/2026
+#include "telnetd.h"
+void telnet__run_session(int client_sock, const char *username, int uid)
+{
+    setuser(uid, username);
+    char home_dir[128];
+    if (uid == 0)
+        strcpy(home_dir, "/");
+    else
+        snprintf(home_dir, sizeof(home_dir), "/Users/%s", username);
+    chdir(home_dir);
+    telnet__send_str(client_sock, "\r\n");
+    telnet__send_str(client_sock, "=====================================================\r\n");
+    telnet__send_str(client_sock, "  TriestaOS [Version 0.1.0] (Headless Edition)\r\n");
+    telnet__send_str(client_sock, "  Connected to remote terminal daemon (telnetd)\r\n");
+    telnet__send_str(client_sock, "=====================================================\r\n\r\n");
+    int master_fd = -1;
+    int slave_fd = -1;
+    struct winsize ws = session_ws__;
+    if (ws.ws_row == 0)
+        ws.ws_row = 25;
+    if (ws.ws_col == 0)
+        ws.ws_col = 80;
+    if (openpty(&master_fd, &slave_fd, NULL, NULL, &ws) < 0)
+    {
+        telnet__send_str(client_sock, "telnetd: failed to allocate PTY\r\n");
+        return;
+    }
+    dup2(slave_fd, 0);
+    dup2(slave_fd, 1);
+    dup2(slave_fd, 2);
+    char cmdline[64];
+    snprintf(cmdline, sizeof(cmdline), "shell -u %s", username);
+    int child_pid = spawn("/System/shell.elf", cmdline);
+    dup2(-1, 0);
+    dup2(-1, 1);
+    dup2(-1, 2);
+    close(slave_fd);
+    if (child_pid <= 0)
+    {
+        close(master_fd);
+        telnet__send_str(client_sock, "telnetd: failed to spawn /System/shell.elf\r\n");
+        return;
+    }
+    char net_buf[256];
+    char pty_buf[256];
+    for (;;)
+    {
+        bool has_activity = false;
+        i64 rx = recv(client_sock, net_buf, sizeof(net_buf), MSG_DONTWAIT);
+        if (rx > 0)
+        {
+            has_activity = true;
+            char out_buf[256];
+            int out_len = 0;
+            for (int i = 0; i < rx; i++)
+            {
+                u8 c = (u8)net_buf[i];
+                if (c == TELNET_IAC)
+                {
+                    if (i + 1 < rx)
+                    {
+                        u8 cmd = (u8)net_buf[++i];
+                        if (cmd == TELNET_DO || cmd == TELNET_DONT || cmd == TELNET_WILL || cmd == TELNET_WONT)
+                        {
+                            if (i + 1 < rx)
+                                i++;
+                        }
+                        else if (cmd == TELNET_SB)
+                        {
+                            if (i + 5 < rx && (u8)net_buf[i + 1] == TELOPT_NAWS)
+                            {
+                                u16 cols = ((u8)net_buf[i + 2] << 8) | (u8)net_buf[i + 3];
+                                u16 rows = ((u8)net_buf[i + 4] << 8) | (u8)net_buf[i + 5];
+                                if (cols > 0 && rows > 0)
+                                {
+                                    struct winsize naws_ws;
+                                    naws_ws.ws_col = cols;
+                                    naws_ws.ws_row = rows;
+                                    naws_ws.ws_xpixel = 0;
+                                    naws_ws.ws_ypixel = 0;
+                                    ioctl(master_fd, TIOCSWINSZ, &naws_ws);
+                                }
+                            }
+                            while (i < rx)
+                            {
+                                if ((u8)net_buf[i] == TELNET_IAC && i + 1 < rx && (u8)net_buf[i + 1] == TELNET_SE)
+                                {
+                                    i++;
+                                    break;
+                                }
+                                i++;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (c == '\r')
+                {
+                    if (i + 1 < rx && (net_buf[i + 1] == '\0' || net_buf[i + 1] == '\n'))
+                        i++;
+                    out_buf[out_len++] = '\n';
+                }
+                else
+                    out_buf[out_len++] = (char)c;
+            }
+            if (out_len > 0)
+                write(master_fd, out_buf, (usize)out_len);
+        }
+        else if (rx == 0)
+        {
+            kill(child_pid, 9);
+            break;
+        }
+        int n = read(master_fd, pty_buf, sizeof(pty_buf));
+        if (n > 0)
+        {
+            has_activity = true;
+            telnet__send(client_sock, pty_buf, n);
+        }
+        else if (n == 0)
+            break;
+        int status = 0;
+        int r = waitpid(child_pid, &status, WNOHANG);
+        if (r == child_pid || r == -1)
+        {
+            while ((n = read(master_fd, pty_buf, sizeof(pty_buf))) > 0)
+                telnet__send(client_sock, pty_buf, n);
+            break;
+        }
+        if (!has_activity)
+            sleep(10);
+    }
+    close(master_fd);
+    int status = 0;
+    waitpid(child_pid, &status, 0);
+    setuser(0, "root");
+    chdir("/");
+}
+
+// end
