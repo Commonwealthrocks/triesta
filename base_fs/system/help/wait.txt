@@ -1,0 +1,17 @@
+NAME
+    wait - wait for background jobs or processes to complete
+
+SYNOPSIS
+    wait [job_id | pid]
+
+DESCRIPTION
+    Waits for the specified background job (%1, %2) or process ID to finish.
+    If no argument is given, waits for all active background jobs in the current shell.
+
+OPTIONS
+    -h, /?, --help  Show help information
+
+EXAMPLES
+    wait %1
+    wait
+
