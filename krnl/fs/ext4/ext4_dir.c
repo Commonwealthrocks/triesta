@@ -1,5 +1,5 @@
 // ext4_dir.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -464,7 +464,7 @@ int ext4__resolve_path(struct ext4_fs_info *fs, const char *path, bool follow_la
             return -err_noent;
         }
     }
-    struct ext4_path_work *wk = (struct ext4_path_work *)malloc_kern(sizeof(*wk));
+    struct ext4_path_work *wk = (struct ext4_path_work *)malloc_kern_raw(sizeof(*wk));
     if (!wk)
         return -err_nomem;
     strncpy(wk->cur_path_, path, sizeof(wk->cur_path_) - 1);
