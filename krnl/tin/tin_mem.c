@@ -1,5 +1,5 @@
 // tin_mem.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "tin/tin_obj.h"
 #include "arch/smp.h"
 #include "arch/tsc.h"
@@ -467,7 +467,7 @@ u64 sys_tin__mem_map(u64 arg1, u64 arg2, u64 arg3)
         u64 paddr = 0;
         if (is_priv)
         {
-            void *p = pmm__malloc_page();
+            void *p = pmm__malloc_page_flags(PMM_NO_RECLAIM);
             if (!p)
             {
                 for (u64 j = 0; j < i; j++)
@@ -761,7 +761,7 @@ static int ensure_sysinfo_page(void)
     spin_lock_irqsave(&sysinfo_init_lock__, &f);
     if (!sysinfo_ready__)
     {
-        void *page = pmm__malloc_page();
+        void *page = pmm__malloc_page_flags(PMM_NO_RECLAIM);
         if (!page)
         {
             spin_unlock_irqrestore(&sysinfo_init_lock__, f);
