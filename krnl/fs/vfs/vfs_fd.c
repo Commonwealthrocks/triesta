@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -111,6 +111,22 @@ int vfs__alloc_fd(struct vfs_node *node)
 {
     return vfs__install_fd(node, 0);
 }
+void vfs__clone_fds(struct vfs_node **dst_fds, u8 *dst_flags, struct vfs_node *const *src_fds, const u8 *src_flags)
+{
+    if (!dst_fds || !src_fds)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&fd_lock__, &flags);
+    for (int i = 0; i < MAX_FD; i++)
+    {
+        dst_fds[i] = src_fds[i];
+        if (dst_flags)
+            dst_flags[i] = src_flags ? src_flags[i] : 0;
+        if (dst_fds[i])
+            __sync_add_and_fetch(&dst_fds[i]->refcount_, 1);
+    }
+    spin_unlock_irqrestore(&fd_lock__, flags);
+}
 void vfs__close(int fd)
 {
     if (fd < 0 || fd >= MAX_FD)
@@ -194,64 +210,97 @@ int vfs__dup_min(int oldfd, int minfd, int cloexec)
 }
 int vfs__fcntl(int fd, int cmd, i64 arg)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    u8 *fd_flags = vfs__fetch_cur_fd_flags();
     if (fd < 0 || fd >= MAX_FD)
         return -err_badf;
-    if (!fds[fd])
+    irq_flags_t flags;
+    spin_lock_irqsave(&fd_lock__, &flags);
+    struct vfs_node **fds = vfs__fetch_cur_fds();
+    u8 *fd_flags = vfs__fetch_cur_fd_flags();
+    struct vfs_node *node = fds ? fds[fd] : 0;
+    if (!node)
     {
-        if (fd >= 0 && fd <= 2)
+        if (fd >= 0 && fd <= 2 && fd_flags)
         {
+            int res = -err_inval;
             switch (cmd)
             {
             case F_GETFD:
-                return (int)(fd_flags[fd] & FD_CLOEXEC);
+                res = (int)(fd_flags[fd] & FD_CLOEXEC);
+                break;
             case F_SETFD:
                 if (arg & FD_CLOEXEC)
                     fd_flags[fd] |= FD_CLOEXEC;
                 else
                     fd_flags[fd] &= (u8)~FD_CLOEXEC;
-                return 0;
+                res = 0;
+                break;
             case F_GETFL:
-                return (fd == 0) ? O_RDONLY : O_WRONLY;
+                res = (fd == 0) ? O_RDONLY : O_WRONLY;
+                break;
             case F_SETFL:
-                return 0;
+                res = 0;
+                break;
             default:
-                return -err_inval;
+                break;
             }
+            spin_unlock_irqrestore(&fd_lock__, flags);
+            return res;
         }
+        spin_unlock_irqrestore(&fd_lock__, flags);
         return -err_badf;
     }
-    struct vfs_node *node = fds[fd];
-    switch (cmd)
+    __sync_add_and_fetch(&node->refcount_, 1);
+    if (cmd == F_GETFD)
     {
-    case F_DUPFD:
-        return vfs__dup_min(fd, (int)arg, 0);
-    case F_DUPFD_CLOEXEC:
-        return vfs__dup_min(fd, (int)arg, 1);
-    case F_GETFD:
-        return (int)(fd_flags[fd] & FD_CLOEXEC);
-    case F_SETFD:
+        int r = (int)(fd_flags[fd] & FD_CLOEXEC);
+        spin_unlock_irqrestore(&fd_lock__, flags);
+        vfs__rel_node(node);
+        return r;
+    }
+    if (cmd == F_SETFD)
+    {
         if (arg & FD_CLOEXEC)
             fd_flags[fd] |= FD_CLOEXEC;
         else
             fd_flags[fd] &= (u8)~FD_CLOEXEC;
+        spin_unlock_irqrestore(&fd_lock__, flags);
+        vfs__rel_node(node);
         return 0;
+    }
+    spin_unlock_irqrestore(&fd_lock__, flags);
+    int res = -err_inval;
+    switch (cmd)
+    {
+    case F_DUPFD:
+        res = vfs__dup_min(fd, (int)arg, 0);
+        break;
+    case F_DUPFD_CLOEXEC:
+        res = vfs__dup_min(fd, (int)arg, 1);
+        break;
     case F_GETFL:
-        return (int)node->flags_;
+        res = (int)node->flags_;
+        break;
     case F_SETFL:
         node->flags_ = (node->flags_ & ~(u32)(O_APPEND | O_NONBLOCK)) | ((u32)arg & (O_APPEND | O_NONBLOCK));
-        return 0;
+        res = 0;
+        break;
     default:
-        return -err_inval;
+        res = -err_inval;
+        break;
     }
+    vfs__rel_node(node);
+    return res;
 }
 bool is_vfs_redirected(int fd)
 {
+    if (fd < 0 || fd >= MAX_FD)
+        return false;
+    irq_flags_t flags;
+    spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fd >= 0 && fd < MAX_FD)
-        return fds[fd] != 0;
-    return false;
+    bool redir = (fds && fds[fd] != 0);
+    spin_unlock_irqrestore(&fd_lock__, flags);
+    return redir;
 }
 int vfs__ioctl(int fd, u64 req, void *arg)
 {
