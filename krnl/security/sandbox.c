@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -8,6 +8,7 @@
 #include "fs/vfs.h"
 #include "mm/heap.h"
 #include "posix/errno.h"
+#include "posix/termios.h"
 extern void path__norm_full(const char *in_path, const char *cwd, char *out_path, int out_sz);
 static int parse_pledge_str(const char *promises, u32 *out_flags)
 {
@@ -209,6 +210,32 @@ bool is_open_pledge_ok(struct task *task, int flags)
     sandbox__abort_pledge(task, SYS_OPEN);
     return false;
 }
+bool is_ioctl_pledge_ok(struct task *task, u64 req)
+{
+    if (!task || !task->is_ring3_ || !task->is_pledge_active_)
+        return true;
+    switch (req)
+    {
+    case TCGETS:
+    case TCSETS:
+    case TCSETSW:
+    case TCSETSF:
+    case TCFLSH:
+    case TIOCGWINSZ:
+    case TIOCGPGRP:
+    case FIONREAD:
+    case FIONBIO:
+        if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_UNIX))
+            return true;
+        break;
+    default:
+        if (task->pledge_flags_ & PLEDGE_UNIX)
+            return true;
+        break;
+    }
+    sandbox__abort_pledge(task, SYS_IOCTL);
+    return false;
+}
 bool is_pledge_ok(struct task *task, u64 sys_num)
 {
     if (!task || !task->is_ring3_ || !task->is_pledge_active_)
@@ -388,7 +415,11 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_SHM_MAP:
     case SYS_SHM_DESTROY:
     case SYS_OPENPTY:
+        req = PLEDGE_UNIX;
+        break;
     case SYS_IOCTL:
+        if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_UNIX))
+            return true;
         req = PLEDGE_UNIX;
         break;
     case SYS_EXEC:
