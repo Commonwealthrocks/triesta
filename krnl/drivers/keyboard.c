@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "keyboard.h"
 #include "core/io.h"
 #include "core/task.h"
@@ -12,7 +12,7 @@
 #include "drivers/video.h"
 #include "posix/errno.h"
 extern volatile u64 timer_ticks__;
-#define KBD_BUF_SIZE 16384
+#define KBD_BUF_SIZE 65536
 static char kbd_buf__[KBD_BUF_SIZE];
 static volatile int kbd_head__ = 0;
 static volatile int kbd_tail__ = 0;
@@ -292,7 +292,7 @@ void console__poll_serial(void)
         }
         else if (sc == '\n')
         {
-            if (last_ser_cr__ && (timer_ticks__ - last_ser_cr_tick__) <= 2ULL)
+            if (last_ser_cr__ && (timer_ticks__ - last_ser_cr_tick__) <= 4ULL)
             {
                 last_ser_cr__ = false;
                 continue;
