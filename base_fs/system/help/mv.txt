@@ -1,0 +1,11 @@
+NAME
+    mv, ren, move - move or rename files and directories
+
+SYNOPSIS
+    mv [options] <source...> <destination>
+
+OPTIONS
+    -f, -y, /y      Force overwrite
+    -v, /v          Verbose output
+    -h, /?, --help  Show usage information
+
