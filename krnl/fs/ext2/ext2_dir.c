@@ -1,8 +1,8 @@
 // ext2_dir.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
-#include "custody.h"
+#include "fs/custody.h"
 #include "dlib/string.h"
 #include "fs/path_handler.h"
 #include "mm/heap.h"
@@ -156,8 +156,7 @@ static void ext2__norm_symlink_path(const char *raw_path, char *out_buf, int cap
     if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
     {
         usize rlen = strlen(cur_task->root_dir_);
-        bool inside = (strncmp(norm, cur_task->root_dir_, rlen) == 0 &&
-                       (norm[rlen] == '\0' || norm[rlen] == '/'));
+        bool inside = (strncmp(norm, cur_task->root_dir_, rlen) == 0 && (norm[rlen] == '\0' || norm[rlen] == '/'));
         if (!inside)
         {
             strncpy(out_buf, cur_task->root_dir_, (usize)(cap - 1));
@@ -422,8 +421,7 @@ int ext2__dir_add_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode 
             {
                 u16 old_rec = entry->rec_len_;
                 entry->rec_len_ = actual_len;
-                struct ext2_dir_entry_2 *new_entry =
-                    (struct ext2_dir_entry_2 *)(block_buf + in_block + actual_len);
+                struct ext2_dir_entry_2 *new_entry = (struct ext2_dir_entry_2 *)(block_buf + in_block + actual_len);
                 new_entry->inode_ = target_ino;
                 new_entry->rec_len_ = old_rec - actual_len;
                 new_entry->name_len_ = (u8)name_len;
