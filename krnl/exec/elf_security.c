@@ -1,5 +1,5 @@
 // elf_security.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "elf_internal.h"
 #include "core/serial.h"
 #include "crypto/random.h"
@@ -189,10 +189,10 @@ static bool is_elf_trusted_sys_bin(const char *safe_exec_path, struct stat *out_
         return false;
     return is_elf_root_safe_node(safe_exec_path, false, out_st);
 }
-#define OZ_MAX_RULES 256
-#define OZ_MAX_PATHS 24
+#define OZ_MAX_RULES 512
+#define OZ_MAX_PATHS 64
 #define OZ_HASH_CACHE_CAP 128
-#define OZ_INI_MAX_BYTES 65536U
+#define OZ_INI_MAX_BYTES 131072U
 struct oz_rule
 {
     char path_[160];
@@ -522,7 +522,7 @@ void posix__init_policy(void)
         serial__put_dec((u64)diag.line_);
         serial__puts(": error: ");
         serial__puts(diag.msg_);
-        serial__puts(" (strict fail-closed defaults active)\n");
+        serial__puts(" (strict fail closed defaults active)\n");
     }
     oz_loaded__ = true;
     int pcnt = oz_active__.path_cnt_;
