@@ -483,6 +483,21 @@ static int vma__mprotect_range(struct task_vm *vm, u64 start, u64 end, u32 new_p
         return 0;
     irq_flags_t f;
     spin_lock_irqsave(&vm->vm_lock__, &f);
+    if (new_prot & PROT_EXEC)
+    {
+        for (struct vm_area *chk = vm->vmas_; chk; chk = chk->next_)
+        {
+            if (chk->end_ <= start)
+                continue;
+            if (chk->start_ >= end)
+                break;
+            if (chk->flags_ & VMA_FLAG_NOEXEC)
+            {
+                spin_unlock_irqrestore(&vm->vm_lock__, f);
+                return -err_acces;
+            }
+        }
+    }
     struct vm_area *cur = vm->vmas_;
     while (cur)
     {
@@ -598,42 +613,55 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
     const struct sys_mmap_args *user_args = (const struct sys_mmap_args *)arg1;
     struct sys_mmap_args kargs;
     if (!user_args || uaccess__from_user(&kargs, user_args, sizeof(kargs)) != 0)
-        return (u64)MAP_FAILED;
+        return (u64)-err_fault;
     if (kargs.length_ == 0 || kargs.length_ > MMAP_MAX_LEN)
-        return (u64)MAP_FAILED;
+        return (u64)-err_inval;
     if (!cur_task || !cur_task->cr3_)
-        return (u64)MAP_FAILED;
+        return (u64)-err_perm;
     if ((kargs.prot_ & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC))
-        return (u64)MAP_FAILED;
+        return (u64)-err_inval;
     bool is_file_backed = !(kargs.flags_ & MAP_ANONYMOUS);
     bool is_lazy_anon = (!is_file_backed && !(kargs.flags_ & MAP_SHARED) && cur_task->vm_ != 0);
     struct vfs_node *file_node = 0;
+    bool is_noexec_file = false;
     if (is_file_backed)
     {
-        if (kargs.offset_ < 0 || kargs.fd_ < 0 || kargs.fd_ >= MAX_FD)
-            return (u64)MAP_FAILED;
+        if (kargs.offset_ < 0 || (kargs.offset_ & 0xFFFLL) != 0)
+            return (u64)-err_inval;
+        if (kargs.fd_ < 0 || kargs.fd_ >= MAX_FD)
+            return (u64)-err_badf;
         file_node = vfs__get_fd(kargs.fd_);
-        if (!file_node || (file_node->flags_ & 3U) == O_WRONLY ||
+        if (!file_node)
+            return (u64)-err_badf;
+        if ((file_node->flags_ & 3U) == O_WRONLY ||
             (!file_node->read_ && !file_node->mmap_phys_))
         {
-            if (file_node)
-                vfs__rel_node(file_node);
-            return (u64)MAP_FAILED;
+            vfs__rel_node(file_node);
+            return (u64)-err_acces;
         }
         if ((kargs.flags_ & MAP_SHARED) && (kargs.prot_ & PROT_WRITE) &&
             (file_node->flags_ & 3U) != O_RDWR)
         {
             vfs__rel_node(file_node);
-            return (u64)MAP_FAILED;
+            return (u64)-err_acces;
+        }
+        if (file_node->mount_ && (file_node->mount_->flags_ & MNT_NOEXEC))
+        {
+            is_noexec_file = true;
+            if (kargs.prot_ & PROT_EXEC)
+            {
+                vfs__rel_node(file_node);
+                return (u64)-err_acces;
+            }
         }
         if (file_node->mmap_phys_)
         {
             u64 aligned_map = (kargs.length_ + 4095ULL) & ~4095ULL;
             u64 max_map = ((u64)file_node->size_ + 4095ULL) & ~4095ULL;
-            if (!(kargs.flags_ & MAP_SHARED) || (kargs.offset_ & 0xFFFLL) != 0 || (u64)kargs.offset_ > max_map || aligned_map > max_map - (u64)kargs.offset_)
+            if (!(kargs.flags_ & MAP_SHARED) || (u64)kargs.offset_ > max_map || aligned_map > max_map - (u64)kargs.offset_)
             {
                 vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_inval;
             }
         }
     }
@@ -641,6 +669,8 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 vaddr = 0;
     u64 aligned_len = (kargs.length_ + 4095ULL) & ~4095ULL;
     u32 vma_flags = is_lazy_anon ? VMA_FLAG_LAZY_ANON : (is_lazy_file ? VMA_FLAG_LAZY_FILE : ((kargs.flags_ & MAP_SHARED) ? VMA_FLAG_SHARED : 0U));
+    if (is_noexec_file)
+        vma_flags |= VMA_FLAG_NOEXEC;
     struct vm_area *dropped = 0;
     irq_flags_t vm_flags = 0;
     if (cur_task->vm_)
@@ -655,21 +685,21 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                 spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
                 if (file_node)
                     vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_inval;
             }
             if (tin_mem__on_munmap(cur_task->vm_, vaddr, aligned_len) != 0)
             {
                 spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
                 if (file_node)
                     vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_nomem;
             }
             if (vma__ins_file_locked(cur_task->vm_, vaddr, vaddr + aligned_len, (u32)kargs.prot_, vma_flags, is_lazy_file ? file_node : 0, is_lazy_file ? (u64)kargs.offset_ : 0ULL, is_lazy_file ? kargs.length_ : 0ULL, &dropped) != 0)
             {
                 spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
                 if (file_node)
                     vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_nomem;
             }
         }
         else
@@ -679,7 +709,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                 spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
                 if (file_node)
                     vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_nomem;
             }
         }
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
@@ -696,7 +726,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             {
                 if (file_node)
                     vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_inval;
             }
         }
         else
@@ -709,7 +739,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             {
                 if (file_node)
                     vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_nomem;
             }
             cur_task->mmap_end_ = vaddr + aligned_len;
         }
@@ -761,7 +791,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                     vma__free_list(err_drop);
                 }
                 vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_io;
             }
         }
         else if (is_cached_shared)
@@ -781,7 +811,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                     vma__free_list(err_drop);
                 }
                 vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_nomem;
             }
         }
         else
@@ -801,7 +831,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                 }
                 if (file_node)
                     vfs__rel_node(file_node);
-                return (u64)MAP_FAILED;
+                return (u64)-err_nomem;
             }
             if (is_file_backed)
             {
@@ -821,7 +851,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                         vma__free_list(err_drop);
                     }
                     vfs__rel_node(file_node);
-                    return (u64)MAP_FAILED;
+                    return (u64)-err_io;
                 }
                 if (file_node->inode_ && r > 0)
                     page_cache__sync_read(file_node->dev_, file_node->inode_, (u64)kargs.offset_ + i * 4096ULL, (u32)r, (u8 *)phys);
@@ -845,7 +875,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             }
             if (file_node)
                 vfs__rel_node(file_node);
-            return (u64)MAP_FAILED;
+            return (u64)-err_nomem;
         }
     }
     if (is_file_backed && (kargs.flags_ & MAP_SHARED) && file_node && cur_task->vm_)
