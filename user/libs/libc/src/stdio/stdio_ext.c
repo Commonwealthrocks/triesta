@@ -1,5 +1,5 @@
 // stdio_ext.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "stdio_internal.h"
 #include <errno.h>
 #include <stdio_ext.h>
@@ -59,6 +59,45 @@ size_t __fpending(FILE *stream)
     if (!f || f->last_op_ != _OP_WRITE)
         return 0;
     return (size_t)f->buf_pos_;
+}
+size_t __fbufsize(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return 0;
+    return (f->flags_ & _F_UNBUF) ? 1UL : (size_t)BUFSIZ;
+}
+size_t __freadahead(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f || f->last_op_ == _OP_WRITE)
+        return 0;
+    size_t n = 0;
+    if (f->last_op_ == _OP_READ && f->buf_len_ > f->buf_pos_)
+        n += (size_t)(f->buf_len_ - f->buf_pos_);
+    if (f->ungetc_ch_ >= 0)
+        n++;
+    return n;
+}
+const char *__freadptr(FILE *stream, size_t *sizep)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f || f->last_op_ != _OP_READ || f->ungetc_ch_ >= 0 || f->buf_len_ <= f->buf_pos_)
+        return 0;
+    if (sizep)
+        *sizep = (size_t)(f->buf_len_ - f->buf_pos_);
+    return (const char *)(f->buf_ + f->buf_pos_);
+}
+void __freadptrinc(FILE *stream, size_t increment)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f || f->last_op_ != _OP_READ)
+        return;
+    int avail = (f->buf_len_ > f->buf_pos_) ? (f->buf_len_ - f->buf_pos_) : 0;
+    if (increment >= (size_t)avail)
+        f->buf_pos_ = f->buf_len_;
+    else
+        f->buf_pos_ += (int)increment;
 }
 ssize_t getdelim(char **lineptr, size_t *n, int delim, FILE *stream)
 {
