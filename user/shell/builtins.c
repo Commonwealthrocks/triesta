@@ -1,0 +1,564 @@
+// builtins.c
+// last updated: 17/11/2026
+#include "shell.h"
+#include <errno.h>
+extern char **environ;
+static bool is_ident_start(char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+static bool is_ident_char(char c)
+{
+    return is_ident_start(c) || (c >= '0' && c <= '9');
+}
+void shell__expand_vars(const char *in, char *out_buf, int max_out)
+{
+    int i = 0;
+    int o = 0;
+    while (in[i] && o < max_out - 1)
+    {
+        if (in[i] == '$' && in[i + 1] == '?')
+        {
+            o += snprintf(out_buf + o, (usize)(max_out - o), "%d", shell_last_exit__);
+            i += 2;
+        }
+        else if (in[i] == '%' && strncmp(&in[i], "%ERRORLEVEL%", 12) == 0)
+        {
+            o += snprintf(out_buf + o, (usize)(max_out - o), "%d", shell_last_exit__);
+            i += 12;
+        }
+        else if (in[i] == '$' && in[i + 1] == '$')
+        {
+            out_buf[o++] = '$';
+            i += 2;
+        }
+        else if (in[i] == '$' && in[i + 1] == '{')
+        {
+            int start = i + 2;
+            int end = start;
+            while (in[end] && in[end] != '}')
+                end++;
+            if (in[end] == '}')
+            {
+                char varname[64];
+                int vlen = end - start;
+                if (vlen > 63)
+                    vlen = 63;
+                strncpy(varname, &in[start], (usize)vlen);
+                varname[vlen] = '\0';
+                char *val = getenv(varname);
+                while (val && *val && o < max_out - 1)
+                    out_buf[o++] = *val++;
+                i = end + 1;
+            }
+            else
+            {
+                out_buf[o++] = in[i++];
+            }
+        }
+        else if (in[i] == '$' && is_ident_start(in[i + 1]))
+        {
+            int start = i + 1;
+            int end = start;
+            while (is_ident_char(in[end]))
+                end++;
+            char varname[64];
+            int vlen = end - start;
+            if (vlen > 63)
+                vlen = 63;
+            strncpy(varname, &in[start], (usize)vlen);
+            varname[vlen] = '\0';
+            char *val = getenv(varname);
+            while (val && *val && o < max_out - 1)
+                out_buf[o++] = *val++;
+            i = end;
+        }
+        else if (in[i] == '%' && is_ident_start(in[i + 1]))
+        {
+            int start = i + 1;
+            int end = start;
+            while (is_ident_char(in[end]))
+                end++;
+            if (in[end] == '%')
+            {
+                char varname[64];
+                int vlen = end - start;
+                if (vlen > 63)
+                    vlen = 63;
+                strncpy(varname, &in[start], (usize)vlen);
+                varname[vlen] = '\0';
+                char *val = getenv(varname);
+                while (val && *val && o < max_out - 1)
+                    out_buf[o++] = *val++;
+                i = end + 1;
+            }
+            else
+            {
+                out_buf[o++] = in[i++];
+            }
+        }
+        else
+        {
+            out_buf[o++] = in[i++];
+        }
+    }
+    out_buf[o] = '\0';
+}
+static void builtin__set_env_assign(char *arg)
+{
+    char *eq = strchr(arg, '=');
+    if (!eq)
+        return;
+    *eq = '\0';
+    char *val = eq + 1;
+    if (val[0] == '"')
+    {
+        val++;
+        int vlen = (int)strlen(val);
+        if (vlen > 0 && val[vlen - 1] == '"')
+            val[vlen - 1] = '\0';
+    }
+    setenv(arg, val, 1);
+}
+bool shell__try_builtin(char *input, int *out_exit_code)
+{
+    if (!input || !out_exit_code)
+        return false;
+    if (((input[0] >= 'a' && input[0] <= 'z') ||
+         (input[0] >= 'A' && input[0] <= 'Z')) &&
+        input[1] == ':' && input[2] == '\0')
+    {
+        char d = input[0];
+        if (d >= 'a' && d <= 'z')
+            d -= 32;
+        if (d == 'C')
+        {
+            if (chdir("C:\\") != 0)
+            {
+                printf("\033[31merr:\033[0m drive C: is not mounted\n");
+                *out_exit_code = 1;
+            }
+            else
+            {
+                *out_exit_code = 0;
+            }
+        }
+        else
+        {
+            printf("\033[31merr:\033[0m drive %c: is not mounted\n", d);
+            *out_exit_code = 1;
+        }
+        return true;
+    }
+    if (strcmp(input, "cls /?") == 0 || strcmp(input, "cls -h") == 0 ||
+        strcmp(input, "clear --help") == 0)
+    {
+        printf("Usage: cls\n");
+        printf("clear the terminal screen and scrollback buffer.\n\n");
+        *out_exit_code = 0;
+        return true;
+    }
+    if (strcmp(input, "cls") == 0 || strcmp(input, "clear") == 0)
+    {
+        printf("\033[H\033[2J\033[3J");
+        fflush(stdout);
+        *out_exit_code = 0;
+        return true;
+    }
+    if (strcmp(input, "cd") == 0 || strcmp(input, "chdir") == 0)
+    {
+        char cwd[256];
+        if (getcwd(cwd, sizeof(cwd)))
+            printf("%s\n", cwd);
+        *out_exit_code = 0;
+        return true;
+    }
+    if (strcmp(input, "cd..") == 0 || strcmp(input, "chdir..") == 0)
+    {
+        if (chdir("..") != 0)
+        {
+            printf("\033[31merr:\033[0m path not found.\n\n");
+            *out_exit_code = 1;
+        }
+        else
+        {
+            *out_exit_code = 0;
+        }
+        return true;
+    }
+    if (strcmp(input, "cd\\") == 0 || strcmp(input, "cd/") == 0)
+    {
+        if (chdir("/") != 0)
+        {
+            printf("\033[31merr:\033[0m cd: '/': %s.\n\n", strerror(errno));
+            *out_exit_code = 1;
+        }
+        else
+        {
+            *out_exit_code = 0;
+        }
+        return true;
+    }
+    if (has_prefix(input, "cd ") || has_prefix(input, "chdir "))
+    {
+        char *path = input + (has_prefix(input, "chdir ") ? 6 : 3);
+        while (*path == ' ')
+            path++;
+        if (strcmp(path, "/?") == 0 || strcmp(path, "-h") == 0 ||
+            strcmp(path, "--help") == 0)
+        {
+            printf("Usage: cd [path]\n");
+            printf("change current working directory.\n\n");
+            *out_exit_code = 0;
+            return true;
+        }
+        if (path[0] == '"')
+        {
+            path++;
+            int plen = (int)strlen(path);
+            if (plen > 0 && path[plen - 1] == '"')
+                path[plen - 1] = '\0';
+        }
+        char target_buf[256];
+        if (path[0] == '~')
+        {
+            const char *home = getenv("HOME");
+            if (!home || !*home)
+                home = "C:\\Users\\User";
+            if (path[1] == '\0')
+                snprintf(target_buf, sizeof(target_buf), "%s", home);
+            else if (path[1] == '/' || path[1] == '\\')
+                snprintf(target_buf, sizeof(target_buf), "%s%s", home, path + 1);
+            else
+                snprintf(target_buf, sizeof(target_buf), "%s", path);
+            path = target_buf;
+        }
+        int plen = (int)strlen(path);
+        while (plen > 1 &&
+               (path[plen - 1] == '/' || path[plen - 1] == '\\'))
+        {
+            if (plen == 3 && path[1] == ':')
+                break;
+            path[--plen] = '\0';
+        }
+        if (chdir(path) != 0)
+        {
+            printf("\033[31mError:\033[0m cd: '%s': %s.\n\n", path, strerror(errno));
+            *out_exit_code = 1;
+        }
+        else
+        {
+            *out_exit_code = 0;
+        }
+        return true;
+    }
+    if (strcmp(input, "exit /?") == 0 || strcmp(input, "exit -h") == 0 ||
+        strcmp(input, "quit /?") == 0 || strcmp(input, "quit -h") == 0)
+    {
+        printf("Usage: exit [code]\n");
+        printf("exit current shell session.\n\n");
+        *out_exit_code = 0;
+        return true;
+    }
+    if ((strncmp(input, "exit", 4) == 0 &&
+         (input[4] == '\0' || input[4] == ' ' || input[4] == '\t')) ||
+        (strncmp(input, "quit", 4) == 0 &&
+         (input[4] == '\0' || input[4] == ' ' || input[4] == '\t')))
+    {
+        const char *arg = input + 4;
+        while (*arg == ' ' || *arg == '\t')
+            arg++;
+        int code = 0;
+        if (*arg != '\0')
+        {
+            char *endp = NULL;
+            long val = strtol(arg, &endp, 10);
+            while (*endp == ' ' || *endp == '\t')
+                endp++;
+            if (*endp == '\0')
+            {
+                code = (int)(val & 0xFF);
+            }
+            else
+            {
+                printf("exit: numeric argument required\n\n");
+                *out_exit_code = 2;
+                return true;
+            }
+        }
+        has_shell_exit__ = true;
+        shell_exit_code__ = code;
+        *out_exit_code = 999;
+        return true;
+    }
+    if (strcmp(input, "poweroff") == 0 || strcmp(input, "shutdown") == 0 ||
+        has_prefix(input, "poweroff ") ||
+        has_prefix(input, "shutdown ") ||
+        strcmp(input, "reboot") == 0 || has_prefix(input, "reboot "))
+    {
+        if (strstr(input, "/?") || strstr(input, "-h") ||
+            strstr(input, "--help"))
+        {
+            printf("usage: shutdown [options]\n\n");
+            printf("Options:\n");
+            printf("  -s, /s, --poweroff  Power off (default)\n");
+            printf("  -r, /r, --reboot    Reboot the system\n");
+            printf("  -h, /?, --help      Show help message\n\n");
+            *out_exit_code = 0;
+            return true;
+        }
+        bool is_reboot = has_prefix(input, "reboot") || strstr(input, "/r") != NULL || strstr(input, "-r") != NULL;
+        if (is_reboot)
+        {
+            printf("Restarting TriestaOS...\n");
+            if (reboot() < 0)
+            {
+                printf("reboot: access is denied\n\n");
+                *out_exit_code = 1;
+                return true;
+            }
+        }
+        else
+        {
+            printf("Shutting down TriestaOS...\n");
+            if (poweroff() < 0)
+            {
+                printf("shutdown: access is denied\n\n");
+                *out_exit_code = 1;
+                return true;
+            }
+        }
+        *out_exit_code = 999;
+        return true;
+    }
+    if (strcmp(input, "null") == 0 || strcmp(input, "true") == 0 ||
+        strcmp(input, ":") == 0)
+    {
+        *out_exit_code = 0;
+        return true;
+    }
+    if (strcmp(input, "false") == 0)
+    {
+        *out_exit_code = 1;
+        return true;
+    }
+    if (has_prefix(input, "echo ") || strcmp(input, "echo") == 0)
+    {
+        if (strcmp(input, "echo") == 0)
+        {
+            printf("ECHO is on.\n\n");
+            *out_exit_code = 0;
+            return true;
+        }
+        char *str = input + 5;
+        while (*str == ' ')
+            str++;
+        int slen = (int)strlen(str);
+        if (slen >= 2 &&
+            ((str[0] == '"' && str[slen - 1] == '"') ||
+             (str[0] == '\'' && str[slen - 1] == '\'')))
+        {
+            str[slen - 1] = '\0';
+            str++;
+        }
+        printf("%s\n", str);
+        *out_exit_code = 0;
+        return true;
+    }
+    if (has_prefix(input, "export ") || strcmp(input, "export") == 0 ||
+        has_prefix(input, "set ") || strcmp(input, "set") == 0)
+    {
+        bool is_export = has_prefix(input, "export");
+        int prefix_len = is_export ? 6 : 3;
+        if (input[prefix_len] == '\0')
+        {
+            for (char **e = environ; e && *e; e++)
+                printf("%s%s\n", is_export ? "export " : "", *e);
+            *out_exit_code = 0;
+            return true;
+        }
+        char *arg = input + prefix_len + 1;
+        while (*arg == ' ')
+            arg++;
+        if (strcmp(arg, "/?") == 0 || strcmp(arg, "-h") == 0 ||
+            strcmp(arg, "--help") == 0)
+        {
+            printf("Usage: %s [NAME=VALUE]\n", is_export ? "export" : "set");
+            printf("set or display environment variables.\n\n");
+            *out_exit_code = 0;
+            return true;
+        }
+        builtin__set_env_assign(arg);
+        *out_exit_code = 0;
+        return true;
+    }
+    if (strcmp(input, "env") == 0)
+    {
+        for (char **e = environ; e && *e; e++)
+            printf("%s\n", *e);
+        *out_exit_code = 0;
+        return true;
+    }
+    if (has_prefix(input, "unset ") || strcmp(input, "unset") == 0)
+    {
+        char *arg = (strcmp(input, "unset") == 0) ? (char *)"-h" : input + 6;
+        while (*arg == ' ')
+            arg++;
+        if (strcmp(arg, "/?") == 0 || strcmp(arg, "-h") == 0 ||
+            strcmp(arg, "--help") == 0)
+        {
+            printf("Usage: unset <NAME>\n");
+            printf("remove an environment variable.\n\n");
+            *out_exit_code = 0;
+            return true;
+        }
+        unsetenv(arg);
+        *out_exit_code = 0;
+        return true;
+    }
+    if (strcmp(input, "umask") == 0 || has_prefix(input, "umask "))
+    {
+        char *arg = (strcmp(input, "umask") == 0) ? (char *)"" : input + 5;
+        while (*arg == ' ')
+            arg++;
+        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 ||
+            strcmp(arg, "/?") == 0)
+        {
+            printf("Usage: umask [mode]\n");
+            printf("Display or set file mode creation mask.\n");
+            *out_exit_code = 0;
+            return true;
+        }
+        if (*arg == '\0' || strcmp(arg, "-p") == 0)
+        {
+            mode_t cur = umask(0);
+            umask(cur);
+            printf(strcmp(arg, "-p") == 0 ? "umask %04o\n" : "%04o\n", (u32)cur);
+            *out_exit_code = 0;
+            return true;
+        }
+        if (strcmp(arg, "-S") == 0)
+        {
+            mode_t cur = umask(0);
+            umask(cur);
+            u32 allowed = (~cur) & 0777U;
+            printf("u=%s%s%s,g=%s%s%s,o=%s%s%s\n",
+                   (allowed & 0400) ? "r" : "",
+                   (allowed & 0200) ? "w" : "",
+                   (allowed & 0100) ? "x" : "",
+                   (allowed & 0040) ? "r" : "",
+                   (allowed & 0020) ? "w" : "",
+                   (allowed & 0010) ? "x" : "",
+                   (allowed & 0004) ? "r" : "",
+                   (allowed & 0002) ? "w" : "",
+                   (allowed & 0001) ? "x" : "");
+            *out_exit_code = 0;
+            return true;
+        }
+        char *end = NULL;
+        long val = strtol(arg, &end, 8);
+        if (!*arg || (end && *end != '\0') || val < 0 || val > 0777)
+        {
+            printf("umask: invalid mode '%s'\n", arg);
+            *out_exit_code = 1;
+            return true;
+        }
+        umask((mode_t)val);
+        *out_exit_code = 0;
+        return true;
+    }
+    if (strcmp(input, "jobs") == 0 || has_prefix(input, "jobs "))
+    {
+        if (strstr(input, "/?") || strstr(input, "-h") ||
+            strstr(input, "--help"))
+        {
+            printf("Usage: jobs\n");
+            printf("display status of background jobs.\n\n");
+            *out_exit_code = 0;
+            return true;
+        }
+        jobs__list();
+        *out_exit_code = 0;
+        return true;
+    }
+    if (strcmp(input, "wait") == 0 || has_prefix(input, "wait "))
+    {
+        if (strstr(input, "/?") || strstr(input, "-h") ||
+            strstr(input, "--help"))
+        {
+            printf("Usage: wait [%%job | pid]\n");
+            printf("wait for background jobs to complete.\n\n");
+            *out_exit_code = 0;
+            return true;
+        }
+        int jid = 0;
+        if (has_prefix(input, "wait "))
+        {
+            char *p = input + 5;
+            while (*p == ' ')
+                p++;
+            jid = (*p == '%') ? atoi(p + 1) : atoi(p);
+        }
+        *out_exit_code = jobs__wait(jid);
+        return true;
+    }
+    if (strcmp(input, "fg") == 0 || has_prefix(input, "fg "))
+    {
+        if (strstr(input, "/?") || strstr(input, "-h") ||
+            strstr(input, "--help"))
+        {
+            printf("Usage: fg [%%job | pid]\n");
+            printf("move a background job to the foreground.\n\n");
+            *out_exit_code = 0;
+            return true;
+        }
+        int jid = 0;
+        if (has_prefix(input, "fg "))
+        {
+            char *p = input + 3;
+            while (*p == ' ')
+                p++;
+            jid = (*p == '%') ? atoi(p + 1) : atoi(p);
+        }
+        *out_exit_code = jobs__fg(jid);
+        return true;
+    }
+    if (has_prefix(input, "kill ") && strchr(input, '%'))
+    {
+        char *p = input + 5;
+        while (*p == ' ')
+            p++;
+        int sig = 15;
+        if (*p == '-')
+        {
+            p++;
+            sig = atoi(p);
+            while (*p && *p != ' ')
+                p++;
+            while (*p == ' ')
+                p++;
+        }
+        int pid = jobs__resolve_pid(p);
+        if (pid <= 0)
+        {
+            printf("\033[31mkill:\033[0m %s: no such job\n\n", p);
+            *out_exit_code = 1;
+            return true;
+        }
+        int ret = kill(pid, sig);
+        if (ret == 0)
+        {
+            printf("Signal %d sent to process %d.\n\n", sig, pid);
+            *out_exit_code = 0;
+        }
+        else
+        {
+            printf("\033[31mkill:\033[0m failed signal %d for %d\n\n", sig, pid);
+            *out_exit_code = 1;
+        }
+        return true;
+    }
+    return false;
+}
+
+// end
