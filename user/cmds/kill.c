@@ -1,32 +1,39 @@
 // kill.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "cmd_common.h"
+static void print_help(void)
+{
+    static const char *const usage[] = {
+        "kill [-sig] <pid>",
+        "kill /pid <pid> [/f]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-<sig>", "signal number to send (e.g. -9, -15)"},
+        {"/pid <pid>", "process ID to terminate"},
+        {"-f, /f, -9", "force kill with SIGKILL (9)"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"kill", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
+}
 int main(int argc, char **argv)
 {
     if (argc < 2)
     {
-        printf("Usage:\n");
-        printf("  kill [-sig] <pid>\n");
-        printf("  kill /pid <pid> [/f]\n\n");
+        cmd__usage_err("kill", "missing PID operand");
         return 1;
     }
     int sig = SIGTERM;
     int pid = 0;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "/h") == 0)
+        if (is_help_flag(argv[i]))
         {
-            printf("usage: kill [options] <pid>\n\n");
-            printf("Options:\n");
-            printf("  -[sig]          Signal number to send (e.g. -9, -15)\n");
-            printf("  /pid <pid>      Process ID to terminate (Windows style)\n");
-            printf("  /f, -f          Force kill (SIGKILL 9)\n");
-            printf("  -h, /?, --help  Show this help message\n\n");
+            print_help();
             return 0;
         }
         if ((strcmp(argv[i], "/pid") == 0 || strcmp(argv[i], "/PID") == 0) && i + 1 < argc)
@@ -40,21 +47,21 @@ int main(int argc, char **argv)
     }
     if (pid <= 0)
     {
-        printf("\033[31mkill:\033[0m invalid or missing PID.\n\n");
+        cmd__err("kill", "invalid or missing PID");
         return 1;
     }
     int ret = kill(pid, sig);
     if (ret == 0)
     {
-        printf("Signal %d sent to process %d.\n", sig, pid);
+        cmd__info("kill", "signal %d sent to process %d", sig, pid);
         return 0;
     }
     if (errno == EACCES || errno == EPERM)
     {
-        printf("\033[31mkill:\033[0m cannot terminate process %d: permission denied (operation not permitted).\n\n", pid);
+        cmd__err("kill", "cannot terminate process %d: permission denied", pid);
         return 1;
     }
-    printf("\033[31mkill:\033[0m process %d not found.\n\n", pid);
+    cmd__err("kill", "process %d was not found", pid);
     return 1;
 }
 
