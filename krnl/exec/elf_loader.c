@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -1046,8 +1046,6 @@ static bool probe_shebang(const char *path, char *out_interp, usize interp_cap, 
         return false;
     out_interp[0] = '\0';
     out_arg[0] = '\0';
-    if (cur_task && cur_task->is_ring3_ && vfs__access(path, 1) != 0)
-        return false;
     int fd = vfs__open(path, 0);
     if (fd < 0)
         return false;
@@ -1055,6 +1053,8 @@ static bool probe_shebang(const char *path, char *out_interp, usize interp_cap, 
     int n = vfs__read(fd, (u8 *)hdr, (int)sizeof(hdr) - 1);
     vfs__close(fd);
     if (n < 3 || hdr[0] != '#' || hdr[1] != '!')
+        return false;
+    if (cur_task && cur_task->is_ring3_ && vfs__access(path, 1) != 0)
         return false;
     hdr[n] = '\0';
     int end = 2;
@@ -1098,21 +1098,24 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     if (argc <= 0 || !argv || !argv[0])
         return -err_inval;
     char orig_safe[256];
-    if (vfs__resolve_canon(path, true, orig_safe, (int)sizeof(orig_safe)) == 0 && is_vfs_path_noexec(orig_safe))
+    bool has_orig_safe = (vfs__resolve_canon(path, true, orig_safe, (int)sizeof(orig_safe)) == 0);
+    if (has_orig_safe && is_vfs_path_noexec(orig_safe))
         return -err_acces;
+    const char *canon_exec = has_orig_safe ? orig_safe : path;
     char sb_interp[256];
     char sb_arg[256];
     char **sb_argv = 0;
-    const char *exec_path = path;
+    const char *exec_path = canon_exec;
     int eff_argc = argc;
     char *const *eff_argv = argv;
-    if (probe_shebang(path, sb_interp, sizeof(sb_interp), sb_arg, sizeof(sb_arg)))
+    if (probe_shebang(canon_exec, sb_interp, sizeof(sb_interp), sb_arg, sizeof(sb_arg)))
     {
         int uerr = -err_acces;
         if (!is_unveil_canon_ok(cur_task, sb_interp, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
             return uerr;
         char interp_safe[256];
-        if (vfs__resolve_canon(sb_interp, true, interp_safe, (int)sizeof(interp_safe)) == 0 && is_vfs_path_noexec(interp_safe))
+        bool has_interp_safe = (vfs__resolve_canon(sb_interp, true, interp_safe, (int)sizeof(interp_safe)) == 0);
+        if (has_interp_safe && is_vfs_path_noexec(interp_safe))
             return -err_acces;
         int extra = sb_arg[0] ? 2 : 1;
         int new_argc = extra + argc;
@@ -1127,7 +1130,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         for (int i = 1; i < argc; i++)
             sb_argv[idx++] = argv[i];
         sb_argv[idx] = 0;
-        exec_path = sb_interp;
+        exec_path = has_interp_safe ? interp_safe : sb_interp;
         eff_argc = new_argc;
         eff_argv = sb_argv;
     }
@@ -1200,7 +1203,6 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         }
     }
     cur_task->pending_signals_ = 0;
-    cur_task->blocked_signals_ = 0;
     cur_task->sig_depth_ = 0;
     u64 *old_pml4 = (u64 *)cur_task->cr3_;
     cur_task->entry_ = (void (*)(void))entry;
