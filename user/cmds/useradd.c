@@ -1,5 +1,5 @@
 // useradd.c
-// last updated: 25/11/2026
+// last updated: 01/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -166,7 +166,7 @@ int main(int argc, char **argv)
     }
     char home_dir[128];
     snprintf(home_dir, sizeof(home_dir), "/Users/%s", username);
-    mkdir(home_dir, 0755);
+    mkdir(home_dir, 0700);
     chown(home_dir, (u32)uid, (u32)uid);
     char desktop_dir[128];
     snprintf(desktop_dir, sizeof(desktop_dir), "/Users/%s/Desktop", username);
