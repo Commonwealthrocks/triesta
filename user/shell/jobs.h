@@ -1,5 +1,5 @@
 // jobs.h
-// last updated: 17/11/2026
+// last updated: 01/12/2026
 #pragma once
 #include <triesta_types.h>
 #define MAX_JOBS 32
@@ -21,10 +21,12 @@ struct shell_job
 };
 void jobs__init(void);
 int jobs__add(int pid, const char *cmd);
+int jobs__add_stopped(int pid, const char *cmd);
 void jobs__poll(void);
 int jobs__list(void);
 int jobs__wait(int job_id);
 int jobs__fg(int job_id);
+int jobs__bg(int job_id);
 int jobs__resolve_pid(const char *spec);
 
 // end
