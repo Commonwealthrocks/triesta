@@ -1,5 +1,5 @@
 // stdio.h
-// last updated: 09/12/2026
+// last updated: 20/12/2026
 #pragma once
 #define _STDIO_H 1
 #define __DEFINED_FILE 1
@@ -27,6 +27,7 @@ extern FILE __stdio_stderr;
 #define FOPEN_MAX 64
 #define TMP_MAX 10000
 #define L_tmpnam 32
+#define L_ctermid 9
 #define P_tmpdir "/tmp"
 #define _IOFBF 0
 #define _IOLBF 1
@@ -83,6 +84,7 @@ extern "C"
     int rename(const char *oldpath, const char *newpath);
     FILE *tmpfile(void);
     char *tmpnam(char *s);
+    char *ctermid(char *s);
     int setvbuf(FILE *stream, char *buf, int mode, size_t size);
     void setbuf(FILE *stream, char *buf);
     int sscanf(const char *str, const char *format, ...);
