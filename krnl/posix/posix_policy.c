@@ -1,5 +1,5 @@
 // posix_policy.c
-// last updated: 05/12/2026
+// last updated: 13/12/2026
 #include "exec/elf_internal.h"
 #include "core/serial.h"
 #include "crypto/random.h"
@@ -81,8 +81,10 @@ static bool is_oz_sha256_hex(const char *s, u8 out[32])
     for (int i = 0; i < 32; i++)
     {
         int hi = oz_hex_nibble(s[i * 2]);
+        if (hi < 0)
+            return false;
         int lo = oz_hex_nibble(s[i * 2 + 1]);
-        if (hi < 0 || lo < 0)
+        if (lo < 0)
             return false;
         out[i] = (u8)((hi << 4) | lo);
     }
@@ -93,8 +95,7 @@ static char *oz_trim_span(char *s)
     while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
         s++;
     int len = (int)strlen(s);
-    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' ||
-                       s[len - 1] == '\r' || s[len - 1] == '\n'))
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n'))
         s[--len] = '\0';
     return s;
 }
@@ -256,7 +257,7 @@ static int oz_load_from_disk(struct oz_policy_state *out_st, struct ini_diag *ou
     struct stat ini_st;
     if (!is_elf_ancestors_trusted(ini_path) || !is_elf_root_safe_node(ini_path, false, &ini_st))
     {
-        ini__set_diag(out_diag, 0, "posix.ini missing or unsafe ownership/permissions", 0);
+        ini__set_diag(out_diag, 0, "posix.ini missing or unsafe ownership / permissions", 0);
         return -err_acces;
     }
     if (ini_st.size_ == 0 || ini_st.size_ >= OZ_INI_MAX_BYTES)
@@ -359,6 +360,30 @@ static bool is_oz_hash_eq(const u8 a[32], const u8 b[32])
     for (int i = 0; i < 32; i++)
         diff |= (u8)(a[i] ^ b[i]);
     return diff == 0;
+}
+void posix__hash_cache_inval_ino(u32 dev, u32 ino)
+{
+    if (!ino)
+        return;
+    irq_flags_t hflags;
+    spin_lock_irqsave(&oz_hash_lock__, &hflags);
+    for (int i = 0; i < OZ_HASH_CACHE_CAP; i++)
+    {
+        if (oz_hash_cache__[i].is_valid_ && oz_hash_cache__[i].dev_ == dev && oz_hash_cache__[i].ino_ == ino)
+            oz_hash_cache__[i].is_valid_ = false;
+    }
+    spin_unlock_irqrestore(&oz_hash_lock__, hflags);
+}
+void posix__hash_cache_inval_dev(u32 dev)
+{
+    irq_flags_t hflags;
+    spin_lock_irqsave(&oz_hash_lock__, &hflags);
+    for (int i = 0; i < OZ_HASH_CACHE_CAP; i++)
+    {
+        if (oz_hash_cache__[i].is_valid_ && oz_hash_cache__[i].dev_ == dev)
+            oz_hash_cache__[i].is_valid_ = false;
+    }
+    spin_unlock_irqrestore(&oz_hash_lock__, hflags);
 }
 static bool is_oz_sha256_verified(const char *safe_exec_path, const struct stat *bst, const u8 expected[32])
 {
@@ -517,6 +542,7 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
     // OpenBSD-like pledge names but the pledges are not OpenBSD t_true
     // which will fail on certain software like BSD-tar and OpenSSH
     // ps: fixed :)
+    bool was_sandboxed = (cred_src && (cred_src->is_pledge_active_ || cred_src->is_unveil_active_ || (cred_src->root_dir_[0] == '/' && cred_src->root_dir_[1] != '\0')));
     if (cred_src && cred_src->has_exec_pledge_)
     {
         u32 next_flags = cred_src->exec_pledge_flags_;
@@ -544,12 +570,12 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
             st = *st_opt;
             is_ok_stat = true;
         }
-        else if (!has_stat && vfs__stat(safe_exec_path, &st) == 0)
+        else if (!has_stat && vfs__stat_abs(safe_exec_path, &st) == 0)
         {
             is_ok_stat = true;
         }
     }
-    if (is_canon_ok && is_ok_stat && can_elf_honor_setuid(t, safe_exec_path, &st))
+    if (!was_sandboxed && is_canon_ok && is_ok_stat && can_elf_honor_setuid(t, safe_exec_path, &st))
     {
         t->euid_ = (int)st.uid_;
         t->suid_ = (int)st.uid_;
@@ -679,9 +705,10 @@ static void oz_refresh_all_tasks(const struct oz_policy_state *pol)
                 }
                 else
                 {
-                    bool is_oz = is_oz_rule_match_locked(pol, curr->exe_path_, pol->is_req_hash_, 0);
-                    curr->is_posix_oz_ = is_oz ? 1 : 0;
-                    curr->is_posix_allowed_ = (pol->is_allow_unpriv_ || is_oz) ? 1 : 0;
+                    // never promote an unverified running task to oz on reload
+                    bool is_still_oz = (curr->is_posix_oz_ != 0) && is_oz_rule_match_locked(pol, curr->exe_path_, pol->is_req_hash_, 0);
+                    curr->is_posix_oz_ = is_still_oz ? 1 : 0;
+                    curr->is_posix_allowed_ = (pol->is_allow_unpriv_ || is_still_oz) ? 1 : 0;
                 }
             }
             curr = curr->global_next_;
