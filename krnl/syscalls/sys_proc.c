@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -26,65 +26,7 @@ u64 sys_exit_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
-    if (cur_task)
-    {
-        for (int i = 0; i < MAX_FD; i++)
-        {
-            if (cur_task->fds_[i])
-            {
-                struct vfs_node *node = cur_task->fds_[i];
-                cur_task->fds_[i] = 0;
-                if (__sync_sub_and_fetch(&node->refcount_, 1) <= 0)
-                {
-                    if (node->close_)
-                    {
-                        vfs_close_fn cl = node->close_;
-                        node->close_ = 0;
-                        cl(node);
-                    }
-                    mfree_kern(node);
-                }
-            }
-        }
-        vmm__set_pml4(kern_pml4__);
-        if (fg_task__ == cur_task)
-            fg_task__ = 0;
-        if (kbd_wait_task__ == cur_task)
-            kbd_wait_task__ = 0;
-        loop__cleanup_task(cur_task->pid_);
-        struct task *parent = 0;
-        irq_flags_t pflags;
-        spin_lock_irqsave(&global_task_lock__, &pflags);
-        cur_task->exit_code_ = (int)arg1;
-        cur_task->exit_signal_ = 0;
-        cur_task->state_ = _task_dead;
-        if (task_queue__)
-        {
-            struct task *curr = task_queue__;
-            do
-            {
-                if (curr->ppid_ == cur_task->pid_)
-                    curr->ppid_ = 1;
-                if (cur_task->ppid_ > 0 && curr->pid_ == cur_task->ppid_)
-                    parent = curr;
-                curr = curr->global_next_;
-            } while (curr != task_queue__);
-        }
-        spin_unlock_irqrestore(&global_task_lock__, pflags);
-        if (parent && parent != cur_task)
-            task__send_sig(parent, 17);
-        wq__wake_all(&waitpid_wq);
-        task__unblock_all();
-    }
-    else
-    {
-        vmm__set_pml4(kern_pml4__);
-        wq__wake_all(&waitpid_wq);
-        task__unblock_all();
-    }
-    smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
-    while (1)
-        __asm__ __volatile__("sti\n\thlt\n\tcli");
+    task__terminate_cur((int)arg1, 0);
     return 0;
 }
 u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -114,7 +56,8 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
     while (1)
     {
         bool is_found = false;
-        irq_flags_t flags = irq_save();
+        irq_flags_t flags;
+        spin_lock_irqsave(&global_task_lock__, &flags);
         if (task_queue__)
         {
             struct task *curr = task_queue__;
@@ -125,9 +68,9 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
                 curr = curr->global_next_;
             } while (curr != task_queue__ && !is_found);
         }
-        irq_restore(flags);
         if (!is_found)
         {
+            spin_unlock_irqrestore(&global_task_lock__, flags);
             bool is_still_running = false;
             int total_cpus = smp__fetch_total_cpus();
             for (int c = 0; c < total_cpus; c++)
@@ -147,10 +90,10 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
             }
             break;
         }
-        task__block();
-        __asm__ __volatile__("sti");
+        wq__sleep_unlock(&waitpid_wq, &global_task_lock__, &flags);
+        spin_unlock_irqrestore(&global_task_lock__, flags);
     }
-    fg_task__ = prev_fg;
+    fg_task__ = (prev_fg && prev_fg != child) ? prev_fg : 0;
     int child_exit_code = child->exit_code_ & 0xFF;
     rm_task(child);
     return (u64)child_exit_code;
@@ -192,7 +135,8 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
     int options = (int)arg3;
     if (!cur_task)
         return (u64)-err_child;
-    if (user_status && !is_user_ptr_valid(user_status, sizeof(int)))
+    if (user_status && (!is_user_ptr_valid(user_status, sizeof(int)) ||
+                        (cur_task->is_ring3_ && !is_user_mem_ok((u64 *)cur_task->cr3_, (u64)user_status, sizeof(int), true))))
         return (u64)-err_fault;
     struct task *prev_fg = fg_task__;
     bool is_took_fg = false;
@@ -279,6 +223,13 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
             fg_task__ = live_target;
             is_took_fg = true;
         }
+        if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
+        {
+            spin_unlock_irqrestore(&global_task_lock__, flags);
+            if (is_took_fg)
+                fg_task__ = (prev_fg && prev_fg != cur_task) ? prev_fg : 0;
+            return (u64)-err_intr;
+        }
         wq__sleep_unlock(&waitpid_wq, &global_task_lock__, &flags);
         spin_unlock_irqrestore(&global_task_lock__, flags);
     }
@@ -311,6 +262,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     child->sgid_ = cur_task->sgid_;
     child->sid_ = cur_task->sid_;
     child->pgid_ = cur_task->pgid_;
+    child->ctty_pty_id_ = cur_task->ctty_pty_id_;
     child->ngroups_ = cur_task->ngroups_;
     for (int gi = 0; gi < 16; gi++)
         child->groups_[gi] = cur_task->groups_[gi];
