@@ -1,5 +1,5 @@
 // elf_dynamic.h
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #pragma once
 #include "exec/elf.h"
 #include "mm/vmm.h"
@@ -58,6 +58,9 @@ struct loaded_shared_lib
     u64 dt_rpath_;
     u64 dt_runpath_;
     u64 dt_soname_;
+    u64 relro_vaddr_;
+    u64 relro_memsz_;
+    u64 tls_block_sz_;
     bool has_rpath_;
     bool has_runpath_;
     bool has_soname_;
