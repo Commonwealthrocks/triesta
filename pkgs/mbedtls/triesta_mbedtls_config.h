@@ -1,20 +1,16 @@
+// triesta_mbedtls_config.h
+// 👀👀👿👿
 #ifndef TRIESTA_MBEDTLS_CONFIG_H
 #define TRIESTA_MBEDTLS_CONFIG_H
-
-/* Platform overrides for TriestaOS */
-#undef MBEDTLS_NET_C
+#define MBEDTLS_NET_C
 #undef MBEDTLS_TIMING_C
 #undef MBEDTLS_PSA_CRYPTO_STORAGE_C
 #undef MBEDTLS_PSA_ITS_FILE_C
 #undef MBEDTLS_THREADING_C
 #undef MBEDTLS_THREADING_PTHREAD
 #undef MBEDTLS_SELF_TEST
-
-/* Hardware entropy via TriestaOS SYS_GETRANDOM / getentropy() */
 #define MBEDTLS_NO_PLATFORM_ENTROPY
 #define MBEDTLS_ENTROPY_HARDWARE_ALT
-
-/* Enable modern TLS 1.2 + TLS 1.3 + HKDF + ChaCha20-Poly1305 + X25519 + X.509 */
 #define MBEDTLS_HAVE_ASM
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_HAVE_TIME_DATE
@@ -38,12 +34,9 @@
 #define MBEDTLS_X509_CRT_PARSE_C
 #define MBEDTLS_X509_CHECK_KEY_USAGE
 #define MBEDTLS_X509_CHECK_EXTENDED_KEY_USAGE
-
-/* Keep AES-NI / PadLock disabled unless explicitly runtime-checked on TriestaOS */
 #undef MBEDTLS_AESNI_C
 #undef MBEDTLS_PADLOCK_C
-
-/* Avoid 128-bit __udivti3 libgcc helper in freestanding / -nostdlib links */
 #define MBEDTLS_NO_UDBL_DIVISION
+#endif
 
-#endif /* TRIESTA_MBEDTLS_CONFIG_H */
+// end
