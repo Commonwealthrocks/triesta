@@ -1,5 +1,5 @@
 // sys_time.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -178,6 +178,8 @@ u64 sys_nanosleep_handler(u64 arg1, u64 arg2, u64 arg3)
         u64 ms64 = total_ns / 1000000ULL;
         u32 ms = (ms64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)ms64;
         task__sleep(ms);
+        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            return (u64)-err_intr;
         u64 rem_ns = total_ns % 1000000ULL;
         if (rem_ns > 0 && ms64 <= 0xFFFFFFFFULL)
             tsc__delay_ns(rem_ns);
