@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -193,7 +193,8 @@ static char *gen_screen_text(u32 *out_len)
     db_append(&db, "bpp\npitch:  ");
     db_append_u64(&db, pitch, 10, 0, false);
     db_append(&db, " bytes\nfb:     0x");
-    db_append_u64(&db, phys, 16, 8, false);
+    bool is_unpriv = (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0);
+    db_append_u64(&db, is_unpriv ? 0ULL : phys, 16, 8, false);
     db_append(&db, "\n");
     *out_len = db.len_;
     return db.data_;
@@ -747,6 +748,18 @@ static bool match_char_dev(const char *name, enum dev_type *out_type)
     }
     return false;
 }
+static u32 dev__mode_for_type(const char *name, enum dev_type type)
+{
+    if (type == _dev_nul || type == _dev_zero || type == _dev_csprng || type == _dev_audio)
+        return 0020666U;
+    if (type == _dev_con && name && devfs__strcasecmp(name, "tty") == 0)
+        return 0020666U;
+    if (type == _dev_clock || type == _dev_rtc)
+        return 0020644U;
+    if (type == _dev_storage || type == _dev_screen)
+        return 0020444U;
+    return 0020600U;
+}
 static int dev__open_node(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node)
 {
     (void)mount;
@@ -785,16 +798,26 @@ static int dev__open_node(struct vfs_mount *mount, const char *path, int flags, 
         }
     }
     enum dev_type type = _dev_nul;
-    if (devfs__strcasecmp(name, "tty") == 0)
+    bool is_tty_alias = (devfs__strcasecmp(name, "tty") == 0);
+    if (is_tty_alias)
         type = _dev_con;
     else if (!match_char_dev(name, &type))
         return devfs__blk_open(name, flags, out_node);
+    u32 dev_mode = dev__mode_for_type(name, type);
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+    {
+        bool is_wr = (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND)) != 0;
+        if ((dev_mode & 0004U) == 0)
+            return -err_acces;
+        if (is_wr && (dev_mode & 0002U) == 0)
+            return -err_acces;
+    }
     struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
     if (!node)
         return -err_nomem;
     memset(node, 0, sizeof(struct vfs_node));
     strncpy(node->name_, name, sizeof(node->name_) - 1);
-    node->mode_ = 0020666U;
+    node->mode_ = dev_mode;
     node->read_ = dev__node_read;
     node->write_ = dev__node_write;
     node->close_ = dev__node_close;
@@ -858,7 +881,7 @@ static int dev__stat(struct vfs_mount *mount, const char *path, struct stat *out
     if (match_char_dev(name, &type))
     {
         out_st->is_dir_ = 0;
-        out_st->mode_ = 0020666U;
+        out_st->mode_ = dev__mode_for_type(name, type);
         out_st->size_ = 0;
         return 0;
     }
