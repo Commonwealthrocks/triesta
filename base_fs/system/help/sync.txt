@@ -1,0 +1,5 @@
+NAME
+    sync - synchronize cached writes to persistent storage
+
+SYNOPSIS
+    sync [file...]
