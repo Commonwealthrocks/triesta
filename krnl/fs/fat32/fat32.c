@@ -1,5 +1,5 @@
 // fat32.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "fs/fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -172,7 +172,7 @@ static void fat32__parse_short_name(const char *raw, char *out_name, u8 nt_reser
     out_name[out_idx] = '\0';
 }
 // locked fat32_lock__ ->
-static bool is_fat32_grp_dir_ex__(struct fat32_fs_info *fs, u32 dir_cluster, const char *target_name, u32 *out_cluster, u32 *out_size, u8 *out_attr, u32 *out_ino)
+static bool is_fat32_grp_dir_ex__(struct fat32_fs_info *fs, u32 dir_cluster, const char *target_name, u32 *out_cluster, u32 *out_size, u8 *out_attr, u32 *out_ino, char *out_real_name, int out_name_cap)
 {
     u8 *sector_buf = (u8 *)malloc_kern(fs->bpb_.bytes_per_sector_);
     if (!sector_buf)
@@ -237,6 +237,11 @@ static bool is_fat32_grp_dir_ex__(struct fat32_fs_info *fs, u32 dir_cluster, con
                         *out_attr = entry->attr_;
                     if (out_ino)
                         *out_ino = (cl >= 2U) ? cl : (0x80000000U | ((dir_cluster & 0xFFFFU) << 12) | (entry_seq & 0xFFFU));
+                    if (out_real_name && out_name_cap > 0)
+                    {
+                        strncpy(out_real_name, current_lfn, (usize)(out_name_cap - 1));
+                        out_real_name[out_name_cap - 1] = '\0';
+                    }
                     mfree_kern(sector_buf);
                     return true;
                 }
@@ -294,7 +299,7 @@ static bool is_fat32_resolve_path_ex__(struct fat32_fs_info *fs, const char *pat
         if (path[path_idx] == '/')
         {
             token[token_idx] = '\0';
-            if (!is_fat32_grp_dir_ex__(fs, current_cluster, token, &current_cluster, &file_size, &file_attr, &file_ino))
+            if (!is_fat32_grp_dir_ex__(fs, current_cluster, token, &current_cluster, &file_size, &file_attr, &file_ino, 0, 0))
                 return false;
             if (current_cluster == 0)
                 return false;
@@ -309,7 +314,7 @@ static bool is_fat32_resolve_path_ex__(struct fat32_fs_info *fs, const char *pat
     token[token_idx] = '\0';
     if (token_idx > 0)
     {
-        if (!is_fat32_grp_dir_ex__(fs, current_cluster, token, &current_cluster, &file_size, &file_attr, &file_ino))
+        if (!is_fat32_grp_dir_ex__(fs, current_cluster, token, &current_cluster, &file_size, &file_attr, &file_ino, 0, 0))
             return false;
     }
     usize path_len = strlen(path);
@@ -341,6 +346,53 @@ static bool is_fat32_resolve_path_ex__(struct fat32_fs_info *fs, const char *pat
     if (out_ino)
         *out_ino = file_ino;
     return true;
+}
+// locked fat32_lock__ ->
+static int fat32__canon_path__(struct fat32_fs_info *fs, const char *path, char *out_buf, int out_cap)
+{
+    if (!fs || fs->drive_ < 0 || !path || !out_buf || out_cap < 2)
+        return -err_inval;
+    if (path[0] == '\0' || (path[0] == '/' && path[1] == '\0'))
+    {
+        out_buf[0] = '/';
+        out_buf[1] = '\0';
+        return 0;
+    }
+    u32 cur_cl = fs->root_cluster_;
+    int out_len = 0;
+    int p_idx = 0;
+    while (path[p_idx] == '/')
+        p_idx++;
+    while (path[p_idx] != '\0')
+    {
+        char token[256];
+        int tlen = 0;
+        while (path[p_idx] != '\0' && path[p_idx] != '/' && tlen < 255)
+            token[tlen++] = path[p_idx++];
+        if (path[p_idx] != '\0' && path[p_idx] != '/')
+            return -err_nametoolong;
+        token[tlen] = '\0';
+        while (path[p_idx] == '/')
+            p_idx++;
+        if (tlen == 0)
+            continue;
+        char real_name[256];
+        u8 attr = 0;
+        if (!is_fat32_grp_dir_ex__(fs, cur_cl, token, &cur_cl, 0, &attr, 0, real_name, (int)sizeof(real_name)))
+            return -err_noent;
+        int rlen = (int)strlen(real_name);
+        if (out_len + 1 + rlen >= out_cap)
+            return -err_nametoolong;
+        out_buf[out_len++] = '/';
+        memcpy(out_buf + out_len, real_name, (usize)rlen);
+        out_len += rlen;
+        if (path[p_idx] != '\0' && (cur_cl == 0 || (attr & FAT_ATTR_DIRECTORY) == 0))
+            return -err_notdir;
+    }
+    if (out_len == 0)
+        out_buf[out_len++] = '/';
+    out_buf[out_len] = '\0';
+    return 0;
 }
 // locked fat32_lock__ ->
 static u32 fat32__resolve_path__(struct fat32_fs_info *fs, const char *path, u32 *out_size, bool *out_is_dir)
