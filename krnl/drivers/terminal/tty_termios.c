@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -530,7 +530,7 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
 }
 void term__serial_puts(const char *s)
 {
-    if (!s)
+    if (!s || !has_serial_uart__)
         return;
     bool do_onlcr = is_console_onlcr();
     char prev = 0;
