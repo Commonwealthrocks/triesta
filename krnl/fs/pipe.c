@@ -1,5 +1,5 @@
 // pipe.c
-// last updated: 29/11/2026
+// last updated: 04/12/2026
 #include "pipe.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -55,6 +55,11 @@ static int pipe__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
         {
             pipe_put_locked(p, flags);
             return -err_intr;
+        }
+        if (cur_task && cur_task->state_ == _task_dead)
+        {
+            pipe_put_locked(p, flags);
+            return -err_perm;
         }
         wq__sleep_unlock(&p->read_wait_, &p->lock__, &flags);
         if (cur_task && cur_task->state_ == _task_dead)
@@ -118,6 +123,11 @@ static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
             {
                 pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_intr;
+            }
+            if (cur_task && cur_task->state_ == _task_dead)
+            {
+                pipe_put_locked(p, flags);
+                return written > 0 ? written : -err_perm;
             }
             wq__wake_all(&p->read_wait_);
             wq__sleep_unlock(&p->write_wait_, &p->lock__, &flags);
