@@ -1,5 +1,5 @@
 // sed.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -8,7 +8,7 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
-#define SED_MAX_CMDS 128
+#define SED_MAX_CMDS 512
 #define SED_MAX_GROUPS 10
 struct sed_match
 {
@@ -177,6 +177,57 @@ static const char *re_match_here(const char *p, const char *s, struct sed_re_ctx
     bool is_plus = (ctx->ere_ && q == '+') || (!ctx->ere_ && q == '\\' && p[step + 1] == '+');
     bool is_qmark = (ctx->ere_ && q == '?') || (!ctx->ere_ && q == '\\' && p[step + 1] == '?');
     int qlen = (is_star || (ctx->ere_ && (is_plus || is_qmark))) ? 1 : ((is_plus || is_qmark) ? 2 : 0);
+    // parse interval quantifier \{m\} or \{m,n\} (or {m,n} in ERE)
+    bool is_br = (ctx->ere_ && q == '{') || (!ctx->ere_ && q == '\\' && p[step + 1] == '{');
+    if (is_br)
+    {
+        const char *bp = p + step + (ctx->ere_ ? 1 : 2);
+        if (isdigit((u8)*bp))
+        {
+            char *ep = NULL;
+            int lo = (int)strtol(bp, &ep, 10);
+            int hi = lo;
+            if (*ep == ',')
+            {
+                ep++;
+                if (isdigit((u8)*ep))
+                    hi = (int)strtol(ep, &ep, 10);
+                else
+                    hi = 1000000;
+            }
+            int close_len = 0;
+            if (ctx->ere_ && *ep == '}')
+                close_len = 1;
+            else if (!ctx->ere_ && ep[0] == '\\' && ep[1] == '}')
+                close_len = 2;
+            if (close_len > 0)
+            {
+                const char *after = ep + close_len;
+                const char *scan = s;
+                int cnt = 0, dummy = 0;
+                while (*scan && cnt < hi && re_atom_match(p, *scan, ctx->icase_, &dummy))
+                {
+                    scan++;
+                    cnt++;
+                }
+                if (cnt < lo)
+                    return NULL;
+                const char *min_pos = s + lo;
+                while (scan >= min_pos)
+                {
+                    struct sed_re_ctx saved = *ctx;
+                    const char *res = re_match_here(after, scan, ctx);
+                    if (res)
+                        return res;
+                    *ctx = saved;
+                    if (scan == min_pos)
+                        break;
+                    scan--;
+                }
+                return NULL;
+            }
+        }
+    }
     if (is_star || is_plus)
     {
         const char *scan = s;
@@ -275,11 +326,13 @@ struct sed_cmd
     bool flag_p_;
     bool flag_i_;
     int nth_;
+    int block_end_;
 };
 static struct sed_cmd cmds__[SED_MAX_CMDS];
 static int ncmds__ = 0;
 static bool opt_quiet__ = false;
 static bool opt_ere__ = false;
+static char last_re__[256];
 static const char *parse_delim(const char *p, char delim, char *out, usize cap)
 {
     usize o = 0;
@@ -335,6 +388,8 @@ static const char *parse_addr(const char *p, struct sed_addr *a)
 static void parse_script(const char *s)
 {
     const char *p = s;
+    int brace_stack[32];
+    int brace_top = 0;
     while (*p && ncmds__ < SED_MAX_CMDS)
     {
         while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ';')
@@ -347,8 +402,19 @@ static void parse_script(const char *s)
                 p++;
             continue;
         }
+        if (*p == '}')
+        {
+            p++;
+            if (brace_top > 0)
+            {
+                int open_idx = brace_stack[--brace_top];
+                cmds__[open_idx].block_end_ = ncmds__ - 1;
+            }
+            continue;
+        }
         struct sed_cmd *c = &cmds__[ncmds__];
         memset(c, 0, sizeof(*c));
+        c->block_end_ = -1;
         p = parse_addr(p, &c->a1_);
         while (*p == ' ' || *p == '\t')
             p++;
@@ -368,12 +434,28 @@ static void parse_script(const char *s)
         if (!*p)
             break;
         c->op_ = *p++;
-        if (c->op_ == 's' && *p)
+        if (c->op_ == '{')
+        {
+            if (brace_top < 32)
+                brace_stack[brace_top++] = ncmds__;
+            c->block_end_ = SED_MAX_CMDS;
+        }
+        else if (c->op_ == ':' || c->op_ == 'b' || c->op_ == 't')
+        {
+            while (*p == ' ' || *p == '\t')
+                p++;
+            usize o = 0;
+            while (*p && *p != '\n' && *p != '\r' && *p != ';' && *p != '}' && *p != ' ' && *p != '\t' &&
+                   o + 1 < sizeof(c->pat_))
+                c->pat_[o++] = *p++;
+            c->pat_[o] = '\0';
+        }
+        else if (c->op_ == 's' && *p)
         {
             char d = *p++;
             p = parse_delim(p, d, c->pat_, sizeof(c->pat_));
             p = parse_delim(p, d, c->repl_, sizeof(c->repl_));
-            while (*p && *p != ';' && *p != '\n' && *p != '\r' && *p != ' ')
+            while (*p && *p != ';' && *p != '\n' && *p != '\r' && *p != ' ' && *p != '\t' && *p != '}')
             {
                 if (*p == 'g')
                     c->flag_g_ = true;
@@ -405,6 +487,8 @@ static void parse_script(const char *s)
         }
         ncmds__++;
     }
+    while (brace_top > 0)
+        cmds__[brace_stack[--brace_top]].block_end_ = ncmds__ - 1;
 }
 static bool addr_matches(const struct sed_addr *a, int line_no, bool is_last, const char *pat_space)
 {
@@ -415,7 +499,12 @@ static bool addr_matches(const struct sed_addr *a, int line_no, bool is_last, co
     if (a->kind_ == ADDR_LAST)
         return is_last;
     if (a->kind_ == ADDR_REGEX)
-        return sed_re_search(a->pat_, pat_space, 0, false, opt_ere__, NULL);
+    {
+        const char *rp = a->pat_[0] ? a->pat_ : last_re__;
+        if (a->pat_[0])
+            snprintf(last_re__, sizeof(last_re__), "%s", a->pat_);
+        return rp[0] ? sed_re_search(rp, pat_space, 0, false, opt_ere__, NULL) : false;
+    }
     return false;
 }
 static bool cmd_matches(struct sed_cmd *c, int line_no, bool is_last, const char *pat_space)
@@ -448,6 +537,11 @@ static bool cmd_matches(struct sed_cmd *c, int line_no, bool is_last, const char
 }
 static bool do_subst(const struct sed_cmd *c, char **io_buf)
 {
+    const char *pat = c->pat_[0] ? c->pat_ : last_re__;
+    if (c->pat_[0])
+        snprintf(last_re__, sizeof(last_re__), "%s", c->pat_);
+    if (!pat[0])
+        return false;
     const char *src = *io_buf;
     usize cap = strlen(src) * 2 + 256;
     char *out = (char *)malloc(cap);
@@ -461,7 +555,7 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
     while (pos <= slen)
     {
         struct sed_match m;
-        if (!sed_re_search(c->pat_, src, pos, c->flag_i_, opt_ere__, &m))
+        if (!sed_re_search(pat, src, pos, c->flag_i_, opt_ere__, &m))
             break;
         occ++;
         if (c->nth_ > 0 && occ < c->nth_)
@@ -571,6 +665,13 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
     *io_buf = out;
     return did_sub;
 }
+static int grp_label(const char *name)
+{
+    for (int i = 0; i < ncmds__; i++)
+        if (cmds__[i].op_ == ':' && strcmp(cmds__[i].pat_, name) == 0)
+            return i;
+    return -1;
+}
 static void process_stream(FILE *in, FILE *out)
 {
     char *cur = NULL;
@@ -588,22 +689,94 @@ static void process_stream(FILE *in, FILE *out)
         if (cur_len > 0 && cur[cur_len - 1] == '\n')
             cur[--cur_len] = '\0';
         char *pat = strdup(cur);
-        bool deleted = false;
-        bool quit = false;
+        bool is_deleted = false;
+        bool is_quit = false;
+        bool has_sub = false;
         char *append_text = NULL;
-        for (int ci = 0; ci < ncmds__; ci++)
+        int steps = 0;
+        for (int ci = 0; ci < ncmds__ && steps < 100000; ci++, steps++)
         {
             struct sed_cmd *c = &cmds__[ci];
-            if (!cmd_matches(c, line_no, is_last, pat))
+            if (c->op_ == ':')
                 continue;
+            if (!cmd_matches(c, line_no, is_last, pat))
+            {
+                if (c->op_ == '{' && c->block_end_ >= ci)
+                    ci = c->block_end_;
+                continue;
+            }
+            if (c->op_ == '{')
+                continue;
+            if (c->op_ == 'b' || c->op_ == 't')
+            {
+                if (c->op_ == 't')
+                {
+                    if (!has_sub)
+                        continue;
+                    has_sub = false;
+                }
+                if (c->pat_[0] == '\0')
+                    break;
+                int target = grp_label(c->pat_);
+                if (target < 0)
+                    break;
+                ci = target;
+                continue;
+            }
+            if (c->op_ == 'n')
+            {
+                if (!opt_quiet__)
+                    fprintf(out, "%s\n", pat);
+                if (next_len < 0)
+                {
+                    is_deleted = true;
+                    is_quit = true;
+                    break;
+                }
+                if (next_len > 0 && next[next_len - 1] == '\n')
+                    next[--next_len] = '\0';
+                free(pat);
+                pat = strdup(next);
+                next_len = getline(&next, &next_cap, in);
+                is_last = (next_len < 0);
+                line_no++;
+                has_sub = false;
+                continue;
+            }
+            if (c->op_ == 'N')
+            {
+                if (next_len < 0)
+                {
+                    is_quit = true;
+                    break;
+                }
+                if (next_len > 0 && next[next_len - 1] == '\n')
+                    next[--next_len] = '\0';
+                usize pl = strlen(pat);
+                usize nl = strlen(next);
+                char *nb = (char *)malloc(pl + 1 + nl + 1);
+                if (nb)
+                {
+                    memcpy(nb, pat, pl);
+                    nb[pl] = '\n';
+                    memcpy(nb + pl + 1, next, nl);
+                    nb[pl + 1 + nl] = '\0';
+                    free(pat);
+                    pat = nb;
+                }
+                next_len = getline(&next, &next_cap, in);
+                is_last = (next_len < 0);
+                line_no++;
+                continue;
+            }
             if (c->op_ == 'd')
             {
-                deleted = true;
+                is_deleted = true;
                 break;
             }
             if (c->op_ == 'q')
             {
-                quit = true;
+                is_quit = true;
                 break;
             }
             if (c->op_ == 'p')
@@ -616,8 +789,12 @@ static void process_stream(FILE *in, FILE *out)
             }
             else if (c->op_ == 's')
             {
-                if (do_subst(c, &pat) && c->flag_p_)
-                    fprintf(out, "%s\n", pat);
+                if (do_subst(c, &pat))
+                {
+                    has_sub = true;
+                    if (c->flag_p_)
+                        fprintf(out, "%s\n", pat);
+                }
             }
             else if (c->op_ == 'y')
             {
@@ -646,7 +823,7 @@ static void process_stream(FILE *in, FILE *out)
             else if (c->op_ == 'c')
             {
                 fprintf(out, "%s\n", c->repl_);
-                deleted = true;
+                is_deleted = true;
                 break;
             }
             else if (c->op_ == 'h')
@@ -666,12 +843,12 @@ static void process_stream(FILE *in, FILE *out)
                 hold = tmp;
             }
         }
-        if (!deleted && !opt_quiet__)
+        if (!is_deleted && !opt_quiet__)
             fprintf(out, "%s\n", pat);
         if (append_text)
             fprintf(out, "%s\n", append_text);
         free(pat);
-        if (quit)
+        if (is_quit)
             break;
         char *tmp = cur;
         cur = next;
@@ -726,11 +903,19 @@ int main(int argc, char **argv)
                 cmd__err_errno("sed", errno, "'%s'", argv[i]);
                 return 1;
             }
-            char *line = NULL;
-            size_t cap = 0;
-            while (getline(&line, &cap, sf) >= 0)
-                parse_script(line);
-            free(line);
+            fseek(sf, 0, SEEK_END);
+            long sz = ftell(sf);
+            fseek(sf, 0, SEEK_SET);
+            if (sz < 0)
+                sz = 0;
+            char *buf = (char *)malloc((usize)sz + 1);
+            if (buf)
+            {
+                usize nr = fread(buf, 1, (usize)sz, sf);
+                buf[nr] = '\0';
+                parse_script(buf);
+                free(buf);
+            }
             fclose(sf);
             has_script = true;
         }
