@@ -1,5 +1,5 @@
 // ahci.c
-// last updated: 19/11/2026
+// last updated: 12/12/2026
 #include "ahci.h"
 #include "blkdev.h"
 #include "pci.h"
@@ -165,7 +165,6 @@ static int ahci_exec_cmd__(struct ahci_port_ctx *ctx, u8 ata_cmd, u64 lba, u16 c
 }
 static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_contig)
 {
-    (void)is_contig;
     struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)ctx_ptr;
     if (!ctx || !buf)
         return -err_inval;
@@ -178,13 +177,17 @@ static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
         if (chunk > 128U)
             chunk = 128U;
         u32 bytes = chunk * 512U;
-        int rc = ahci_exec_cmd__(ctx, 0x25, lba + done, (u16)chunk, false, true, (u64)ctx->dma_buf_, bytes);
+        u8 *dst = buf + (usize)done * 512U;
+        bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst < 0x1000000000ULL);
+        u64 dma_phys = can_direct ? (u64)dst : (u64)ctx->dma_buf_;
+        int rc = ahci_exec_cmd__(ctx, 0x25, lba + done, (u16)chunk, false, true, dma_phys, bytes);
         if (rc != 0)
         {
             spin_unlock_irqrestore(&ctx->lock_, flags);
             return rc;
         }
-        memcpy(buf + (usize)done * 512U, ctx->dma_buf_, bytes);
+        if (!can_direct)
+            memcpy(dst, ctx->dma_buf_, bytes);
         done += chunk;
     }
     spin_unlock_irqrestore(&ctx->lock_, flags);
