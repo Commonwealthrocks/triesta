@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -181,14 +181,23 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
     case TIOCSPGRP:
+    {
         if (!arg)
         {
             spin_unlock_irqrestore(&pty->lock__, flags);
             return -err_fault;
         }
-        pty->fg_pid_ = *(int *)arg;
+        int target_pgid = *(int *)arg;
+        spin_unlock_irqrestore(&pty->lock__, flags);
+        if (target_pgid <= 1)
+            return -err_inval;
+        if (!is_task_pgrp_settable(cur_task, target_pgid))
+            return -err_perm;
+        spin_lock_irqsave(&pty->lock__, &flags);
+        pty->fg_pid_ = target_pgid;
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
+    }
     case TIOCGPGRP:
         if (!arg)
         {
