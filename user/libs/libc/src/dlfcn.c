@@ -1,5 +1,5 @@
 // dlfcn.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <dlfcn.h>
 #include <elf.h>
 #include <errno.h>
@@ -56,6 +56,16 @@ struct dl_obj
     u64 st_dev_;
     u64 st_ino_;
     char name_[256];
+    char soname_[256];
+    char dir_[256];
+    char rpath_[512];
+    char runpath_[512];
+    u64 dt_soname_;
+    u64 dt_rpath_;
+    u64 dt_runpath_;
+    bool has_soname_;
+    bool has_rpath_;
+    bool has_runpath_;
     u64 base_bias_;
     void *map_base_;
     usize map_span_;
@@ -91,6 +101,7 @@ static const Elf64_Phdr *boot_exec_phdr__ = NULL;
 static u16 boot_exec_phnum__ = 0;
 static bool boot_seeded__ = false;
 static struct dl_obj dl_objs__[DL_MAX_OBJS];
+static int dl_main_handle_sentinel__ = 0;
 static u32 next_load_seq__ = 1;
 static unsigned long long dl_adds__ = 0;
 static unsigned long long dl_subs__ = 0;
@@ -110,6 +121,29 @@ static void dl__set_error(const char *msg, const char *detail)
         tcb->has_dlerror_ = true;
     else
         fallback_has_dlerror__ = true;
+}
+static void copy_dir_of(const char *path, char *out_dir, usize cap)
+{
+    if (!out_dir || cap < 2)
+        return;
+    if (!path || !path[0])
+    {
+        out_dir[0] = '/';
+        out_dir[1] = '\0';
+        return;
+    }
+    const char *s = strrchr(path, '/');
+    if (!s || s == path)
+    {
+        out_dir[0] = '/';
+        out_dir[1] = '\0';
+        return;
+    }
+    usize len = (usize)(s - path);
+    if (len >= cap)
+        len = cap - 1;
+    memcpy(out_dir, path, len);
+    out_dir[len] = '\0';
 }
 static const char *path_base(const char *path)
 {
@@ -239,8 +273,32 @@ static void parse_object_dynamic(struct dl_obj *obj)
             obj->fini_array_ = (const u64 *)(uintptr_t)(obj->base_bias_ + val);
         else if (tag == DT_FINI_ARRAYSZ)
             obj->fini_arraysz_ = val;
+        else if (tag == DT_SONAME)
+        {
+            obj->dt_soname_ = val;
+            obj->has_soname_ = true;
+        }
+        else if (tag == DT_RPATH)
+        {
+            obj->dt_rpath_ = val;
+            obj->has_rpath_ = true;
+        }
+        else if (tag == DT_RUNPATH)
+        {
+            obj->dt_runpath_ = val;
+            obj->has_runpath_ = true;
+        }
         else if (tag == DT_NEEDED && obj->num_needed_offs_ < DL_MAX_DEPS)
             obj->needed_offs_[obj->num_needed_offs_++] = val;
+    }
+    if (obj->strtab_)
+    {
+        if (obj->has_soname_ && (!obj->strsz_ || obj->dt_soname_ < obj->strsz_))
+            snprintf(obj->soname_, sizeof(obj->soname_), "%s", obj->strtab_ + obj->dt_soname_);
+        if (obj->has_rpath_ && (!obj->strsz_ || obj->dt_rpath_ < obj->strsz_))
+            snprintf(obj->rpath_, sizeof(obj->rpath_), "%s", obj->strtab_ + obj->dt_rpath_);
+        if (obj->has_runpath_ && (!obj->strsz_ || obj->dt_runpath_ < obj->strsz_))
+            snprintf(obj->runpath_, sizeof(obj->runpath_), "%s", obj->strtab_ + obj->dt_runpath_);
     }
     obj->sym_count_ = compute_sym_count(obj);
 }
@@ -319,6 +377,10 @@ static const Elf64_Sym *sym_at(const struct dl_obj *obj, u32 idx)
 static u64 match_sym_addr(const struct dl_obj *obj, const Elf64_Sym *sym, const char *name)
 {
     if (!sym || sym->st_shndx == 0 || sym->st_name == 0)
+        return 0;
+    u8 bind = ELF64_ST_BIND(sym->st_info);
+    u8 vis = ELF64_ST_VISIBILITY(sym->st_other);
+    if (bind == STB_LOCAL || vis >= 2)
         return 0;
     if (!obj->strtab_ || (obj->strsz_ && sym->st_name >= obj->strsz_))
         return 0;
@@ -399,26 +461,66 @@ static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
     }
     return 0;
 }
-static u64 resolve_sym_for_reloc(const struct dl_obj *obj, const char *name)
+static u64 lookup_global_ordered(const char *name)
 {
+    const struct dl_obj *ordered[DL_MAX_OBJS];
+    int cnt = 0;
     for (int i = 0; i < DL_MAX_OBJS; i++)
     {
-        if (!dl_objs__[i].in_use_ || !dl_objs__[i].is_global_)
-            continue;
-        u64 addr = lookup_sym_in_obj(&dl_objs__[i], name);
+        if (dl_objs__[i].in_use_ && dl_objs__[i].is_global_)
+            ordered[cnt++] = &dl_objs__[i];
+    }
+    for (int i = 1; i < cnt; i++)
+    {
+        const struct dl_obj *key = ordered[i];
+        int j = i - 1;
+        while (j >= 0 && ordered[j]->load_seq_ > key->load_seq_)
+        {
+            ordered[j + 1] = ordered[j];
+            j--;
+        }
+        ordered[j + 1] = key;
+    }
+    for (int i = 0; i < cnt; i++)
+    {
+        u64 addr = lookup_sym_in_obj(ordered[i], name);
         if (addr)
             return addr;
     }
-    u64 addr = lookup_sym_in_obj(obj, name);
+    return 0;
+}
+static u64 resolve_sym_for_reloc(const struct dl_obj *obj, const char *name)
+{
+    u64 addr = lookup_global_ordered(name);
     if (addr)
         return addr;
-    for (int i = 0; i < obj->num_deps_; i++)
+    const struct dl_obj *bfs[DL_MAX_OBJS];
+    int head = 0;
+    int tail = 0;
+    bfs[tail++] = obj;
+    while (head < tail)
     {
-        if (!obj->deps_[i] || !obj->deps_[i]->in_use_)
-            continue;
-        addr = lookup_sym_in_obj(obj->deps_[i], name);
+        const struct dl_obj *cur = bfs[head++];
+        addr = lookup_sym_in_obj(cur, name);
         if (addr)
             return addr;
+        for (int i = 0; i < cur->num_deps_; i++)
+        {
+            const struct dl_obj *dep = cur->deps_[i];
+            if (!dep || !dep->in_use_)
+                continue;
+            bool seen = false;
+            for (int k = 0; k < tail; k++)
+            {
+                if (bfs[k] == dep)
+                {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen && tail < DL_MAX_OBJS)
+                bfs[tail++] = dep;
+        }
     }
     return 0;
 }
@@ -508,7 +610,78 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
     }
     return 0;
 }
-static int open_so_file(const char *lib_name, char *out_path, usize cap)
+static bool dl_expand_origin(const char *seg, usize seg_len, const char *origin, bool allow_origin, char *out_dir, usize cap)
+{
+    usize out_len = 0;
+    for (usize i = 0; i < seg_len;)
+    {
+        if (seg[i] == '$')
+        {
+            usize tok_len = 0;
+            if (i + 7 <= seg_len && strncmp(seg + i, "$ORIGIN", 7) == 0 &&
+                (i + 7 == seg_len || seg[i + 7] == '/' || seg[i + 7] == ':'))
+                tok_len = 7;
+            else if (i + 9 <= seg_len && strncmp(seg + i, "${ORIGIN}", 9) == 0)
+                tok_len = 9;
+            if (tok_len > 0)
+            {
+                if (!allow_origin || !origin || !origin[0])
+                    return false;
+                usize olen = strlen(origin);
+                if (out_len + olen >= cap)
+                    return false;
+                memcpy(out_dir + out_len, origin, olen);
+                out_len += olen;
+                i += tok_len;
+                continue;
+            }
+        }
+        if (out_len + 1 >= cap)
+            return false;
+        out_dir[out_len++] = seg[i++];
+    }
+    out_dir[out_len] = '\0';
+    return true;
+}
+static int dl_try_open_in_list(const char *list, const char *origin, bool allow_origin, const char *lib_name, char *out_path, usize cap)
+{
+    if (!list || !list[0])
+        return -1;
+    const char *p = list;
+    while (*p)
+    {
+        const char *colon = strchr(p, ':');
+        usize seg_len = colon ? (usize)(colon - p) : strlen(p);
+        char dir_buf[300];
+        bool ok = false;
+        if (seg_len == 0)
+        {
+            dir_buf[0] = '.';
+            dir_buf[1] = '\0';
+            ok = true;
+        }
+        else
+        {
+            ok = dl_expand_origin(p, seg_len, origin, allow_origin, dir_buf, sizeof(dir_buf));
+        }
+        if (ok && dir_buf[0])
+        {
+            usize dlen = strlen(dir_buf);
+            if (dlen > 0 && dir_buf[dlen - 1] == '/')
+                snprintf(out_path, cap, "%s%s", dir_buf, lib_name);
+            else
+                snprintf(out_path, cap, "%s/%s", dir_buf, lib_name);
+            int fd = open(out_path, O_RDONLY);
+            if (fd >= 0)
+                return fd;
+        }
+        if (!colon)
+            break;
+        p = colon + 1;
+    }
+    return -1;
+}
+static int open_so_file(const char *lib_name, const struct dl_obj *requester, char *out_path, usize cap)
 {
     if (!lib_name || !lib_name[0] || !out_path || cap < 300)
         return -1;
@@ -522,27 +695,32 @@ static int open_so_file(const char *lib_name, char *out_path, usize cap)
     if (strlen(lib_name) >= 200 || strstr(lib_name, "..") != NULL)
         return -1;
     bool is_priv = (getuid() != geteuid()) || (getgid() != getegid());
+    bool allow_origin = !is_priv;
+    if (requester && requester->rpath_[0] && !requester->runpath_[0])
+    {
+        int fd = dl_try_open_in_list(requester->rpath_, requester->dir_, allow_origin, lib_name, out_path, cap);
+        if (fd >= 0)
+            return fd;
+    }
+    const struct dl_obj *main_obj = dl_objs__[0].in_use_ ? &dl_objs__[0] : NULL;
+    if (main_obj && main_obj != requester && main_obj->rpath_[0] && !main_obj->runpath_[0])
+    {
+        int fd = dl_try_open_in_list(main_obj->rpath_, main_obj->dir_, allow_origin, lib_name, out_path, cap);
+        if (fd >= 0)
+            return fd;
+    }
     const char *ld_path = is_priv ? NULL : getenv("LD_LIBRARY_PATH");
     if (ld_path && ld_path[0])
     {
-        const char *p = ld_path;
-        while (*p)
-        {
-            const char *colon = strchr(p, ':');
-            usize dir_len = colon ? (usize)(colon - p) : strlen(p);
-            if (dir_len > 0 && dir_len + 1 + strlen(lib_name) + 1 < cap)
-            {
-                memcpy(out_path, p, dir_len);
-                out_path[dir_len] = '/';
-                snprintf(out_path + dir_len + 1, cap - dir_len - 1, "%s", lib_name);
-                int fd = open(out_path, O_RDONLY);
-                if (fd >= 0)
-                    return fd;
-            }
-            if (!colon)
-                break;
-            p = colon + 1;
-        }
+        int fd = dl_try_open_in_list(ld_path, NULL, false, lib_name, out_path, cap);
+        if (fd >= 0)
+            return fd;
+    }
+    if (requester && requester->runpath_[0])
+    {
+        int fd = dl_try_open_in_list(requester->runpath_, requester->dir_, allow_origin, lib_name, out_path, cap);
+        if (fd >= 0)
+            return fd;
     }
     static const char *const prefixes__[] = {
         "/System/Libraries/",
@@ -586,6 +764,8 @@ static struct dl_obj *find_loaded_by_identity(const char *path_or_name, bool has
         if (has_stat && o->st_ino_ != 0 && o->st_dev_ == (u64)st->st_dev && o->st_ino_ == (u64)st->st_ino)
             return o;
         if (strcmp(o->name_, path_or_name) == 0 || strcmp(path_base(o->name_), base) == 0)
+            return o;
+        if (o->soname_[0] && (strcmp(o->soname_, path_or_name) == 0 || strcmp(o->soname_, base) == 0))
             return o;
     }
     return NULL;
@@ -695,7 +875,7 @@ static int apply_segment_protections(const struct dl_obj *obj)
     free(page_perms);
     return res;
 }
-static int dl__load_locked(const char *lib_name, int flags, struct dl_obj **out_obj, struct dl_obj **init_queue, int *init_count, int init_cap, struct dl_obj **new_queue, int *new_count, int new_cap)
+static int dl__load_locked(const char *lib_name, const struct dl_obj *requester, int flags, struct dl_obj **out_obj, struct dl_obj **init_queue, int *init_count, int init_cap, struct dl_obj **new_queue, int *new_count, int new_cap)
 {
     bool want_global = (flags & RTLD_GLOBAL) != 0;
     struct dl_obj *existing = find_loaded_by_identity(lib_name, false, NULL);
@@ -708,7 +888,7 @@ static int dl__load_locked(const char *lib_name, int flags, struct dl_obj **out_
         return 0;
     }
     char found_path[300];
-    int fd = open_so_file(lib_name, found_path, sizeof(found_path));
+    int fd = open_so_file(lib_name, requester, found_path, sizeof(found_path));
     if (fd < 0)
     {
         dl__set_error("dlopen: cannot open shared object", lib_name);
@@ -817,6 +997,7 @@ static int dl__load_locked(const char *lib_name, int flags, struct dl_obj **out_
     obj->st_dev_ = has_stat ? (u64)st.st_dev : 0;
     obj->st_ino_ = has_stat ? (u64)st.st_ino : 0;
     snprintf(obj->name_, sizeof(obj->name_), "%s", found_path);
+    copy_dir_of(found_path, obj->dir_, sizeof(obj->dir_));
     obj->base_bias_ = base_bias;
     obj->map_base_ = map_base;
     obj->map_span_ = span;
@@ -834,7 +1015,7 @@ static int dl__load_locked(const char *lib_name, int flags, struct dl_obj **out_
             continue;
         const char *dep_name = obj->strtab_ + off;
         struct dl_obj *dep = NULL;
-        if (dl__load_locked(dep_name, flags & ~RTLD_GLOBAL, &dep, init_queue, init_count, init_cap, new_queue, new_count, new_cap) != 0)
+        if (dl__load_locked(dep_name, obj, flags, &dep, init_queue, init_count, init_cap, new_queue, new_count, new_cap) != 0)
             return -1;
         if (obj->num_deps_ < DL_MAX_DEPS)
             obj->deps_[obj->num_deps_++] = dep;
@@ -929,14 +1110,14 @@ void *dlopen(const char *filename, int flags)
     if (!filename)
     {
         pthread_mutex_unlock(&dl_lock__);
-        return RTLD_DEFAULT;
+        return (void *)&dl_main_handle_sentinel__;
     }
     struct dl_obj *init_queue[DL_MAX_OBJS];
     struct dl_obj *new_queue[DL_MAX_OBJS];
     int init_count = 0;
     int new_count = 0;
     struct dl_obj *obj = NULL;
-    int rc = dl__load_locked(filename, flags, &obj, init_queue, &init_count, DL_MAX_OBJS, new_queue, &new_count, DL_MAX_OBJS);
+    int rc = dl__load_locked(filename, dl_objs__[0].in_use_ ? &dl_objs__[0] : NULL, flags, &obj, init_queue, &init_count, DL_MAX_OBJS, new_queue, &new_count, DL_MAX_OBJS);
     if (rc != 0)
     {
         for (int i = new_count - 1; i >= 0; i--)
@@ -993,16 +1174,9 @@ void *dlsym(void *handle, const char *symbol)
     pthread_mutex_lock(&dl_lock__);
     seed_boot_objects_locked();
     u64 addr = 0;
-    if (handle == RTLD_DEFAULT)
+    if (handle == RTLD_DEFAULT || handle == (void *)&dl_main_handle_sentinel__)
     {
-        for (int i = 0; i < DL_MAX_OBJS; i++)
-        {
-            if (!dl_objs__[i].in_use_ || !dl_objs__[i].is_global_)
-                continue;
-            addr = lookup_sym_in_obj(&dl_objs__[i], symbol);
-            if (addr)
-                break;
-        }
+        addr = lookup_global_ordered(symbol);
     }
     else if (handle == RTLD_NEXT)
     {
@@ -1080,7 +1254,7 @@ void *dlsym(void *handle, const char *symbol)
 }
 int dlclose(void *handle)
 {
-    if (!handle)
+    if (!handle || handle == (void *)&dl_main_handle_sentinel__)
         return 0;
     pthread_mutex_lock(&dl_lock__);
     struct dl_obj *root = (struct dl_obj *)handle;
