@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -37,6 +37,7 @@ extern bool has_shell_cmdsub__;
 extern int shell_cmdsub_rc__;
 extern int shell_lineno__;
 extern int shell_root_pid__;
+extern int shell_last_bg_pid__;
 extern enum cmd_path_display shell_path_disp__;
 bool shell__set_path_display(const char *val);
 enum cmd_path_display shell__eff_path_display(void);
