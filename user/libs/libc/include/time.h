@@ -1,5 +1,5 @@
 // time.h
-// last updated: 17/11/2026
+// last updated: 28/11/2026
 #pragma once
 #ifndef _TIME_T_DEFINED
 #define _TIME_T_DEFINED
@@ -62,9 +62,7 @@ struct tm
 extern "C"
 {
 #endif
-    // Returns 1 on success, 0 on failure
     int getdate(struct rtc_time *time);
-    // POSIX high-resolution time & clock APIs
     int clock_gettime(clockid_t clk_id, struct timespec *tp);
     int nanosleep(const struct timespec *req, struct timespec *rem);
     int usleep(useconds_t usec);
@@ -79,6 +77,10 @@ extern "C"
     char *asctime(const struct tm *tm);
     char *ctime(const time_t *timep);
     size_t strftime(char *s, size_t max, const char *format, const struct tm *tm);
+    void tzset(void);
+    extern long timezone;
+    extern int daylight;
+    extern char *tzname[2];
 #ifdef __cplusplus
 }
 #endif
