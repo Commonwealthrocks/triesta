@@ -9,8 +9,7 @@ int main(int argc, char **argv)
     {
         static const char *const usage[] = {"cls [options]"};
         static const struct cmd_opt_doc opts[] = {
-            {"-h, --help, /?, /h", "display this help and exit"}
-        };
+            {"-h, --help, /?, /h", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"cls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
         return 0;
