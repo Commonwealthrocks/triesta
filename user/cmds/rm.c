@@ -1,5 +1,5 @@
 // rm.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,12 +19,10 @@ static int rm_target(const char *path, bool is_recursive, bool is_force, bool is
     struct stat st;
     if (lstat(path, &st) != 0)
     {
-        if (!is_force)
-        {
-            cmd__err_errno_line("rm", errno, "cannot remove '%s'", path);
-            return 1;
-        }
-        return 0;
+        if (is_force && errno == ENOENT)
+            return 0;
+        cmd__err_errno_line("rm", errno, "cannot remove '%s'", path);
+        return 1;
     }
     if (st.is_dir && !S_ISLNK(st.mode))
     {
@@ -33,8 +31,16 @@ static int rm_target(const char *path, bool is_recursive, bool is_force, bool is
             cmd__err_line("rm", "cannot remove '%s': is a directory (use -r or /s)", path);
             return 1;
         }
-        if (cmd__is_drives_root_dir(path) || !cmd__walk_enter(&rm_guard__, path, false))
+        if (cmd__is_drives_root_dir(path))
+        {
+            cmd__err_errno_line("rm", EBUSY, "cannot remove '%s'", path);
             return 1;
+        }
+        if (!cmd__walk_enter(&rm_guard__, path, false))
+        {
+            cmd__err_line("rm", "refusing to remove cyclic directory '%s'", path);
+            return 1;
+        }
         struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * RM_READDIR_BATCH);
         if (!entries)
         {
@@ -46,7 +52,13 @@ static int rm_target(const char *path, bool is_recursive, bool is_force, bool is
         for (;;)
         {
             int count = triesta_readdir(path, entries, RM_READDIR_BATCH);
-            if (count <= 0)
+            if (count < 0)
+            {
+                cmd__err_errno_line("rm", errno, "cannot read directory '%s'", path);
+                child_err = 1;
+                break;
+            }
+            if (count == 0)
                 break;
             int attempted = 0;
             int pass_err = 0;
@@ -69,12 +81,11 @@ static int rm_target(const char *path, bool is_recursive, bool is_force, bool is
         cmd__walk_leave(&rm_guard__);
         if (unlink(path) != 0)
         {
-            if (!is_force || child_err)
-            {
+            if (is_force && errno == ENOENT)
+                return child_err;
+            if (!(child_err && errno == ENOTEMPTY))
                 cmd__err_errno_line("rm", errno, "failed to remove directory '%s'", path);
-                return 1;
-            }
-            return 0;
+            return 1;
         }
         if (is_verbose)
             cmd__info_line("rm", "removed directory '%s'", path);
@@ -82,12 +93,10 @@ static int rm_target(const char *path, bool is_recursive, bool is_force, bool is
     }
     if (unlink(path) != 0)
     {
-        if (!is_force)
-        {
-            cmd__err_errno_line("rm", errno, "failed to delete '%s'", path);
-            return 1;
-        }
-        return 0;
+        if (is_force && errno == ENOENT)
+            return 0;
+        cmd__err_errno_line("rm", errno, "failed to delete '%s'", path);
+        return 1;
     }
     if (is_verbose)
         cmd__info_line("rm", "removed '%s'", path);
