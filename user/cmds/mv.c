@@ -1,9 +1,11 @@
 // mv.c
-// last updated: 02/12/2026
+// last updated: 06/12/2026
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
@@ -12,10 +14,157 @@ static const char *fetch_basename(const char *path)
     const char *base = path;
     for (int i = 0; path[i]; i++)
     {
-        if (is_path_sep(path[i]))
+        if (is_path_sep(path[i]) && path[i + 1] != '\0')
             base = &path[i + 1];
     }
     return base;
+}
+static bool is_subpath_of(const char *parent, const char *child)
+{
+    char rp[512], rc[512];
+    if (!realpath(parent, rp))
+        return false;
+    char cbuf[512];
+    snprintf(cbuf, sizeof(cbuf), "%s", child);
+    usize clen = strlen(cbuf);
+    while (clen > 1 && is_path_sep(cbuf[clen - 1]))
+        cbuf[--clen] = '\0';
+    char *slash = strrchr(cbuf, '/');
+    char *bslash = strrchr(cbuf, '\\');
+    char *sep = (bslash && (!slash || bslash > slash)) ? bslash : slash;
+    if (sep && sep != cbuf)
+        *sep = '\0';
+    else if (sep == cbuf)
+        cbuf[1] = '\0';
+    else
+        snprintf(cbuf, sizeof(cbuf), ".");
+    if (!realpath(cbuf, rc))
+        return false;
+    usize plen = strlen(rp);
+    if (strncmp(rc, rp, plen) == 0 && (rc[plen] == '\0' || rc[plen] == '/'))
+        return true;
+    return false;
+}
+static int copy_reg_file(const char *src, const char *dst, u32 mode)
+{
+    int sfd = open(src, O_RDONLY);
+    if (sfd < 0)
+        return -1;
+    unlink(dst);
+    int dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, (int)(mode & 0777U));
+    if (dfd < 0)
+    {
+        int se = errno;
+        close(sfd);
+        errno = se;
+        return -1;
+    }
+    u8 *buf = (u8 *)malloc(65536);
+    if (!buf)
+    {
+        close(sfd);
+        close(dfd);
+        unlink(dst);
+        errno = ENOMEM;
+        return -1;
+    }
+    int rc = 0;
+    for (;;)
+    {
+        isize r = read(sfd, buf, 65536);
+        if (r < 0)
+        {
+            rc = -1;
+            break;
+        }
+        if (r == 0)
+            break;
+        isize off = 0;
+        while (off < r)
+        {
+            isize w = write(dfd, buf + off, (usize)(r - off));
+            if (w <= 0)
+            {
+                rc = -1;
+                break;
+            }
+            off += w;
+        }
+        if (rc < 0)
+            break;
+    }
+    int se = errno;
+    free(buf);
+    close(sfd);
+    close(dfd);
+    if (rc < 0)
+    {
+        unlink(dst);
+        errno = se;
+        return -1;
+    }
+    chmod(dst, mode & 07777U);
+    return 0;
+}
+static int move_cross_fs(const char *src, const char *dst, int depth)
+{
+    if (depth > 48)
+    {
+        errno = ELOOP;
+        return -1;
+    }
+    struct stat st;
+    if (lstat(src, &st) != 0)
+        return -1;
+    if (S_ISLNK(st.st_mode))
+    {
+        char target[512];
+        isize rl = readlink(src, target, sizeof(target) - 1);
+        if (rl < 0)
+            return -1;
+        target[rl] = '\0';
+        unlink(dst);
+        if (symlink(target, dst) != 0)
+            return -1;
+        return unlink(src);
+    }
+    if (st.is_dir || S_ISDIR(st.st_mode))
+    {
+        if (is_subpath_of(src, dst))
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        u32 dmode = (st.st_mode & 0777U) ? (st.st_mode & 0777U) : 0755U;
+        if (mkdir(dst, dmode) != 0 && errno != EEXIST)
+            return -1;
+        int cnt = 0;
+        struct tin_dirent *ents = cmd__alloc_readdir("mv", src, 1024, &cnt, NULL);
+        if (!ents)
+            return -1;
+        int rc = 0;
+        for (int i = 0; i < cnt; i++)
+        {
+            if (strcmp(ents[i].name, ".") == 0 || strcmp(ents[i].name, "..") == 0)
+                continue;
+            char ssub[512], dsub[512];
+            cmd__join_path(ssub, sizeof(ssub), src, ents[i].name);
+            cmd__join_path(dsub, sizeof(dsub), dst, ents[i].name);
+            if (move_cross_fs(ssub, dsub, depth + 1) != 0)
+            {
+                rc = -1;
+                break;
+            }
+        }
+        free(ents);
+        if (rc != 0)
+            return -1;
+        chmod(dst, dmode);
+        return rmdir(src);
+    }
+    if (copy_reg_file(src, dst, st.st_mode ? st.st_mode : 0644U) != 0)
+        return -1;
+    return unlink(src);
 }
 int main(int argc, char **argv)
 {
@@ -100,12 +249,15 @@ int main(int argc, char **argv)
     for (int s = 0; s < num_targets - 1; s++)
     {
         const char *src = targets[s];
-        char final_dst[256];
+        char final_dst[512];
         if (is_dst_dir)
             cmd__join_path(final_dst, sizeof(final_dst), dst, fetch_basename(src));
         else
             snprintf(final_dst, sizeof(final_dst), "%s", dst);
-        if (rename(src, final_dst) != 0)
+        int rc = rename(src, final_dst);
+        if (rc != 0 && errno == EXDEV)
+            rc = move_cross_fs(src, final_dst, 0);
+        if (rc != 0)
         {
             cmd__err_errno_line("mv", errno, "cannot move '%s' to '%s'", src, final_dst);
             errs++;
