@@ -1,0 +1,5 @@
+NAME
+    free - display amount of free and used memory in the system
+
+SYNOPSIS
+    free [-b | -k | -m | -g | -h]
