@@ -400,6 +400,85 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
         fclose(fp);
     return matches_found;
 }
+struct grep_cfg
+{
+    const char *const *terms_;
+    int num_terms_;
+    bool is_nocase_;
+    bool is_fixed_;
+    bool is_ere_;
+    bool should_show_ln_;
+    bool is_invert_;
+    bool is_count_only_;
+    bool is_quiet_;
+    bool is_files_only_;
+    bool is_only_match_;
+    bool is_recursive_;
+    bool is_suppress_;
+    bool should_show_fn_;
+};
+static struct cmd_dir_guard grep_guard__;
+static int grep_path(const char *path, const struct grep_cfg *cfg, bool is_root, bool *out_had_err)
+{
+    struct stat st;
+    int sres = is_root ? stat(path, &st) : lstat(path, &st);
+    if (sres != 0)
+    {
+        if (!cfg->is_quiet_ && !cfg->is_suppress_)
+            cmd__err_errno_line("grep", errno, "cannot open '%s'", path);
+        *out_had_err = true;
+        return 0;
+    }
+    if (!is_root && S_ISLNK(st.st_mode))
+        return 0;
+    if (st.is_dir || S_ISDIR(st.st_mode))
+    {
+        if (!cfg->is_recursive_)
+        {
+            if (!cfg->is_quiet_ && !cfg->is_suppress_)
+                cmd__err_errno_line("grep", EISDIR, "'%s'", path);
+            *out_had_err = true;
+            return 0;
+        }
+        if (!cmd__walk_enter(&grep_guard__, path, is_root))
+            return 0;
+        int cnt = 0;
+        struct tin_dirent *ents = cmd__alloc_readdir("grep", path, 256, &cnt, NULL);
+        int total = 0;
+        if (ents)
+        {
+            char child[PATH_MAX];
+            for (int i = 0; i < cnt; i++)
+            {
+                if (strcmp(ents[i].name, ".") == 0 || strcmp(ents[i].name, "..") == 0)
+                    continue;
+                cmd__join_path(child, sizeof(child), path, ents[i].name);
+                total += grep_path(child, cfg, false, out_had_err);
+                if (cfg->is_quiet_ && total > 0)
+                    break;
+            }
+            free(ents);
+        }
+        cmd__walk_leave(&grep_guard__);
+        return total;
+    }
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+    {
+        if (!cfg->is_quiet_ && !cfg->is_suppress_)
+            cmd__err_errno_line("grep", errno, "cannot open '%s'", path);
+        *out_had_err = true;
+        return 0;
+    }
+    int m = grep_fd(fd, path, cfg->terms_, cfg->num_terms_, cfg->is_nocase_, cfg->is_fixed_, cfg->is_ere_, cfg->should_show_ln_, cfg->is_invert_, cfg->is_count_only_, cfg->is_quiet_, cfg->is_files_only_, cfg->is_only_match_, cfg->should_show_fn_);
+    if (cfg->is_count_only_ && !cfg->is_quiet_ && !cfg->is_files_only_)
+    {
+        if (cfg->should_show_fn_)
+            printf("%s:", path);
+        printf("%d\n", m);
+    }
+    return m;
+}
 int main(int argc, char **argv)
 {
     bool is_nocase = false;
@@ -411,6 +490,8 @@ int main(int argc, char **argv)
     bool is_quiet = false;
     bool is_files_only = false;
     bool is_only_match = false;
+    bool is_recursive = false;
+    bool is_suppress = false;
     int force_filename = 0;
     bool end_opts = false;
     usize arg_cap = (usize)(argc > 1 ? argc : 1);
@@ -444,6 +525,7 @@ int main(int argc, char **argv)
                     {"-q", "quiet; exit immediately with 0 if any match is found"},
                     {"-l", "print only names of files with selected lines"},
                     {"-o", "print only matching non-empty parts of each line"},
+                    {"-r, -R", "recursively search directories"},
                     {"-h, -H", "suppress or force filename prefix"},
                     {"-e <pat>", "use pattern for matching"},
                     {"--help", "display this help and exit"}};
@@ -462,7 +544,7 @@ int main(int argc, char **argv)
                 for (int j = 1; argv[i][j]; j++)
                 {
                     char c = argv[i][j];
-                    if (c == 'i' || c == 'n' || c == 'v' || c == 'c' || c == 'q' || c == 'l' || c == 'o' || c == 'h' || c == 'H' || c == 'F' || c == 'E' || c == 's' || c == 'a')
+                    if (c == 'i' || c == 'n' || c == 'v' || c == 'c' || c == 'q' || c == 'l' || c == 'o' || c == 'r' || c == 'R' || c == 'h' || c == 'H' || c == 'F' || c == 'E' || c == 's' || c == 'a')
                         continue;
                     if (c == 'e')
                         break;
@@ -488,6 +570,10 @@ int main(int argc, char **argv)
                             is_files_only = true;
                         else if (c == 'o')
                             is_only_match = true;
+                        else if (c == 'r' || c == 'R')
+                            is_recursive = true;
+                        else if (c == 's')
+                            is_suppress = true;
                         else if (c == 'h')
                             force_filename = -1;
                         else if (c == 'H')
@@ -521,6 +607,8 @@ int main(int argc, char **argv)
     }
     int total_matches = 0;
     bool had_err = false;
+    if (num_files == 0 && is_recursive)
+        filenames[num_files++] = ".";
     if (num_files == 0)
     {
         total_matches = grep_fd(0, NULL, terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, is_only_match, false);
@@ -529,34 +617,12 @@ int main(int argc, char **argv)
     }
     else
     {
-        bool show_fn = (force_filename > 0) || (force_filename == 0 && num_files > 1);
+        bool show_fn = (force_filename > 0) || (force_filename == 0 && (num_files > 1 || is_recursive));
+        struct grep_cfg cfg = {terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, is_only_match, is_recursive, is_suppress, show_fn};
+        cmd__walk_init(&grep_guard__);
         for (int i = 0; i < num_files; i++)
         {
-            int fd = open(filenames[i], O_RDONLY);
-            if (fd < 0)
-            {
-                if (!is_quiet)
-                    cmd__err_errno_line("grep", errno, "cannot open '%s'", filenames[i]);
-                had_err = true;
-                continue;
-            }
-            struct stat st;
-            if (fstat(fd, &st) == 0 && (st.is_dir || S_ISDIR(st.st_mode)))
-            {
-                if (!is_quiet)
-                    cmd__err_errno_line("grep", EISDIR, "'%s'", filenames[i]);
-                had_err = true;
-                close(fd);
-                continue;
-            }
-            int m = grep_fd(fd, filenames[i], terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, is_only_match, show_fn);
-            total_matches += m;
-            if (is_count_only && !is_quiet && !is_files_only)
-            {
-                if (show_fn)
-                    printf("%s:", filenames[i]);
-                printf("%d\n", m);
-            }
+            total_matches += grep_path(filenames[i], &cfg, true, &had_err);
             if (is_quiet && total_matches > 0)
                 return 0;
         }
