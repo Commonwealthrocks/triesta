@@ -1,5 +1,5 @@
 // asi_ctrl.c
-// last updated: 01/12/2026
+// last updated: 21/12/2026
 #include "asi.h"
 static char ctrl_rx_buf__[1024];
 static usize ctrl_rx_len__ = 0;
@@ -80,7 +80,12 @@ static void apply_entry_to_service(struct service *s, const struct asi_cfg_entry
     s->should_restart_ = e->should_restart_;
     s->is_enabled_ = e->is_enabled_;
     s->seen_in_cfg_ = true;
-    asi__lookup_user_cred(users_text, s->user_, &s->uid_, &s->gid_, (char *)0, 0);
+    if (!asi__lookup_user_cred(users_text, s->user_, &s->uid_, &s->gid_, (char *)0, 0))
+    {
+        s->uid_ = 65534U;
+        s->gid_ = 65534U;
+        s->is_enabled_ = false;
+    }
     s->has_gid_ = e->has_gid_;
     if (e->has_gid_)
         s->gid_ = e->gid_;
@@ -101,9 +106,12 @@ bool asi__load_config(bool is_initial, char *out_err, usize err_cap)
         asi__print("asi: falling back to safe defaults\n");
         asi__seed_fallback_plan(plan);
     }
-    char users_text[2048];
-    users_text[0] = '\0';
-    asi__read_rel_file(ASI_USERS_REL, users_text, sizeof(users_text), (usize *)0);
+    char *users_text = (char *)malloc(ASI_USERS_MAX_BYTES);
+    if (users_text)
+    {
+        users_text[0] = '\0';
+        asi__read_rel_file(ASI_USERS_REL, users_text, ASI_USERS_MAX_BYTES, (usize *)0);
+    }
     asi_quiet_boot__ = plan->quiet_boot_;
     for (int i = 0; i < asi_num_svcs__; i++)
         asi_svcs__[i].seen_in_cfg_ = false;
@@ -112,8 +120,9 @@ bool asi__load_config(bool is_initial, char *out_err, usize err_cap)
         struct asi_cfg_entry *e = &plan->svcs_[i];
         struct service *s = asi__get_or_add_service(e->name_);
         if (s)
-            apply_entry_to_service(s, e, users_text);
+            apply_entry_to_service(s, e, users_text ? users_text : "");
     }
+    free(users_text);
     free(plan);
     u64 now_ns = tin_sys_mono_ns();
     if (is_initial)
@@ -405,8 +414,9 @@ static void dispatch_cmd_line(char *line, u64 now_ns)
 }
 void asi__init_ctrl(void)
 {
+    tin_fs_mkdir(asi_root_h__, ASI_RUNTIME_DIR_REL, strlen(ASI_RUNTIME_DIR_REL), 0755U);
     tin_handle h = TIN_HANDLE_INVALID;
-    if (tin_fs_open(asi_root_h__, ASI_IPC_CTRL_REL, strlen(ASI_IPC_CTRL_REL), TIN_OPEN_READ | TIN_OPEN_CREAT, TIN_RIGHT_READ | TIN_RIGHT_WRITE, 0600U, &h) == 0)
+    if (tin_fs_open(asi_root_h__, ASI_IPC_CTRL_REL, strlen(ASI_IPC_CTRL_REL), TIN_OPEN_READ | TIN_OPEN_CREAT | TIN_OPEN_NOFOLLOW, TIN_RIGHT_READ | TIN_RIGHT_WRITE, 0600U, &h) == 0)
         tin_handle_close(h);
 }
 void asi__complete_power_transition(bool is_reboot)
@@ -485,15 +495,6 @@ void asi__poll_ctrl(u64 now_ns)
             ctrl_rx_len__ = rem;
             ctrl_rx_buf__[ctrl_rx_len__] = '\0';
             dispatch_cmd_line(line, now_ns);
-        }
-    }
-    if (asi__has_rel_file(ASI_CMD_LEGACY_REL))
-    {
-        char cmd[256];
-        if (asi__read_rel_file(ASI_CMD_LEGACY_REL, cmd, sizeof(cmd), (usize *)0) == 0)
-        {
-            tin_fs_unlink(asi_root_h__, ASI_CMD_LEGACY_REL, strlen(ASI_CMD_LEGACY_REL));
-            dispatch_cmd_line(cmd, now_ns);
         }
     }
 }
