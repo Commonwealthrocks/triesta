@@ -1,5 +1,5 @@
 // ctrl_flow.c
-// last updated: 06/12/2026
+// last updated: 23/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -235,7 +235,7 @@ int ctrl__exec_for(const char *s)
             p += 2;
             while (*p == ' ' || *p == '\t' || *p == '\n')
                 p++;
-            shell__expand_cmdsub(p, items_buf, SHELL_LINE_MAX);
+            shell__expand_braces(p, items_buf, SHELL_LINE_MAX);
             shell__expand_vars(items_buf, items_exp, SHELL_LINE_MAX);
             shell__expand_globs(items_exp, items_glob, SHELL_LINE_MAX);
             nitems = shell__split_ifs(items_glob, arg_store, SHELL_LINE_MAX, items, SHELL_MAX_ARGS);
