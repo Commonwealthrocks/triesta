@@ -5,6 +5,7 @@
 #include <sys/ioctl.h>
 #include <termios.h>
 static int prev_cursor_row__ = 0;
+static int cpr_probe_state__ = 0;
 static char probe_pushback__[512];
 static int probe_pb_head__ = 0;
 static int probe_pb_tail__ = 0;
@@ -80,7 +81,7 @@ void shell__probe_winsize(void)
         pfd.fd = 0;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        int wait_ms = (rlen == 0) ? 120 : (has_cpr_end ? 20 : 35);
+        int wait_ms = (rlen == 0) ? 40 : (has_cpr_end ? 15 : 25);
         int pr = poll(&pfd, 1, wait_ms);
         if (pr <= 0 || !(pfd.revents & POLLIN))
             break;
@@ -127,6 +128,7 @@ void shell__probe_winsize(void)
     }
     if (best_rows > 0 && best_cols > 0)
     {
+        cpr_probe_state__ = 1;
         struct winsize ws = {0, 0, 0, 0};
         ws.ws_row = (u16)best_rows;
         ws.ws_col = (u16)best_cols;
@@ -135,12 +137,20 @@ void shell__probe_winsize(void)
         ioctl(0, TIOCSWINSZ, &ws);
         ioctl(1, TIOCSWINSZ, &ws);
     }
+    else if (cpr_probe_state__ == 0)
+    {
+        cpr_probe_state__ = -1;
+    }
     for (int k = 0;
          k < rlen && probe_pb_tail__ < (int)sizeof(probe_pushback__); k++)
     {
         if (!is_cpr_byte[k])
             probe_pushback__[probe_pb_tail__++] = resp[k];
     }
+}
+int shell__has_cpr_terminal(void)
+{
+    return cpr_probe_state__;
 }
 static int editor__read_raw_byte(void)
 {
