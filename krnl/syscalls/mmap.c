@@ -1,5 +1,5 @@
 // mmap.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -53,6 +53,8 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         }
     }
     u64 vaddr = 0;
+    u64 prev_mmap_end = 0;
+    bool bumped_mmap = false;
     u64 aligned_len = (kargs.length_ + 4095ULL) & ~4095ULL;
     irq_flags_t vm_flags = 0;
     if (cur_task->vm_)
@@ -84,12 +86,21 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                 vfs__rel_node(file_node);
             return (u64)MAP_FAILED;
         }
+        prev_mmap_end = task__mmap_end(cur_task);
+        bumped_mmap = true;
         cur_task->mmap_end_ = vaddr + aligned_len;
         if (cur_task->vm_)
             cur_task->vm_->mmap_end_ = vaddr + aligned_len;
     }
+    if (cur_task->vm_)
+    {
+        if (kargs.flags_ & MAP_FIXED)
+            tin_mem__on_munmap(cur_task->vm_, vaddr, aligned_len);
+        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+    }
     u64 num_pages = (kargs.length_ + 4095ULL) / 4096ULL;
-    u64 vmm_flags = PAGE_PRESENT | PAGE_USER;
+    bool allow_access = (kargs.prot_ & (PROT_READ | PROT_WRITE | PROT_EXEC)) != 0;
+    u64 vmm_flags = PAGE_PRESENT | (allow_access ? PAGE_USER : 0ULL);
     if (kargs.prot_ & PROT_WRITE)
         vmm_flags |= PAGE_WRITE;
     if (!(kargs.prot_ & PROT_EXEC))
@@ -102,8 +113,16 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             term__print("mmap: out of physical memory\n");
             for (u64 j = 0; j < i; j++)
                 vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
-            if (cur_task->vm_)
+            if (bumped_mmap && cur_task->vm_)
+            {
+                spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+                if (cur_task->vm_->mmap_end_ == vaddr + aligned_len)
+                {
+                    cur_task->mmap_end_ = prev_mmap_end;
+                    cur_task->vm_->mmap_end_ = prev_mmap_end;
+                }
                 spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+            }
             if (file_node)
                 vfs__rel_node(file_node);
             return (u64)MAP_FAILED;
@@ -119,8 +138,16 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                 pmm__mfree_page(phys);
                 for (u64 j = 0; j < i; j++)
                     vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
-                if (cur_task->vm_)
+                if (bumped_mmap && cur_task->vm_)
+                {
+                    spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+                    if (cur_task->vm_->mmap_end_ == vaddr + aligned_len)
+                    {
+                        cur_task->mmap_end_ = prev_mmap_end;
+                        cur_task->vm_->mmap_end_ = prev_mmap_end;
+                    }
                     spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+                }
                 vfs__rel_node(file_node);
                 return (u64)MAP_FAILED;
             }
@@ -132,15 +159,21 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             pmm__mfree_page(phys);
             for (u64 j = 0; j < i; j++)
                 vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
-            if (cur_task->vm_)
+            if (bumped_mmap && cur_task->vm_)
+            {
+                spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+                if (cur_task->vm_->mmap_end_ == vaddr + aligned_len)
+                {
+                    cur_task->mmap_end_ = prev_mmap_end;
+                    cur_task->vm_->mmap_end_ = prev_mmap_end;
+                }
                 spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+            }
             if (file_node)
                 vfs__rel_node(file_node);
             return (u64)MAP_FAILED;
         }
     }
-    if (cur_task->vm_)
-        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
     if (file_node)
         vfs__rel_node(file_node);
     return vaddr;
@@ -158,14 +191,13 @@ u64 sys_munmap_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_inval;
     if (!cur_task)
         return (u64)-err_perm;
-    irq_flags_t vm_flags = 0;
-    if (cur_task->vm_)
-        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
     u64 num_pages = (length + 4095ULL) / 4096ULL;
     for (u64 i = 0; i < num_pages; i++)
         vmm__unmap_page((u64 *)cur_task->cr3_, addr + i * 4096ULL);
     if (cur_task->vm_)
     {
+        irq_flags_t vm_flags = 0;
+        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
         tin_mem__on_munmap(cur_task->vm_, addr, num_pages * 4096ULL);
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
     }
@@ -185,24 +217,24 @@ u64 sys_mprotect_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_nomem;
     if (!cur_task || !cur_task->cr3_)
         return (u64)-err_nomem;
+    u64 num_pages = (length + 4095ULL) / 4096ULL;
     irq_flags_t vm_flags = 0;
     if (cur_task->vm_)
-        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
-    u64 num_pages = (length + 4095ULL) / 4096ULL;
-    if (cur_task->vm_)
     {
+        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
         int check_rc = tin_mem__check_mprotect(cur_task->vm_, addr, num_pages * 4096ULL, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
-        if (check_rc != 0)
-        {
-            spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
-            return (u64)check_rc;
-        }
-    }
-    int res = vmm__mprotect_pages((u64 *)cur_task->cr3_, addr, num_pages, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
-    if (res == 0 && cur_task->vm_)
-        tin_mem__update_mprotect(cur_task->vm_, addr, num_pages * 4096ULL, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
-    if (cur_task->vm_)
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+        if (check_rc != 0)
+            return (u64)check_rc;
+    }
+    bool allow_user = (prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) != 0;
+    int res = vmm__mprotect_pages_ex((u64 *)cur_task->cr3_, addr, num_pages, allow_user, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
+    if (res == 0 && cur_task->vm_)
+    {
+        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+        tin_mem__update_mprotect(cur_task->vm_, addr, num_pages * 4096ULL, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
+        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+    }
     return (u64)res;
 }
 
