@@ -1,5 +1,5 @@
 // fat32_write.inc
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 // locked fat32_lock__ ->
 static u32 fat32__alloc_cluster__(struct fat32_fs_info *fs)
 {
@@ -485,10 +485,20 @@ static int fat32__node_write(struct vfs_node *node, u64 off, u32 size, const u8 
         return -err_nodev;
     irq_flags_t lflags;
     spin_lock_irqsave(&fat32_lock__, &lflags);
+    if (off > 0xFFFFFFFFULL || size > 0xFFFFFFFFULL - off)
+    {
+        spin_unlock_irqrestore(&fat32_lock__, lflags);
+        return -err_fbig;
+    }
     fs->cached_cl_ = 0xFFFFFFFFU;
     fat32__inval_cache__(fs);
     u32 cluster_size = (u32)fs->bpb_.sectors_per_cluster_ * fs->bpb_.bytes_per_sector_;
     u32 current_cluster = node->inode_;
+    if (current_cluster < 2)
+    {
+        spin_unlock_irqrestore(&fat32_lock__, lflags);
+        return -err_io;
+    }
     u32 skip_clusters = (u32)(off / cluster_size);
     u32 cluster_off = (u32)(off % cluster_size);
     for (u32 i = 0; i < skip_clusters; i++)
@@ -855,11 +865,17 @@ static void fat32__vfs_unmount(struct vfs_mount *mount)
 {
     if (!mount || !mount->fs_data_)
         return;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&fat32_lock__, &lflags);
     struct fat32_fs_info *fs = (struct fat32_fs_info *)mount->fs_data_;
-    if (fs->cached_buf_)
-        mfree_kern(fs->cached_buf_);
-    mfree_kern(fs);
-    mount->fs_data_ = 0;
+    if (fs)
+    {
+        if (fs->cached_buf_)
+            mfree_kern(fs->cached_buf_);
+        mfree_kern(fs);
+        mount->fs_data_ = 0;
+    }
+    spin_unlock_irqrestore(&fat32_lock__, lflags);
 }
 static int fat32__vfs_open_node(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node)
 {
