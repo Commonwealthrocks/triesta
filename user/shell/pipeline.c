@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 12/12/2026
+// last updated: 20/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -189,10 +189,6 @@ static void pipe__restore_fd(int saved_fd, int target_fd)
     {
         dup2(saved_fd, target_fd);
         close(saved_fd);
-    }
-    else if (target_fd <= 2)
-    {
-        dup2(-1, target_fd);
     }
     else
     {
