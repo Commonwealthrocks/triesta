@@ -1,5 +1,5 @@
 // triesta.h
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #pragma once
 #include <fcntl.h>
 #include <poll.h>
@@ -34,7 +34,8 @@ extern "C"
     }
     static inline u32 tin_sleep(u32 ms)
     {
-        return sleep(ms);
+        syscall1(SYS_SLEEP, (i64)ms);
+        return 0;
     }
     static inline void tin_yield(void)
     {
