@@ -1,5 +1,5 @@
 // autocomplete.c
-// last updated: 25/11/2026
+// last updated: 26/11/2026
 #include "shell.h"
 #define AC_MAX_MATCHES 256
 static int last_tab_pos__ = -1;
@@ -128,13 +128,31 @@ static bool ac__detect_cmd_context(const char *buf, int token_start, const char 
             s--;
         bool prev_is_cmd = (s == 0 || buf[s - 1] == ';' || buf[s - 1] == '|' || buf[s - 1] == '&' || buf[s - 1] == '(');
         if (prev_is_cmd &&
-            (ac__strcasecmp(prev, "cd") == 0 || ac__strcasecmp(prev, "chdir") == 0 || ac__strcasecmp(prev, "rmdir") == 0))
+            (ac__strcasecmp(prev, "cd") == 0 || ac__strcasecmp(prev, "chdir") == 0 ||
+             ac__strcasecmp(prev, "rmdir") == 0 || ac__strcasecmp(prev, "pushd") == 0))
             *out_dirs_only = true;
     }
     return false;
 }
 static void ac__scan_path_cmds(const char *match_prefix)
 {
+    static const char *const shell_builtins__[] = {
+        "alias", "call", "cd", "chdir", "cls", "clear", "dirs", "echo", "env",
+        "exit", "export", "fg", "history", "jobs", "popd", "pushd", "quit",
+        "reload", "set", "source", "unalias", "unset", "wait"};
+    for (usize bi = 0; bi < sizeof(shell_builtins__) / sizeof(shell_builtins__[0]); bi++)
+    {
+        if (has_prefix_ci(shell_builtins__[bi], match_prefix))
+            ac__add_match(shell_builtins__[bi], false, 0);
+    }
+    int acnt = alias__count();
+    for (int ai = 0; ai < acnt; ai++)
+    {
+        const char *aname = NULL;
+        alias__entry(ai, &aname, NULL);
+        if (aname && has_prefix_ci(aname, match_prefix))
+            ac__add_match(aname, false, 0);
+    }
     const char *path_env = getenv("PATH");
     if (!path_env || !path_env[0])
         path_env = "/System/Commands;/usr/bin;/bin";
