@@ -1,5 +1,5 @@
 // dns.c
-// last updated: 29/11/2026
+// last updated: 21/12/2026
 #include <netdb.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -79,7 +79,7 @@ static bool dns__try_parse_ipv4(const char *name, u32 *out_net_ip)
     }
     if (idx != 3 || !has_digit)
         return false;
-    u32 host_ip = ((u32)ip[3] << 24) | ((u32)ip[2] << 16) | ((u32)ip[1] << 8) | (u32)ip[0];
+    u32 host_ip = ((u32)ip[0] << 24) | ((u32)ip[1] << 16) | ((u32)ip[2] << 8) | (u32)ip[3];
     *out_net_ip = htonl(host_ip);
     return true;
 }
@@ -158,13 +158,19 @@ struct hostent *gethostbyname(const char *name)
     *qname++ = 0;
     *qname++ = 1;
     int query_len = (int)(qname - packet);
-    u16 rand_port = 0;
-    getentropy(&rand_port, sizeof(rand_port));
-    u16 s_port = (u16)(49152 + ((rand_port ^ (u16)syscall0(SYS_TIME)) % 16384));
-    i64 sock = udp_bind(s_port);
-    if (sock < 0)
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0)
         return NULL;
-    udp_send(DNS_SERVER_IP, 53, s_port, packet, (u16)query_len);
+    struct sockaddr_in dst;
+    dns__memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(53);
+    dst.sin_addr.s_addr = DNS_SERVER_IP;
+    if (sendto(fd, packet, (usize)query_len, 0, (const struct sockaddr *)&dst, (socklen_t)sizeof(dst)) < 0)
+    {
+        close(fd);
+        return NULL;
+    }
     u64 start_time = (u64)syscall0(SYS_TIME);
     bool is_found = false;
     u32 found_ip = 0;
@@ -172,16 +178,19 @@ struct hostent *gethostbyname(const char *name)
     bool has_fallback = false;
     while (((u64)syscall0(SYS_TIME) - start_time) < 300)
     {
-        net_poll();
-        u32 rip = 0;
-        u16 rport = 0;
-        i64 rx = udp_recv(sock, reply, sizeof(reply), &rip, &rport);
-        if (rx >= (i64)sizeof(struct dns_header))
+        struct sockaddr_in src;
+        socklen_t slen = (socklen_t)sizeof(src);
+        dns__memset(&src, 0, sizeof(src));
+        isize rx = recvfrom(fd, reply, sizeof(reply), MSG_DONTWAIT, (struct sockaddr *)&src, &slen);
+        if (rx >= (isize)sizeof(struct dns_header))
         {
+            u32 rip = src.sin_addr.s_addr;
+            u16 rport = ntohs(src.sin_port);
             if ((rip != DNS_SERVER_IP && (!has_fallback || rip != DNS_FALLBACK_IP)) || rport != 53)
                 continue;
             struct dns_header *rhdr = (struct dns_header *)reply;
-            if (ntohs(rhdr->id_) == tx_id && (ntohs(rhdr->flags_) & 0x8000) && ntohs(rhdr->ans_count_) > 0)
+            u16 rflags = ntohs(rhdr->flags_);
+            if (ntohs(rhdr->id_) == tx_id && (rflags & 0x8000) && (rflags & 0x000F) == 0 && ntohs(rhdr->ans_count_) > 0)
             {
                 const u8 *end = reply + rx;
                 const u8 *rp = reply + sizeof(struct dns_header);
@@ -223,12 +232,13 @@ struct hostent *gethostbyname(const char *name)
         // fall back to public DNS after ~1.5s if SLIRP DNS is silent
         if (!is_found && !has_fallback && ((u64)syscall0(SYS_TIME) - start_time) > 150)
         {
-            udp_send(DNS_FALLBACK_IP, 53, s_port, packet, (u16)query_len);
+            dst.sin_addr.s_addr = DNS_FALLBACK_IP;
+            sendto(fd, packet, (usize)query_len, 0, (const struct sockaddr *)&dst, (socklen_t)sizeof(dst));
             has_fallback = true;
         }
         usleep(10000);
     }
-    udp_close(sock);
+    close(fd);
     return is_found ? dns__fill_hostent(name, found_ip) : NULL;
 }
 int h_errno = 0;
