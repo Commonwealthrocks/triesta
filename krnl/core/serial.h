@@ -1,8 +1,9 @@
 // serial.h
-// last updated: 14/12/2026
+// last updated: 16/12/2026
 #pragma once
 #include "types.h"
 #include "core/io.h"
+#include "core/klog.h"
 #include "core/lock.h"
 #include "arch/smp.h"
 extern smp_spinlock_t serial_lock__;
@@ -66,6 +67,7 @@ static inline void serial__wait_thre_unlocked__(void)
 // locked ->
 static inline void serial__putc_unlocked__(char c)
 {
+    klog__putc_unlocked(c);
     if (!has_serial_uart__)
         return;
     serial__wait_thre_unlocked__();
@@ -73,8 +75,6 @@ static inline void serial__putc_unlocked__(char c)
 }
 static inline void serial__putc(char c)
 {
-    if (!has_serial_uart__)
-        return;
     irq_flags_t flags;
     spin_lock_irqsave(&serial_lock__, &flags);
     serial__putc_unlocked__(c);
@@ -83,7 +83,10 @@ static inline void serial__putc(char c)
 // locked ->
 static inline void serial__puts_unlocked__(const char *s)
 {
-    if (!s || !has_serial_uart__)
+    if (!s)
+        return;
+    klog__puts_unlocked(s);
+    if (!has_serial_uart__)
         return;
     char prev = 0;
     while (*s)
@@ -110,7 +113,7 @@ static inline void serial__puts_unlocked__(const char *s)
 }
 static inline void serial__puts(const char *s)
 {
-    if (!s || !has_serial_uart__)
+    if (!s)
         return;
     irq_flags_t flags;
     spin_lock_irqsave(&serial_lock__, &flags);
@@ -119,8 +122,6 @@ static inline void serial__puts(const char *s)
 }
 static inline void serial__put_hex(u64 val)
 {
-    if (!has_serial_uart__)
-        return;
     const char hex[] = "0123456789ABCDEF";
     irq_flags_t flags;
     spin_lock_irqsave(&serial_lock__, &flags);
@@ -139,8 +140,6 @@ static inline void serial__put_hex(u64 val)
 }
 static inline void serial__put_dec(u64 val)
 {
-    if (!has_serial_uart__)
-        return;
     if (val == 0)
     {
         serial__putc('0');
