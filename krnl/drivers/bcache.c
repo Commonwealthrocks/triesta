@@ -1,5 +1,5 @@
 // bcache.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "bcache.h"
 #include "blkdev.h"
 #include "dlib/string.h"
@@ -291,6 +291,7 @@ int bcache__shrink(int max_blocks)
     if (!is_bcache_init__ || max_blocks <= 0)
         return 0;
     int freed = 0;
+    struct bcache_block *reap_head = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&bcache_lock__, &flags);
     struct bcache_block *cur = lru_tail__;
@@ -303,15 +304,19 @@ int bcache__shrink(int max_blocks)
         bcache__hash_rm__(victim);
         bcache__lru_rm__(victim);
         blk_cnt__--;
-        u8 *page_ptr = victim->data_;
-        spin_unlock_irqrestore(&bcache_lock__, flags);
-        if (page_ptr)
-            pmm__mfree_page(page_ptr);
-        mfree_kern(victim);
+        victim->lru_next_ = reap_head;
+        reap_head = victim;
         freed++;
-        spin_lock_irqsave(&bcache_lock__, &flags);
     }
     spin_unlock_irqrestore(&bcache_lock__, flags);
+    while (reap_head)
+    {
+        struct bcache_block *victim = reap_head;
+        reap_head = victim->lru_next_;
+        if (victim->data_)
+            pmm__mfree_page(victim->data_);
+        mfree_kern(victim);
+    }
     return freed;
 }
 // locked ->
