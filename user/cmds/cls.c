@@ -1,14 +1,18 @@
 // cls.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <stdio.h>
 #include <string.h>
+#include "cmd_common.h"
 int main(int argc, char **argv)
 {
-    if (argc > 1 && (strcmp(argv[1], "/?") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "/h") == 0))
+    if (argc > 1 && is_help_flag(argv[1]))
     {
-        printf("usage: cls [options]\n\n");
-        printf("Options:\n");
-        printf("  -h, /?, --help  Show this help message\n\n");
+        static const char *const usage[] = {"cls [options]"};
+        static const struct cmd_opt_doc opts[] = {
+            {"-h, --help, /?, /h", "display this help and exit"}
+        };
+        static const struct cmd_help_spec spec = {"cls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+        cmd__print_help(&spec);
         return 0;
     }
     // home cursor, clear viewport, and clear scrollback buffer
