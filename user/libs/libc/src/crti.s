@@ -1,0 +1,17 @@
+// crti.s
+// last updated: 17/11/2026
+.section .init
+.global _init
+.type _init, @function
+_init:
+    pushq %rbp
+    movq %rsp, %rbp
+.section .fini
+.global _fini
+.type _fini, @function
+_fini:
+    pushq %rbp
+    movq %rsp, %rbp
+.section .note.GNU-stack,"",@progbits
+
+// end
