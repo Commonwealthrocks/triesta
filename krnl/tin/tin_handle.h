@@ -65,6 +65,7 @@ struct tin_kobj;
 struct tin_kobj_ops
 {
     void (*destroy_)(struct tin_kobj *obj);
+    bool (*is_ready_)(struct tin_kobj *obj, u64 *out_next_tick);
 };
 struct tin_kobj
 {
