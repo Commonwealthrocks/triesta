@@ -1,8 +1,9 @@
 // scheduler.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
+#include "arch/uacpi_bridge.h"
 #include "core/gdt.h"
 #include "core/io.h"
 #include "core/serial.h"
@@ -31,6 +32,7 @@ static void kthreadd_main(void)
     while (1)
     {
         task__reap_dead_threads();
+        uacpi_bridge__poll_work();
         task__sleep(25);
     }
 }
