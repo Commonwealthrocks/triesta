@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 20/11/2026
+## last updated: 21/11/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -105,13 +105,21 @@ mk_ext2() {
     binutils_pkg="$OBJ_DIR/pkgs/gnu_binutils/usr"
     gcc_pkg="$OBJ_DIR/pkgs/gcc/usr"
     if [ -d "$binutils_pkg/bin" ]; then
-        mkdir -p "$stg/System/Libraries/gnu_binutils/target" "$stg/System/Libraries/gcc/target"
-        cp -a "$binutils_pkg/bin/"* "$stg/System/Commands/"
+        mkdir -p "$stg/System/Libraries/gnu_binutils/bin" "$stg/System/Libraries/gnu_binutils/target" "$stg/System/Libraries/gcc/target"
+        cp -a "$binutils_pkg/bin/"* "$stg/System/Libraries/gnu_binutils/bin/"
+        if [ -f "$stg/System/Libraries/gnu_binutils/bin/ld" ] && [ -f "$stg/System/Libraries/gnu_binutils/bin/ld.bfd" ]; then
+            ln -f "$stg/System/Libraries/gnu_binutils/bin/ld" "$stg/System/Libraries/gnu_binutils/bin/ld.bfd"
+        fi
+        for cli in ar as ld nm objcopy objdump ranlib readelf size strings strip; do
+            if [ -f "$stg/System/Libraries/gnu_binutils/bin/$cli" ]; then
+                ln -f "$stg/System/Libraries/gnu_binutils/bin/$cli" "$stg/System/Commands/$cli"
+            fi
+        done
         if [ -d "$binutils_pkg/x86_64-pc-triesta" ]; then
             cp -a "$binutils_pkg/x86_64-pc-triesta" "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta"
             for tool in ar as ld ld.bfd nm objcopy objdump ranlib readelf strip; do
-                if [ -f "$stg/System/Commands/$tool" ] && [ -f "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta/bin/$tool" ]; then
-                    ln -f "$stg/System/Commands/$tool" "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta/bin/$tool"
+                if [ -f "$stg/System/Libraries/gnu_binutils/bin/$tool" ] && [ -f "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta/bin/$tool" ]; then
+                    ln -f "$stg/System/Libraries/gnu_binutils/bin/$tool" "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta/bin/$tool"
                 fi
             done
             cp -alf "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta" "$stg/System/Libraries/gcc/target/x86_64-pc-triesta"
