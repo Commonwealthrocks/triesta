@@ -1,5 +1,5 @@
 // tin_blk.c
-// last updated: 20/11/2026
+// last updated: 25/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "dlib/string.h"
@@ -92,7 +92,7 @@ u64 sys_tin__blk_open(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_inval;
     if ((req.rights_ & ~TIN_RIGHT_ALL_VALID) != 0)
         return (u64)-err_inval;
-    if (!has_blk_write_access() && (req.rights_ & (TIN_RIGHT_WRITE | TIN_RIGHT_ADMIN)))
+    if (!has_blk_write_access())
         return (u64)-err_acces;
     char kname[16];
     if (uaccess__from_user(kname, req.name_, req.name_len_) != 0)
