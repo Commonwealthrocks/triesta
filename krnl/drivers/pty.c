@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -85,6 +85,92 @@ static bool pty__m2s_has_ready(struct pty_pair *pty)
     }
     return false;
 }
+static int pty__check_bg_read(struct pty_pair *pty)
+{
+    if (!pty || !cur_task || !cur_task->is_ring3_ || cur_task->pid_ <= 1)
+        return 0;
+    for (;;)
+    {
+        irq_flags_t f;
+        spin_lock_irqsave(&pty->lock__, &f);
+        int fg = pty->fg_pid_;
+        int psid = pty->sid_;
+        bool is_dead = (pty->master_refs_ <= 0);
+        spin_unlock_irqrestore(&pty->lock__, f);
+        if (is_dead || fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
+            return 0;
+        if (psid > 1 && cur_task->sid_ != psid)
+            return 0;
+        if (psid <= 1 && cur_task->ctty_pty_id_ != pty->id_)
+            return 0;
+        bool is_ign = (task__sig_handlers(cur_task)[21] == (void (*)(int))1);
+        bool is_blk = ((cur_task->blocked_signals_ & (1U << 21)) != 0);
+        if (is_ign || is_blk || is_task_pgrp_orphaned(cur_task->pgid_, cur_task->sid_))
+            return -err_io;
+        task__send_sig_pgrp(cur_task->pgid_, 21);
+        if (task__pending_unblocked(cur_task))
+            return -err_intr;
+    }
+}
+static int pty__check_bg_write(struct pty_pair *pty)
+{
+    if (!pty || !cur_task || !cur_task->is_ring3_ || cur_task->pid_ <= 1)
+        return 0;
+    for (;;)
+    {
+        irq_flags_t f;
+        spin_lock_irqsave(&pty->lock__, &f);
+        bool is_tostop = (pty->term_.c_lflag & TOSTOP) != 0;
+        int fg = pty->fg_pid_;
+        int psid = pty->sid_;
+        bool is_dead = (pty->master_refs_ <= 0);
+        spin_unlock_irqrestore(&pty->lock__, f);
+        if (!is_tostop || is_dead || fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
+            return 0;
+        if (psid > 1 && cur_task->sid_ != psid)
+            return 0;
+        if (psid <= 1 && cur_task->ctty_pty_id_ != pty->id_)
+            return 0;
+        bool is_ign = (task__sig_handlers(cur_task)[22] == (void (*)(int))1);
+        bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
+        if (is_ign || is_blk)
+            return 0;
+        if (is_task_pgrp_orphaned(cur_task->pgid_, cur_task->sid_))
+            return -err_io;
+        task__send_sig_pgrp(cur_task->pgid_, 22);
+        if (task__pending_unblocked(cur_task))
+            return -err_intr;
+    }
+}
+static int pty__check_bg_tcset(struct pty_pair *pty)
+{
+    if (!pty || !cur_task || !cur_task->is_ring3_ || cur_task->pid_ <= 1)
+        return 0;
+    for (;;)
+    {
+        irq_flags_t f;
+        spin_lock_irqsave(&pty->lock__, &f);
+        int fg = pty->fg_pid_;
+        int psid = pty->sid_;
+        bool is_dead = (pty->master_refs_ <= 0);
+        spin_unlock_irqrestore(&pty->lock__, f);
+        if (is_dead || fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
+            return 0;
+        if (psid > 1 && cur_task->sid_ != psid)
+            return 0;
+        if (psid <= 1 && cur_task->ctty_pty_id_ != pty->id_)
+            return 0;
+        bool is_ign = (task__sig_handlers(cur_task)[22] == (void (*)(int))1);
+        bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
+        if (is_ign || is_blk)
+            return 0;
+        if (is_task_pgrp_orphaned(cur_task->pgid_, cur_task->sid_))
+            return -err_io;
+        task__send_sig_pgrp(cur_task->pgid_, 22);
+        if (task__pending_unblocked(cur_task))
+            return -err_intr;
+    }
+}
 int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
 {
     if (!node || !node->ptr_)
@@ -133,16 +219,45 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
     case TCSETSF:
+        if (!arg)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return -err_fault;
+        }
+        if (node->is_pty_ == 2)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            int bg_rc = pty__check_bg_tcset(pty);
+            if (bg_rc < 0)
+                return bg_rc;
+            spin_lock_irqsave(&pty->lock__, &flags);
+        }
         pty->m2s_head_ = 0;
         pty->m2s_tail_ = 0;
         wq__wake_all(&pty->master_wait_);
-        // fallthrough
+        pty->term_ = *(struct termios *)arg;
+        if ((pty->term_.c_iflag & IXON) == 0 && pty->is_output_paused_)
+        {
+            pty->is_output_paused_ = false;
+            wq__wake_all(&pty->slave_wait_);
+            wq__wake_all(&pty->master_wait_);
+        }
+        spin_unlock_irqrestore(&pty->lock__, flags);
+        return 0;
     case TCSETS:
     case TCSETSW:
         if (!arg)
         {
             spin_unlock_irqrestore(&pty->lock__, flags);
             return -err_fault;
+        }
+        if (node->is_pty_ == 2)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            int bg_rc = pty__check_bg_tcset(pty);
+            if (bg_rc < 0)
+                return bg_rc;
+            spin_lock_irqsave(&pty->lock__, &flags);
         }
         pty->term_ = *(struct termios *)arg;
         if ((pty->term_.c_iflag & IXON) == 0 && pty->is_output_paused_)
@@ -155,6 +270,14 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
         return 0;
     case TCXONC:
     {
+        if (node->is_pty_ == 2)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            int bg_rc = pty__check_bg_tcset(pty);
+            if (bg_rc < 0)
+                return bg_rc;
+            spin_lock_irqsave(&pty->lock__, &flags);
+        }
         int act = (int)(u64)arg;
         if (act == 0)
             pty->is_output_paused_ = true;
@@ -169,6 +292,14 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
     }
     case TCFLSH:
     {
+        if (node->is_pty_ == 2)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            int bg_rc = pty__check_bg_tcset(pty);
+            if (bg_rc < 0)
+                return bg_rc;
+            spin_lock_irqsave(&pty->lock__, &flags);
+        }
         int sel = (int)(u64)arg;
         if (sel == TCIFLUSH || sel == TCIOFLUSH)
         {
@@ -194,8 +325,8 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
                 return -err_perm;
             }
             cur_task->ctty_pty_id_ = pty->id_;
-            if (pty->fg_pid_ <= 0)
-                pty->fg_pid_ = cur_task->pid_;
+            pty->sid_ = (cur_task->sid_ > 0) ? cur_task->sid_ : cur_task->pid_;
+            pty->fg_pid_ = (cur_task->pgid_ > 1) ? cur_task->pgid_ : cur_task->pid_;
         }
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
@@ -210,10 +341,18 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
         spin_unlock_irqrestore(&pty->lock__, flags);
         if (target_pgid <= 1)
             return -err_inval;
+        if (node->is_pty_ == 2)
+        {
+            int bg_rc = pty__check_bg_tcset(pty);
+            if (bg_rc < 0)
+                return bg_rc;
+        }
         if (!is_task_pgrp_settable(cur_task, target_pgid))
             return -err_perm;
         spin_lock_irqsave(&pty->lock__, &flags);
         pty->fg_pid_ = target_pgid;
+        if (pty->sid_ <= 1 && cur_task && cur_task->sid_ > 1)
+            pty->sid_ = cur_task->sid_;
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
     }
@@ -446,6 +585,7 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
                 pty__m2s_push(pty, is_canon ? '\n' : c, false);
             }
             wq__wake_all(&pty->slave_wait_);
+            wq__wake_all(&pty->master_wait_);
             written++;
             continue;
         }
@@ -620,6 +760,9 @@ static int pty__slave_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
     if (!node || !node->ptr_ || !buf || sz == 0)
         return 0;
     struct pty_pair *pty = (struct pty_pair *)node->ptr_;
+    int bg_rc = pty__check_bg_read(pty);
+    if (bg_rc < 0)
+        return bg_rc;
     irq_flags_t flags;
     spin_lock_irqsave(&pty->lock__, &flags);
     if (pty->term_.c_lflag & ICANON)
@@ -775,6 +918,9 @@ static int pty__slave_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
     if (!node || !node->ptr_ || !buf || sz == 0)
         return 0;
     struct pty_pair *pty = (struct pty_pair *)node->ptr_;
+    int bg_rc = pty__check_bg_write(pty);
+    if (bg_rc < 0)
+        return bg_rc;
     irq_flags_t flags;
     spin_lock_irqsave(&pty->lock__, &flags);
     if (pty->master_refs_ <= 0)
@@ -1043,10 +1189,7 @@ struct vfs_node *mk_pty_slave_node(int id)
     struct pty_pair *pty = &ptys__[id];
     irq_flags_t pflags;
     spin_lock_irqsave(&pty->lock__, &pflags);
-    if (!pty->is_used_ || pty->is_locked_ ||
-        (pty->slave_refs_ <= 0 && pty->master_refs_ <= 0) ||
-        (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
-         (u32)cur_task->euid_ != pty->owner_uid_))
+    if (!pty->is_used_ || pty->is_locked_ || (pty->slave_refs_ <= 0 && pty->master_refs_ <= 0) || (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 && (u32)cur_task->euid_ != pty->owner_uid_))
     {
         spin_unlock_irqrestore(&pty->lock__, pflags);
         spin_unlock_irqrestore(&pty_tbl_lock__, tflags);
