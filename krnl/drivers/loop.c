@@ -1,5 +1,5 @@
 // loop.c
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #include "drivers/loop.h"
 #include "drivers/bcache.h"
 #include "drivers/blkdev.h"
@@ -28,8 +28,9 @@ static int loop__blk_read(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig)
     }
     return 0;
 }
-static int loop__blk_write(void *ctx, u64 lba, u32 cnt, const u8 *buf)
+static int loop__blk_write(void *ctx, u64 lba, u32 cnt, const u8 *buf, bool is_contig)
 {
+    (void)is_contig;
     int minor = (int)(u64)ctx;
     u64 off = lba * 512ULL;
     u32 bytes = cnt * 512U;
