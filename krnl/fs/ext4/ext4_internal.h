@@ -196,5 +196,6 @@ void ext4__pcache_insert_neg(const struct ext4_fs_info *fs, const char *path, bo
 void ext4__pcache_update_ino(const struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in);
 void ext4__pcache_inval_prefix(const struct ext4_fs_info *fs, const char *prefix);
 void ext4__pcache_inval_fs(const struct ext4_fs_info *fs);
+int ext4__pcache_shrink(void);
 
 // end
