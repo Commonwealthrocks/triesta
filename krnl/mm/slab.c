@@ -2,6 +2,7 @@
 // last updated: 26/12/2026
 #include "slab.h"
 #include "pmm.h"
+#include "vmm.h"
 #include "core/lock.h"
 #include "core/serial.h"
 #include "dlib/string.h"
@@ -109,11 +110,25 @@ void *malloc_slab(u64 size)
             return 0;
         u64 total = sizeof(struct large_alloc_hdr) + size;
         int pages = (int)((total + PAGE_SIZE - 1) / PAGE_SIZE);
-        void *page = pmm__malloc_pages(pages);
+        void *page = 0;
+        u64 magic = LARGE_PAGE_MAGIC;
+        if (pages == 1)
+        {
+            page = pmm__malloc_page();
+        }
+        else if (is_vmm_vmalloc_ready())
+        {
+            page = vmm__vmalloc((u64)pages);
+            magic = VMALLOC_PAGE_MAGIC;
+        }
+        else
+        {
+            page = pmm__malloc_pages(pages);
+        }
         if (!page)
             return 0;
         struct large_alloc_hdr *lhdr = (struct large_alloc_hdr *)page;
-        lhdr->magic_ = LARGE_PAGE_MAGIC;
+        lhdr->magic_ = magic;
         lhdr->page_cnt_ = (u64)pages;
         lhdr->user_sz_ = size;
         lhdr->reserved_ = 0;
@@ -204,17 +219,22 @@ void mfree_slab(void *ptr)
         return;
     u64 page_addr = (u64)ptr & ~0xFFFULL;
     u64 magic = __atomic_load_n((volatile u64 *)page_addr, __ATOMIC_ACQUIRE);
-    if (magic == LARGE_PAGE_MAGIC)
+    if (magic == LARGE_PAGE_MAGIC || magic == VMALLOC_PAGE_MAGIC)
     {
         if (ptr != (void *)(page_addr + sizeof(struct large_alloc_hdr)))
             return;
         struct large_alloc_hdr *lhdr = (struct large_alloc_hdr *)page_addr;
-        u64 expected = LARGE_PAGE_MAGIC;
+        u64 expected = magic;
         if (!__atomic_compare_exchange_n(&lhdr->magic_, &expected, 0ULL, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
             return;
-        int pages = (int)lhdr->page_cnt_;
-        if (pages > 0 && pages <= 32769)
-            pmm__mfree_pages((void *)page_addr, pages);
+        u64 pages = lhdr->page_cnt_;
+        if (pages > 0 && pages <= 32769ULL)
+        {
+            if (magic == VMALLOC_PAGE_MAGIC)
+                vmm__vfree((void *)page_addr, pages);
+            else
+                pmm__mfree_pages((void *)page_addr, (int)pages);
+        }
         return;
     }
     if (magic != SLAB_MAGIC)
