@@ -1,5 +1,5 @@
 // vt_console.c
-// last updated: 18/11/2026
+// last updated: 07/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/video.h"
@@ -92,11 +92,7 @@ static void vt__enter_alt_screen(void)
     if (!alt_screen_buf__)
         alt_screen_buf__ = (u8 *)malloc_kern(buf_sz);
     if (alt_screen_buf__)
-    {
-        u8 *bb = video__fetch_backbuf();
-        if (bb)
-            memcpy(alt_screen_buf__, bb, (usize)buf_sz);
-    }
+        video__save_screen(alt_screen_buf__);
     alt_cx__ = cursor_x__;
     alt_cy__ = cursor_y__;
     alt_fg__ = cur_fg__;
@@ -117,11 +113,7 @@ static void vt__leave_alt_screen(void)
         return;
     u64 buf_sz = (u64)SCREEN_W * SCREEN_H * 4;
     if (alt_screen_buf__)
-    {
-        u8 *bb = video__fetch_backbuf();
-        if (bb)
-            memcpy(bb, alt_screen_buf__, (usize)buf_sz);
-    }
+        video__restore_screen(alt_screen_buf__);
     cursor_x__ = alt_cx__;
     cursor_y__ = alt_cy__;
     cur_fg__ = alt_fg__;
@@ -253,8 +245,7 @@ static void vt__emit_char__(char c, bool do_onlcr)
     }
     u32 eff_fg = is_rev_video__ ? cur_bg__ : cur_fg__;
     u32 eff_bg = is_rev_video__ ? cur_fg__ : cur_bg__;
-    fill_rect(cursor_x__, cursor_y__, TERM_CELL_W, LINE_HEIGHT, eff_bg);
-    (void)font__draw_char(cursor_x__, cursor_y__, c, 16, eff_fg);
+    font__draw_cell(cursor_x__, cursor_y__, c, eff_fg, eff_bg);
     if (cursor_x__ >= TERM_MAX_X)
     {
         cursor_x__ = TERM_MAX_X;
@@ -268,9 +259,13 @@ static void vt__emit_char__(char c, bool do_onlcr)
 }
 void term__print_char(char c)
 {
-    char buf[2] = {c, '\0'};
-    term__serial_puts(buf);
-    if (is_serial_console() && is_console_raw())
+    bool has_vid = is_video_active();
+    if (!has_vid || !is_kbd_console())
+    {
+        char buf[2] = {c, '\0'};
+        term__serial_puts(buf);
+    }
+    if (!has_vid || is_serial_console())
         return;
     irq_flags_t flags;
     spin_lock_irqsave(&term_lock__, &flags);
@@ -409,8 +404,10 @@ void term__print(const char *str)
 {
     if (!str)
         return;
-    term__serial_puts(str);
-    if (is_serial_console() && is_console_raw())
+    bool has_vid = is_video_active();
+    if (!has_vid || !is_kbd_console())
+        term__serial_puts(str);
+    if (!has_vid || is_serial_console())
         return;
     if (__builtin_expect(alt_screen_buf__ == 0 && SCREEN_W > 0 && SCREEN_H > 0, 0))
     {
@@ -594,8 +591,8 @@ void term__print(const char *str)
                     int n = params[0] ? params[0] : 1;
                     if (n > TERM_ROWS)
                         n = TERM_ROWS;
-                    while (n-- > 0)
-                        vt__scroll_one_line();
+                    u32 eff_bg = is_rev_video__ ? cur_fg__ : cur_bg__;
+                    video__scroll_up(n * LINE_HEIGHT, eff_bg);
                 }
                 else if (cmd == 'b')
                 {
