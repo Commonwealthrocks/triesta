@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 18/11/2026
+// last updated: 25/11/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -26,6 +26,8 @@ static u8 canon_echoed__[4096];
 static int canon_len__ = 0;
 static int canon_pos__ = 0;
 static bool is_canon_ready__ = false;
+static smp_spinlock_t canon_lock__ = SMP_SPINLOCK_INIT;
+static bool is_canon_busy__ = false;
 int console__tcgets(struct termios *out_dst)
 {
     if (!out_dst)
@@ -42,9 +44,12 @@ int console__tcsets(const struct termios *src)
 }
 void console__flush_input(void)
 {
+    irq_flags_t f;
+    spin_lock_irqsave(&canon_lock__, &f);
     canon_len__ = 0;
     canon_pos__ = 0;
     is_canon_ready__ = false;
+    spin_unlock_irqrestore(&canon_lock__, f);
     kbd__flush_rx();
 }
 bool is_console_raw(void)
@@ -196,6 +201,18 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
     }
     if (!is_raw)
     {
+        irq_flags_t cf;
+        spin_lock_irqsave(&canon_lock__, &cf);
+        while (is_canon_busy__)
+        {
+            spin_unlock_irqrestore(&canon_lock__, cf);
+            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+                return -err_intr;
+            task__sleep(1);
+            spin_lock_irqsave(&canon_lock__, &cf);
+        }
+        is_canon_busy__ = true;
+        spin_unlock_irqrestore(&canon_lock__, cf);
         if (!is_canon_ready__)
         {
             canon_len__ = 0;
@@ -209,7 +226,12 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
                 char ch = 0;
                 int bres = kbd__fetch_char_block_ex(&ch);
                 if (bres < 0)
+                {
+                    spin_lock_irqsave(&canon_lock__, &cf);
+                    is_canon_busy__ = false;
+                    spin_unlock_irqrestore(&canon_lock__, cf);
                     return bres;
+                }
                 u8 uc = (u8)ch;
                 if (uc == '\b' || uc == 127 || (erase_ch && uc == erase_ch))
                 {
@@ -278,6 +300,9 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
             canon_pos__ = 0;
             is_canon_ready__ = false;
         }
+        spin_lock_irqsave(&canon_lock__, &cf);
+        is_canon_busy__ = false;
+        spin_unlock_irqrestore(&canon_lock__, cf);
         return (int)read_count;
     }
     char first_c = 0;
