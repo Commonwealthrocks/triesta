@@ -1,5 +1,5 @@
 // date.c
-// last updated: 04/12/2026
+// last updated: 12/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -11,14 +11,14 @@ int main(int argc, char **argv)
     bool is_short = false;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-t") == 0 || cmd__match_slash_ci(argv[i], "t"))
+        if (strcmp(argv[i], "-t") == 0)
             is_short = true;
         else if (is_help_flag(argv[i]))
         {
             static const char *const usage[] = {"date [options]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-t, /t, /T", "display date in short format"},
-                {"-h, --help, /?, /h", "display this help and exit"}};
+                {"-t", "display date in short format"},
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"date", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
