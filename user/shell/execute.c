@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -227,7 +227,7 @@ done:
 }
 static void exec__print_unrecognized(const char *cmd)
 {
-    if (shell_posix_mode__)
+    if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
         fprintf(stderr, "sh: %s: command not found\n", cmd);
     else
     {
@@ -511,6 +511,10 @@ int shell__exec_one_ex(char *input, bool is_bg)
     };
     struct saved_env saved[16];
     int nsaved = 0;
+    enum cmd_path_divisor saved_div = shell_path_div__;
+    enum cmd_path_display saved_disp = shell_path_disp__;
+    bool policy_touched = false;
+    bool policy_err = false;
     char ename[64];
     char eval[2048];
     while (nsaved < 16 && exec__parse_env_prefix(&p, ename, sizeof(ename), eval, sizeof(eval)))
@@ -519,11 +523,20 @@ int shell__exec_one_ex(char *input, bool is_bg)
         const char *prev = getenv(ename);
         saved[nsaved].had_old_ = (prev != NULL);
         saved[nsaved].old_val_ = prev ? strdup(prev) : NULL;
-        setenv(ename, eval, 1);
+        bool handled = false;
+        bool ok = shell__apply_policy_var(ename, eval, &handled);
+        if (handled)
+        {
+            policy_touched = true;
+            if (!ok)
+                policy_err = true;
+        }
+        else
+            setenv(ename, eval, 1);
         nsaved++;
     }
-    int rc = 0;
-    if (*p != '\0')
+    int rc = policy_err ? 1 : 0;
+    if (*p != '\0' && !policy_err)
     {
         rc = exec__dispatch_expanded(p, is_bg);
         for (int s = nsaved - 1; s >= 0; s--)
@@ -534,9 +547,21 @@ int shell__exec_one_ex(char *input, bool is_bg)
                 unsetenv(saved[s].name_);
             free(saved[s].old_val_);
         }
+        if (policy_touched)
+        {
+            shell_path_div__ = saved_div;
+            shell_path_disp__ = saved_disp;
+            shell__sync_path_policy_env();
+        }
     }
     else
     {
+        if (policy_err && policy_touched)
+        {
+            shell_path_div__ = saved_div;
+            shell_path_disp__ = saved_disp;
+            shell__sync_path_policy_env();
+        }
         for (int s = 0; s < nsaved; s++)
             free(saved[s].old_val_);
     }
