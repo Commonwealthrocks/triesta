@@ -1,11 +1,24 @@
 // expand.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
 #include <sys/wait.h>
 bool has_shell_cmdsub__ = false;
 int shell_cmdsub_rc__ = 0;
+static void expand__check_nounset(const char *name, const char *val)
+{
+    if (val != NULL || !is_shell_nounset__ || !name || !name[0])
+        return;
+    if (!has_shell_nounset_err__)
+        fprintf(stderr, "sh: %s: unbound variable\n", name);
+    has_shell_nounset_err__ = true;
+    if (!is_shell_interactive__)
+    {
+        has_shell_exit__ = true;
+        shell_exit_code__ = 1;
+    }
+}
 static bool is_ident_start(char c)
 {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
@@ -255,11 +268,12 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
             return;
         }
         const char *v = expand__lookup_param(expr + 1);
+        expand__check_nounset(expr + 1, v);
         expand__append_int(out_buf, out_o, max_out, v ? (int)strlen(v) : 0);
         return;
     }
     int k = 0;
-    if (expr[0] == '?' || expr[0] == '$' || expr[0] == '#' || expr[0] == '@' || expr[0] == '*')
+    if (expr[0] == '?' || expr[0] == '$' || expr[0] == '#' || expr[0] == '@' || expr[0] == '*' || expr[0] == '-')
         k = 1;
     else if (expr[0] >= '0' && expr[0] <= '9')
     {
@@ -277,20 +291,35 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
     varname[vlen] = '\0';
     const char *val = NULL;
     char num_tmp[32];
+    bool is_special = false;
     if (strcmp(varname, "?") == 0)
     {
         snprintf(num_tmp, sizeof(num_tmp), "%d", shell_last_exit__);
         val = num_tmp;
+        is_special = true;
     }
     else if (strcmp(varname, "$") == 0)
     {
         snprintf(num_tmp, sizeof(num_tmp), "%d", shell_root_pid__ ? shell_root_pid__ : (int)getpid());
         val = num_tmp;
+        is_special = true;
     }
     else if (strcmp(varname, "#") == 0)
     {
         snprintf(num_tmp, sizeof(num_tmp), "%d", shell_pos_argc__);
         val = num_tmp;
+        is_special = true;
+    }
+    else if (strcmp(varname, "-") == 0)
+    {
+        shell__fmt_opt_flags(num_tmp, sizeof(num_tmp));
+        val = num_tmp;
+        is_special = true;
+    }
+    else if (strcmp(varname, "@") == 0 || strcmp(varname, "*") == 0)
+    {
+        is_special = true;
+        val = expand__lookup_param(varname);
     }
     else
     {
@@ -299,6 +328,8 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
     const char *op = expr + k;
     if (*op == '\0')
     {
+        if (!is_special)
+            expand__check_nounset(varname, val);
         expand__append_str(out_buf, out_o, max_out, val);
         return;
     }
@@ -357,11 +388,15 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
     if (!should_check_empty && (*op == '%' || *op == '#'))
     {
         if (!val)
+        {
+            if (!is_special)
+                expand__check_nounset(varname, val);
             return;
+        }
         bool is_suffix = (*op == '%');
         bool is_longest = (op[1] == *op);
         const char *pat_raw = op + (is_longest ? 2 : 1);
-        char pat[256];
+        char pat[1024];
         shell__expand_word(pat_raw, pat, (int)sizeof(pat));
         int len = (int)strlen(val);
         if (is_suffix)
@@ -714,15 +749,18 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             int aend = expand__find_arith_end(in, i + 3);
             if (aend >= 0)
             {
-                char raw[512];
-                char exp_expr[512];
                 int alen = aend - (i + 3);
-                if (alen >= (int)sizeof(raw))
-                    alen = (int)sizeof(raw) - 1;
-                memcpy(raw, in + i + 3, (usize)alen);
-                raw[alen] = '\0';
-                shell__expand_word(raw, exp_expr, (int)sizeof(exp_expr));
-                expand__append_i64(out_buf, &o, max_out, shell__eval_arith(exp_expr));
+                char *raw = (char *)malloc((usize)alen + 1);
+                char *exp_expr = (char *)malloc(SHELL_LINE_MAX);
+                if (raw && exp_expr)
+                {
+                    memcpy(raw, in + i + 3, (usize)alen);
+                    raw[alen] = '\0';
+                    shell__expand_word(raw, exp_expr, SHELL_LINE_MAX);
+                    expand__append_i64(out_buf, &o, max_out, shell__eval_arith(exp_expr));
+                }
+                free(raw);
+                free(exp_expr);
                 i = aend + 2;
                 continue;
             }
@@ -747,6 +785,13 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             expand__append_int(out_buf, &o, max_out, shell_pos_argc__);
             i += 2;
         }
+        else if (in[i] == '$' && in[i + 1] == '-')
+        {
+            char fbuf[16];
+            shell__fmt_opt_flags(fbuf, sizeof(fbuf));
+            expand__append_str(out_buf, &o, max_out, fbuf);
+            i += 2;
+        }
         else if (in[i] == '$' && in[i + 1] == '@' && is_in_double)
         {
             expand__append_in_double_argv(out_buf, &o, max_out);
@@ -765,7 +810,9 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
         else if (in[i] == '$' && in[i + 1] >= '0' && in[i + 1] <= '9')
         {
             char nm[2] = {in[i + 1], '\0'};
-            expand__append_val(out_buf, &o, max_out, expand__lookup_param(nm), is_in_double);
+            const char *pv = expand__lookup_param(nm);
+            expand__check_nounset(nm, pv);
+            expand__append_val(out_buf, &o, max_out, pv, is_in_double);
             i += 2;
         }
         else if (in[i] == '$' && in[i + 1] == '{')
@@ -773,30 +820,32 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             int end = expand__find_brace_end(in, i + 2);
             if (end >= 0)
             {
-                char expr[1024];
                 int elen = end - (i + 2);
-                if (elen >= (int)sizeof(expr))
-                    elen = (int)sizeof(expr) - 1;
-                memcpy(expr, in + i + 2, (usize)elen);
-                expr[elen] = '\0';
-                if (strstr(expr, "+\"$@\"") != NULL)
+                char *expr = (char *)malloc((usize)elen + 1);
+                if (expr)
                 {
-                    if (!is_in_double)
-                        expand__brace_expr(expr, out_buf, &o, max_out, true);
-                    else if (expand__lookup_param("1"))
-                        expand__append_in_double_argv(out_buf, &o, max_out);
-                }
-                else
-                {
-                    char *tmp = (char *)malloc(SHELL_LINE_MAX);
-                    if (tmp)
+                    memcpy(expr, in + i + 2, (usize)elen);
+                    expr[elen] = '\0';
+                    if (strstr(expr, "+\"$@\"") != NULL)
                     {
-                        int to = 0;
-                        expand__brace_expr(expr, tmp, &to, SHELL_LINE_MAX, false);
-                        tmp[to] = '\0';
-                        expand__append_val(out_buf, &o, max_out, tmp, is_in_double);
-                        free(tmp);
+                        if (!is_in_double)
+                            expand__brace_expr(expr, out_buf, &o, max_out, true);
+                        else if (expand__lookup_param("1"))
+                            expand__append_in_double_argv(out_buf, &o, max_out);
                     }
+                    else
+                    {
+                        char *tmp = (char *)malloc(SHELL_LINE_MAX);
+                        if (tmp)
+                        {
+                            int to = 0;
+                            expand__brace_expr(expr, tmp, &to, SHELL_LINE_MAX, false);
+                            tmp[to] = '\0';
+                            expand__append_val(out_buf, &o, max_out, tmp, is_in_double);
+                            free(tmp);
+                        }
+                    }
+                    free(expr);
                 }
                 i = end + 1;
             }
@@ -818,7 +867,9 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             strncpy(varname, &in[start], (usize)vlen);
             varname[vlen] = '\0';
             char lnbuf[32];
-            expand__append_val(out_buf, &o, max_out, expand__lookup_var(varname, lnbuf), is_in_double);
+            const char *val = expand__lookup_var(varname, lnbuf);
+            expand__check_nounset(varname, val);
+            expand__append_val(out_buf, &o, max_out, val, is_in_double);
             i = end;
         }
         else if (!shell_posix_mode__ && in[i] == '%' && is_ident_start(in[i + 1]))
@@ -875,15 +926,18 @@ void shell__expand_heredoc(const char *in, char *out_buf, int max_out)
             int aend = expand__find_arith_end(in, i + 3);
             if (aend >= 0)
             {
-                char raw[512];
-                char exp_expr[512];
                 int alen = aend - (i + 3);
-                if (alen >= (int)sizeof(raw))
-                    alen = (int)sizeof(raw) - 1;
-                memcpy(raw, in + i + 3, (usize)alen);
-                raw[alen] = '\0';
-                shell__expand_heredoc(raw, exp_expr, (int)sizeof(exp_expr));
-                expand__append_i64(out_buf, &o, max_out, shell__eval_arith(exp_expr));
+                char *raw = (char *)malloc((usize)alen + 1);
+                char *exp_expr = (char *)malloc(SHELL_LINE_MAX);
+                if (raw && exp_expr)
+                {
+                    memcpy(raw, in + i + 3, (usize)alen);
+                    raw[alen] = '\0';
+                    shell__expand_heredoc(raw, exp_expr, SHELL_LINE_MAX);
+                    expand__append_i64(out_buf, &o, max_out, shell__eval_arith(exp_expr));
+                }
+                free(raw);
+                free(exp_expr);
                 i = aend + 2;
                 continue;
             }
@@ -952,6 +1006,13 @@ void shell__expand_heredoc(const char *in, char *out_buf, int max_out)
             expand__append_int(out_buf, &o, max_out, shell_pos_argc__);
             i += 2;
         }
+        else if (in[i] == '$' && in[i + 1] == '-')
+        {
+            char fbuf[16];
+            shell__fmt_opt_flags(fbuf, sizeof(fbuf));
+            expand__append_str(out_buf, &o, max_out, fbuf);
+            i += 2;
+        }
         else if (in[i] == '$' && (in[i + 1] == '@' || in[i + 1] == '*'))
         {
             for (int p = 0; p < shell_pos_argc__; p++)
@@ -965,7 +1026,9 @@ void shell__expand_heredoc(const char *in, char *out_buf, int max_out)
         else if (in[i] == '$' && in[i + 1] >= '0' && in[i + 1] <= '9')
         {
             char nm[2] = {in[i + 1], '\0'};
-            expand__append_str(out_buf, &o, max_out, expand__lookup_param(nm));
+            const char *pv = expand__lookup_param(nm);
+            expand__check_nounset(nm, pv);
+            expand__append_str(out_buf, &o, max_out, pv);
             i += 2;
         }
         else if (in[i] == '$' && in[i + 1] == '{')
@@ -973,13 +1036,15 @@ void shell__expand_heredoc(const char *in, char *out_buf, int max_out)
             int end = expand__find_brace_end(in, i + 2);
             if (end >= 0)
             {
-                char expr[1024];
                 int elen = end - (i + 2);
-                if (elen >= (int)sizeof(expr))
-                    elen = (int)sizeof(expr) - 1;
-                memcpy(expr, in + i + 2, (usize)elen);
-                expr[elen] = '\0';
-                expand__brace_expr(expr, out_buf, &o, max_out, false);
+                char *expr = (char *)malloc((usize)elen + 1);
+                if (expr)
+                {
+                    memcpy(expr, in + i + 2, (usize)elen);
+                    expr[elen] = '\0';
+                    expand__brace_expr(expr, out_buf, &o, max_out, false);
+                    free(expr);
+                }
                 i = end + 1;
             }
             else
@@ -1000,7 +1065,9 @@ void shell__expand_heredoc(const char *in, char *out_buf, int max_out)
             strncpy(varname, &in[start], (usize)vlen);
             varname[vlen] = '\0';
             char lnbuf[32];
-            expand__append_str(out_buf, &o, max_out, expand__lookup_var(varname, lnbuf));
+            const char *val = expand__lookup_var(varname, lnbuf);
+            expand__check_nounset(varname, val);
+            expand__append_str(out_buf, &o, max_out, val);
             i = end;
         }
         else
@@ -1069,15 +1136,18 @@ void shell__expand_word(const char *in, char *out_buf, int max_out)
             int aend = expand__find_arith_end(in, i + 3);
             if (aend >= 0)
             {
-                char raw[512];
-                char exp_expr[512];
                 int alen = aend - (i + 3);
-                if (alen >= (int)sizeof(raw))
-                    alen = (int)sizeof(raw) - 1;
-                memcpy(raw, in + i + 3, (usize)alen);
-                raw[alen] = '\0';
-                shell__expand_word(raw, exp_expr, (int)sizeof(exp_expr));
-                expand__append_i64(out_buf, &o, max_out, shell__eval_arith(exp_expr));
+                char *raw = (char *)malloc((usize)alen + 1);
+                char *exp_expr = (char *)malloc(SHELL_LINE_MAX);
+                if (raw && exp_expr)
+                {
+                    memcpy(raw, in + i + 3, (usize)alen);
+                    raw[alen] = '\0';
+                    shell__expand_word(raw, exp_expr, SHELL_LINE_MAX);
+                    expand__append_i64(out_buf, &o, max_out, shell__eval_arith(exp_expr));
+                }
+                free(raw);
+                free(exp_expr);
                 i = aend + 2;
                 continue;
             }
@@ -1146,6 +1216,13 @@ void shell__expand_word(const char *in, char *out_buf, int max_out)
             expand__append_int(out_buf, &o, max_out, shell_pos_argc__);
             i += 2;
         }
+        else if (in[i] == '$' && in[i + 1] == '-')
+        {
+            char fbuf[16];
+            shell__fmt_opt_flags(fbuf, sizeof(fbuf));
+            expand__append_str(out_buf, &o, max_out, fbuf);
+            i += 2;
+        }
         else if (in[i] == '$' && (in[i + 1] == '@' || in[i + 1] == '*'))
         {
             for (int p = 0; p < shell_pos_argc__; p++)
@@ -1159,7 +1236,9 @@ void shell__expand_word(const char *in, char *out_buf, int max_out)
         else if (in[i] == '$' && in[i + 1] >= '0' && in[i + 1] <= '9')
         {
             char nm[2] = {in[i + 1], '\0'};
-            expand__append_str(out_buf, &o, max_out, expand__lookup_param(nm));
+            const char *pv = expand__lookup_param(nm);
+            expand__check_nounset(nm, pv);
+            expand__append_str(out_buf, &o, max_out, pv);
             i += 2;
         }
         else if (in[i] == '$' && in[i + 1] == '{')
@@ -1167,13 +1246,15 @@ void shell__expand_word(const char *in, char *out_buf, int max_out)
             int end = expand__find_brace_end(in, i + 2);
             if (end >= 0)
             {
-                char expr[1024];
                 int elen = end - (i + 2);
-                if (elen >= (int)sizeof(expr))
-                    elen = (int)sizeof(expr) - 1;
-                memcpy(expr, in + i + 2, (usize)elen);
-                expr[elen] = '\0';
-                expand__brace_expr(expr, out_buf, &o, max_out, false);
+                char *expr = (char *)malloc((usize)elen + 1);
+                if (expr)
+                {
+                    memcpy(expr, in + i + 2, (usize)elen);
+                    expr[elen] = '\0';
+                    expand__brace_expr(expr, out_buf, &o, max_out, false);
+                    free(expr);
+                }
                 i = end + 1;
             }
             else
@@ -1194,7 +1275,9 @@ void shell__expand_word(const char *in, char *out_buf, int max_out)
             strncpy(varname, &in[start], (usize)vlen);
             varname[vlen] = '\0';
             char lnbuf[32];
-            expand__append_str(out_buf, &o, max_out, expand__lookup_var(varname, lnbuf));
+            const char *val = expand__lookup_var(varname, lnbuf);
+            expand__check_nounset(varname, val);
+            expand__append_str(out_buf, &o, max_out, val);
             i = end;
         }
         else
