@@ -1,5 +1,5 @@
 // tin_fs.c
-// last updated: 25/11/2026
+// last updated: 06/12/2026
 #include "tin/tin_obj.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -1278,40 +1278,66 @@ u64 sys_tin__fs_statvfs(u64 arg1, u64 arg2, u64 arg3)
     }
     struct tin_vfs_obj *v = (struct tin_vfs_obj *)obj;
     const char *rel = 0;
-    struct vfs_mount *m = (v->pin_mnt_ && is_vfs_mount_alive(v->pin_mnt_, v->pin_mnt_id_))
-                              ? v->pin_mnt_
-                              : vfs__resolve_mount(v->root_path_[0] ? v->root_path_ : "/", &rel);
+    struct vfs_mount *m = 0;
+    if (v->pin_mnt_ && is_vfs_mount_alive(v->pin_mnt_, v->pin_mnt_id_) && vfs__mount_try_ref(v->pin_mnt_))
+        m = v->pin_mnt_;
+    else
+        m = vfs__resolve_mount_ref(v->root_path_[0] ? v->root_path_ : "/", &rel);
+    usize user_sz = 0;
+    if (uaccess__from_user(&user_sz, (const void *)arg2, sizeof(user_sz)) != 0)
+    {
+        if (m)
+            vfs__mount_dec_ref(m);
+        tin_kobj__unref(obj);
+        return (u64)-err_fault;
+    }
+    const usize legacy_sz = sizeof(usize) + 5U * sizeof(u64);
+    if (user_sz == 0)
+        user_sz = legacy_sz;
+    if (user_sz < legacy_sz)
+    {
+        if (m)
+            vfs__mount_dec_ref(m);
+        tin_kobj__unref(obj);
+        return (u64)-err_inval;
+    }
     struct tin_fs_statvfs_data out;
     memset(&out, 0, sizeof(out));
-    out.size_ = sizeof(out);
-    if (m && m->ops_ == &ext2_fs_ops__ && m->fs_data_)
+    usize copy_sz = (user_sz >= sizeof(out)) ? sizeof(out) : legacy_sz;
+    out.size_ = copy_sz;
+    if (m && m->ops_ && m->ops_->statvfs_)
     {
-        struct ext2_fs_info *fs = (struct ext2_fs_info *)m->fs_data_;
-        out.bsize_ = fs->blk_sz_;
-        out.blocks_ = fs->sb_.s_blocks_count_;
-        out.bfree_ = fs->sb_.s_free_blocks_count_;
-        out.inodes_ = fs->sb_.s_inodes_count_;
-        out.ifree_ = fs->sb_.s_free_inodes_count_;
+        u64 bs = 0, bl = 0, bf = 0, ba = 0, fl = 0, ff = 0;
+        if (m->ops_->statvfs_(m, &bs, &bl, &bf, &ba, &fl, &ff) == 0 && bs > 0)
+        {
+            out.bsize_ = bs;
+            out.blocks_ = bl;
+            out.bfree_ = bf;
+            out.bavail_ = ba;
+            out.inodes_ = fl;
+            out.ifree_ = ff;
+        }
     }
-    else if (m && m->ops_ == &fat32_fs_ops__ && m->fs_data_)
+    if (out.bsize_ == 0)
     {
-        struct fat32_fs_info *fs = (struct fat32_fs_info *)m->fs_data_;
-        out.bsize_ = (u64)fs->bpb_.bytes_per_sector_ * fs->bpb_.sectors_per_cluster_;
-        out.blocks_ = fs->total_clusters_;
-        out.bfree_ = fs->free_clusters_;
+        out.bsize_ = 4096;
+        out.blocks_ = 0;
+        out.bfree_ = 0;
+        out.bavail_ = 0;
         out.inodes_ = 0;
         out.ifree_ = 0;
     }
-    else
+    if (m)
     {
-        out.bsize_ = 4096;
-        out.blocks_ = 4096;
-        out.bfree_ = 4096;
-        out.inodes_ = 128;
-        out.ifree_ = 64;
+        out.fsid_ = m->mount_id_;
+        if (m->flags_ & MNT_RDONLY)
+            out.flags_ |= 1ULL;
+        if (m->flags_ & MNT_NOSUID)
+            out.flags_ |= 2ULL;
+        vfs__mount_dec_ref(m);
     }
     tin_kobj__unref(obj);
-    if (uaccess__to_user((void *)arg2, &out, sizeof(out)) != 0)
+    if (uaccess__to_user((void *)arg2, &out, copy_sz) != 0)
         return (u64)-err_fault;
     return 0;
 }
