@@ -1,9 +1,10 @@
 // pmm.h
-// last updated: 18/11/2026
+// last updated: 12/12/2026
 #pragma once
 #include "types.h"
 #define PAGE_SIZE 4096
 void pmm__init(void);
+void pmm__enable_magazines(void);
 void *pmm__malloc_page(void);
 void *pmm__malloc_pages(int count);
 void *pmm__malloc_page_raw(void);
