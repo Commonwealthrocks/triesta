@@ -1,0 +1,171 @@
+// futex.c
+// last updated: 20/11/2026
+#include "core/futex.h"
+#include "core/lock.h"
+#include "core/task.h"
+#include "arch/smp.h"
+#include "posix/errno.h"
+#include "syscalls/syscall.h"
+#include "syscalls/uaccess.h"
+#define FUTEX_BUCKETS 64
+struct futex_waiter
+{
+    u64 cr3_;
+    u64 uaddr_;
+    struct task *task_;
+    bool woken_;
+    struct futex_waiter *next_;
+};
+struct futex_bucket
+{
+    smp_spinlock_t lock__;
+    struct futex_waiter *head_;
+};
+static struct futex_bucket futex_buckets__[FUTEX_BUCKETS];
+extern volatile u64 timer_ticks__;
+static u32 futex__hash(u64 cr3, u64 uaddr)
+{
+    u64 h = (cr3 >> 12) ^ (uaddr >> 2) ^ (uaddr >> 14);
+    return (u32)(h & (FUTEX_BUCKETS - 1U));
+}
+static bool is_futex_addr_valid(u64 uaddr)
+{
+    if ((uaddr & 3ULL) != 0)
+        return false;
+    if (uaddr < 0x400000000ULL || uaddr > (0x8000000000ULL - sizeof(i32)))
+        return false;
+    return true;
+}
+int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
+{
+    if (!cur_task || !cur_task->is_ring3_ || !cur_task->cr3_)
+        return -err_inval;
+    if (!is_futex_addr_valid(uaddr))
+        return -err_fault;
+    u64 cr3 = cur_task->cr3_;
+    struct futex_bucket *b = &futex_buckets__[futex__hash(cr3, uaddr)];
+    struct futex_waiter waiter;
+    waiter.cr3_ = cr3;
+    waiter.uaddr_ = uaddr;
+    waiter.task_ = cur_task;
+    waiter.woken_ = false;
+    waiter.next_ = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&b->lock__, &flags);
+    i32 cur_val = 0;
+    if (uaccess__from_user(&cur_val, (const void *)uaddr, sizeof(i32)) != 0)
+    {
+        spin_unlock_irqrestore(&b->lock__, flags);
+        return -err_fault;
+    }
+    if (cur_val != expected)
+    {
+        spin_unlock_irqrestore(&b->lock__, flags);
+        return -err_again;
+    }
+    waiter.next_ = b->head_;
+    b->head_ = &waiter;
+    u64 deadline = 0;
+    bool has_timeout = (timeout_ns > 0);
+    if (has_timeout)
+    {
+        u64 ticks = (timeout_ns + 3999999ULL) / 4000000ULL;
+        if (ticks == 0)
+            ticks = 1;
+        deadline = timer_ticks__ + ticks;
+        cur_task->wake_tick_ = deadline;
+        cur_task->state_ = _task_sleeping;
+    }
+    else
+    {
+        cur_task->state_ = _task_waiting;
+    }
+    __asm__ __volatile__("mfence" ::: "memory");
+    if ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) != 0 ||
+        cur_task->state_ == _task_dead)
+        cur_task->state_ = _task_running;
+    spin_unlock_irqrestore(&b->lock__, flags);
+    bool timed_out = false;
+    bool signaled = false;
+    while (!waiter.woken_)
+    {
+        if (cur_task->state_ == _task_dead)
+        {
+            signaled = true;
+            break;
+        }
+        if ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) != 0)
+        {
+            cur_task->state_ = _task_running;
+            signaled = true;
+            break;
+        }
+        if (has_timeout && timer_ticks__ >= deadline)
+        {
+            timed_out = true;
+            cur_task->state_ = _task_running;
+            break;
+        }
+        if (cur_task->state_ == _task_waiting || cur_task->state_ == _task_sleeping)
+            __asm__ __volatile__("sti\n\thlt\n\tcli");
+        else if (!waiter.woken_ && !has_timeout)
+            break;
+        else if (!waiter.woken_ && has_timeout && timer_ticks__ < deadline)
+            cur_task->state_ = _task_sleeping;
+    }
+    spin_lock_irqsave(&b->lock__, &flags);
+    struct futex_waiter **pp = &b->head_;
+    while (*pp)
+    {
+        if (*pp == &waiter)
+        {
+            *pp = waiter.next_;
+            break;
+        }
+        pp = &(*pp)->next_;
+    }
+    bool was_woken = waiter.woken_;
+    cur_task->state_ = _task_running;
+    spin_unlock_irqrestore(&b->lock__, flags);
+    if (was_woken)
+        return 0;
+    if (timed_out)
+        return -err_timedout;
+    if (signaled)
+        return -err_intr;
+    return -err_intr;
+}
+int futex__wake(u64 uaddr, i32 max_wake)
+{
+    if (!cur_task || !cur_task->cr3_)
+        return -err_inval;
+    if (!is_futex_addr_valid(uaddr))
+        return -err_fault;
+    if (max_wake <= 0)
+        return 0;
+    u64 cr3 = cur_task->cr3_;
+    struct futex_bucket *b = &futex_buckets__[futex__hash(cr3, uaddr)];
+    int woken = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&b->lock__, &flags);
+    struct futex_waiter *curr = b->head_;
+    while (curr && woken < max_wake)
+    {
+        if (!curr->woken_ && curr->cr3_ == cr3 && curr->uaddr_ == uaddr && curr->task_)
+        {
+            curr->woken_ = true;
+            if (curr->task_->state_ == _task_waiting || curr->task_->state_ == _task_sleeping)
+            {
+                curr->task_->state_ = _task_running;
+                if (curr->task_->assigned_cpu_ != smp__fetch_cpu_id())
+                    smp__send_ipi(curr->task_->assigned_cpu_, IPI_RESCHEDULE);
+            }
+            woken++;
+        }
+        curr = curr->next_;
+    }
+    spin_unlock_irqrestore(&b->lock__, flags);
+    return woken;
+}
+
+// end
