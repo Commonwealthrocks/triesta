@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
@@ -25,7 +25,10 @@
 #define F_SETFL 4
 #define F_DUPFD_CLOEXEC 1030
 #define FD_CLOEXEC 1
-#define MAX_FD 256
+#define MAX_FD 1024
+#define VFS_PATH_MAX 4096
+#define VFS_MOUNT_PATH_MAX 256
+#define VFS_MAX_SYMLINK_DEPTH 40
 #define TRIESTA_FL_IMMUTABLE 0x00000010U
 #define TRIESTA_FL_APPEND 0x00000020U
 #define TRIESTA_FL_NODUMP 0x00000040U
@@ -83,7 +86,7 @@ struct vfs_node
     u32 epoll_watch_cnt_;
     struct kmutex io_lock__;
     struct vfs_mount *mount_;
-    char vfs_path_[256];
+    char *vfs_path_;
     void *ptr_;
 };
 struct vfs_dirent
@@ -112,6 +115,7 @@ struct vfs_fs_ops
     void (*sync_)(struct vfs_mount *mount);
     int (*open_node_)(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node);
     int (*readdir_)(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries);
+    int (*readdir_off_)(struct vfs_mount *mount, const char *path, u64 offset, struct vfs_dirent *entries, int max_entries);
     int (*mkdir_)(struct vfs_mount *mount, const char *path);
     int (*mkdir_mode_)(struct vfs_mount *mount, const char *path, u32 mode);
     int (*unlink_)(struct vfs_mount *mount, const char *path);
@@ -133,7 +137,7 @@ struct vfs_mount
 {
     bool is_used_;
     u32 mount_id_;
-    char mount_point_[64];
+    char mount_point_[VFS_MOUNT_PATH_MAX];
     char drive_label_[12];
     int drive_;
     struct vfs_fs_ops *ops_;
@@ -142,6 +146,9 @@ struct vfs_mount
     volatile u32 active_refs_;
 };
 void vfs__init(void);
+char *vfs__path_alloc(void);
+void vfs__path_free(char *buf);
+void vfs__node_set_path(struct vfs_node *node, const char *path);
 int vfs__resolve_canon(const char *path, bool follow_last, char *out_safe, int safe_cap);
 int vfs__open(const char *path, int flags);
 int vfs__read(int fd, u8 *buf, int count);
@@ -173,6 +180,7 @@ void vfs__clone_fds_cloexec(struct vfs_node **dst_fds, u8 *dst_flags, struct vfs
 void vfs__close_cloexec_cur(void);
 int vfs__ioctl(int fd, u64 req, void *arg);
 int vfs__readdir(const char *path, struct vfs_dirent *out_entries, int max_entries);
+int vfs__readdir_off(const char *path, u64 offset, struct vfs_dirent *out_entries, int max_entries);
 int vfs__chdir(const char *path);
 const char *vfs__getcwd(void);
 int vfs__norm_task_path(const char *in_path, const char *cwd, char *out_path, int out_sz);
