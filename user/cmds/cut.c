@@ -1,12 +1,12 @@
 // cut.c
-// last updated: 29/11/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <triesta_types.h>
 #include "cmd_common.h"
-#define CUT_MAX_RANGES 128
+#define CUT_MAX_RANGES 1024
 struct cut_range
 {
     int lo_;
@@ -122,7 +122,9 @@ int main(int argc, char **argv)
     bool only_delim = false;
     bool end_opts = false;
     const char *list_spec = NULL;
-    const char *files[128];
+    const char **files = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!files)
+        return 1;
     int nfiles = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -172,8 +174,7 @@ int main(int argc, char **argv)
             }
             continue;
         }
-        if (nfiles < 128)
-            files[nfiles++] = a;
+        files[nfiles++] = a;
     }
     if (mode == 0 || !list_spec)
     {
