@@ -1,5 +1,5 @@
 // fuzz_elf.c
-// last updated: 28/11/2026
+// last updated: 16/12/2026
 #include "fuzz_common.h"
 #include "exec/elf_internal.h"
 #include <stdint.h>
@@ -55,7 +55,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     memset(&cache, 0, sizeof(cache));
     elf__mk_dynsym_cache(&dummy_pml4, NULL, 0, FUZZ_ELF_BASE, sym_off, syment, str_off, strsz, hash_off, gnu_off, sym_cnt, &cache);
     const struct dyn_sym_cache *caches[1] = {&cache};
-    elf__apply_rela_table(&dummy_pml4, FUZZ_ELF_BASE, rela_off, relasz, relaent, FUZZ_ELF_BASE + sym_off, syment, FUZZ_ELF_BASE + str_off, strsz, &cache, fz_elf_mem__ + (rela_off % 4096ULL), 4096ULL, &lib, caches, 1, "fuzz");
+    elf__apply_rela_table(&dummy_pml4, FUZZ_ELF_BASE, FUZZ_ELF_BASE + FUZZ_ELF_SIZE, 0ULL, rela_off, relasz, relaent, FUZZ_ELF_BASE + sym_off, syment, FUZZ_ELF_BASE + str_off, strsz, &cache, fz_elf_mem__ + (rela_off % 4096ULL), 4096ULL, &lib, caches, 1, "fuzz");
     struct elf_init_fini_info initfini;
     memset(&initfini, 0, sizeof(initfini));
     elf__fetch_obj_init(&dummy_pml4, FUZZ_ELF_BASE, lib.dt_init_, lib.dt_init_array_, lib.dt_init_arraysz_, &initfini);
