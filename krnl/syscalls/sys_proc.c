@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 04/12/2026
+// last updated: 05/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -373,6 +373,8 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     child->blocked_signals_ = cur_task->blocked_signals_;
     child->is_pledge_active_ = cur_task->is_pledge_active_;
     child->pledge_flags_ = cur_task->pledge_flags_;
+    child->has_exec_pledge_ = cur_task->has_exec_pledge_;
+    child->exec_pledge_flags_ = cur_task->exec_pledge_flags_;
     child->is_unveil_active_ = cur_task->is_unveil_active_;
     child->is_unveil_locked_ = cur_task->is_unveil_locked_;
     child->unveil_count_ = cur_task->unveil_count_;
@@ -671,6 +673,8 @@ u64 sys_thread_create_handler(u64 arg1, u64 arg2, u64 arg3)
     th->blocked_signals_ = cur_task->blocked_signals_;
     th->is_pledge_active_ = cur_task->is_pledge_active_;
     th->pledge_flags_ = cur_task->pledge_flags_;
+    th->has_exec_pledge_ = cur_task->has_exec_pledge_;
+    th->exec_pledge_flags_ = cur_task->exec_pledge_flags_;
     th->is_unveil_active_ = cur_task->is_unveil_active_;
     th->is_unveil_locked_ = cur_task->is_unveil_locked_;
     th->unveil_count_ = cur_task->unveil_count_;
