@@ -1,0 +1,18 @@
+NAME
+    id - print real and effective user and group IDs
+
+SYNOPSIS
+    id [options] [username]
+
+OPTIONS
+    -u, /u           Print effective UID only
+    -g, /g           Print effective GID only
+    -n               Print user/group name instead of numeric ID (with -u/-g)
+    -r               Print real ID instead of effective ID (with -u/-g)
+    -h, /?, --help   Show usage information
+
+EXAMPLES
+    id
+    id -un
+    id root
+
