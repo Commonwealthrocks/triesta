@@ -1,5 +1,5 @@
 // stat.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,11 +9,12 @@
 #include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: stat [options] <file...>\n");
-    printf("Display file permissions, ownership, timestamps, and TriestaOS/Ext2 flags.\n\n");
-    printf("Options (supports both UNIX - and DOS / flags):\n");
-    printf("  -t, /t, --terse   Print information in terse single-line form\n");
-    printf("  -h, /?, --help    Display this help and exit\n\n");
+    static const char *const usage[] = {"stat [options] <file...>"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-t, /t, /T, --terse", "print information in terse single-line form"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"stat", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static const char *fetch_type_label(const struct stat *st)
 {
@@ -52,18 +53,18 @@ int main(int argc, char **argv)
     }
     if (ntargets == 0)
     {
-        printf("stat: missing operand\n");
-        printf("Try 'stat --help' or 'stat /?' for more information.\n\n");
+        cmd__usage_err("stat", "missing operand");
         return 1;
     }
     int ret = 0;
+    bool had_terse = false;
     for (int i = 0; i < ntargets; i++)
     {
         const char *path = targets[i];
         struct stat st;
         if (stat(path, &st) != 0)
         {
-            printf("\033[31mstat:\033[0m cannot stat '%s': %s\n\n", path, strerror(errno));
+            cmd__err_errno_line("stat", errno, "cannot stat '%s'", path);
             ret = 1;
             continue;
         }
@@ -81,7 +82,10 @@ int main(int argc, char **argv)
         cmd__fmt_flags_long(fl, fl_long, sizeof(fl_long));
         cmd__fmt_unix_time((u32)st.st_mtime, mtime_str, sizeof(mtime_str));
         if (is_terse)
+        {
             printf("%s %u %04o %s %s %s %s\n", path, (u32)st.st_size, (u32)(st.st_mode & 07777U), mode_str, uid_name, gid_name, fl_short);
+            had_terse = true;
+        }
         else
         {
             printf("  File: %s\n", path);
@@ -92,6 +96,10 @@ int main(int argc, char **argv)
             printf("Modify: %s\n\n", mtime_str);
         }
     }
+    if (had_terse && isatty(1))
+        printf("\n");
+    if (ret != 0)
+        fprintf(stderr, "\n");
     return ret;
 }
 
