@@ -1,5 +1,5 @@
 // page_cache.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "page_cache.h"
 #include "heap.h"
 #include "pmm.h"
@@ -287,8 +287,12 @@ int page_cache__shrink(int max_pages)
         return 0;
     struct pc_entry *reap_head = 0;
     int reaped = 0;
-    irq_flags_t flags;
-    spin_lock_irqsave(&pc_lock__, &flags);
+    irq_flags_t flags = irq_save();
+    if (!smp__trylock(&pc_lock__))
+    {
+        irq_restore(flags);
+        return 0;
+    }
     struct pc_entry *cur = pc_lru_tail__;
     while (cur && reaped < max_pages)
     {
