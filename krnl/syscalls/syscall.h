@@ -149,6 +149,17 @@
 #define SYS_LCHOWN 150
 #define SYS_FDPATH 151
 #define SYS_READDIR_OFF 152
+#define SYS_MADVISE 153
+#define SYS_MREMAP 154
+struct sys_mremap_args
+{
+    void *old_addr_;
+    u64 old_size_;
+    u64 new_size_;
+    int flags_;
+    int pad_;
+    void *new_addr_;
+};
 struct sys_readdir_off_args
 {
     const char *path_;
