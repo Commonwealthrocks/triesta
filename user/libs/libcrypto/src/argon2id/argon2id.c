@@ -9,7 +9,9 @@ static const char b64_alphabet__[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop
 // RFC 9106 unpadded PHC base64 encoder
 static usize phc_b64_encode(char *dst, usize dst_len, const u8 *src, usize src_len)
 {
-    usize olen = (src_len / 3) * 4;
+    if (src_len > 65536U)
+        return (usize)-1;
+    usize olen = (src_len / 3U) * 4U;
     if (src_len % 3 == 1)
         olen += 2;
     else if (src_len % 3 == 2)
