@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -106,6 +106,8 @@ int vfs__dup2(int oldfd, int newfd)
     u8 *fd_flags = vfs__fetch_cur_fd_flags();
     if (newfd < 0 || newfd >= MAX_FD)
         return -err_badf;
+    if (oldfd != -1 && (oldfd < 0 || oldfd >= MAX_FD || !fds[oldfd]))
+        return -err_badf;
     if (newfd == oldfd)
         return newfd;
     if (fds[newfd] != 0)
@@ -115,15 +117,11 @@ int vfs__dup2(int oldfd, int newfd)
         fds[newfd] = 0;
         fd_flags[newfd] = 0;
     }
-    else if (oldfd >= 0 && oldfd < MAX_FD && fds[oldfd])
+    else
     {
         __sync_add_and_fetch(&fds[oldfd]->refcount_, 1);
         fds[newfd] = fds[oldfd];
         fd_flags[newfd] = 0;
-    }
-    else
-    {
-        return -err_badf;
     }
     return newfd;
 }
