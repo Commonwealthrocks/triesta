@@ -1,5 +1,5 @@
 // df.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -11,12 +11,12 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
-#define DF_MAX_ENTRIES 64
+#define DF_MAX_ENTRIES 256
 struct fs_entry
 {
     char dev_[64];
     char type_[32];
-    char mount_[128];
+    char mount_[256];
     dev_t st_dev_;
     u64 total_bytes_;
     u64 used_bytes_;
@@ -57,30 +57,18 @@ static void load_mount_entries(struct fs_entry *entries, int *out_cnt, int max_e
     int fd = open("/proc/mounts", O_RDONLY);
     if (fd < 0)
         return;
-    char *buf = (char *)malloc(16384);
-    if (!buf)
-    {
-        close(fd);
-        return;
-    }
-    usize tot = 0;
-    while (tot + 1 < 16384)
-    {
-        isize r = read(fd, buf + tot, 16383 - tot);
-        if (r <= 0)
-            break;
-        tot += (usize)r;
-    }
+    char *buf = cmd__read_all_fd(fd, NULL);
     close(fd);
-    buf[tot] = '\0';
+    if (!buf)
+        return;
     char *p = buf;
     while (*p && *out_cnt < max_entries)
     {
         char *nl = strchr(p, '\n');
         if (nl)
             *nl = '\0';
-        char dev[64] = {0}, mp[128] = {0}, fst[32] = {0};
-        if (sscanf(p, "%63s %127s %31s", dev, mp, fst) == 3)
+        char dev[64] = {0}, mp[256] = {0}, fst[32] = {0};
+        if (sscanf(p, "%63s %255s %31s", dev, mp, fst) == 3)
         {
             struct fs_entry *e = &entries[*out_cnt];
             memset(e, 0, sizeof(*e));
@@ -113,8 +101,8 @@ static void load_mount_entries(struct fs_entry *entries, int *out_cnt, int max_e
 }
 static int grp_entry_for_path(const struct fs_entry *entries, int cnt, const char *target)
 {
-    char canon[256];
-    if (!realpath(target, canon))
+    char *canon = realpath(target, NULL);
+    if (!canon)
         return -1;
     struct stat st;
     bool has_st = (stat(canon, &st) == 0);
@@ -123,7 +111,10 @@ static int grp_entry_for_path(const struct fs_entry *entries, int cnt, const cha
         for (int i = 0; i < cnt; i++)
         {
             if (entries[i].st_dev_ == st.st_dev)
+            {
+                free(canon);
                 return i;
+            }
         }
     }
     int best = -1;
@@ -139,6 +130,7 @@ static int grp_entry_for_path(const struct fs_entry *entries, int cnt, const cha
             best = i;
         }
     }
+    free(canon);
     return best;
 }
 static void print_row(const struct fs_entry *e, bool is_inodes, bool is_human, bool should_show_type, bool is_posix, int block_size_kb)
@@ -208,7 +200,12 @@ int main(int argc, char **argv)
     bool is_show_all = false;
     bool is_posix = false;
     int block_size_kb = 0;
-    const char *targets[64];
+    const char **targets = (const char **)malloc((usize)(argc > 0 ? argc : 1) * sizeof(*targets));
+    if (!targets)
+    {
+        cmd__err("df", "out of memory");
+        return 1;
+    }
     int ntargets = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -256,12 +253,19 @@ int main(int argc, char **argv)
                 {"--help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"df", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
+            free(targets);
             return 0;
         }
-        else if (ntargets < 64)
+        else
             targets[ntargets++] = argv[i];
     }
-    struct fs_entry entries[DF_MAX_ENTRIES];
+    struct fs_entry *entries = (struct fs_entry *)calloc(DF_MAX_ENTRIES, sizeof(*entries));
+    if (!entries)
+    {
+        free(targets);
+        cmd__err("df", "out of memory");
+        return 1;
+    }
     int num_entries = 0;
     load_mount_entries(entries, &num_entries, DF_MAX_ENTRIES);
     if (is_posix)
@@ -314,6 +318,8 @@ int main(int argc, char **argv)
     }
     if (!is_posix)
         cmd__tty_gap();
+    free(entries);
+    free(targets);
     return errs > 0 ? 1 : 0;
 }
 
