@@ -48,7 +48,7 @@ void sched__finish(u64 *reg_stack)
             if (s == 9 || (handler == 0 && is_sig_fatal_default(s)))
                 task__terminate_cur(128 + s, s);
             u64 h_addr = (u64)handler;
-            if (h_addr >= 0x400000000ULL && h_addr < 0x0000800000000000ULL)
+            if (h_addr >= 0x400000000ULL && h_addr < 0x8000000000ULL)
             {
                 sig__deliver_frame(cur_task, reg_stack, 1, s, handler);
                 break;
