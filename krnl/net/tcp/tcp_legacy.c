@@ -1,5 +1,5 @@
 // tcp_legacy.c
-// last updated: 25/11/2026
+// last updated: 12/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 i64 tcp__sys_connect(u32 dest_ip, u16 dest_port)
@@ -168,7 +168,7 @@ i64 tcp__sys_send(i64 sock_idx, const void *data, u16 len)
         {
             net__unlock(flags);
             net__poll();
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
                 return copied > 0 ? copied : -err_intr;
             task__yield();
             net__lock(&flags);
