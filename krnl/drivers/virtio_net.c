@@ -1,5 +1,5 @@
 // virtio_net.c
-// last updated: 25/11/2026
+// last updated: 13/12/2026
 #include "virtio_net.h"
 #include "netdev.h"
 #include "pci.h"
@@ -93,7 +93,11 @@ static bool vnet__setup_queue(u16 io_base, u16 q_idx, struct vnet_queue *q, bool
     u64 total_pages = (used_off + used_bytes + 4095ULL) / 4096ULL;
     u8 *mem = (u8 *)pmm__malloc_pages_raw(total_pages);
     if (!mem || (u64)mem >= 0x100000000000ULL)
+    {
+        if (mem)
+            pmm__mfree_pages(mem, (int)total_pages);
         return false;
+    }
     memset(mem, 0, total_pages * 4096ULL);
     q->size_ = active_cnt;
     q->hw_size_ = hw_sz;
@@ -153,19 +157,19 @@ static int vnet__send(void *ctx, const void *data, u16 len)
     c->txq_.avail_idx_++;
     c->txq_.avail_->idx_ = c->txq_.avail_idx_;
     outw(c->io_base_ + VIO_REG_Q_NOTIFY, 1);
-    u16 target_used = (u16)(c->txq_.last_used_ + 1U);
     bool completed = false;
     for (u32 spin = 0; spin < 1000000U; spin++)
     {
-        if (c->txq_.used_->idx_ == target_used)
+        __asm__ __volatile__("lfence" ::: "memory");
+        u16 cur_used = c->txq_.used_->idx_;
+        if ((u16)(cur_used - c->txq_.last_used_) != 0)
         {
+            c->txq_.last_used_ = cur_used;
             completed = true;
             break;
         }
         __asm__ __volatile__("pause");
     }
-    if (completed)
-        c->txq_.last_used_ = c->txq_.used_->idx_;
     spin_unlock_irqrestore(&c->lock_, flags);
     if (!completed)
         return -err_timedout;
@@ -193,14 +197,11 @@ static int vnet__poll(void *ctx, void *out_buf)
     u32 tot_len = c->rxq_.used_->ring_[u_slot].len_;
     c->rxq_.last_used_++;
     int ret = 0;
-    if (desc_id < c->rxq_.size_ && tot_len > sizeof(struct vnet_hdr))
+    if (desc_id < c->rxq_.size_ && tot_len > sizeof(struct vnet_hdr) && tot_len <= 2048U)
     {
         u32 plen = tot_len - (u32)sizeof(struct vnet_hdr);
-        if (plen <= 2048U)
-        {
-            memcpy(out_buf, c->rxq_.bufs_[desc_id] + sizeof(struct vnet_hdr), plen);
-            ret = (int)plen;
-        }
+        memcpy(out_buf, c->rxq_.bufs_[desc_id] + sizeof(struct vnet_hdr), plen);
+        ret = (int)plen;
     }
     if (desc_id < c->rxq_.size_)
     {
