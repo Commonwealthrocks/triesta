@@ -1,5 +1,5 @@
 // keyboard.h
-// last updated: 26/11/2026
+// last updated: 07/12/2026
 #pragma once
 #include "types.h"
 struct kbd_info
@@ -19,10 +19,12 @@ char kbd__fetch_char(void);
 char kbd__fetch_char_block(void);
 int kbd__fetch_char_block_ex(char *out_c);
 void kbd__flush_rx(void);
+int kbd__avail_bytes(void);
 bool has_kbd_char(void);
 void console__poll_serial(void);
 void kbd__inject(const char *str);
 bool is_serial_console(void);
+bool is_kbd_console(void);
 void kbd__fetch_info(struct kbd_info *out);
 
 // end
