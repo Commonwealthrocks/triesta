@@ -1,5 +1,5 @@
 // dir.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -368,38 +368,38 @@ int main(int argc, char **argv)
             opts.is_show_all_ = true;
             continue;
         }
-        if (strcmp(arg, "/s") == 0 || strcmp(arg, "/S") == 0 || strcmp(arg, "/r") == 0 || strcmp(arg, "/R") == 0)
+        if (cmd__match_slash_ci(arg, "s") || cmd__match_slash_ci(arg, "r"))
         {
             opts.is_recursive_ = true;
             continue;
         }
-        if (strcmp(arg, "/a") == 0 || strcmp(arg, "/A") == 0)
+        if (cmd__match_slash_ci(arg, "a"))
         {
             opts.is_show_all_ = true;
             continue;
         }
-        if (strcmp(arg, "/l") == 0 || strcmp(arg, "/L") == 0)
+        if (cmd__match_slash_ci(arg, "l"))
         {
             opts.is_long_ = true;
             continue;
         }
-        if (strcmp(arg, "/n") == 0 || strcmp(arg, "/N") == 0)
+        if (cmd__match_slash_ci(arg, "n"))
         {
             opts.is_numeric_ = true;
             opts.is_long_ = true;
             continue;
         }
-        if (strcmp(arg, "/b") == 0 || strcmp(arg, "/B") == 0)
+        if (cmd__match_slash_ci(arg, "b"))
         {
             opts.is_bare_ = true;
             continue;
         }
-        if (strcmp(arg, "/w") == 0 || strcmp(arg, "/W") == 0)
+        if (cmd__match_slash_ci(arg, "w"))
         {
             opts.is_wide_ = true;
             continue;
         }
-        if (strcmp(arg, "/f") == 0 || strcmp(arg, "/F") == 0)
+        if (cmd__match_slash_ci(arg, "f"))
         {
             opts.is_classify_ = true;
             continue;
@@ -451,7 +451,7 @@ int main(int argc, char **argv)
     }
     if (num_paths == 0)
     {
-        if (!__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
+        if (!cmd__fmt_cwd(cwd_buf, sizeof(cwd_buf)))
         {
             cwd_buf[0] = '.';
             cwd_buf[1] = '\0';
@@ -467,7 +467,7 @@ int main(int argc, char **argv)
     for (int p = 0; p < num_paths; p++)
     {
         const char *path = paths[p];
-        if (path[0] == '.' && path[1] == '\0' && __triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
+        if (path[0] == '.' && path[1] == '\0' && cmd__fmt_cwd(cwd_buf, sizeof(cwd_buf)))
             path = cwd_buf;
         struct stat st;
         if (stat(path, &st) == 0)
