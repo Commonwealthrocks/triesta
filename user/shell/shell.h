@@ -18,6 +18,10 @@ extern bool shell_errexit__;
 extern int shell_loop_ctrl__;
 extern bool shell_func_returning__;
 extern int shell_func_retcode__;
+extern bool has_shell_cmdsub__;
+extern int shell_cmdsub_rc__;
+extern int shell_lineno__;
+extern int shell_root_pid__;
 extern enum cmd_path_divisor shell_path_div__;
 extern enum cmd_path_display shell_path_disp__;
 bool shell__set_path_divisor(const char *val);
@@ -31,7 +35,16 @@ bool shell__is_func_defined(const char *name);
 bool shell__is_builtin_name(const char *name);
 bool shell__is_readonly(const char *name);
 bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap);
+struct shell_pos_frame
+{
+    char **saved_argv_;
+    int saved_argc_;
+    char **saved_owned_base_;
+    int saved_owned_cap_;
+};
 void shell__set_pos_args(int argc, char **argv);
+void shell__push_pos_args(struct shell_pos_frame *out_frame, int argc, char **argv);
+void shell__pop_pos_args(const struct shell_pos_frame *frame);
 void shell__run_exit_trap(void);
 void shell__poll_signal_traps(void);
 int shell__exec_external(char *input, bool is_bg);
@@ -62,8 +75,11 @@ void shell__redraw_line(char *buf, int len, int cursor, const char *cwd_buf);
 void shell__readline(char *out_buf, int max_len, const char *cwd_buf);
 void shell__expand_vars(const char *in, char *out_buf, int max_out);
 void shell__expand_cmdsub(const char *in, char *out_buf, int max_out);
+void shell__expand_heredoc(const char *in, char *out_buf, int max_out);
+void shell__expand_word(const char *in, char *out_buf, int max_out);
 i64 shell__eval_arith(const char *expr);
 int shell__split_argv(const char *input, char *out_storage, usize storage_sz, char **out_argv, int max_args);
+int shell__split_ifs(const char *input, char *out_buf, usize cap, char **out_argv, int max_args);
 int shell__normalize_exit(int rc);
 bool shell__try_posix_ctrl(char *input, int *out_rc);
 int shell__exec_posix_block(const char *src);
@@ -80,6 +96,8 @@ int shell__exec_one(char *input);
 int shell__exec_one_ex(char *input, bool is_bg);
 int shell__exec_script(const char *path);
 int shell__exec_cmd(char *input);
+int shell__exec_cmd_single(char *input);
+int shell__exec_replace(int argc, char **argv);
 #include "jobs.h"
 static inline bool is_shell_path_sep(char c)
 {
@@ -93,7 +111,7 @@ static inline bool is_shell_escape_char(char c)
 {
     if ((shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH) && c != '\0')
         return true;
-    return c == '"' || c == '\'' || c == '\\' || c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '(' || c == ')' || c == '$' || c == '*' || c == '?';
+    return c == '"' || c == '\'' || c == '`' || c == '\\' || c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '(' || c == ')' || c == '$' || c == '*' || c == '?';
 }
 static inline const char *shell__win_err_msg(int err, bool is_path)
 {
