@@ -1338,28 +1338,32 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         *out_exit_code = jobs__wait(jid);
         return true;
     }
-    if (strcmp(input, "fg") == 0 || has_prefix(input, "fg "))
+    if (strcmp(input, "fg") == 0 || has_prefix(input, "fg ") ||
+        strcmp(input, "bg") == 0 || has_prefix(input, "bg "))
     {
+        bool is_bg = (input[0] == 'b');
+        const char *name = is_bg ? "bg" : "fg";
         if (strstr(input, "/?") || strstr(input, "-h") ||
             strstr(input, "--help"))
         {
-            static const char *const usage[] = {"fg [%job | pid]"};
+            const char *usage_s = is_bg ? "bg [%job | pid]" : "fg [%job | pid]";
+            const char *const usage[] = {usage_s};
             static const struct cmd_opt_doc opts[] = {
                 {"-h, --help, /?", "display this help and exit"}};
-            static const struct cmd_help_spec spec = {"fg", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            struct cmd_help_spec spec = {name, usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
             return true;
         }
         int jid = 0;
-        if (has_prefix(input, "fg "))
+        if (input[2] == ' ')
         {
             char *p = input + 3;
             while (*p == ' ')
                 p++;
             jid = (*p == '%') ? atoi(p + 1) : atoi(p);
         }
-        *out_exit_code = jobs__fg(jid);
+        *out_exit_code = is_bg ? jobs__bg(jid) : jobs__fg(jid);
         return true;
     }
     if (has_prefix(input, "kill ") && strchr(input, '%'))
