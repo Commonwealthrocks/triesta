@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -1075,6 +1075,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 0;
             return true;
         }
+        jobs__poll();
         jobs__list();
         *out_exit_code = 0;
         return true;
@@ -1134,16 +1135,43 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     if (has_prefix(input, "kill ") && strchr(input, '%'))
     {
         char *p = input + 5;
-        while (*p == ' ')
+        while (*p == ' ' || *p == '\t')
             p++;
         int sig = 15;
-        if (*p == '-')
+        if (strncmp(p, "-s ", 3) == 0 || strncmp(p, "-s\t", 3) == 0)
+        {
+            p += 3;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            char sbuf[16];
+            int si = 0;
+            while (*p && *p != ' ' && *p != '\t' && si < 15)
+                sbuf[si++] = *p++;
+            sbuf[si] = '\0';
+            int parsed = shell__parse_trap_sig(sbuf);
+            if (parsed > 0)
+                sig = parsed;
+            while (*p == ' ' || *p == '\t')
+                p++;
+        }
+        else if (*p == '-' && p[1] != '\0' && p[1] != '-')
         {
             p++;
-            sig = atoi(p);
-            while (*p && *p != ' ')
+            char sbuf[16];
+            int si = 0;
+            while (*p && *p != ' ' && *p != '\t' && si < 15)
+                sbuf[si++] = *p++;
+            sbuf[si] = '\0';
+            int parsed = shell__parse_trap_sig(sbuf);
+            if (parsed > 0)
+                sig = parsed;
+            while (*p == ' ' || *p == '\t')
                 p++;
-            while (*p == ' ')
+        }
+        if (strncmp(p, "--", 2) == 0 && (p[2] == ' ' || p[2] == '\t' || p[2] == '\0'))
+        {
+            p += 2;
+            while (*p == ' ' || *p == '\t')
                 p++;
         }
         int pid = jobs__resolve_pid(p);
@@ -1153,15 +1181,17 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 1;
             return true;
         }
-        int ret = kill(pid, sig);
+        int ret = kill(-pid, sig);
+        if (ret < 0)
+            ret = kill(pid, sig);
         if (ret == 0)
         {
-            printf("kill: signal %d sent to process %d\n\n", sig, pid);
+            printf("kill: signal %d sent to job %d\n\n", sig, pid);
             *out_exit_code = 0;
         }
         else
         {
-            fprintf(stderr, "kill: failed signal %d for process %d.\n\n", sig, pid);
+            fprintf(stderr, "kill: failed signal %d for job %d.\n\n", sig, pid);
             *out_exit_code = 1;
         }
         return true;
