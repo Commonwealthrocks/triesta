@@ -1,5 +1,5 @@
 // glob.c
-// last updated: 03/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 static char glob_lower(char c)
 {
@@ -274,8 +274,19 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
 }
 void shell__expand_globs(const char *input, char *out_buf, int max_out)
 {
+    if (is_shell_noglob__)
+    {
+        snprintf(out_buf, (usize)max_out, "%s", input ? input : "");
+        return;
+    }
     int out_pos = 0;
     out_buf[0] = '\0';
+    char *token = (char *)malloc(SHELL_LINE_MAX);
+    if (!token)
+    {
+        snprintf(out_buf, (usize)max_out, "%s", input ? input : "");
+        return;
+    }
     int i = 0;
     while (input[i] && out_pos < max_out - 1)
     {
@@ -310,9 +321,8 @@ void shell__expand_globs(const char *input, char *out_buf, int max_out)
             out_buf[out_pos] = '\0';
             continue;
         }
-        char token[1024];
         int t = 0;
-        while (input[i] && input[i] != ' ' && input[i] != '\t' && input[i] != '\n' && input[i] != SHELL_CTL_DELIM && input[i] != '"' && input[i] != '\'' && t < (int)sizeof(token) - 2)
+        while (input[i] && input[i] != ' ' && input[i] != '\t' && input[i] != '\n' && input[i] != SHELL_CTL_DELIM && input[i] != '"' && input[i] != '\'' && t < SHELL_LINE_MAX - 2)
         {
             if (input[i] == SHELL_CTL_ESC && input[i + 1])
             {
@@ -331,6 +341,7 @@ void shell__expand_globs(const char *input, char *out_buf, int max_out)
         token[t] = '\0';
         glob__expand_token(token, out_buf, &out_pos, max_out);
     }
+    free(token);
 }
 
 // end
