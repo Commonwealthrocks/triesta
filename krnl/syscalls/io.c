@@ -73,6 +73,24 @@ u64 sys_pipe_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     return 0;
 }
+u64 sys_pipe2_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg3;
+    void *user_fds = (void *)arg1;
+    if (!user_fds)
+        return (u64)-err_fault;
+    int kfds[2];
+    int res = mk_pipe_flags(kfds, (int)arg2);
+    if (res < 0)
+        return (u64)res;
+    if (uaccess__to_user(user_fds, kfds, sizeof(kfds)) != 0)
+    {
+        vfs__close(kfds[0]);
+        vfs__close(kfds[1]);
+        return (u64)-err_fault;
+    }
+    return 0;
+}
 static u64 handle_tty_read(u8 *user_buf, int count)
 {
     u8 kbuf[4096];
@@ -374,11 +392,15 @@ u64 sys_close_handler(u64 arg1, u64 arg2, u64 arg3)
 u64 sys_dup2_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
-    int oldfd = (int)arg1;
-    int newfd = (int)arg2;
-    if (newfd < 0 || newfd >= MAX_FD)
+    if (arg1 >= (u64)MAX_FD || arg2 >= (u64)MAX_FD)
         return (u64)-err_badf;
-    return (u64)vfs__dup2(oldfd, newfd);
+    return (u64)vfs__dup2((int)arg1, (int)arg2);
+}
+u64 sys_dup3_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    if (arg1 >= (u64)MAX_FD || arg2 >= (u64)MAX_FD)
+        return (u64)-err_badf;
+    return (u64)vfs__dup3((int)arg1, (int)arg2, (int)arg3);
 }
 u64 sys_readdir_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -617,18 +639,18 @@ u64 sys_isatty_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg2;
     (void)arg3;
     if (arg1 >= (u64)MAX_FD)
-        return 0;
+        return (u64)-err_badf;
     int fd = (int)arg1;
     struct vfs_node *node = vfs__get_fd(fd);
     if (node)
     {
         bool is_tty = (node->is_pty_ == 2 || dev__is_tty(node));
         vfs__rel_node(node);
-        return is_tty ? 1ULL : 0ULL;
+        return is_tty ? 1ULL : (u64)-err_notty;
     }
     if (fd == 0 || fd == 1 || fd == 2)
-        return is_vfs_redirected(fd) ? 0ULL : 1ULL;
-    return 0;
+        return is_vfs_redirected(fd) ? (u64)-err_badf : 1ULL;
+    return (u64)-err_badf;
 }
 u64 sys_chmod_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -662,6 +684,14 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
     if (arg1 >= (u64)MAX_FD)
         return (u64)-err_badf;
     int fd = (int)arg1;
+    {
+        struct vfs_node *chk = vfs__get_fd(fd);
+        bool is_open = (chk != 0) || (fd <= 2 && !is_vfs_redirected(fd));
+        if (chk)
+            vfs__rel_node(chk);
+        if (!is_open)
+            return (u64)-err_badf;
+    }
     u64 req = arg2;
     void *arg = (void *)arg3;
     if (req == TCFLSH || req == TCXONC || req == TIOCSCTTY || req == 0x5422ULL || req == BLKFLSBUF || req == BLKRRPART || req == LOOP_CLR_FD || req == LOOP_SET_FD)
