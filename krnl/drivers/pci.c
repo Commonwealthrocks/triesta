@@ -291,6 +291,13 @@ bool pci__enable_msix(u8 bus, u8 slot, u8 func, u8 vector, u32 apic_id)
 {
     return pci__enable_msix_vecs(bus, slot, func, vector, 1, apic_id);
 }
+bool is_pci_msix_enabled(u8 bus, u8 slot, u8 func)
+{
+    u8 cap = pci__cap_offset(bus, slot, func, PCI_CAP_MSIX);
+    if (cap == 0)
+        return false;
+    return (pci__fetch_cfg16(bus, slot, func, (u8)(cap + 2)) & (1U << 15)) != 0;
+}
 bool pci__enable_msi(u8 bus, u8 slot, u8 func, u8 vector, u8 apic_id)
 {
     u8 cap_ptr = pci__cap_offset(bus, slot, func, PCI_CAP_MSI);
@@ -329,11 +336,7 @@ static bool is_intel_e1000_dev(u16 vendor, u16 device)
 {
     if (vendor != 0x8086U)
         return false;
-    static const u16 ids[] =
-        {
-            0x100EU, 0x100FU, 0x1019U, 0x107CU,
-            0x10D3U, 0x10EAU, 0x10EFU, 0x1502U,
-            0x153AU, 0x15B7U, 0x15B8U, 0x15F3U};
+    static const u16 ids[] = {0x100EU, 0x100FU, 0x1019U, 0x107CU, 0x10D3U};
     for (usize i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
     {
         if (device == ids[i])
@@ -345,7 +348,7 @@ static bool is_realtek_r8169_dev(u16 vendor, u16 device)
 {
     if (vendor != 0x10ECU)
         return false;
-    static const u16 ids[] = {0x8168U, 0x8169U, 0x8161U, 0x8136U, 0x8125U, 0x2502U};
+    static const u16 ids[] = {0x8168U, 0x8169U, 0x8161U, 0x8136U};
     for (usize i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
     {
         if (device == ids[i])
