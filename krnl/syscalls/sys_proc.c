@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 15/12/2026
+// last updated: 20/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -205,6 +205,8 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
     int target_pid = (int)raw_pid;
     int *user_status = (int *)arg2;
     int options = (int)arg3;
+    if ((options & ~(WNOHANG | 2 | 8)) != 0)
+        return (u64)-err_inval;
     if (!cur_task)
         return (u64)-err_child;
     if (user_status && (!is_user_ptr_valid(user_status, sizeof(int)) || (cur_task->is_ring3_ && !is_user_mem_ok((u64 *)cur_task->cr3_, (u64)user_status, sizeof(int), true))))
@@ -221,6 +223,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         bool has_match = false;
         struct task *dead_child = 0;
+        struct task *reap_nocld = 0;
         struct task *stopped_child = 0;
         struct task *cont_child = 0;
         struct task *live_target = 0;
@@ -252,6 +255,13 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
                         curr = curr->global_next_;
                         continue;
                     }
+                    if (is_nocldwait && curr->state_ == _task_dead)
+                    {
+                        curr->is_being_reaped_ = true;
+                        task__unlink_locked(curr);
+                        reap_nocld = curr;
+                        break;
+                    }
                     has_match = true;
                     if (!is_nocldwait && curr->state_ == _task_dead)
                     {
@@ -262,11 +272,13 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
                     if ((options & 2) && curr->is_stopped_ && !curr->stop_reported_)
                     {
                         stopped_child = curr;
+                        stopped_child->stop_reported_ = true;
                         break;
                     }
                     if ((options & 8) && !curr->is_stopped_ && curr->is_cont_pending_)
                     {
                         cont_child = curr;
+                        cont_child->is_cont_pending_ = false;
                         break;
                     }
                     if (target_pid > 0)
@@ -275,30 +287,40 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
                 curr = curr->global_next_;
             } while (curr != task_queue__);
         }
+        if (reap_nocld)
+        {
+            spin_unlock_irqrestore(&global_task_lock__, flags);
+            rm_task_unlinked(reap_nocld);
+            continue;
+        }
         if (stopped_child)
         {
             int child_pid = stopped_child->pid_;
             int st_val = ((stopped_child->stop_sig_ & 0xFF) << 8) | 0x7F;
             spin_unlock_irqrestore(&global_task_lock__, flags);
+            if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
+            {
+                spin_lock_irqsave(&global_task_lock__, &flags);
+                if (task_queue__)
+                {
+                    struct task *curr = task_queue__;
+                    do
+                    {
+                        if (curr == stopped_child && curr->pid_ == child_pid)
+                        {
+                            curr->stop_reported_ = false;
+                            break;
+                        }
+                        curr = curr->global_next_;
+                    } while (curr != task_queue__);
+                }
+                spin_unlock_irqrestore(&global_task_lock__, flags);
+                if (is_took_fg)
+                    task__restore_fg_pid(prev_fg_pid, 0);
+                return (u64)-err_fault;
+            }
             if (is_took_fg)
                 task__restore_fg_pid(prev_fg_pid, stopped_child);
-            if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
-                return (u64)-err_fault;
-            spin_lock_irqsave(&global_task_lock__, &flags);
-            if (task_queue__)
-            {
-                struct task *curr = task_queue__;
-                do
-                {
-                    if (curr->pid_ == child_pid)
-                    {
-                        curr->stop_reported_ = true;
-                        break;
-                    }
-                    curr = curr->global_next_;
-                } while (curr != task_queue__);
-            }
-            spin_unlock_irqrestore(&global_task_lock__, flags);
             return (u64)child_pid;
         }
         if (cont_child)
@@ -306,25 +328,29 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
             int child_pid = cont_child->pid_;
             int st_val = 0xffff;
             spin_unlock_irqrestore(&global_task_lock__, flags);
+            if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
+            {
+                spin_lock_irqsave(&global_task_lock__, &flags);
+                if (task_queue__)
+                {
+                    struct task *curr = task_queue__;
+                    do
+                    {
+                        if (curr == cont_child && curr->pid_ == child_pid)
+                        {
+                            curr->is_cont_pending_ = true;
+                            break;
+                        }
+                        curr = curr->global_next_;
+                    } while (curr != task_queue__);
+                }
+                spin_unlock_irqrestore(&global_task_lock__, flags);
+                if (is_took_fg)
+                    task__restore_fg_pid(prev_fg_pid, 0);
+                return (u64)-err_fault;
+            }
             if (is_took_fg)
                 task__restore_fg_pid(prev_fg_pid, 0);
-            if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
-                return (u64)-err_fault;
-            spin_lock_irqsave(&global_task_lock__, &flags);
-            if (task_queue__)
-            {
-                struct task *curr = task_queue__;
-                do
-                {
-                    if (curr->pid_ == child_pid)
-                    {
-                        curr->is_cont_pending_ = false;
-                        break;
-                    }
-                    curr = curr->global_next_;
-                } while (curr != task_queue__);
-            }
-            spin_unlock_irqrestore(&global_task_lock__, flags);
             return (u64)child_pid;
         }
         if (dead_child)
@@ -401,7 +427,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
         {
             spin_unlock_irqrestore(&global_task_lock__, flags);
             if (is_took_fg)
-                task__restore_fg_pid(prev_fg_pid, cur_task);
+                task__restore_fg_pid(prev_fg_pid, 0);
             return (u64)-err_intr;
         }
         wq__sleep_unlock(&waitpid_wq, &global_task_lock__, &flags);
