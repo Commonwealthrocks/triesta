@@ -1,5 +1,5 @@
 // ext4_block.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -293,14 +293,14 @@ static void bgd_set_itable_unused(struct ext4_fs_info *fs, u32 grp, u32 v)
 }
 int ext4__read_blk(struct ext4_fs_info *fs, u64 blk_num, u8 *buf)
 {
-    if (!fs || !buf || blk_num >= fs->blocks_count_)
+    if (!fs || !buf || blk_num >= fs->blocks_count_ || fs->sects_per_blk_ == 0 || blk_num > (0xFFFFFFFFFFFFFFFFULL / (u64)fs->sects_per_blk_))
         return -err_io;
     u64 lba = blk_num * (u64)fs->sects_per_blk_;
     return bcache__read_sects(fs->drive_, lba, (u8)fs->sects_per_blk_, buf);
 }
 int ext4__write_blk(struct ext4_fs_info *fs, u64 blk_num, const u8 *buf)
 {
-    if (!fs || !buf || blk_num >= fs->blocks_count_)
+    if (!fs || !buf || blk_num >= fs->blocks_count_ || fs->sects_per_blk_ == 0 || blk_num > (0xFFFFFFFFFFFFFFFFULL / (u64)fs->sects_per_blk_))
         return -err_io;
     u64 lba = blk_num * (u64)fs->sects_per_blk_;
     return bcache__write_sects(fs->drive_, lba, (u8)fs->sects_per_blk_, buf);
@@ -347,12 +347,14 @@ int ext4__read_inode_raw(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *ou
     u64 byte_off = (u64)idx * (u64)fs->inode_sz_;
     u64 tbl_blk = itbl + (byte_off / (u64)fs->blk_sz_);
     u32 off_in_blk = (u32)(byte_off % (u64)fs->blk_sz_);
-    if (tbl_blk >= fs->blocks_count_ || off_in_blk + fs->inode_sz_ > fs->blk_sz_)
+    if (tbl_blk >= fs->blocks_count_ || tbl_blk < itbl || off_in_blk + fs->inode_sz_ > fs->blk_sz_ || tbl_blk > (0xFFFFFFFFFFFFFFFFULL / (u64)fs->sects_per_blk_))
         return -err_io;
     u64 lba = tbl_blk * (u64)fs->sects_per_blk_;
     u8 raw[EXT4_INODE_RAW_CAP];
     u32 copy_sz = (fs->inode_sz_ <= EXT4_INODE_RAW_CAP) ? fs->inode_sz_ : EXT4_INODE_RAW_CAP;
     if (bcache__read_bytes(fs->drive_, lba, off_in_blk, copy_sz, raw) != 0)
+        return -err_io;
+    if (fs->has_csum_ && !is_ext4_inode_csum_ok(fs, ino, raw, copy_sz))
         return -err_io;
     memset(out, 0, sizeof(*out));
     u32 st_copy = (copy_sz < sizeof(*out)) ? copy_sz : (u32)sizeof(*out);
@@ -376,7 +378,7 @@ int ext4__write_inode_raw(struct ext4_fs_info *fs, u32 ino, const struct ext4_in
     u64 byte_off = (u64)idx * (u64)fs->inode_sz_;
     u64 tbl_blk = itbl + (byte_off / (u64)fs->blk_sz_);
     u32 off_in_blk = (u32)(byte_off % (u64)fs->blk_sz_);
-    if (tbl_blk >= fs->blocks_count_ || off_in_blk + fs->inode_sz_ > fs->blk_sz_)
+    if (tbl_blk >= fs->blocks_count_ || tbl_blk < itbl || off_in_blk + fs->inode_sz_ > fs->blk_sz_ || tbl_blk > (0xFFFFFFFFFFFFFFFFULL / (u64)fs->sects_per_blk_))
         return -err_io;
     u64 lba = tbl_blk * (u64)fs->sects_per_blk_;
     u8 raw[EXT4_INODE_RAW_CAP];
@@ -395,8 +397,21 @@ int ext4__write_inode_raw(struct ext4_fs_info *fs, u32 ino, const struct ext4_in
     if (fs->has_csum_)
     {
         struct ext4_inode *rin = (struct ext4_inode *)raw;
-        if (copy_sz >= 132U && rin->i_extra_isize_ < 32U)
-            rin->i_extra_isize_ = (fs->sb_.s_want_extra_isize_ >= 32U) ? fs->sb_.s_want_extra_isize_ : 32U;
+        if (copy_sz >= 132U)
+        {
+            u32 max_extra = copy_sz - 128U;
+            if (rin->i_extra_isize_ == 0)
+            {
+                u32 want = (fs->sb_.s_want_extra_isize_ >= 32U) ? (u32)fs->sb_.s_want_extra_isize_ : 32U;
+                if (want > max_extra)
+                    want = max_extra;
+                rin->i_extra_isize_ = (u16)want;
+            }
+            else if ((u32)rin->i_extra_isize_ > max_extra)
+            {
+                rin->i_extra_isize_ = (u16)max_extra;
+            }
+        }
         u32 csum = ext4__inode_csum(fs, ino, raw, copy_sz);
         rin->i_checksum_lo_ = (u16)(csum & 0xFFFFU);
         if (copy_sz >= 132U && rin->i_extra_isize_ >= 4U)
@@ -444,6 +459,11 @@ static void init_uninit_blk_bmp(struct ext4_fs_info *fs, u32 grp, u8 *bmp)
 {
     memset(bmp, 0, fs->blk_sz_);
     u64 grp_start = (u64)fs->sb_.s_first_data_block_ + (u64)grp * (u64)fs->sb_.s_blocks_per_group_;
+    if (grp_start >= fs->blocks_count_)
+    {
+        memset(bmp, 0xFF, fs->blk_sz_);
+        return;
+    }
     u32 max_bits = fs->sb_.s_blocks_per_group_;
     if (grp_start + (u64)max_bits > fs->blocks_count_)
         max_bits = (u32)(fs->blocks_count_ - grp_start);
@@ -454,27 +474,32 @@ static void init_uninit_blk_bmp(struct ext4_fs_info *fs, u32 grp, u8 *bmp)
         for (u32 b = 0; b < meta_blks && b < max_bits; b++)
             bmp[b / 8U] |= (u8)(1U << (b % 8U));
     }
-    u64 bb = ext4__bgd_blk_bmp(fs, grp);
-    u64 ib = ext4__bgd_ino_bmp(fs, grp);
-    u64 it = ext4__bgd_ino_tbl(fs, grp);
     u32 it_blks = (u32)(((u64)fs->sb_.s_inodes_per_group_ * (u64)fs->inode_sz_ + fs->blk_sz_ - 1ULL) / fs->blk_sz_);
-    if (bb >= grp_start && bb < grp_start + max_bits)
+    u64 grp_end = grp_start + (u64)max_bits;
+    for (u32 og = 0; og < fs->num_groups_; og++)
     {
-        u32 off = (u32)(bb - grp_start);
-        bmp[off / 8U] |= (u8)(1U << (off % 8U));
-    }
-    if (ib >= grp_start && ib < grp_start + max_bits)
-    {
-        u32 off = (u32)(ib - grp_start);
-        bmp[off / 8U] |= (u8)(1U << (off % 8U));
-    }
-    for (u32 k = 0; k < it_blks; k++)
-    {
-        u64 tb = it + (u64)k;
-        if (tb >= grp_start && tb < grp_start + max_bits)
+        u64 bb = ext4__bgd_blk_bmp(fs, og);
+        u64 ib = ext4__bgd_ino_bmp(fs, og);
+        u64 it = ext4__bgd_ino_tbl(fs, og);
+        if (bb >= grp_start && bb < grp_end)
         {
-            u32 off = (u32)(tb - grp_start);
+            u32 off = (u32)(bb - grp_start);
             bmp[off / 8U] |= (u8)(1U << (off % 8U));
+        }
+        if (ib >= grp_start && ib < grp_end)
+        {
+            u32 off = (u32)(ib - grp_start);
+            bmp[off / 8U] |= (u8)(1U << (off % 8U));
+        }
+        if (it < grp_end && it + (u64)it_blks > grp_start)
+        {
+            u64 s = (it > grp_start) ? it : grp_start;
+            u64 e = (it + (u64)it_blks < grp_end) ? (it + (u64)it_blks) : grp_end;
+            for (u64 tb = s; tb < e; tb++)
+            {
+                u32 off = (u32)(tb - grp_start);
+                bmp[off / 8U] |= (u8)(1U << (off % 8U));
+            }
         }
     }
     for (u32 b = max_bits; b < fs->blk_sz_ * 8U; b++)
@@ -505,11 +530,13 @@ u64 ext4__alloc_blk(struct ext4_fs_info *fs, u32 pref_grp)
             {
                 init_uninit_blk_bmp(fs, g, bmp);
             }
-            else if (ext4__read_blk(fs, bmp_blk, bmp) != 0)
+            else if (ext4__read_blk(fs, bmp_blk, bmp) != 0 || !is_ext4_bmp_csum_ok(fs, g, false, bmp, bmp_bytes))
             {
                 continue;
             }
             u64 grp_start = (u64)fs->sb_.s_first_data_block_ + (u64)g * (u64)fs->sb_.s_blocks_per_group_;
+            if (grp_start >= fs->blocks_count_)
+                continue;
             u32 max_bits = fs->sb_.s_blocks_per_group_;
             if (grp_start + (u64)max_bits > fs->blocks_count_)
                 max_bits = (u32)(fs->blocks_count_ - grp_start);
@@ -549,18 +576,18 @@ void ext4__free_blk(struct ext4_fs_info *fs, u64 blk_num)
     u64 rel = blk_num - (u64)fs->sb_.s_first_data_block_;
     u32 g = (u32)(rel / (u64)fs->sb_.s_blocks_per_group_);
     u32 b = (u32)(rel % (u64)fs->sb_.s_blocks_per_group_);
-    if (g >= fs->num_groups_)
+    if (g >= fs->num_groups_ || (ext4__bgd_flags(fs, g) & EXT4_BG_BLOCK_UNINIT))
         return;
     u8 *bmp = (u8 *)malloc_kern(fs->blk_sz_);
     if (!bmp)
         return;
     u64 bmp_blk = ext4__bgd_blk_bmp(fs, g);
-    if (ext4__read_blk(fs, bmp_blk, bmp) == 0 && (bmp[b / 8U] & (1U << (b % 8U))))
+    u32 bmp_bytes = (fs->sb_.s_blocks_per_group_ + 7U) / 8U;
+    if (ext4__read_blk(fs, bmp_blk, bmp) == 0 && is_ext4_bmp_csum_ok(fs, g, false, bmp, bmp_bytes) && (bmp[b / 8U] & (1U << (b % 8U))))
     {
         bmp[b / 8U] &= (u8) ~(1U << (b % 8U));
         if (ext4__write_blk(fs, bmp_blk, bmp) == 0)
         {
-            u32 bmp_bytes = (fs->sb_.s_blocks_per_group_ + 7U) / 8U;
             ext4__bgd_set_bmp_csum(fs, g, false, ext4__bitmap_csum(fs, bmp, bmp_bytes));
             ext4__bgd_set_free_blks(fs, g, ext4__bgd_free_blks(fs, g) + 1U);
             fs->free_blocks_count_++;
@@ -597,11 +624,16 @@ u32 ext4__alloc_inode(struct ext4_fs_info *fs, u32 pref_grp, bool is_dir)
                 for (u32 b = ipg; b < fs->blk_sz_ * 8U; b++)
                     bmp[b / 8U] |= (u8)(1U << (b % 8U));
             }
-            else if (ext4__read_blk(fs, bmp_blk, bmp) != 0)
+            else if (ext4__read_blk(fs, bmp_blk, bmp) != 0 || !is_ext4_bmp_csum_ok(fs, g, true, bmp, bmp_bytes))
             {
                 continue;
             }
-            u32 first_b = (g == 0 && fs->sb_.s_first_ino_ > 1U) ? (fs->sb_.s_first_ino_ - 1U) : 0U;
+            u32 first_b = 0U;
+            if (g == 0)
+            {
+                u32 fi = (fs->sb_.s_first_ino_ >= 11U) ? fs->sb_.s_first_ino_ : 11U;
+                first_b = fi - 1U;
+            }
             for (u32 b = first_b; b < ipg; b++)
             {
                 if (!(bmp[b / 8U] & (1U << (b % 8U))))
@@ -609,7 +641,6 @@ u32 ext4__alloc_inode(struct ext4_fs_info *fs, u32 pref_grp, bool is_dir)
                     u32 ino = g * ipg + b + 1U;
                     if (ino == 0 || ino > fs->sb_.s_inodes_count_)
                         continue;
-                    // zero inode table blocks if uninit and not yet zeroed
                     if (is_uninit && !(gflags & EXT4_BG_INODE_ZEROED))
                     {
                         u8 *z = (u8 *)malloc_kern(fs->blk_sz_);
@@ -633,6 +664,8 @@ u32 ext4__alloc_inode(struct ext4_fs_info *fs, u32 pref_grp, bool is_dir)
                     if (is_uninit)
                         ext4__bgd_set_flags(fs, g, (u16)(gflags & ~EXT4_BG_INODE_UNINIT));
                     u32 unused = bgd_itable_unused(fs, g);
+                    if (unused > ipg)
+                        unused = ipg;
                     u32 used_top = ipg - unused;
                     if (b + 1U > used_top)
                         bgd_set_itable_unused(fs, g, ipg - (b + 1U));
@@ -658,18 +691,18 @@ void ext4__free_inode(struct ext4_fs_info *fs, u32 ino, bool is_dir)
     u32 ipg = fs->sb_.s_inodes_per_group_;
     u32 g = (ino - 1U) / ipg;
     u32 b = (ino - 1U) % ipg;
-    if (g >= fs->num_groups_)
+    if (g >= fs->num_groups_ || (ext4__bgd_flags(fs, g) & EXT4_BG_INODE_UNINIT))
         return;
     u8 *bmp = (u8 *)malloc_kern(fs->blk_sz_);
     if (!bmp)
         return;
     u64 bmp_blk = ext4__bgd_ino_bmp(fs, g);
-    if (ext4__read_blk(fs, bmp_blk, bmp) == 0 && (bmp[b / 8U] & (1U << (b % 8U))))
+    u32 bmp_bytes = (ipg + 7U) / 8U;
+    if (ext4__read_blk(fs, bmp_blk, bmp) == 0 && is_ext4_bmp_csum_ok(fs, g, true, bmp, bmp_bytes) && (bmp[b / 8U] & (1U << (b % 8U))))
     {
         bmp[b / 8U] &= (u8) ~(1U << (b % 8U));
         if (ext4__write_blk(fs, bmp_blk, bmp) == 0)
         {
-            u32 bmp_bytes = (ipg + 7U) / 8U;
             ext4__bgd_set_bmp_csum(fs, g, true, ext4__bitmap_csum(fs, bmp, bmp_bytes));
             ext4__bgd_set_free_inos(fs, g, ext4__bgd_free_inos(fs, g) + 1U);
             if (is_dir && ext4__bgd_used_dirs(fs, g) > 0)
@@ -685,9 +718,12 @@ int ext4__inode_read_data(struct ext4_fs_info *fs, u32 ino, const struct ext4_in
     if (!fs || !in || !buf)
         return -err_inval;
     u64 fsz = ext4__inode_size(in);
+    u64 max_sz = (u64)0xFFFFFFFFULL * (u64)fs->blk_sz_;
+    if (fsz > max_sz)
+        fsz = max_sz;
     if (off >= fsz || sz == 0)
         return 0;
-    if (off + (u64)sz > fsz)
+    if ((u64)sz > fsz - off)
         sz = (u32)(fsz - off);
     u8 *blk_buf = (u8 *)malloc_kern(fs->blk_sz_);
     if (!blk_buf)
@@ -735,6 +771,9 @@ int ext4__inode_write_data(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *
         return -err_rofs;
     if (sz == 0)
         return 0;
+    u64 max_sz = (u64)0xFFFFFFFFULL * (u64)fs->blk_sz_;
+    if (off > max_sz || (u64)sz > max_sz - off)
+        return -err_inval;
     u8 *blk_buf = (u8 *)malloc_kern(fs->blk_sz_);
     if (!blk_buf)
         return -err_nomem;
@@ -793,7 +832,8 @@ void ext4__inode_trunc_to(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *i
     u64 old_sz = ext4__inode_size(in);
     if (new_sz < old_sz)
     {
-        u32 keep_blks = (u32)((new_sz + (u64)fs->blk_sz_ - 1ULL) / (u64)fs->blk_sz_);
+        u64 kb64 = (new_sz / (u64)fs->blk_sz_) + ((new_sz % (u64)fs->blk_sz_) ? 1ULL : 0ULL);
+        u32 keep_blks = (kb64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)kb64;
         ext4__trunc_blocks(fs, ino, in, keep_blks);
         u32 tail_off = (u32)(new_sz % (u64)fs->blk_sz_);
         if (tail_off > 0)
