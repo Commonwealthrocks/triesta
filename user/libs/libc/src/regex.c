@@ -1,5 +1,5 @@
 // regex.c
-// last updated: 16/12/2026
+// last updated: 22/12/2026
 #include <ctype.h>
 #include <regex.h>
 #include <stdbool.h>
@@ -623,6 +623,7 @@ static int rx_parse_alt(struct rx_parser *ps)
     }
     return 0;
 }
+#define RX_MAX_VM_DEPTH 64
 struct rx_exec_ctx
 {
     const struct rx_prog *prog_;
@@ -631,11 +632,13 @@ struct rx_exec_ctx
     size_t end_off_;
     int eflags_;
     uint32_t steps_;
+    uint32_t visit_pc_[RX_MAX_VM_DEPTH];
+    size_t visit_sp_[RX_MAX_VM_DEPTH];
     regoff_t saved_[RX_MAX_GROUPS * 2U];
 };
 static bool rx_run_vm(struct rx_exec_ctx *ctx, uint32_t pc, size_t sp, int depth)
 {
-    if (depth > 256 || ++ctx->steps_ > RX_MAX_STEPS)
+    if (depth >= RX_MAX_VM_DEPTH || ++ctx->steps_ > RX_MAX_STEPS)
         return false;
     bool is_ic = (ctx->prog_->cflags_ & REG_ICASE) != 0;
     bool is_nl = (ctx->prog_->cflags_ & REG_NEWLINE) != 0;
@@ -715,6 +718,22 @@ static bool rx_run_vm(struct rx_exec_ctx *ctx, uint32_t pc, size_t sp, int depth
             break;
         case _rx_split:
         {
+            bool is_loop = false;
+            for (int d = 0; d < depth; d++)
+            {
+                if (ctx->visit_pc_[d] == pc && ctx->visit_sp_[d] == sp)
+                {
+                    is_loop = true;
+                    break;
+                }
+            }
+            if (is_loop)
+            {
+                pc = ins->target2_;
+                break;
+            }
+            ctx->visit_pc_[depth] = pc;
+            ctx->visit_sp_[depth] = sp;
             regoff_t backup[RX_MAX_GROUPS * 2U];
             memcpy(backup, ctx->saved_, sizeof(backup));
             if (rx_run_vm(ctx, ins->target1_, sp, depth + 1))
@@ -801,9 +820,11 @@ int regexec(const regex_t *preg, const char *string, size_t nmatch, regmatch_t p
     ctx.start_off_ = start_off;
     ctx.end_off_ = end_off;
     ctx.eflags_ = eflags;
+    ctx.steps_ = 0;
     for (size_t sp = start_off; sp <= end_off; sp++)
     {
-        ctx.steps_ = 0;
+        if (ctx.steps_ >= RX_MAX_STEPS)
+            break;
         for (size_t i = 0; i < RX_MAX_GROUPS * 2U; i++)
             ctx.saved_[i] = -1;
         if (rx_run_vm(&ctx, 0U, sp, 0))
