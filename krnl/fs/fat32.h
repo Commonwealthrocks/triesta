@@ -1,8 +1,9 @@
 // fat32.h
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
+#include "core/wait.h"
 struct fat32_bpb
 {
     u8 jmp_[3];
@@ -93,7 +94,7 @@ struct fat32_open_cl
 struct fat32_fs_info
 {
     int drive_;
-    smp_spinlock_t lock_;
+    struct kmutex lock_;
     u32 mount_uid_;
     struct fat32_bpb bpb_;
     u32 fat_start_lba_;
@@ -102,6 +103,7 @@ struct fat32_fs_info
     u32 total_clusters_;
     u32 free_clusters_;
     u32 next_free_hint_;
+    bool has_fsinfo_;
     u32 cached_fat_sec_;
     u8 fat_sec_buf_[512];
     u32 cached_cl_;
