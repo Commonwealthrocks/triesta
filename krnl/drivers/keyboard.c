@@ -1,6 +1,9 @@
 // keyboard.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "keyboard.h"
+#include "arch/acpi.h"
+#include "arch/apic.h"
+#include "arch/ioapic.h"
 #include "core/io.h"
 #include "core/task.h"
 #include "core/lock.h"
@@ -177,6 +180,12 @@ void kbd__init(void)
     outb(0x64, 0xAE);
     outb(0x3F8 + 1, 0x01);
     outb(0x21, inb(0x21) & ~((1 << 1) | (1 << 4)));
+    if (is_ioapic_ready())
+    {
+        u8 bsp_apic = is_apic_enabled() ? (u8)((lapic__fetch(LAPIC_ID) >> 24) & 0xFFU) : 0;
+        ioapic__route_irq((u8)acpi__map_isa_irq(1), 33, bsp_apic, false);
+        ioapic__route_irq((u8)acpi__map_isa_irq(4), 36, bsp_apic, false);
+    }
 }
 void kbd__handle_hid_boot(const u8 report[8])
 {
@@ -270,7 +279,10 @@ void kbd__irq(void)
     if (sc == 0xE0)
     {
         is_ext_key__ = true;
-        outb(0x20, 0x20);
+        if (is_apic_enabled())
+            lapic__eoi();
+        else
+            outb(0x20, 0x20);
         return;
     }
     if (sc & 0x80)
@@ -346,7 +358,10 @@ void kbd__irq(void)
             if (c == 3 && is_console_sig() && kbd__try_console_sigint(true))
             {
                 is_ext_key__ = false;
-                outb(0x20, 0x20);
+                if (is_apic_enabled())
+                    lapic__eoi();
+                else
+                    outb(0x20, 0x20);
                 return;
             }
             if (c)
@@ -360,20 +375,21 @@ void kbd__irq(void)
         }
     }
     is_ext_key__ = false;
-    outb(0x20, 0x20);
+    if (is_apic_enabled())
+        lapic__eoi();
+    else
+        outb(0x20, 0x20);
 }
 void console__poll_serial(void)
 {
     static bool last_ser_cr__ = false;
     static u64 last_ser_cr_tick__ = 0;
-    irq_flags_t rx_flags = irq_save();
-    if (!smp__trylock(&serial_rx_lock__))
-    {
-        irq_restore(rx_flags);
-        return;
-    }
+    irq_flags_t rx_flags;
+    spin_lock_irqsave(&serial_rx_lock__, &rx_flags);
     bool trig_sigint = false;
-    while (has_serial_rx())
+    char batch[128];
+    int batch_len = 0;
+    while (has_serial_rx() && batch_len < (int)sizeof(batch))
     {
         char sc = serial__read_byte();
         is_serial_active__ = 1;
@@ -404,21 +420,28 @@ void console__poll_serial(void)
             trig_sigint = true;
             continue;
         }
+        batch[batch_len++] = sc;
+    }
+    if (batch_len > 0)
+    {
         irq_flags_t kflags;
         spin_lock_irqsave(&kbd_lock__, &kflags);
-        kbd__push__(sc);
+        for (int i = 0; i < batch_len; i++)
+            kbd__push__(batch[i]);
         kbd__wake_waiter__();
         spin_unlock_irqrestore(&kbd_lock__, kflags);
     }
-    smp__unlock(&serial_rx_lock__);
-    irq_restore(rx_flags);
+    spin_unlock_irqrestore(&serial_rx_lock__, rx_flags);
     if (trig_sigint)
         kbd__try_console_sigint(false);
 }
 void serial__irq4(void)
 {
     console__poll_serial();
-    outb(0x20, 0x20);
+    if (is_apic_enabled())
+        lapic__eoi();
+    else
+        outb(0x20, 0x20);
 }
 void kbd__flush_rx(void)
 {
