@@ -105,7 +105,7 @@ export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A LIBSSP_A LIBSSP_NS_A L
 	LIBMENU_A LIBMENU_SO LIBFORM_A LIBFORM_SO CMD_ELFS NANO_ELF CURL_ELF \
 	OPENSSH_CLIENT_ELFS OPENSSH_SERVER_ELFS SSH_HOST_ED25519 SSH_HOST_ECDSA \
 	NCURSES_PUB_HDRS CURL_PUB_HDRS SYSROOT
-all: os.bin rootfs.ext2 fat32.img
+all: os.bin rootfs.ext4 fat32.img
 kernel: os.bin
 user: $(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf $(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
 	$(LIBC_A) $(LIBC_SO) $(LIBTIN32B_A) $(OBJ_DIR)/tin_crt0.o $(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CMD_ELFS) tests
@@ -114,7 +114,7 @@ pkgs: $(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) $(LIBCURL_A) $(LIBCURL_SO) \
 	$(NANO_ELF) $(CURL_ELF) $(OPENSSH_ELFS) $(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) \
 	$(GNU_BINUTILS_STAMP) $(GCC_STAMP) $(MAKE_STAMP) $(XZ_STAMP) $(LIBARCHIVE_STAMP) $(GZIP_STAMP) $(NINJA_STAMP) $(CMAKE_STAMP)
-images: rootfs.ext2 fat32.img
+images: rootfs.ext4 fat32.img
 tests: $(TEST_ELFS) $(OBJ_DIR)/tests/test_tin_m3_pie.elf $(OBJ_DIR)/tests/test_tin_m5_pie.elf $(LIBDLTEST_SO)
 $(OBJ_DIR)/boot.bin: $(BOOT_DIR)/boot.asm
 	@mkdir -p $(dir $@)
@@ -255,11 +255,11 @@ fuzz-repro:
 $(LIBDLTEST_SO): $(OBJ_DIR)/tests/libdltest.o $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -shared -soname libdltest.so -o $@ $< $(LIBC_SO)
-rootfs.ext2: $(IMAGE_DEPS) mk/images.sh
-	sh mk/images.sh ext2
+rootfs.ext4: $(IMAGE_DEPS) mk/images.sh
+	sh mk/images.sh ext4
 fat32.img: $(IMAGE_DEPS) mk/images.sh
 	sh mk/images.sh fat32
-uefi.img: $(OBJ_DIR)/BOOTX64.EFI $(OBJ_DIR)/kernel.bin rootfs.ext2 mk/images.sh
+uefi.img: $(OBJ_DIR)/BOOTX64.EFI $(OBJ_DIR)/kernel.bin rootfs.ext4 mk/images.sh
 	sh mk/images.sh uefi
 uefi: uefi.img
 OVMF_FW ?= /usr/share/ovmf/OVMF.fd
@@ -293,7 +293,7 @@ run-vga-noaccel: all
 debug: all
 	QEMU_ACCEL=tcg sh mk/qemu_run.sh debug
 clean:
-	rm -rf $(OBJ_DIR)/* os.bin fat32.img rootfs.ext2 uefi.img rootfs_staging offset
+	rm -rf $(OBJ_DIR)/* os.bin fat32.img rootfs.ext2 rootfs.ext4 uefi.img rootfs_staging offset
 clean-os:
 	rm -rf \
 		$(OBJ_DIR)/arch $(OBJ_DIR)/core $(OBJ_DIR)/dlib $(OBJ_DIR)/drivers \
@@ -307,7 +307,7 @@ clean-os:
 		$(OBJ_DIR)/kernel.* $(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf \
 		$(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
 		$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBTIN32B_A) \
-		$(LIBCRYPTO_A) $(LIBCRYPTO_SO) os.bin fat32.img rootfs.ext2 uefi.img offset
+		$(LIBCRYPTO_A) $(LIBCRYPTO_SO) os.bin fat32.img rootfs.ext2 rootfs.ext4 uefi.img offset
 clean-pkgs:
 	rm -rf \
 		$(OBJ_DIR)/pkgs $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) \
@@ -327,11 +327,11 @@ rebuild-pkgs:
 	$(MAKE) pkgs
 help:
 	@echo "targets:"
-	@echo "  all          incremental build (os.bin, rootfs.ext2, fat32.img)"
+	@echo "  all          incremental build (os.bin, rootfs.ext4, fat32.img)"
 	@echo "  kernel       incremental kernel build (os.bin)"
 	@echo "  user         incremental 1st party userspace + tests"
 	@echo "  pkgs         incremental 3rd party ports"
-	@echo "  images       rebuild rootfs.ext2 and fat32.img"
+	@echo "  images       rebuild rootfs.ext4 and fat32.img"
 	@echo "  tests        build user/tests/*.elf"
 	@echo "  fuzz         run bounded host fuzzer suite (libFuzzer + ASan + UBSan)"
 	@echo "  fuzz-start   start unbounded background fuzzers for all targets"
