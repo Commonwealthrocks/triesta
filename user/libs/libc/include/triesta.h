@@ -1,5 +1,5 @@
 // triesta.h
-// last updated: 17/11/2026
+// last updated: 28/11/2026
 #pragma once
 #include <fcntl.h>
 #include <poll.h>
@@ -70,7 +70,7 @@ extern "C"
     }
     static inline char *tin_fs_getcwd(char *out_buf, int size)
     {
-        return getcwd(out_buf, size);
+        return __triesta_getcwd_win(out_buf, size);
     }
     static inline int tin_fs_mkdir(const char *path)
     {
