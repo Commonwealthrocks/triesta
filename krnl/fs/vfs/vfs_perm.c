@@ -1,8 +1,24 @@
 // vfs_perm.c
-// last updated: 28/11/2026
+// last updated: 01/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
+static bool is_dev_public_writable(const char *dev_name)
+{
+    if (!dev_name || !dev_name[0])
+        return false;
+    if (vfs__strncasecmp(dev_name, "pts/", 4) == 0)
+        return true;
+    static const char *const pub_devs[] = {
+        "null", "nul", "zero", "random", "urandom", "csprng",
+        "sound", "audio", "dsp", "tty", "ptmx", "console", "con"};
+    for (u32 i = 0; i < sizeof(pub_devs) / sizeof(pub_devs[0]); i++)
+    {
+        if (vfs__strcasecmp(dev_name, pub_devs[i]) == 0)
+            return true;
+    }
+    return false;
+}
 static bool is_users_home_owner(const char *sub)
 {
     if (!cur_task || !sub || !sub[0])
@@ -61,24 +77,13 @@ int vfs__check_dac_write(const char *safe_path)
         return -err_acces;
     if (vfs__strncasecmp(safe_path, "/System/IPC/", 12) == 0)
         return 0;
+    if (vfs__strncasecmp(safe_path, "/System/Drivers/", 16) == 0)
+        return is_dev_public_writable(safe_path + 16) ? 0 : -err_acces;
     if (vfs__strncasecmp(safe_path, "/dev/", 5) == 0)
-    {
-        const char *dev_name = safe_path + 5;
-        if (vfs__strncasecmp(dev_name, "pts/", 4) == 0)
-            return 0;
-        if (vfs__strncasecmp(dev_name, "loop", 4) == 0 ||
-            vfs__strncasecmp(dev_name, "hda", 3) == 0 ||
-            vfs__strncasecmp(dev_name, "hdb", 3) == 0 ||
-            vfs__strncasecmp(dev_name, "clock", 5) == 0 ||
-            vfs__strncasecmp(dev_name, "rtc", 3) == 0)
-            return -err_acces;
-        return 0;
-    }
-    if (vfs__strcasecmp(safe_path, "/System/Drivers/null") == 0 ||
-        vfs__strcasecmp(safe_path, "/System/Drivers/zero") == 0 ||
-        vfs__strcasecmp(safe_path, "/System/Drivers/random") == 0 ||
-        vfs__strcasecmp(safe_path, "/System/Drivers/sound") == 0)
-        return 0;
+        return is_dev_public_writable(safe_path + 5) ? 0 : -err_acces;
+    if (vfs__strncasecmp(safe_path, "/System/Hardware/", 17) == 0 ||
+        vfs__strcasecmp(safe_path, "/System/Hardware") == 0)
+        return -err_acces;
     if (vfs__strncasecmp(safe_path, "/tmp/", 5) == 0 || vfs__strcasecmp(safe_path, "/tmp") == 0 ||
         vfs__strncasecmp(safe_path, "/temp/", 6) == 0 || vfs__strcasecmp(safe_path, "/temp") == 0)
         return 0;
