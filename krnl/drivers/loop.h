@@ -1,5 +1,5 @@
 // loop.h
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #pragma once
 #include "types.h"
 #include "drivers/dev_lock.h"
@@ -9,6 +9,7 @@
 struct loop_dev
 {
     bool is_active_;
+    bool is_attaching_;
     int minor_;
     int blk_drive_;
     bool is_ro_;
