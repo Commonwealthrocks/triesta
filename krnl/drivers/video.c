@@ -1,5 +1,5 @@
 // video.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "drivers/video.h"
 #include "core/lock.h"
 #include "dlib/string.h"
@@ -35,6 +35,7 @@ static u8 fb_bbits__ = 8;
 static int cached_w__ = 1024;
 static int cached_h__ = 768;
 static int scroll_y__ = 0;
+static smp_spinlock_t video_lock__ = SMP_SPINLOCK_INIT;
 static bool video__ensure_backbuf(void);
 static void video__mask_geom(u32 mask, u8 *out_shift, u8 *out_bits)
 {
@@ -90,7 +91,8 @@ u8 *video__fetch_backbuf(void)
         return 0;
     return backbuf__;
 }
-static void mark_dirty_rect(int x, int y, int w, int h)
+// locked: caller holds video_lock__ ->
+static void mark_dirty_rect__(int x, int y, int w, int h)
 {
     if (w <= 0 || h <= 0)
         return;
@@ -110,7 +112,6 @@ static void mark_dirty_rect(int x, int y, int w, int h)
         w = SCREEN_W - x;
     if (y + h > SCREEN_H)
         h = SCREEN_H - y;
-    irq_flags_t flags = irq_save();
     if (x < dirty_min_x__)
         dirty_min_x__ = x;
     if (y < dirty_min_y__)
@@ -119,7 +120,13 @@ static void mark_dirty_rect(int x, int y, int w, int h)
         dirty_max_x__ = x + w - 1;
     if (y + h - 1 > dirty_max_y__)
         dirty_max_y__ = y + h - 1;
-    irq_restore(flags);
+}
+static void mark_dirty_rect(int x, int y, int w, int h)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&video_lock__, &flags);
+    mark_dirty_rect__(x, y, w, h);
+    spin_unlock_irqrestore(&video_lock__, flags);
 }
 void video__init_pat_cpu(void)
 {
@@ -216,6 +223,8 @@ void video__save_screen(u8 *out_dst)
 {
     if (!out_dst || !is_video_init__ || !video__ensure_backbuf())
         return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&video_lock__, &flags);
     int bpp_bytes = cached_fb_bpp__ / 8;
     if (bpp_bytes <= 0)
         bpp_bytes = 4;
@@ -223,6 +232,7 @@ void video__save_screen(u8 *out_dst)
     if (scroll_y__ == 0)
     {
         memcpy(out_dst, backbuf__, (usize)cached_h__ * (usize)row_bytes);
+        spin_unlock_irqrestore(&video_lock__, flags);
         return;
     }
     int first_rows = cached_h__ - scroll_y__;
@@ -230,26 +240,38 @@ void video__save_screen(u8 *out_dst)
     usize second_bytes = (usize)scroll_y__ * (usize)row_bytes;
     memcpy(out_dst, backbuf__ + ((usize)scroll_y__ * (usize)row_bytes), first_bytes);
     memcpy(out_dst + first_bytes, backbuf__, second_bytes);
+    spin_unlock_irqrestore(&video_lock__, flags);
 }
 void video__restore_screen(const u8 *src)
 {
     if (!src || !is_video_init__ || !video__ensure_backbuf())
         return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&video_lock__, &flags);
     int bpp_bytes = cached_fb_bpp__ / 8;
     if (bpp_bytes <= 0)
         bpp_bytes = 4;
     int row_bytes = cached_w__ * bpp_bytes;
     scroll_y__ = 0;
     memcpy(backbuf__, src, (usize)cached_h__ * (usize)row_bytes);
-    mark_dirty_rect(0, 0, cached_w__, cached_h__);
+    mark_dirty_rect__(0, 0, cached_w__, cached_h__);
+    spin_unlock_irqrestore(&video_lock__, flags);
 }
 void video__flush(void)
 {
     if (!is_video_init__ || !backbuf__)
         return;
-    if (dirty_max_x__ < 0)
-        return;
     irq_flags_t flags = irq_save();
+    if (!smp__trylock(&video_lock__))
+    {
+        irq_restore(flags);
+        return;
+    }
+    if (dirty_max_x__ < 0)
+    {
+        spin_unlock_irqrestore(&video_lock__, flags);
+        return;
+    }
     int min_x = dirty_min_x__;
     int min_y = dirty_min_y__;
     int max_x = dirty_max_x__;
@@ -258,7 +280,6 @@ void video__flush(void)
     dirty_min_y__ = 999999;
     dirty_max_x__ = -1;
     dirty_max_y__ = -1;
-    irq_restore(flags);
     if (min_x < 0)
         min_x = 0;
     if (min_y < 0)
@@ -272,11 +293,17 @@ void video__flush(void)
     if (max_y >= cached_h__)
         max_y = cached_h__ - 1;
     if (min_x > max_x || min_y > max_y)
+    {
+        spin_unlock_irqrestore(&video_lock__, flags);
         return;
+    }
     int w = max_x - min_x + 1;
     int h = max_y - min_y + 1;
     if (w <= 0 || h <= 0)
+    {
+        spin_unlock_irqrestore(&video_lock__, flags);
         return;
+    }
     u8 *fb = fb_va__ ? fb_va__ : (u8 *)cached_fb_addr__;
     int bpp_bytes = cached_fb_bpp__ / 8;
     int row_bytes = cached_w__ * bpp_bytes;
@@ -314,6 +341,7 @@ void video__flush(void)
                 memcpy(fb + dst_off, backbuf__ + src_off, (usize)copy_bytes);
         }
     }
+    spin_unlock_irqrestore(&video_lock__, flags);
 }
 void put_pixel(int x, int y, u32 color)
 {
@@ -425,6 +453,8 @@ void video__draw_cell_mono(int x, int y, int cell_w, int cell_h, int gx, int gy,
         }
         return;
     }
+    irq_flags_t flags;
+    spin_lock_irqsave(&video_lock__, &flags);
     int row_bytes = cached_w__ * 4;
     int gx_rel = gx - x;
     int gy_rel = gy - y;
@@ -449,7 +479,8 @@ void video__draw_cell_mono(int x, int y, int cell_w, int cell_h, int gx, int gy,
                 dst[rx] = p_bg;
         }
     }
-    mark_dirty_rect(x, y, cell_w, cell_h);
+    mark_dirty_rect__(x, y, cell_w, cell_h);
+    spin_unlock_irqrestore(&video_lock__, flags);
 }
 void video__set_clip(int x, int y, int w, int h)
 {
@@ -467,10 +498,9 @@ void video__reset_clip(void)
 {
     is_clip_on__ = false;
 }
-void fill_rect(int rx, int ry, int rw, int rh, u32 color)
+// locked: caller holds video_lock__ ->
+static void fill_rect_locked__(int rx, int ry, int rw, int rh, u32 color)
 {
-    if (!is_video_init__ || !video__ensure_backbuf())
-        return;
     int start_x = rx < 0 ? 0 : rx;
     int start_y = ry < 0 ? 0 : ry;
     int end_x = rx + rw;
@@ -523,7 +553,16 @@ void fill_rect(int rx, int ry, int rw, int rh, u32 color)
             }
         }
     }
-    mark_dirty_rect(start_x, start_y, span, end_y - start_y);
+    mark_dirty_rect__(start_x, start_y, span, end_y - start_y);
+}
+void fill_rect(int rx, int ry, int rw, int rh, u32 color)
+{
+    if (!is_video_init__ || !video__ensure_backbuf())
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&video_lock__, &flags);
+    fill_rect_locked__(rx, ry, rw, rh, color);
+    spin_unlock_irqrestore(&video_lock__, flags);
 }
 void video__scroll_up(int lines, u32 bg_color)
 {
@@ -531,17 +570,21 @@ void video__scroll_up(int lines, u32 bg_color)
         return;
     if (lines <= 0)
         return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&video_lock__, &flags);
     if (lines >= cached_h__)
     {
         scroll_y__ = 0;
-        fill_rect(0, 0, cached_w__, cached_h__, bg_color);
+        fill_rect_locked__(0, 0, cached_w__, cached_h__, bg_color);
+        spin_unlock_irqrestore(&video_lock__, flags);
         return;
     }
     scroll_y__ += lines;
     if (scroll_y__ >= cached_h__)
         scroll_y__ %= cached_h__;
-    fill_rect(0, cached_h__ - lines, cached_w__, lines, bg_color);
-    mark_dirty_rect(0, 0, cached_w__, cached_h__);
+    fill_rect_locked__(0, cached_h__ - lines, cached_w__, lines, bg_color);
+    mark_dirty_rect__(0, 0, cached_w__, cached_h__);
+    spin_unlock_irqrestore(&video_lock__, flags);
 }
 
 // end
