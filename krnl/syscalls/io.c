@@ -1,10 +1,13 @@
 // io.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
+#include "posix/fcntl.h"
+#include "posix/termios.h"
 #include "security/sandbox.h"
 #include "fs/vfs.h"
+#include "fs/devfs.h"
 #include "fs/pipe.h"
 #include "core/serial.h"
 #include "mm/heap.h"
@@ -13,10 +16,6 @@
 #include "drivers/video.h"
 #include "core/task.h"
 #include "dlib/string.h"
-static u8 canon_buf__[1024];
-static int canon_len__ = 0;
-static int canon_pos__ = 0;
-static bool is_canon_ready__ = false;
 u64 sys_open_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     char kpath[256];
@@ -27,18 +26,13 @@ u64 sys_open_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!is_open_pledge_ok(cur_task, flags))
     {
         if (cur_task && cur_task->state_ == _task_dead)
-        {
-            vmm__set_pml4(kern_pml4__);
-            smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
-            while (1)
-                __asm__ __volatile__("sti\n\thlt\n\tcli");
-        }
+            task__terminate_cur(128 + 9, 9);
         return (u64)-err_perm;
     }
     u32 req_perms = UNVEIL_READ;
-    if (flags & (O_WRONLY | O_RDWR))
+    if (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND))
         req_perms |= UNVEIL_WRITE;
-    if (flags & 0x0040)
+    if (flags & O_CREAT)
         req_perms |= UNVEIL_CREATE;
     if (!is_unveil_ok(cur_task, kpath, req_perms))
         return (u64)-err_acces;
@@ -74,161 +68,25 @@ u64 sys_pipe_handler(u64 arg1, u64 arg2, u64 arg3)
 }
 static u64 handle_tty_read(u8 *user_buf, int count)
 {
-    int read_count = 0;
-    bool is_raw = is_console_raw();
-    int vmin = console__fetch_vmin();
-    int vtime = console__fetch_vtime();
-    if (is_raw && vmin == 0 && vtime == 0)
+    u8 kbuf[4096];
+    int total = 0;
+    while (total < count)
     {
-        u8 ktty[256];
-        int limit = count < (int)sizeof(ktty) ? count : (int)sizeof(ktty);
-        while (read_count < limit)
-        {
-            char c = kbd__fetch_char();
-            if (!c)
-                break;
-            ktty[read_count++] = (u8)c;
-        }
-        if (read_count > 0 && uaccess__to_user(user_buf, ktty, (u64)read_count) != 0)
-            return (u64)-err_fault;
-        return (u64)read_count;
-    }
-    if (is_raw && vmin == 0 && vtime > 0)
-    {
-        extern volatile u64 timer_ticks__;
-        u64 timeout_ticks = (u64)vtime * 25ULL;
-        u64 start_tick = timer_ticks__;
-        u8 ktty[256];
-        int limit = count < (int)sizeof(ktty) ? count : (int)sizeof(ktty);
-        while (read_count < limit)
-        {
-            char c = kbd__fetch_char();
-            if (c)
-            {
-                ktty[read_count++] = (u8)c;
-                while (read_count < limit)
-                {
-                    char next_c = kbd__fetch_char();
-                    if (!next_c)
-                        break;
-                    ktty[read_count++] = (u8)next_c;
-                }
-                break;
-            }
-            if (timer_ticks__ - start_tick >= timeout_ticks)
-                break;
-            __asm__ __volatile__("sti");
-            for (volatile int spin = 0; spin < 250; spin++)
-                __asm__ __volatile__("pause");
-            __asm__ __volatile__("cli");
-        }
-        if (read_count > 0 && uaccess__to_user(user_buf, ktty, (u64)read_count) != 0)
-            return (u64)-err_fault;
-        return (u64)read_count;
-    }
-    if (!is_raw)
-    {
-        if (!is_canon_ready__)
-        {
-            bool do_echo = is_console_echo();
-            bool do_icrnl = is_console_icrnl();
-            canon_len__ = 0;
-            canon_pos__ = 0;
-            while (1)
-            {
-                u8 uc = (u8)kbd__fetch_char_block();
-                if (uc == '\b' || uc == 127)
-                {
-                    if (canon_len__ > 0)
-                    {
-                        canon_len__--;
-                        if (do_echo)
-                            term__print("\b \b");
-                    }
-                }
-                else if (uc == 21)
-                {
-                    while (canon_len__ > 0)
-                    {
-                        canon_len__--;
-                        if (do_echo)
-                            term__print("\b \b");
-                    }
-                }
-                else if (uc == 23)
-                {
-                    while (canon_len__ > 0 &&
-                           (canon_buf__[canon_len__ - 1] == ' ' ||
-                            canon_buf__[canon_len__ - 1] == '\t'))
-                    {
-                        canon_len__--;
-                        if (do_echo)
-                            term__print("\b \b");
-                    }
-                    while (canon_len__ > 0 &&
-                           canon_buf__[canon_len__ - 1] != ' ' &&
-                           canon_buf__[canon_len__ - 1] != '\t')
-                    {
-                        canon_len__--;
-                        if (do_echo)
-                            term__print("\b \b");
-                    }
-                }
-                else if (uc == 4)
-                {
-                    is_canon_ready__ = true;
-                    break;
-                }
-                else if (uc == '\n' || (uc == '\r' && do_icrnl))
-                {
-                    if (canon_len__ < (int)sizeof(canon_buf__))
-                        canon_buf__[canon_len__++] = '\n';
-                    if (do_echo)
-                        term__print_char('\n');
-                    is_canon_ready__ = true;
-                    break;
-                }
-                else if (canon_len__ < (int)sizeof(canon_buf__) - 1)
-                {
-                    canon_buf__[canon_len__++] = uc;
-                    if (do_echo)
-                    {
-                        if (uc >= 32 || uc == '\t')
-                            term__print_char((char)uc);
-                    }
-                }
-            }
-        }
-        int avail = canon_len__ - canon_pos__;
-        if (avail > 0)
-        {
-            int to_copy = avail < count ? avail : count;
-            if (uaccess__to_user(user_buf, canon_buf__ + canon_pos__, (u64)to_copy) != 0)
-                return (u64)-err_fault;
-            canon_pos__ += to_copy;
-            read_count = to_copy;
-        }
-        if (canon_pos__ >= canon_len__)
-        {
-            canon_len__ = 0;
-            canon_pos__ = 0;
-            is_canon_ready__ = false;
-        }
-        return (u64)read_count;
-    }
-    u8 ktty[256];
-    int limit = count < (int)sizeof(ktty) ? count : (int)sizeof(ktty);
-    ktty[read_count++] = (u8)kbd__fetch_char_block();
-    while (read_count < limit)
-    {
-        char next_c = kbd__fetch_char();
-        if (!next_c)
+        int chunk = count - total;
+        if (chunk > (int)sizeof(kbuf))
+            chunk = (int)sizeof(kbuf);
+        int res = console__tty_read(kbuf, (u32)chunk, false);
+        if (res < 0)
+            return total > 0 ? (u64)total : (u64)res;
+        if (res == 0)
             break;
-        ktty[read_count++] = (u8)next_c;
+        if (uaccess__to_user(user_buf + total, kbuf, (u64)res) != 0)
+            return total > 0 ? (u64)total : (u64)-err_fault;
+        total += res;
+        if (res < chunk || kbuf[res - 1] == '\n')
+            break;
     }
-    if (uaccess__to_user(user_buf, ktty, (u64)read_count) != 0)
-        return (u64)-err_fault;
-    return (u64)read_count;
+    return (u64)total;
 }
 u64 sys_read_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -484,7 +342,7 @@ u64 sys_isatty_handler(u64 arg1, u64 arg2, u64 arg3)
     if (fd < 0 || fd >= MAX_FD)
         return 0;
     struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fds && fds[fd] && fds[fd]->is_pty_ == 2)
+    if (fds && fds[fd] && (fds[fd]->is_pty_ == 2 || dev__is_tty(fds[fd])))
         return 1;
     if (fd == 0 || fd == 1 || fd == 2)
         return is_vfs_redirected(fd) ? 0ULL : 1ULL;
@@ -520,13 +378,27 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
     void *arg = (void *)arg3;
     if (fd < 0 || fd >= MAX_FD)
         return (u64)-err_badf;
+    if (req == TCFLSH || req == TIOCSCTTY)
+    {
+        struct vfs_node **fds = vfs__fetch_cur_fds();
+        if (req == TCFLSH && ((fd == 0 && !is_vfs_redirected(0)) ||
+                              (fds && fds[fd] && dev__is_tty(fds[fd]))))
+        {
+            int sel = (int)arg3;
+            if (sel == TCIFLUSH || sel == TCIOFLUSH)
+                console__flush_input();
+            return 0;
+        }
+        return (u64)vfs__ioctl(fd, req, arg);
+    }
     u64 arg_size = 64;
-    if (req >= 0x5401ULL && req <= 0x5404ULL)
-        arg_size = 48;
-    else if (req == 0x5413ULL || req == 0x5414ULL)
-        arg_size = 8;
-    else if (req == 0x540FULL || req == 0x5410ULL || req == 0x541BULL)
-        arg_size = 4;
+    if (req >= TCGETS && req <= TCSETSF)
+        arg_size = sizeof(struct termios);
+    else if (req == TIOCGWINSZ || req == TIOCSWINSZ)
+        arg_size = sizeof(struct winsize);
+    else if (req == TIOCGPGRP || req == TIOCSPGRP ||
+             req == FIONREAD || req == FIONBIO)
+        arg_size = sizeof(int);
     u8 karg[64];
     memset(karg, 0, sizeof(karg));
     if (arg)
@@ -534,20 +406,15 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
         if (uaccess__from_user(karg, arg, arg_size) != 0)
             return (u64)-err_fault;
     }
-    if (fd == 0 && !is_vfs_redirected(0) && req == 0x5404ULL)
-    {
-        canon_len__ = 0;
-        canon_pos__ = 0;
-        is_canon_ready__ = false;
-        while (kbd__fetch_char() != 0)
-        {
-        }
-    }
+    struct vfs_node **fds = vfs__fetch_cur_fds();
+    if (req == TCSETSF && ((fd == 0 && !is_vfs_redirected(0)) ||
+                           (fds && fds[fd] && dev__is_tty(fds[fd]))))
+        console__flush_input();
     int res = vfs__ioctl(fd, req, arg ? (void *)karg : 0);
     if (res >= 0 && arg)
     {
-        if (req == 0x5401ULL || req == 0x5413ULL ||
-            req == 0x540FULL || req == 0x541BULL)
+        if (req == TCGETS || req == TIOCGWINSZ ||
+            req == TIOCGPGRP || req == FIONREAD)
         {
             if (uaccess__to_user(arg, karg, arg_size) != 0)
                 return (u64)-err_fault;
