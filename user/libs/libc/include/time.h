@@ -1,5 +1,5 @@
 // time.h
-// last updated: 28/11/2026
+// last updated: 12/12/2026
 #pragma once
 #ifndef _TIME_T_DEFINED
 #define _TIME_T_DEFINED
@@ -26,6 +26,14 @@ struct timespec
     time_t tv_sec;
     long long tv_nsec;
 };
+#ifndef _STRUCT_ITIMERSPEC_DEFINED
+#define _STRUCT_ITIMERSPEC_DEFINED
+struct itimerspec
+{
+    struct timespec it_interval;
+    struct timespec it_value;
+};
+#endif
 struct timeval
 {
     time_t tv_sec;
