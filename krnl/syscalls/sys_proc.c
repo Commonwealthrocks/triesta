@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -64,8 +64,9 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
     struct task *child = elf__load_exec(kpath, kargs);
     if (!child)
         return (u64)-err_noexec;
+    int child_pid = child->pid_;
     if (arg3 == 1)
-        return (u64)child->pid_;
+        return (u64)child_pid;
     int prev_fg_pid = 0;
     {
         irq_flags_t fgf;
@@ -78,7 +79,7 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
     while (1)
     {
         bool is_live = false;
-        bool is_dead = false;
+        struct task *dead_match = 0;
         irq_flags_t flags;
         spin_lock_irqsave(&global_task_lock__, &flags);
         if (task_queue__)
@@ -86,12 +87,17 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
             struct task *curr = task_queue__;
             do
             {
-                if (curr == child)
+                if (curr->pid_ == child_pid)
                 {
                     if (curr->state_ == _task_dead)
-                        is_dead = true;
+                    {
+                        if (!curr->is_being_reaped_)
+                            dead_match = curr;
+                    }
                     else
+                    {
                         is_live = true;
+                    }
                     break;
                 }
                 curr = curr->global_next_;
@@ -99,14 +105,14 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
         }
         if (!is_live)
         {
-            if (is_dead)
+            if (dead_match)
             {
                 bool is_still_running = false;
                 int total_cpus = smp__fetch_total_cpus();
                 for (int c = 0; c < total_cpus; c++)
                 {
                     struct per_cpu *cpu = smp__fetch_cpu(c);
-                    if (cpu && cpu->run_task_ == child)
+                    if (cpu && cpu->run_task_ == dead_match)
                     {
                         is_still_running = true;
                         break;
@@ -114,17 +120,18 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
                 }
                 if (is_still_running)
                 {
-                    int child_cpu = child->assigned_cpu_;
+                    int child_cpu = dead_match->assigned_cpu_;
                     spin_unlock_irqrestore(&global_task_lock__, flags);
                     smp__send_ipi(child_cpu, IPI_RESCHEDULE);
                     task__sleep(5);
                     continue;
                 }
-                task__unlink_locked(child);
-                child_exit_code = child->exit_code_ & 0xFF;
+                dead_match->is_being_reaped_ = true;
+                task__unlink_locked(dead_match);
+                child_exit_code = dead_match->exit_code_ & 0xFF;
                 spin_unlock_irqrestore(&global_task_lock__, flags);
-                task__restore_fg_pid(prev_fg_pid, child);
-                rm_task_unlinked(child);
+                task__restore_fg_pid(prev_fg_pid, dead_match);
+                rm_task_unlinked(dead_match);
                 return (u64)child_exit_code;
             }
             spin_unlock_irqrestore(&global_task_lock__, flags);
@@ -133,7 +140,7 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
         wq__sleep_unlock(&waitpid_wq, &global_task_lock__, &flags);
         spin_unlock_irqrestore(&global_task_lock__, flags);
     }
-    task__restore_fg_pid(prev_fg_pid, child);
+    task__restore_fg_pid(prev_fg_pid, 0);
     return 0;
 }
 u64 sys_kill_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -491,6 +498,9 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     child->user_fs_base_ = cur_task->user_fs_base_;
     child->user_gs_base_ = cur_task->user_gs_base_;
     irq_restore(fpu_flags);
+    irq_flags_t sig_flags = 0;
+    if (cur_task->vm_)
+        spin_lock_irqsave(&cur_task->vm_->sig_lock__, &sig_flags);
     void (**parent_sh)(int) = task__sig_handlers(cur_task);
     void (**parent_sr)(void) = task__sig_restorers(cur_task);
     u32 *parent_sm = task__sig_action_masks(cur_task);
@@ -502,44 +512,29 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         child->sig_action_masks_[i] = parent_sm[i];
         child->sig_action_flags_[i] = parent_sf[i];
     }
+    if (cur_task->vm_)
+        spin_unlock_irqrestore(&cur_task->vm_->sig_lock__, sig_flags);
     child->pending_signals_ = 0;
     child->blocked_signals_ = cur_task->blocked_signals_;
     child->is_pledge_active_ = cur_task->is_pledge_active_;
     child->pledge_flags_ = cur_task->pledge_flags_;
     child->has_exec_pledge_ = cur_task->has_exec_pledge_;
     child->exec_pledge_flags_ = cur_task->exec_pledge_flags_;
-    child->is_unveil_active_ = cur_task->is_unveil_active_;
-    child->is_unveil_locked_ = cur_task->is_unveil_locked_;
-    child->unveil_count_ = cur_task->unveil_count_;
     child->unveil_paths_ = 0;
-    if (cur_task->unveil_paths_)
-    {
-        child->unveil_paths_ = (char (*)[256])malloc_kern(16 * 256);
-        if (!child->unveil_paths_)
-        {
-            mfree_kern(child);
-            return (u64)-err_nomem;
-        }
-        for (int i = 0; i < 16; i++)
-        {
-            strncpy(child->unveil_paths_[i], cur_task->unveil_paths_[i], 255);
-            child->unveil_paths_[i][255] = '\0';
-            child->unveil_perms_[i] = cur_task->unveil_perms_[i];
-        }
-    }
-    else
-    {
-        for (int i = 0; i < 16; i++)
-            child->unveil_perms_[i] = cur_task->unveil_perms_[i];
-    }
     struct task_vm *child_vm = task_vm__create(0, child->pid_, cur_heap, cur_mmap);
     if (!child_vm)
     {
-        if (child->unveil_paths_)
-            mfree_kern(child->unveil_paths_);
         mfree_kern(child);
         return (u64)-err_nomem;
     }
+    child->vm_ = child_vm;
+    if (task__clone_unveil(child, cur_task) != 0)
+    {
+        task_vm__release(child);
+        mfree_kern(child);
+        return (u64)-err_nomem;
+    }
+    child->vm_ = 0;
     for (int i = 0; i < 32; i++)
     {
         child_vm->sig_handlers_[i] = child->sig_handlers_[i];
@@ -549,15 +544,31 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     irq_flags_t vm_flags = 0;
     if (cur_task->vm_)
+    {
         spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+        cur_heap = cur_task->vm_->heap_end_;
+        cur_mmap = cur_task->vm_->mmap_end_;
+        child->heap_end_ = cur_heap;
+        child->mmap_end_ = cur_mmap;
+        child_vm->heap_end_ = cur_heap;
+        child_vm->mmap_end_ = cur_mmap;
+    }
     struct vfs_node **parent_fds = task__fds(cur_task);
     u8 *parent_fd_flags = task__fd_flags(cur_task);
     vfs__clone_fds(child_vm->fds_, child_vm->fd_flags_, parent_fds, parent_fd_flags);
+    bool is_clone_oom = false;
     if (cur_task->vm_ && cur_task->vm_->handles_)
-        child_vm->handles_ = hnd__table_clone(cur_task->vm_->handles_);
-    if (cur_task->vm_ && tin_mem__clone_vm(child_vm, cur_task->vm_) != 0)
     {
-        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+        child_vm->handles_ = hnd__table_clone(cur_task->vm_->handles_);
+        if (!child_vm->handles_)
+            is_clone_oom = true;
+    }
+    if (!is_clone_oom && cur_task->vm_ && tin_mem__clone_vm(child_vm, cur_task->vm_) != 0)
+        is_clone_oom = true;
+    if (is_clone_oom)
+    {
+        if (cur_task->vm_)
+            spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
         child->vm_ = child_vm;
         task_vm__release(child);
         if (child->unveil_paths_)
@@ -571,8 +582,8 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         if (child->cr3_)
         {
-            mmap__clone_shared_regions(child_vm, cur_task->vm_);
-            mmap__clone_vmas_locked(child_vm, cur_task->vm_);
+            if (mmap__clone_shared_regions(child_vm, cur_task->vm_) != 0 || mmap__clone_vmas_locked(child_vm, cur_task->vm_) != 0)
+                is_clone_oom = true;
         }
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
     }
@@ -580,7 +591,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         smp__tlb_shootdown(parent_cr3, 0);
     child_vm->cr3_ = child->cr3_;
     child->vm_ = child_vm;
-    if (!child->cr3_)
+    if (!child->cr3_ || is_clone_oom)
     {
         task_vm__release(child);
         if (child->unveil_paths_)
@@ -601,7 +612,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     child->stack_base_ = 0;
     u64 *parent_kstack = (u64 *)cur_task->kernel_stack_;
     u64 user_rsp = parent_kstack[-1];
-    u64 user_rflags = parent_kstack[-2];
+    u64 user_rflags = (parent_kstack[-2] & ~0x77500ULL) | 0x202ULL;
     u64 user_rip = parent_kstack[-3];
     if (user_rip >= 0x8000000000ULL || user_rsp > 0x8000000000ULL)
     {
@@ -843,34 +854,11 @@ u64 sys_thread_create_handler(u64 arg1, u64 arg2, u64 arg3)
     th->exec_pledge_flags_ = cur_task->exec_pledge_flags_;
     th->is_unveil_active_ = cur_task->is_unveil_active_;
     th->is_unveil_locked_ = cur_task->is_unveil_locked_;
-    th->unveil_count_ = cur_task->unveil_count_;
-    if (cur_task->unveil_paths_)
-    {
-        th->unveil_paths_ = (char (*)[256])malloc_kern(16 * 256);
-        if (!th->unveil_paths_)
-        {
-            task_vm__release(th);
-            mfree_kern(th);
-            return (u64)-err_nomem;
-        }
-        for (int i = 0; i < 16; i++)
-        {
-            strncpy(th->unveil_paths_[i], cur_task->unveil_paths_[i], 255);
-            th->unveil_paths_[i][255] = '\0';
-            th->unveil_perms_[i] = cur_task->unveil_perms_[i];
-        }
-    }
-    else
-    {
-        for (int i = 0; i < 16; i++)
-            th->unveil_perms_[i] = cur_task->unveil_perms_[i];
-    }
+    th->unveil_paths_ = 0;
     u64 th_kstack_mem = (u64)malloc_kern(KSTACK_SIZE);
     if (!th_kstack_mem)
     {
         task_vm__release(th);
-        if (th->unveil_paths_)
-            mfree_kern(th->unveil_paths_);
         mfree_kern(th);
         return (u64)-err_nomem;
     }
@@ -883,8 +871,6 @@ u64 sys_thread_create_handler(u64 arg1, u64 arg2, u64 arg3)
         {
             task_vm__release(th);
             mfree_kern((void *)th_kstack_mem);
-            if (th->unveil_paths_)
-                mfree_kern(th->unveil_paths_);
             mfree_kern(th);
             return (u64)-err_fault;
         }
@@ -911,7 +897,13 @@ u64 sys_thread_create_handler(u64 arg1, u64 arg2, u64 arg3)
     *(--sp) = 0;
     *(--sp) = 0;
     th->rsp_ = (u64)sp;
-    task__enq(th);
+    if (task__enq_thread_synced(th, cur_task) != 0)
+    {
+        task_vm__release(th);
+        mfree_kern((void *)th_kstack_mem);
+        mfree_kern(th);
+        return (u64)-err_again;
+    }
     return (u64)th->pid_;
 }
 u64 sys_thread_exit_handler(u64 arg1, u64 arg2, u64 arg3)
