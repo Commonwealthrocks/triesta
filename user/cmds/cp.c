@@ -1,5 +1,5 @@
 // cp.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -187,11 +187,11 @@ int main(int argc, char **argv)
                 bool r = is_recursive, v = is_verbose, f = is_force, ok = true;
                 for (int j = 1; a[j]; j++)
                 {
-                    if (a[j] == 'r' || a[j] == 'R')
+                    if (a[j] == 'r' || a[j] == 'R' || a[j] == 'a')
                         r = true;
                     else if (a[j] == 'v')
                         v = true;
-                    else if (a[j] == 'y' || a[j] == 'f')
+                    else if (a[j] == 'y' || a[j] == 'f' || a[j] == 'p' || a[j] == 'P' || a[j] == 'd')
                         f = true;
                     else
                     {
@@ -238,11 +238,7 @@ int main(int argc, char **argv)
             errs++;
     }
     if (errs == 0)
-    {
-        cmd__info("cp", "copy complete");
         return 0;
-    }
-    fprintf(stderr, "\n");
     return 1;
 }
 
