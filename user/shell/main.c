@@ -1,5 +1,5 @@
 // main.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
@@ -50,7 +50,7 @@ static int main__run_stdin_script(void)
         if (len + 1024 >= cap)
         {
             usize ncap = cap * 2;
-            if (ncap > 16 * 1024 * 1024)
+            if (ncap > 64 * 1024 * 1024)
                 break;
             char *nb = (char *)realloc(buf, ncap);
             if (!nb)
@@ -286,7 +286,7 @@ int main(int argc, char **argv)
     char *input = (char *)malloc(SHELL_LINE_MAX);
     if (!input)
         return 1;
-    char prompt_buf[280];
+    char prompt_buf[PATH_MAX + 32];
     for (;;)
     {
         jobs__poll();
