@@ -1,9 +1,17 @@
 // tin_path.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include <triesta/path.h>
 static bool is_alpha(char c)
 {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+static char to_lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+}
+static char to_upper(char c)
+{
+    return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
 }
 static bool has_nul(const char *s, usize len)
 {
@@ -22,14 +30,73 @@ static bool is_sep(char c, u32 flags)
         return true;
     return false;
 }
+static bool parse_drive_prefix(const char *s, usize len, u32 flags, usize *out_pfx_len, char *out_id, usize id_cap)
+{
+    if (!s || (flags & TIN_PATH_RAW))
+        return false;
+    if (len >= 2 && is_alpha(s[0]) && s[1] == ':')
+    {
+        if (out_pfx_len)
+            *out_pfx_len = 2;
+        if (out_id && id_cap >= 2)
+        {
+            out_id[0] = to_lower(s[0]);
+            out_id[1] = '\0';
+        }
+        return true;
+    }
+    if (len >= 4 && s[0] == '_' && s[1] >= '2' && s[1] <= '9')
+    {
+        usize i = 1;
+        while (i < len && s[i] >= '0' && s[i] <= '9' && i < 8)
+            i++;
+        if (i + 1 < len && is_alpha(s[i]) && s[i + 1] == ':')
+        {
+            if (out_pfx_len)
+                *out_pfx_len = i + 2;
+            if (out_id && id_cap > i + 1)
+            {
+                for (usize k = 0; k < i; k++)
+                    out_id[k] = s[k];
+                out_id[i] = to_lower(s[i]);
+                out_id[i + 1] = '\0';
+            }
+            return true;
+        }
+    }
+    return false;
+}
+static bool is_valid_drive_id(const char *s, usize len)
+{
+    if (len == 1 && is_alpha(s[0]))
+        return true;
+    if (len >= 3 && s[0] == '_' && s[1] >= '2' && s[1] <= '9')
+    {
+        usize i = 1;
+        while (i + 1 < len && s[i] >= '0' && s[i] <= '9')
+            i++;
+        return (i == len - 1) && is_alpha(s[i]);
+    }
+    return false;
+}
+static bool is_case_eq_n(const char *a, const char *b, usize n)
+{
+    for (usize i = 0; i < n; i++)
+    {
+        if (to_lower(a[i]) != to_lower(b[i]))
+            return false;
+    }
+    return true;
+}
 bool tin_path_is_abs(const char *in, usize in_len, u32 flags)
 {
     if (!in || in_len == 0 || has_nul(in, in_len))
         return false;
     if (is_sep(in[0], flags))
         return true;
-    if (!(flags & TIN_PATH_RAW) && in_len >= 2 && is_alpha(in[0]) && in[1] == ':')
-        return (in_len == 2) || is_sep(in[2], flags);
+    usize pfx = 0;
+    if (parse_drive_prefix(in, in_len, flags, &pfx, 0, 0))
+        return (in_len == pfx) || is_sep(in[pfx], flags);
     return false;
 }
 #define TIN_PATH_MAX_SEGS 128
@@ -38,17 +105,29 @@ struct seg_slice
     const char *ptr_;
     usize len_;
 };
-static int feed_path_segs(const char *s, usize len, u32 flags, bool *io_abs, struct seg_slice *segs, usize *io_n, usize *io_dotdot_prefix)
+static int feed_path_segs(const char *s, usize len, u32 flags, bool *io_abs, struct seg_slice *segs, usize *io_n, usize *io_dotdot_prefix, char *out_drive_id, usize drive_id_cap)
 {
     usize pos = 0;
-    if (!(flags & TIN_PATH_RAW) && len >= 2 && is_alpha(s[0]) && s[1] == ':')
+    usize pfx = 0;
+    char drv_id[12] = {0};
+    if (parse_drive_prefix(s, len, flags, &pfx, drv_id, sizeof(drv_id)))
     {
-        if (len == 2 || is_sep(s[2], flags))
+        if (len == pfx || is_sep(s[pfx], flags))
         {
             *io_abs = true;
             *io_n = 0;
             *io_dotdot_prefix = 0;
-            pos = 2;
+            pos = pfx;
+            if (out_drive_id && drive_id_cap > 0)
+            {
+                usize k = 0;
+                while (drv_id[k] && k < drive_id_cap - 1)
+                {
+                    out_drive_id[k] = drv_id[k];
+                    k++;
+                }
+                out_drive_id[k] = '\0';
+            }
         }
     }
     if (pos < len && is_sep(s[pos], flags))
@@ -56,6 +135,8 @@ static int feed_path_segs(const char *s, usize len, u32 flags, bool *io_abs, str
         *io_abs = true;
         *io_n = 0;
         *io_dotdot_prefix = 0;
+        if (pfx == 0 && out_drive_id && drive_id_cap > 0)
+            out_drive_id[0] = '\0';
         while (pos < len && is_sep(s[pos], flags))
             pos++;
     }
@@ -120,20 +201,35 @@ tin_status tin_path_resolve(const char *in, usize in_len, const tin_path_ctx *ct
     usize n = 0;
     usize dd_pref = 0;
     bool is_abs = false;
+    char drv_id[12] = {0};
     if (ctx && ctx->cwd_ && ctx->cwd_len_ > 0 && !tin_path_is_abs(in, in_len, flags))
     {
-        int rc = feed_path_segs(ctx->cwd_, ctx->cwd_len_, flags, &is_abs, segs, &n, &dd_pref);
+        int rc = feed_path_segs(ctx->cwd_, ctx->cwd_len_, flags, &is_abs, segs, &n, &dd_pref, drv_id, sizeof(drv_id));
         if (rc != 0)
             return rc;
     }
-    int rc = feed_path_segs(in, in_len, flags, &is_abs, segs, &n, &dd_pref);
+    int rc = feed_path_segs(in, in_len, flags, &is_abs, segs, &n, &dd_pref, drv_id, sizeof(drv_id));
     if (rc != 0)
         return rc;
+    bool add_drive_mount = (is_abs && drv_id[0] != '\0' && !(drv_id[0] == 'c' && drv_id[1] == '\0'));
+    const char *mnt_pfx = "/System/Drives/";
+    usize mnt_pfx_len = 15;
+    usize drv_id_len = 0;
+    while (drv_id[drv_id_len])
+        drv_id_len++;
     usize needed = 0;
     if (is_abs)
     {
-        if (n == 0)
+        if (add_drive_mount)
+        {
+            needed = mnt_pfx_len + drv_id_len;
+            for (usize i = 0; i < n; i++)
+                needed += 1 + segs[i].len_;
+        }
+        else if (n == 0)
+        {
             needed = 1;
+        }
         else
         {
             for (usize i = 0; i < n; i++)
@@ -155,8 +251,23 @@ tin_status tin_path_resolve(const char *in, usize in_len, const tin_path_ctx *ct
     usize o = 0;
     if (is_abs)
     {
-        if (n == 0)
+        if (add_drive_mount)
+        {
+            for (usize i = 0; i < mnt_pfx_len; i++)
+                out[o++] = mnt_pfx[i];
+            for (usize i = 0; i < drv_id_len; i++)
+                out[o++] = drv_id[i];
+            for (usize i = 0; i < n; i++)
+            {
+                out[o++] = '/';
+                for (usize j = 0; j < segs[i].len_; j++)
+                    out[o++] = segs[i].ptr_[j];
+            }
+        }
+        else if (n == 0)
+        {
             out[o++] = '/';
+        }
         else
         {
             for (usize i = 0; i < n; i++)
@@ -284,10 +395,52 @@ tin_status tin_path_to_dos(const char *in, usize in_len, char *out, usize out_ca
         return -err_range;
     if (has_nul(in, in_len))
         return -err_inval;
-    bool has_drive = (in_len >= 2 && is_alpha(in[0]) && in[1] == ':');
+    usize pfx_len = 0;
+    bool has_drive = parse_drive_prefix(in, in_len, 0, &pfx_len, 0, 0);
+    if (!has_drive && in_len > 0 && (in[0] == '/' || in[0] == '\\'))
+    {
+        usize mnt_len = 0;
+        if (in_len > 15 && is_case_eq_n(in, "/System/Drives/", 15))
+            mnt_len = 15;
+        else if (in_len > 5 && is_case_eq_n(in, "/mnt/", 5))
+            mnt_len = 5;
+        if (mnt_len > 0)
+        {
+            usize id_start = mnt_len;
+            usize id_end = id_start;
+            while (id_end < in_len && in[id_end] != '/' && in[id_end] != '\\')
+                id_end++;
+            usize id_len = id_end - id_start;
+            if (is_valid_drive_id(in + id_start, id_len) && (id_end == in_len || in[id_end] == '/' || in[id_end] == '\\'))
+            {
+                usize tail_len = in_len - id_end;
+                usize need = id_len + 1 + (tail_len == 0 ? 1 : tail_len);
+                if (need + 1 > out_cap)
+                    return -err_range;
+                usize o = 0;
+                for (usize k = 0; k < id_len - 1; k++)
+                    out[o++] = in[id_start + k];
+                out[o++] = to_upper(in[id_start + id_len - 1]);
+                out[o++] = ':';
+                if (tail_len == 0)
+                {
+                    out[o++] = '\\';
+                }
+                else
+                {
+                    for (usize i = id_end; i < in_len; i++)
+                        out[o++] = (in[i] == '/') ? '\\' : in[i];
+                }
+                out[o] = '\0';
+                if (out_len)
+                    *out_len = o;
+                return 0;
+            }
+        }
+    }
     bool add_drive = (!has_drive && in_len > 0 && (in[0] == '/' || in[0] == '\\'));
     usize extra = add_drive ? 2 : 0;
-    bool need_root_slash = (has_drive && in_len == 2);
+    bool need_root_slash = (has_drive && in_len == pfx_len);
     if (in_len + extra + (need_root_slash ? 1 : 0) + 1 > out_cap)
         return -err_range;
     usize o = 0;
@@ -313,17 +466,43 @@ tin_status tin_path_to_posix(const char *in, usize in_len, char *out, usize out_
         return -err_range;
     if (has_nul(in, in_len))
         return -err_inval;
-    usize start = 0;
-    if (in_len >= 2 && is_alpha(in[0]) && in[1] == ':')
-        start = 2;
-    usize rem = in_len - start;
-    bool need_slash = (start == 2 && rem == 0);
+    usize pfx = 0;
+    char drv_id[12] = {0};
+    bool has_drv = parse_drive_prefix(in, in_len, 0, &pfx, drv_id, sizeof(drv_id));
+    bool is_non_c = has_drv && !(drv_id[0] == 'c' && drv_id[1] == '\0');
+    usize rem = in_len - pfx;
+    if (is_non_c)
+    {
+        const char *pfx_str = "/System/Drives/";
+        usize plen = 15;
+        usize dlen = 0;
+        while (drv_id[dlen])
+            dlen++;
+        bool need_slash = (rem > 0 && in[pfx] != '/' && in[pfx] != '\\');
+        usize need = plen + dlen + (need_slash ? 1 : 0) + rem;
+        if (need + 1 > out_cap)
+            return -err_range;
+        usize o = 0;
+        for (usize i = 0; i < plen; i++)
+            out[o++] = pfx_str[i];
+        for (usize i = 0; i < dlen; i++)
+            out[o++] = drv_id[i];
+        if (need_slash)
+            out[o++] = '/';
+        for (usize i = pfx; i < in_len; i++)
+            out[o++] = (in[i] == '\\') ? '/' : in[i];
+        out[o] = '\0';
+        if (out_len)
+            *out_len = o;
+        return 0;
+    }
+    bool need_slash = (has_drv && rem == 0);
     if (rem + (need_slash ? 1 : 0) + 1 > out_cap)
         return -err_range;
     usize o = 0;
     if (need_slash)
         out[o++] = '/';
-    for (usize i = start; i < in_len; i++)
+    for (usize i = pfx; i < in_len; i++)
         out[o++] = (in[i] == '\\') ? '/' : in[i];
     out[o] = '\0';
     if (out_len)
