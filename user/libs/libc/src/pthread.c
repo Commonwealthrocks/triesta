@@ -1,5 +1,5 @@
 // pthread.c
-// last updated: 20/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -195,11 +195,8 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex)
     }
     mutex->recursive_depth = 0;
     mutex->owner = 0;
-    if (__atomic_fetch_sub(&mutex->locked, 1, __ATOMIC_RELEASE) != 1)
-    {
-        __atomic_store_n(&mutex->locked, 0, __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&mutex->locked, 0, __ATOMIC_RELEASE) > 1)
         futex_wake_raw(&mutex->locked, 1);
-    }
     return 0;
 }
 int pthread_condattr_init(pthread_condattr_t *attr)
