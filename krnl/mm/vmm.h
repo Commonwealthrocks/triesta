@@ -24,9 +24,11 @@ u64 *mk_pml4(void);
 u64 *mk_pml4_cow(u64 *parent_pml4);
 u64 *vmm__fetch_pte(u64 *pml4, u64 vaddr);
 bool vmm__handle_cow(u64 *pml4, u64 fault_addr);
+bool vmm__alloc_demand_page(u64 *pml4, u64 fault_addr);
 u64 *vmm__fetch_pml4(void);
 void rm_pml4(u64 *pml4);
 bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write);
+int vmm__mprotect_pages(u64 *pml4, u64 addr, u64 num_pages, bool allow_write, bool allow_exec);
 void *vmm__map_mmio(u64 phys_addr, u64 size);
 
 // end
