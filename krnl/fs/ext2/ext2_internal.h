@@ -1,11 +1,11 @@
 // ext2_internal.h
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "fs/ext2.h"
 #include "core/task.h"
 #include "core/lock.h"
-#define EXT2_INCORE_MAX 512
-#define EXT2_MAX_SYMLINK_DEPTH 8
+#define EXT2_INCORE_MAX 2048
+#define EXT2_MAX_SYMLINK_DEPTH 40
 struct ext2_incore_inode
 {
     struct ext2_fs_info *fs_;
@@ -26,7 +26,7 @@ struct ext2_file_handle
 };
 extern struct kmutex ext2_lock__;
 extern smp_spinlock_t ext2_icache_lock__;
-extern struct ext2_incore_inode ext2_icache__[EXT2_INCORE_MAX];
+extern struct ext2_incore_inode *ext2_icache__;
 u32 ext2__fetch_unix_time(void);
 int ext2__check_perm(const struct ext2_inode *inode, int flags, struct task *task);
 struct ext2_incore_inode *ext2__find_incore__(struct ext2_fs_info *fs, u32 ino);
