@@ -1,5 +1,5 @@
 // df.c
-// last updated: 25/11/2026
+// last updated: 01/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,7 +249,8 @@ int main(int argc, char **argv)
         } vfs_list[] =
             {
                 {"procfs", "procfs", "/System/Process"},
-                {"driverfs", "driverfs", "/System/Drivers"},
+                {"devfs", "devfs", "/System/Drivers"},
+                {"hwfs", "hwfs", "/System/Hardware"},
                 {"drivefs", "drivefs", "/System/Drives"},
                 {"ipcfs", "ipcfs", "/System/IPC"}};
         for (usize v = 0; v < sizeof(vfs_list) / sizeof(vfs_list[0]) && num_entries < DF_MAX_ENTRIES; v++)
