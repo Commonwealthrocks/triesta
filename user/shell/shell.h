@@ -1,11 +1,12 @@
 // shell.h
-// last updated: 25/11/2026
+// last updated: 26/11/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include "../cmds/cmd_common.h"
 #define HISTORY_MAX 256
+#define SHELL_MAX_ALIASES 64
 extern char shell_history__[HISTORY_MAX][1024];
 extern int shell_history_cnt__;
 extern int shell_last_exit__;
@@ -31,6 +32,15 @@ void shell__probe_winsize(void);
 void shell__redraw_line(char *buf, int len, int cursor, const char *cwd_buf);
 void shell__readline(char *out_buf, int max_len, const char *cwd_buf);
 void shell__expand_vars(const char *in, char *out_buf, int max_out);
+void shell__expand_cmdsub(const char *in, char *out_buf, int max_out);
+void shell__sync_cwd(void);
+void shell__source_rc(bool include_user);
+bool alias__set(const char *name, const char *val);
+bool alias__unset(const char *name);
+void alias__unset_all(void);
+const char *alias__lookup(const char *name);
+int alias__count(void);
+void alias__entry(int idx, const char **out_name, const char **out_val);
 bool shell__try_builtin(char *input, int *out_exit_code);
 int shell__exec_one(char *input);
 int shell__exec_one_ex(char *input, bool is_bg);
