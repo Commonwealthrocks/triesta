@@ -1,0 +1,11 @@
+NAME
+    cat, type - concatenate and display file contents
+
+SYNOPSIS
+    cat [FILE...]
+    type [FILE...]
+
+DESCRIPTION
+    cat prints the contents of the given file or standard input to the
+    terminal standard output.
+
