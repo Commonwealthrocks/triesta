@@ -127,6 +127,7 @@ typedef unsigned int speed_t;
 #define TCSAFLUSH 2
 #define TCSETSW 0x5403
 #define TCSETSF 0x5404
+#define TCFLSH 0x540B
 struct termios
 {
     tcflag_t c_iflag;
