@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #define MAX_FD_PATH_SLOTS 256
@@ -427,22 +428,52 @@ int isatty(int fd)
 }
 int ttyname_r(int fd, char *buf, size_t buflen)
 {
-    if (!buf || buflen < 9)
+    if (!buf || buflen == 0)
     {
-        errno = ERANGE;
-        return ERANGE;
+        errno = EINVAL;
+        return EINVAL;
     }
     if (!isatty(fd))
     {
         errno = ENOTTY;
         return ENOTTY;
     }
-    memcpy(buf, "/dev/tty", 9);
+    unsigned int ptn = 0;
+    int saved_err = errno;
+    char tmp[32];
+    usize len = 0;
+    if (ioctl(fd, TIOCGPTN, &ptn) == 0)
+    {
+        memcpy(tmp, "/dev/pts/", 9);
+        len = 9;
+        char rev[12];
+        usize rlen = 0;
+        do
+        {
+            rev[rlen++] = (char)('0' + (ptn % 10U));
+            ptn /= 10U;
+        } while (ptn > 0 && rlen < sizeof(rev));
+        while (rlen > 0)
+            tmp[len++] = rev[--rlen];
+        tmp[len] = '\0';
+    }
+    else
+    {
+        memcpy(tmp, "/dev/console", 13);
+        len = 12;
+    }
+    errno = saved_err;
+    if (buflen < len + 1)
+    {
+        errno = ERANGE;
+        return ERANGE;
+    }
+    memcpy(buf, tmp, len + 1);
     return 0;
 }
 char *ttyname(int fd)
 {
-    static char tty_buf__[16];
+    static char tty_buf__[32];
     if (ttyname_r(fd, tty_buf__, sizeof(tty_buf__)) != 0)
         return NULL;
     return tty_buf__;
