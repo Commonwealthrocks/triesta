@@ -1,5 +1,5 @@
 // timerfd.c
-// last updated: 13/12/2026
+// last updated: 21/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "arch/tsc.h"
@@ -75,7 +75,14 @@ static u64 timerfd__expirations_locked(struct timerfd_obj *t, u64 now_ns, bool i
         u64 extra = (now_ns - t->expire_ns_) / t->interval_ns_;
         count += extra;
         if (is_consume)
-            t->expire_ns_ += count * t->interval_ns_;
+        {
+            u64 step = 0;
+            u64 next_exp = 0;
+            if (__builtin_mul_overflow(count, t->interval_ns_, &step) || __builtin_add_overflow(t->expire_ns_, step, &next_exp))
+                t->expire_ns_ = ~0ULL;
+            else
+                t->expire_ns_ = next_exp;
+        }
     }
     else if (is_consume)
     {
