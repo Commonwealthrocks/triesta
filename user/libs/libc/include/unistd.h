@@ -90,6 +90,7 @@ extern "C"
     int usleep(useconds_t usec);
     int pause(void);
     unsigned int alarm(unsigned int seconds);
+    useconds_t ualarm(useconds_t usecs, useconds_t interval);
     void yield(void);
     void sysinfo(unsigned int *info); // info must be array of 3 ints; [uptime_ticks, total_mb, free_mb]
     int getentropy(void *buf, size_t len);
