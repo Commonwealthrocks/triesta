@@ -58,6 +58,8 @@ PYEOF
     ac_cv_working_tzset=yes \
     ac_cv_have_long_long_format=yes \
     ac_cv_pthread_is_default=yes \
+    ac_cv_posix_semaphores_enabled=yes \
+    ac_cv_broken_sem_getvalue=no \
     ZLIB_CFLAGS="-I$SYSROOT/usr/include" \
     ZLIB_LIBS="-L$SYSROOT/usr/lib -lz" \
     BZIP2_CFLAGS="-I$SYSROOT/usr/include" \
@@ -70,6 +72,8 @@ PYEOF
     LIBFFI_LIBS="-L$SYSROOT/usr/lib -lffi" \
     LIBEXPAT_CFLAGS="-I$SYSROOT/usr/include" \
     LIBEXPAT_LIBS="-L$SYSROOT/usr/lib -lexpat" \
+    LIBREADLINE_CFLAGS="-I$SYSROOT/usr/include" \
+    LIBREADLINE_LIBS="-L$SYSROOT/usr/lib -lreadline -lncursesw" \
     "$SRC/configure" \
         --host=x86_64-pc-triesta \
         --build=x86_64-linux-gnu \
