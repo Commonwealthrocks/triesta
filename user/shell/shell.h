@@ -1,13 +1,9 @@
 // shell.h
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #pragma once
+#include <errno.h>
 #include <fcntl.h>
-#include <ini.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <triesta_types.h>
-#include <unistd.h>
+#include "../cmds/cmd_common.h"
 #define HISTORY_MAX 32
 extern char shell_history__[HISTORY_MAX][1024];
 extern int shell_history_cnt__;
@@ -40,6 +36,32 @@ static inline bool is_shell_escape_char(char c)
     return c == '"' || c == '\'' || c == '\\' ||
            c == '|' || c == '&' || c == ';' || c == '<' || c == '>' ||
            c == '(' || c == ')' || c == '$' || c == '*' || c == '?';
+}
+static inline const char *shell__win_err_msg(int err, bool is_path)
+{
+    int e = (err < 0) ? -err : err;
+    switch (e)
+    {
+    case ENOENT:
+        return is_path ? "The system cannot find the path specified."
+                       : "The system cannot find the file specified.";
+    case ENOTDIR:
+        return "The directory name is invalid.";
+    case EACCES:
+    case EPERM:
+    case EISDIR:
+        return "Access is denied.";
+    case EEXIST:
+        return "The file exists.";
+    case ENOSPC:
+        return "There is not enough space on the disk.";
+    case EROFS:
+        return "The media is write protected.";
+    case ENAMETOOLONG:
+        return "The filename or extension is too long.";
+    default:
+        return strerror(e);
+    }
 }
 
 // end
