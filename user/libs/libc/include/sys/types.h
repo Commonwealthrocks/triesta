@@ -1,5 +1,5 @@
 // types.h
-// last updated: 16/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <stddef.h>
 typedef int pid_t;
@@ -49,7 +49,7 @@ typedef unsigned int useconds_t;
 typedef int clockid_t;
 #endif
 #ifndef FD_SETSIZE
-#define FD_SETSIZE 128
+#define FD_SETSIZE 1024
 #endif
 #ifndef _FD_SET_DEFINED
 #define _FD_SET_DEFINED
