@@ -11,9 +11,24 @@
 #include "dlib/string.h"
 u64 *kern_pml4__ = 0;
 int kern_pdpt_cnt__ = 4;
+#define VMALLOC_BASE 0x10000000000ULL
+#define VMALLOC_END 0x18000000000ULL
+#define VMALLOC_MAX_HOLES 4096
+#define VMALLOC_MAX_DEFER 256
+struct vmalloc_hole
+{
+    u64 base_;
+    u64 pages_;
+};
 static smp_spinlock_t cow_lock__ = SMP_SPINLOCK_INIT;
 static smp_spinlock_t mmio_lock__ = SMP_SPINLOCK_INIT;
+static smp_spinlock_t vmalloc_lock__ = SMP_SPINLOCK_INIT;
 static u64 mmio_next_va__ = 0x8000000000ULL;
+static u64 vmalloc_next_va__ = VMALLOC_BASE;
+static struct vmalloc_hole vmalloc_holes__[VMALLOC_MAX_HOLES];
+static int vmalloc_hole_cnt__ = 0;
+static struct vmalloc_hole vmalloc_defer__[VMALLOC_MAX_DEFER];
+static int vmalloc_defer_cnt__ = 0;
 u64 *vmm__fetch_pml4(void)
 {
     u64 cr3;
@@ -45,6 +60,8 @@ u64 *mk_pml4(void)
     }
     if (base_pml4 && (base_pml4[1] & PAGE_PRESENT))
         new_pml4[1] = base_pml4[1];
+    if (base_pml4 && (base_pml4[2] & PAGE_PRESENT))
+        new_pml4[2] = base_pml4[2];
     return new_pml4;
 }
 static u64 *vmm__fetch_pte_any(u64 *pml4, u64 vaddr)
@@ -127,9 +144,9 @@ u64 *mk_pml4_cow_no_flush(u64 *parent_pml4)
     {
         if (!(parent_pml4[i] & PAGE_PRESENT))
             continue;
-        if (i == 1)
+        if (i == 1 || i == 2)
         {
-            new_pml4[1] = parent_pml4[1];
+            new_pml4[i] = parent_pml4[i];
             continue;
         }
         u64 *old_pdpt = (u64 *)(parent_pml4[i] & PTE_ADDR_MASK);
@@ -716,7 +733,7 @@ u64 vmm__count_user_pages(u64 *pml4)
     u64 count = 0;
     for (int i = 0; i < 256; i++)
     {
-        if (i == 1 || !(pml4[i] & PAGE_PRESENT))
+        if (i == 1 || i == 2 || !(pml4[i] & PAGE_PRESENT))
             continue;
         u64 *pdpt = (u64 *)(pml4[i] & PTE_ADDR_MASK);
         int start_j = (i == 0) ? kern_pdpt_cnt__ : 0;
@@ -879,7 +896,7 @@ void rm_pml4(u64 *pml4)
         return;
     for (int i = 0; i < 512; i++)
     {
-        if (!(pml4[i] & PAGE_PRESENT) || i == 1)
+        if (!(pml4[i] & PAGE_PRESENT) || i == 1 || i == 2)
             continue;
         u64 *pdpt = (u64 *)(pml4[i] & PTE_ADDR_MASK);
         for (int j = 0; j < 512; j++)
@@ -948,6 +965,12 @@ void vmm__init(void)
         u64 *mmio_pdpt = (u64 *)pmm__malloc_page();
         if (mmio_pdpt)
             cur_pml4[1] = ((u64)mmio_pdpt & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_NX;
+    }
+    if (!(cur_pml4[2] & PAGE_PRESENT))
+    {
+        u64 *vm_pdpt = (u64 *)pmm__malloc_page();
+        if (vm_pdpt)
+            cur_pml4[2] = ((u64)vm_pdpt & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_NX;
     }
     __asm__ __volatile__("mov %0, %%cr3" : : "r"((u64)cur_pml4) : "memory");
     pmm__set_high_mem_ready((u64)kern_pdpt_cnt__ << 30);
@@ -1124,6 +1147,284 @@ void *vmm__map_wc(u64 phys_addr, u64 size)
 {
     u64 mflags = PAGE_PRESENT | PAGE_WRITE | PAGE_NX | PAGE_PWT | PAGE_MMIO;
     return vmm__map_mmio_flags(phys_addr, size, mflags);
+}
+bool is_vmm_vmalloc_ready(void)
+{
+    return kern_pml4__ != 0 && (kern_pml4__[2] & PAGE_PRESENT) != 0;
+}
+static u64 vmalloc__take_va(u64 span_pages)
+{
+    if (span_pages == 0 || span_pages > ((VMALLOC_END - VMALLOC_BASE) / PAGE_SIZE))
+        return 0;
+    u64 va = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&vmalloc_lock__, &flags);
+    int best = -1;
+    u64 best_sz = ~0ULL;
+    for (int i = 0; i < vmalloc_hole_cnt__; i++)
+    {
+        if (vmalloc_holes__[i].pages_ >= span_pages && vmalloc_holes__[i].pages_ < best_sz)
+        {
+            best = i;
+            best_sz = vmalloc_holes__[i].pages_;
+            if (best_sz == span_pages)
+                break;
+        }
+    }
+    if (best >= 0)
+    {
+        va = vmalloc_holes__[best].base_;
+        if (vmalloc_holes__[best].pages_ == span_pages)
+        {
+            vmalloc_hole_cnt__--;
+            vmalloc_holes__[best] = vmalloc_holes__[vmalloc_hole_cnt__];
+        }
+        else
+        {
+            vmalloc_holes__[best].base_ += span_pages * PAGE_SIZE;
+            vmalloc_holes__[best].pages_ -= span_pages;
+        }
+    }
+    else
+    {
+        u64 bytes = span_pages * PAGE_SIZE;
+        if (vmalloc_next_va__ <= VMALLOC_END - bytes)
+        {
+            va = vmalloc_next_va__;
+            vmalloc_next_va__ += bytes;
+        }
+    }
+    spin_unlock_irqrestore(&vmalloc_lock__, flags);
+    return va;
+}
+static void vmalloc__put_va(u64 base, u64 span_pages)
+{
+    if (base < VMALLOC_BASE || base >= VMALLOC_END || span_pages == 0)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&vmalloc_lock__, &flags);
+    u64 end = base + span_pages * PAGE_SIZE;
+    for (int i = 0; i < vmalloc_hole_cnt__;)
+    {
+        u64 h_base = vmalloc_holes__[i].base_;
+        u64 h_end = h_base + vmalloc_holes__[i].pages_ * PAGE_SIZE;
+        if (h_end == base)
+        {
+            base = h_base;
+            span_pages += vmalloc_holes__[i].pages_;
+            vmalloc_hole_cnt__--;
+            vmalloc_holes__[i] = vmalloc_holes__[vmalloc_hole_cnt__];
+            continue;
+        }
+        if (end == h_base)
+        {
+            end = h_end;
+            span_pages += vmalloc_holes__[i].pages_;
+            vmalloc_hole_cnt__--;
+            vmalloc_holes__[i] = vmalloc_holes__[vmalloc_hole_cnt__];
+            continue;
+        }
+        i++;
+    }
+    if (end == vmalloc_next_va__)
+    {
+        vmalloc_next_va__ = base;
+    }
+    else if (vmalloc_hole_cnt__ < VMALLOC_MAX_HOLES)
+    {
+        vmalloc_holes__[vmalloc_hole_cnt__].base_ = base;
+        vmalloc_holes__[vmalloc_hole_cnt__].pages_ = span_pages;
+        vmalloc_hole_cnt__++;
+    }
+    spin_unlock_irqrestore(&vmalloc_lock__, flags);
+}
+static bool vmalloc__ensure_pt_range(u64 base_va, u64 num_pages, u32 pmm_flags)
+{
+    u64 inter_flags = PAGE_PRESENT | PAGE_WRITE;
+    u64 end_va = base_va + num_pages * PAGE_SIZE;
+    u64 cur_va = base_va & ~0x1FFFFFULL;
+    while (cur_va < end_va)
+    {
+        u64 pml4_idx = (cur_va >> 39) & 0x1FFULL;
+        u64 pdpt_idx = (cur_va >> 30) & 0x1FFULL;
+        u64 pd_idx = (cur_va >> 21) & 0x1FFULL;
+        for (;;)
+        {
+            irq_flags_t flags;
+            spin_lock_irqsave(&cow_lock__, &flags);
+            if (!(kern_pml4__[pml4_idx] & PAGE_PRESENT))
+            {
+                spin_unlock_irqrestore(&cow_lock__, flags);
+                return false;
+            }
+            u64 *pdpt = (u64 *)(kern_pml4__[pml4_idx] & PTE_ADDR_MASK);
+            if (!(pdpt[pdpt_idx] & PAGE_PRESENT))
+            {
+                spin_unlock_irqrestore(&cow_lock__, flags);
+                u64 *pd = (u64 *)pmm__malloc_page_flags(pmm_flags);
+                if (!pd)
+                    return false;
+                spin_lock_irqsave(&cow_lock__, &flags);
+                if (!(pdpt[pdpt_idx] & PAGE_PRESENT))
+                {
+                    pdpt[pdpt_idx] = ((u64)pd & PTE_ADDR_MASK) | inter_flags;
+                }
+                else
+                {
+                    spin_unlock_irqrestore(&cow_lock__, flags);
+                    pmm__mfree_page(pd);
+                    continue;
+                }
+            }
+            u64 *pd = (u64 *)(pdpt[pdpt_idx] & PTE_ADDR_MASK);
+            if (!(pd[pd_idx] & PAGE_PRESENT))
+            {
+                spin_unlock_irqrestore(&cow_lock__, flags);
+                u64 *pt = (u64 *)pmm__malloc_page_flags(pmm_flags);
+                if (!pt)
+                    return false;
+                spin_lock_irqsave(&cow_lock__, &flags);
+                if (!(pd[pd_idx] & PAGE_PRESENT))
+                {
+                    pd[pd_idx] = ((u64)pt & PTE_ADDR_MASK) | inter_flags;
+                }
+                else
+                {
+                    spin_unlock_irqrestore(&cow_lock__, flags);
+                    pmm__mfree_page(pt);
+                    continue;
+                }
+            }
+            spin_unlock_irqrestore(&cow_lock__, flags);
+            break;
+        }
+        cur_va += 0x200000ULL;
+    }
+    return true;
+}
+static void vmalloc__unmap_now(u64 va, u64 num_pages)
+{
+    u64 free_buf[256];
+    u64 done = 0;
+    while (done < num_pages)
+    {
+        u64 batch = num_pages - done;
+        if (batch > 256ULL)
+            batch = 256ULL;
+        u64 free_cnt = 0;
+        bool was_present = false;
+        irq_flags_t flags;
+        spin_lock_irqsave(&cow_lock__, &flags);
+        for (u64 i = 0; i < batch; i++)
+        {
+            u64 *pte = vmm__pt_slot_locked(kern_pml4__, va + (done + i) * PAGE_SIZE);
+            if (!pte || !(*pte & PAGE_PRESENT))
+                continue;
+            u64 old_pte = *pte;
+            *pte = 0;
+            was_present = true;
+            u64 paddr = old_pte & PTE_ADDR_MASK;
+            if (paddr && !(old_pte & PAGE_MMIO))
+                free_buf[free_cnt++] = paddr;
+        }
+        spin_unlock_irqrestore(&cow_lock__, flags);
+        if (was_present)
+            smp__tlb_shootdown_range((u64)kern_pml4__, va + done * PAGE_SIZE, batch);
+        for (u64 k = 0; k < free_cnt; k++)
+            pmm__mfree_page((void *)free_buf[k]);
+        done += batch;
+    }
+    vmalloc__put_va(va, num_pages + 1ULL);
+}
+static void vmalloc__drain_deferred(void)
+{
+    if (!is_irq_enabled())
+        return;
+    if (__atomic_load_n(&vmalloc_defer_cnt__, __ATOMIC_RELAXED) == 0)
+        return;
+    for (;;)
+    {
+        struct vmalloc_hole item = {0, 0};
+        irq_flags_t flags;
+        spin_lock_irqsave(&vmalloc_lock__, &flags);
+        if (vmalloc_defer_cnt__ > 0)
+            item = vmalloc_defer__[--vmalloc_defer_cnt__];
+        spin_unlock_irqrestore(&vmalloc_lock__, flags);
+        if (item.pages_ == 0)
+            break;
+        vmalloc__unmap_now(item.base_, item.pages_);
+    }
+}
+void *vmm__vmalloc(u64 num_pages)
+{
+    if (!is_vmm_vmalloc_ready() || num_pages == 0 || num_pages > 32769ULL)
+        return 0;
+    vmalloc__drain_deferred();
+    u64 va = vmalloc__take_va(num_pages + 1ULL);
+    if (!va)
+        return 0;
+    u32 pmm_flags = is_irq_enabled() ? 0U : PMM_NO_RECLAIM;
+    if (!vmalloc__ensure_pt_range(va, num_pages, pmm_flags))
+    {
+        vmalloc__put_va(va, num_pages + 1ULL);
+        return 0;
+    }
+    for (u64 i = 0; i < num_pages; i++)
+    {
+        void *phys = pmm__malloc_page_flags(pmm_flags);
+        if (!phys)
+        {
+            if (is_irq_enabled())
+            {
+                vmalloc__unmap_now(va, i);
+                vmalloc__put_va(va + (i + 1ULL) * PAGE_SIZE, num_pages - i);
+            }
+            else
+            {
+                irq_flags_t df;
+                spin_lock_irqsave(&vmalloc_lock__, &df);
+                if (vmalloc_defer_cnt__ < VMALLOC_MAX_DEFER)
+                {
+                    vmalloc_defer__[vmalloc_defer_cnt__].base_ = va;
+                    vmalloc_defer__[vmalloc_defer_cnt__].pages_ = num_pages;
+                    vmalloc_defer_cnt__++;
+                }
+                spin_unlock_irqrestore(&vmalloc_lock__, df);
+            }
+            return 0;
+        }
+        irq_flags_t flags;
+        spin_lock_irqsave(&cow_lock__, &flags);
+        u64 *slot = vmm__pt_slot_locked(kern_pml4__, va + i * PAGE_SIZE);
+        if (slot)
+            *slot = ((u64)phys & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_NX;
+        spin_unlock_irqrestore(&cow_lock__, flags);
+    }
+    return (void *)va;
+}
+void vmm__vfree(void *ptr, u64 num_pages)
+{
+    if (!ptr || num_pages == 0 || !is_vmm_vmalloc_ready())
+        return;
+    u64 va = (u64)ptr;
+    if (va < VMALLOC_BASE || va >= VMALLOC_END || (va & 0xFFFULL) != 0)
+        return;
+    if (!is_irq_enabled())
+    {
+        irq_flags_t flags;
+        spin_lock_irqsave(&vmalloc_lock__, &flags);
+        if (vmalloc_defer_cnt__ < VMALLOC_MAX_DEFER)
+        {
+            vmalloc_defer__[vmalloc_defer_cnt__].base_ = va;
+            vmalloc_defer__[vmalloc_defer_cnt__].pages_ = num_pages;
+            vmalloc_defer_cnt__++;
+            spin_unlock_irqrestore(&vmalloc_lock__, flags);
+            return;
+        }
+        spin_unlock_irqrestore(&vmalloc_lock__, flags);
+    }
+    vmalloc__unmap_now(va, num_pages);
+    vmalloc__drain_deferred();
 }
 
 // end
