@@ -124,6 +124,25 @@ struct sys_mmap_args
 #define SYS_RECVMSG 119
 #define SYS_MOUNT 120
 #define SYS_UMOUNT 121
+#define SYS_THREAD_CREATE 122
+#define SYS_THREAD_EXIT 123
+#define SYS_FUTEX 124
+#define SYS_GETTID 125
+#define SYS_SET_TLS 126
+#define SYS_LINK 127
+#define SYS_SYMLINK 128
+#define SYS_READLINK 129
+#define SYS_LSTAT 130
+#define FUTEX_WAIT 0
+#define FUTEX_WAKE 1
+struct sys_thread_args
+{
+    unsigned long long entry;
+    unsigned long long arg;
+    unsigned long long stack_top;
+    unsigned long long tls_base;
+    int *tid_futex;
+};
 struct sys_socketpair_args
 {
     int domain;
