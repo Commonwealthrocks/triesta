@@ -1,0 +1,6 @@
+NAME
+    userdel - delete a user account (root required)
+
+SYNOPSIS
+    userdel [-r] <username>
+
