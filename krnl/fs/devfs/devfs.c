@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 14/12/2026
+// last updated: 16/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -688,12 +688,13 @@ bool dev__is_tty(const struct vfs_node *node)
 }
 struct vfs_node *dev__mk_console_node(int std_fd)
 {
+    (void)std_fd;
     struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
     if (!node)
         return 0;
     memset(node, 0, sizeof(struct vfs_node));
     strncpy(node->name_, "tty", 255);
-    node->flags_ = (std_fd == 0) ? O_RDONLY : O_WRONLY;
+    node->flags_ = O_RDWR;
     node->mode_ = 0020666U;
     node->refcount_ = 1;
     node->read_ = dev__node_read;
