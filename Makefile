@@ -1,10 +1,9 @@
 ## Makefile
-## last updated: 28/11/2026
+## last updated: 29/11/2026
 .PHONY: all kernel user pkgs images uefi tests sysroot \
 	fuzz fuzz-start fuzz-status fuzz-stop fuzz-repro \
 	run run-only run-uefi boot qemu qemu-accel qemu-noaccel run-vga debug \
 	clean clean-os clean-pkgs rebuild rebuild-os rebuild-pkgs help
-
 .SECONDARY:
 CC = gcc
 AR = ar
@@ -34,6 +33,8 @@ LIBC_SO = $(OBJ_DIR)/libc.so
 LIBM_A = $(OBJ_DIR)/libm.a
 LIBDL_A = $(OBJ_DIR)/libdl.a
 LIBPTHREAD_A = $(OBJ_DIR)/libpthread.a
+LIBSSP_A = $(OBJ_DIR)/libssp.a
+LIBSSP_NS_A = $(OBJ_DIR)/libssp_nonshared.a
 LIBTIN32B_SRCS = $(call rwildcard,user/libs/libtin32b/src,*.c)
 LIBTIN32B_OBJS = $(patsubst user/libs/libtin32b/src/%.c,$(OBJ_DIR)/libtin32b/%.o,$(LIBTIN32B_SRCS))
 LIBTIN32B_A = $(OBJ_DIR)/libtin32b.a
@@ -85,7 +86,7 @@ BASE_FS_FILES = \
 	user/libs/libc/include/tin32b.h
 IMAGE_DEPS = \
 	$(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf $(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
-	$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBTIN32B_A) $(OBJ_DIR)/tin_crt0.o $(CRT_OBJS) \
+	$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBSSP_A) $(LIBSSP_NS_A) $(LIBTIN32B_A) $(OBJ_DIR)/tin_crt0.o $(CRT_OBJS) \
 	$(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) \
 	$(LIBZ_A) $(LIBZ_SO) $(LIBCURL_A) $(LIBCURL_SO) \
 	$(LIBNCURSES_A) $(LIBNCURSES_SO) $(LIBPANEL_A) $(LIBPANEL_SO) \
@@ -95,7 +96,7 @@ IMAGE_DEPS = \
 	$(MAKE_STAMP) $(XZ_STAMP) $(LIBARCHIVE_STAMP) $(GZIP_STAMP) $(NINJA_STAMP) $(CMAKE_STAMP) \
 	$(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) $(NANO_SYNTAX_FILES) $(BASE_FS_FILES)
 SYSROOT ?= $(HOME)/triesta-toolchain/sysroot
-export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A LIBTIN32B_A CRT_OBJS \
+export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A LIBSSP_A LIBSSP_NS_A LIBTIN32B_A CRT_OBJS \
 	LIBCRYPTO_A LIBCRYPTO_SO CRYPTO_PKG_A CRYPTO_PKG_SO LIBZ_A LIBZ_SO \
 	LIBCURL_A LIBCURL_SO LIBNCURSES_A LIBNCURSES_SO LIBPANEL_A LIBPANEL_SO \
 	LIBMENU_A LIBMENU_SO LIBFORM_A LIBFORM_SO CMD_ELFS NANO_ELF CURL_ELF \
@@ -154,15 +155,21 @@ $(LIBC_A): $(LIBC_OBJS)
 $(LIBC_SO): $(LIBC_SO_OBJS)
 	@mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -shared -soname libc.so -o $@ $^
-$(LIBM_A): $(OBJ_DIR)/libc/math.o $(OBJ_DIR)/libc/math_c99.o
+$(LIBM_A): Makefile
 	@mkdir -p $(dir $@)
-	$(AR) rcs $@ $^
-$(LIBDL_A):
+	rm -f $@ && $(AR) rcs $@
+$(LIBDL_A): Makefile
 	@mkdir -p $(dir $@)
-	$(AR) rcs $@
-$(LIBPTHREAD_A): $(OBJ_DIR)/libc/pthread.o
+	rm -f $@ && $(AR) rcs $@
+$(LIBPTHREAD_A): Makefile
 	@mkdir -p $(dir $@)
-	$(AR) rcs $@ $^
+	rm -f $@ && $(AR) rcs $@
+$(LIBSSP_A): Makefile
+	@mkdir -p $(dir $@)
+	rm -f $@ && $(AR) rcs $@
+$(LIBSSP_NS_A): Makefile
+	@mkdir -p $(dir $@)
+	rm -f $@ && $(AR) rcs $@
 $(OBJ_DIR)/tin_crt0.o: user/libs/libtin32b/crt/tin_crt0.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
@@ -226,7 +233,6 @@ $(OBJ_DIR)/tests/test_tin_m5_pie.elf: user/tests/m5_pie/test_tin_m5_pie.c $(OBJ_
 	@mkdir -p $(dir $@)
 	chmod +x mk/tin_gcc.sh
 	CC="$(CC)" LD="$(LD)" OBJ_DIR="$(OBJ_DIR)" sh mk/tin_gcc.sh $< -o $@
-	$(LIBDLTEST_SO)
 fuzz:
 	chmod +x fuzz/fuzz_run.sh
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh fuzz/fuzz_run.sh run
@@ -253,7 +259,7 @@ uefi: uefi.img
 OVMF_FW ?= /usr/share/ovmf/OVMF.fd
 run-uefi: uefi.img
 	qemu-system-x86_64 -accel kvm -accel tcg -nographic -m 1024M -smp 4 -bios $(OVMF_FW) -drive format=raw,file=uefi.img,if=none,id=d0 -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0 -no-reboot -serial mon:stdio -netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1
-sysroot: $(LIBC_A) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
+sysroot: $(LIBC_A) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBSSP_A) $(LIBSSP_NS_A) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(LIBPANEL_A) $(LIBPANEL_SO) $(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
 	$(CRT_OBJS) $(LIBC_SO) $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) $(LIBCRYPTO_A) $(LIBCRYPTO_SO) \
 	$(LIBZ_A) $(LIBZ_SO) $(LIBCURL_A) $(LIBCURL_SO) mk/sysroot.sh
