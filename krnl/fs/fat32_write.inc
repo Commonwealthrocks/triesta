@@ -1,5 +1,5 @@
 // fat32_write.inc
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 static u32 fat32__alloc_cluster(void)
 {
     u8 *fat_buf = (u8 *)malloc_kern(bpb__.bytes_per_sector_);
@@ -252,12 +252,15 @@ int fat32__rename(const char *old_path, const char *new_path)
     }
     if (p_cluster_new == 0 || new_filename[0] == '\0') return -err_noent;
     if (fat32__resolve_path(new_path, 0, 0) != 0) return -err_exist;
+    u8 target_attr = is_dir ? FAT_ATTR_DIRECTORY : 0;
+    u32 res = fat32__create_entry_ext(p_cluster_new, new_filename, is_dir, target_cluster, old_size, target_attr, false);
+    if (res == 0)
+        return -err_nospc;
     u32 cluster_size = (u32)bpb__.sectors_per_cluster_ * bpb__.bytes_per_sector_;
     u8 *cluster_buf = (u8 *)malloc_kern(cluster_size);
     if (!cluster_buf) return -err_nomem;
     u32 current_cluster = p_cluster_old;
     bool deleted = false;
-    u8 target_attr = 0;
     while (current_cluster < 0x0FFFFFF8U && !deleted)
     {
         u32 lba = fat32__cluster_to_lba(current_cluster);
@@ -272,7 +275,6 @@ int fat32__rename(const char *old_path, const char *new_path)
             u32 c = ((u32)entry->cluster_high_ << 16) | entry->cluster_low_;
             if (c == target_cluster)
             {
-                target_attr = entry->attr_;
                 entry->name_[0] = (char)0xE5;
                 int j = k - 32;
                 while (j >= 0)
@@ -293,12 +295,6 @@ int fat32__rename(const char *old_path, const char *new_path)
     {
         mfree_kern(cluster_buf);
         return -err_noent;
-    }
-    u32 res = fat32__create_entry_ext(p_cluster_new, new_filename, is_dir, target_cluster, old_size, target_attr, false);
-    if (res == 0)
-    {
-        mfree_kern(cluster_buf);
-        return -err_nospc;
     }
     if (is_dir)
     {
@@ -539,6 +535,8 @@ int fat32__open_node(const char *path, int flags, struct vfs_node **out_node)
     }
     else
     {
+        if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
+            return -err_exist;
         if (is_dir) return -err_isdir;
         if (flags & O_TRUNC)
         {
@@ -738,6 +736,10 @@ static int fat32__vfs_open_node(struct vfs_mount *mount, const char *path, int f
 static int fat32__vfs_readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
 {
     (void)mount;
+    if (!entries || max_entries <= 0)
+        return -err_inval;
+    if (max_entries > 4096)
+        max_entries = 4096;
     struct fat32_dirent_info *fat_entries =
         (struct fat32_dirent_info *)malloc_kern((usize)max_entries * sizeof(struct fat32_dirent_info));
     if (!fat_entries) return -err_nomem;
