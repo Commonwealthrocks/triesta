@@ -1,5 +1,5 @@
 // blkdev.c
-// last updated: 28/11/2026
+// last updated: 02/12/2026
 #include "blkdev.h"
 #include "ata.h"
 #include "core/lock.h"
@@ -286,18 +286,24 @@ int blk__read_sects(int drive, u64 lba, u8 cnt, u8 *buf, bool is_contig)
 {
     if (cnt == 0)
         return 0;
-    if (is_blk_init__ && drive >= 0 && drive < BLKDEV_MAX &&
-        blk_devs__[drive].is_used_ && blk_devs__[drive].read_fn_)
+    if (is_blk_init__)
+    {
+        if (drive < 0 || drive >= BLKDEV_MAX || !blk_devs__[drive].is_used_ || !blk_devs__[drive].read_fn_)
+            return -err_io;
         return blk_devs__[drive].read_fn_(blk_devs__[drive].ctx_, lba, (u32)cnt, buf, is_contig);
+    }
     return is_contig ? ata__read_sects_contig(drive, (u32)lba, cnt, buf) : ata__read_sects(drive, (u32)lba, cnt, buf);
 }
 int blk__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
 {
     if (cnt == 0)
         return 0;
-    if (is_blk_init__ && drive >= 0 && drive < BLKDEV_MAX &&
-        blk_devs__[drive].is_used_ && blk_devs__[drive].write_fn_)
+    if (is_blk_init__)
+    {
+        if (drive < 0 || drive >= BLKDEV_MAX || !blk_devs__[drive].is_used_ || !blk_devs__[drive].write_fn_)
+            return -err_io;
         return blk_devs__[drive].write_fn_(blk_devs__[drive].ctx_, lba, (u32)cnt, buf);
+    }
     return ata__write_sects(drive, (u32)lba, cnt, buf);
 }
 int blk__rescan(int raw_drive)
@@ -312,10 +318,9 @@ int blk__rescan(int raw_drive)
 }
 void blk__flush(int drive)
 {
-    if (is_blk_init__ && drive >= 0 && drive < BLKDEV_MAX &&
-        blk_devs__[drive].is_used_)
+    if (is_blk_init__)
     {
-        if (blk_devs__[drive].flush_fn_)
+        if (drive >= 0 && drive < BLKDEV_MAX && blk_devs__[drive].is_used_ && blk_devs__[drive].flush_fn_)
             blk_devs__[drive].flush_fn_(blk_devs__[drive].ctx_);
         return;
     }
