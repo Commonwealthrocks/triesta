@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "fs/fat32.h"
@@ -213,10 +213,7 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     video__flush();
     __asm__ __volatile__("sti");
     while (1)
-    {
-        video__flush();
         __asm__ __volatile__("hlt");
-    }
 }
 
 // end
