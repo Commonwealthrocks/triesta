@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <triesta_types.h>
 #include <unistd.h>
@@ -349,6 +350,77 @@ static int mount_all_cfg(void)
     }
     return (errs > 0) ? 1 : 0;
 }
+static bool parse_strip_loop_opt(const char *opts, char *out_clean, usize cap)
+{
+    bool is_loop = false;
+    out_clean[0] = '\0';
+    if (!opts || !opts[0])
+        return false;
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s", opts);
+    char *p = tmp;
+    while (*p)
+    {
+        char *comma = strchr(p, ',');
+        if (comma)
+            *comma = '\0';
+        trim_str(p);
+        if (is_tok_eq_ci(p, "loop"))
+        {
+            is_loop = true;
+        }
+        else if (p[0])
+        {
+            if (out_clean[0] && strlen(out_clean) + 1 < cap)
+                strcat(out_clean, ",");
+            if (strlen(out_clean) + strlen(p) + 1 < cap)
+                strcat(out_clean, p);
+        }
+        if (!comma)
+            break;
+        p = comma + 1;
+    }
+    return is_loop;
+}
+static int attach_free_loop_for_mount(const char *img_path, char *out_dev, usize cap)
+{
+    char canon[256];
+    const char *src = realpath(img_path, canon) ? canon : img_path;
+    for (int i = 0; i < 8; i++)
+    {
+        char devp[32];
+        snprintf(devp, sizeof(devp), "/dev/loop%d", i);
+        int fd = open(devp, O_RDWR);
+        if (fd < 0)
+            return -errno;
+        struct loop_info_data info;
+        memset(&info, 0, sizeof(info));
+        int grc = ioctl(fd, LOOP_GET_INFO, &info);
+        if (grc == 0 && !info.is_active_)
+        {
+            int arc = ioctl(fd, LOOP_SET_FILE, (void *)src);
+            int se = errno;
+            close(fd);
+            if (arc != 0)
+                return -se;
+            snprintf(out_dev, cap, "loop%d", i);
+            return 0;
+        }
+        close(fd);
+    }
+    return -EBUSY;
+}
+static void detach_loop_by_name(const char *loop_name)
+{
+    char devp[32];
+    snprintf(devp, sizeof(devp), "/dev/%s", loop_name);
+    int fd = open(devp, O_RDWR);
+    if (fd >= 0)
+    {
+        ioctl(fd, LOOP_CLR_FD, 0);
+        close(fd);
+    }
+}
 int main(int argc, char **argv)
 {
     if (argc == 1)
@@ -444,11 +516,26 @@ int main(int argc, char **argv)
         cmd__usage_err("mount", "missing device or mountpoint operand");
         return 1;
     }
+    char clean_opts[128];
+    bool is_loop = parse_strip_loop_opt(opts, clean_opts, sizeof(clean_opts));
+    char loop_dev_name[32] = {0};
+    if (is_loop && dev[0])
+    {
+        int lrc = attach_free_loop_for_mount(dev, loop_dev_name, sizeof(loop_dev_name));
+        if (lrc < 0)
+        {
+            cmd__err_errno("mount", -lrc, "failed to attach loop device for %s", dev);
+            return 1;
+        }
+        dev = loop_dev_name;
+    }
     char spec[128];
-    build_mount_spec(fstype, opts, spec, sizeof(spec));
+    build_mount_spec(fstype, clean_opts, spec, sizeof(spec));
     i64 res = syscall3(SYS_MOUNT, (i64)dev, (i64)target, (i64)spec);
     if (res < 0)
     {
+        if (loop_dev_name[0])
+            detach_loop_by_name(loop_dev_name);
         cmd__err_errno("mount", (int)(-res), "failed to mount %s on %s", dev[0] ? dev : target, target);
         return 1;
     }
