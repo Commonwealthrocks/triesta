@@ -1,5 +1,5 @@
 // chown.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,22 +10,26 @@
 #include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: chown [options] <owner>[:<group>] <file...>\n");
-    printf("       chown [options] <owner>[.<group>] <file...>\n");
-    printf("       chown [options] :<group> <file...>\n");
-    printf("Change the user and/or group ownership of each FILE.\n\n");
-    printf("Options (supports both UNIX; and DOS / switches):\n");
-    printf("  -R, -r, /s, /S, /r, /R  Change files and directories recursively\n");
-    printf("  -v, /v, /V              Output a diagnostic for every file processed\n");
-    printf("  -c, /c                  Report only when a change is made\n");
-    printf("  -h, --help, /?, /h      Display this help message and exit\n\n");
+    static const char *const usage[] = {
+        "chown [options] <owner>[:<group>] <file...>",
+        "chown [options] <owner>[.<group>] <file...>",
+        "chown [options] :<group> <file...>"
+    };
+    static const struct cmd_opt_doc opts[] = {
+        {"-R, -r, /s, /r", "change files and directories recursively"},
+        {"-v, /v, /V", "output a diagnostic for every file processed"},
+        {"-c, /c", "report only when a change is made"},
+        {"-h, --help, /?, /h", "display this help and exit"}
+    };
+    static const struct cmd_help_spec spec = {"chown", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static int apply_chown(const char *path, u32 target_uid, u32 target_gid, bool is_recursive, bool is_verbose, bool is_changes)
 {
     struct stat st;
     if (stat(path, &st) != 0)
     {
-        printf("\033[31mchown:\033[0m cannot access '%s': %s\n", path, strerror(errno));
+        cmd__err_errno_line("chown", errno, "cannot access '%s'", path);
         return 1;
     }
     u32 final_uid = (target_uid == (u32)-1) ? st.uid : target_uid;
@@ -35,7 +39,7 @@ static int apply_chown(const char *path, u32 target_uid, u32 target_gid, bool is
     int ret = 0;
     if (res < 0)
     {
-        printf("\033[31mchown:\033[0m changing ownership of '%s': %s\n\n", path, strerror(errno));
+        cmd__err_errno_line("chown", errno, "changing ownership of '%s'", path);
         ret = 1;
     }
     else
@@ -46,9 +50,9 @@ static int apply_chown(const char *path, u32 target_uid, u32 target_gid, bool is
         cmd__uid_to_name(final_uid, nu, sizeof(nu));
         cmd__gid_to_name(final_gid, ng, sizeof(ng));
         if (is_changed && (is_verbose || is_changes))
-            printf("changed ownership of '%s' from %s:%s to %s:%s\n", path, ou, og, nu, ng);
+            cmd__info_line("chown", "changed ownership of '%s' from %s:%s to %s:%s", path, ou, og, nu, ng);
         else if (is_verbose)
-            printf("ownership of '%s' retained as %s:%s\n", path, ou, og);
+            cmd__info_line("chown", "ownership of '%s' retained as %s:%s", path, ou, og);
     }
     if (is_recursive && st.is_dir)
     {
@@ -98,8 +102,7 @@ int main(int argc, char **argv)
     }
     if (!spec_str || num_files == 0)
     {
-        printf("chown: missing owner or file operand\n");
-        printf("Try 'chown --help' or 'chown /?' for more information.\n\n");
+        cmd__usage_err("chown", "missing owner or file operand");
         return 1;
     }
     char owner_str[64] = {0};
@@ -129,12 +132,12 @@ int main(int argc, char **argv)
     u32 target_gid = (u32)-1;
     if (owner_str[0] != '\0' && cmd__grp_uid(owner_str, &target_uid) != 0)
     {
-        printf("\033[31mchown:\033[0m invalid user '%s'\n\n", owner_str);
+        cmd__err("chown", "invalid user '%s'", owner_str);
         return 1;
     }
     if (group_str[0] != '\0' && cmd__grp_gid(group_str, &target_gid) != 0)
     {
-        printf("\033[31mchown:\033[0m invalid group '%s'\n\n", group_str);
+        cmd__err("chown", "invalid group '%s'", group_str);
         return 1;
     }
     int ret = 0;
@@ -143,6 +146,10 @@ int main(int argc, char **argv)
         if (apply_chown(files[i], target_uid, target_gid, is_recursive, is_verbose, is_changes) != 0)
             ret = 1;
     }
+    if (ret == 0 && is_verbose)
+        printf("\n");
+    if (ret != 0)
+        fprintf(stderr, "\n");
     return ret;
 }
 
