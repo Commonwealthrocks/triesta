@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "vmm.h"
 #include "pmm.h"
 #include "arch/smp.h"
@@ -10,6 +10,8 @@
 u64 *kern_pml4__ = 0;
 int kern_pdpt_cnt__ = 4;
 static smp_spinlock_t cow_lock__ = SMP_SPINLOCK_INIT;
+static smp_spinlock_t mmio_lock__ = SMP_SPINLOCK_INIT;
+static u64 mmio_next_va__ = 0x8000000000ULL;
 u64 *vmm__fetch_pml4(void)
 {
     u64 cr3;
@@ -41,6 +43,8 @@ u64 *mk_pml4(void)
             new_pdpt[i] = old_pdpt[i];
         new_pml4[0] = ((u64)new_pdpt & ~0xFFFULL) | (base_pml4[0] & 0xFFFULL) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
     }
+    if (base_pml4 && (base_pml4[1] & PAGE_PRESENT))
+        new_pml4[1] = base_pml4[1];
     return new_pml4;
 }
 u64 *vmm__fetch_pte(u64 *pml4, u64 vaddr)
@@ -78,6 +82,11 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
     {
         if (!(parent_pml4[i] & PAGE_PRESENT))
             continue;
+        if (i == 1)
+        {
+            new_pml4[1] = parent_pml4[1];
+            continue;
+        }
         u64 *old_pdpt = (u64 *)(parent_pml4[i] & PTE_ADDR_MASK);
         u64 *new_pdpt = (u64 *)pmm__malloc_page();
         if (!new_pdpt)
@@ -304,7 +313,7 @@ void rm_pml4(u64 *pml4)
         return;
     for (int i = 0; i < 512; i++)
     {
-        if (!(pml4[i] & PAGE_PRESENT))
+        if (!(pml4[i] & PAGE_PRESENT) || i == 1)
             continue;
         u64 *pdpt = (u64 *)(pml4[i] & PTE_ADDR_MASK);
         for (int j = 0; j < 512; j++)
@@ -362,6 +371,12 @@ void vmm__init(void)
             pdpt[g] = ((u64)pd & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE;
         }
         kern_pdpt_cnt__ = g + 1;
+    }
+    if (!(cur_pml4[1] & PAGE_PRESENT))
+    {
+        u64 *mmio_pdpt = (u64 *)pmm__malloc_page();
+        if (mmio_pdpt)
+            cur_pml4[1] = ((u64)mmio_pdpt & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_NX;
     }
     __asm__ __volatile__("mov %0, %%cr3" : : "r"((u64)cur_pml4) : "memory");
     term__print("VMM initializedk using Bootloader PML4 at 0x");
@@ -454,6 +469,36 @@ bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write)
         }
     }
     return true;
+}
+void *vmm__map_mmio(u64 phys_addr, u64 size)
+{
+    if (!kern_pml4__ || size == 0)
+        return 0;
+    u64 phys_base = phys_addr & ~0xFFFULL;
+    u64 off = phys_addr & 0xFFFULL;
+    u64 map_len = (off + size + 4095ULL) & ~0xFFFULL;
+    if (map_len < size || map_len == 0)
+        return 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&mmio_lock__, &flags);
+    u64 va_base = mmio_next_va__;
+    if (va_base + map_len < va_base || va_base + map_len > 0x10000000000ULL)
+    {
+        spin_unlock_irqrestore(&mmio_lock__, flags);
+        return 0;
+    }
+    mmio_next_va__ += map_len + PAGE_SIZE;
+    u64 mflags = PAGE_PRESENT | PAGE_WRITE | PAGE_NX | PAGE_PCD | PAGE_PWT | PAGE_MMIO;
+    for (u64 p = 0; p < map_len; p += PAGE_SIZE)
+    {
+        if (!vmm__map_page(kern_pml4__, va_base + p, phys_base + p, mflags))
+        {
+            spin_unlock_irqrestore(&mmio_lock__, flags);
+            return 0;
+        }
+    }
+    spin_unlock_irqrestore(&mmio_lock__, flags);
+    return (void *)(va_base + off);
 }
 
 // end
