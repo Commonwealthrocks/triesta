@@ -1,0 +1,5 @@
+NAME
+    hexdump - display file contents in hexadecimal and ASCII
+
+SYNOPSIS
+    hexdump [-C] [-v] [-n LENGTH] [-s OFFSET] [file...]
