@@ -47,7 +47,7 @@ struct cached_lib_page
     u64 rel_vaddr_;
     u64 flags_;
     u64 ro_phys_;
-    u8 *rw_template_;
+    u64 rw_phys_;
 };
 struct shared_lib_cache_entry
 {
