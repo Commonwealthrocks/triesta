@@ -1,5 +1,5 @@
 // ata.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "ata.h"
 #include "blkdev.h"
 #include "core/io.h"
@@ -276,6 +276,8 @@ void ata__flush_cache(int drive)
 static int ata__blk_read(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig)
 {
     int drive = (int)(u64)ctx;
+    if (cnt > 0 && (lba > 0x0FFFFFFFULL || (u64)cnt > 0x10000000ULL - lba))
+        return -err_inval;
     u32 done = 0;
     while (done < cnt)
     {
@@ -283,8 +285,8 @@ static int ata__blk_read(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig)
         if (chunk > 128U)
             chunk = 128U;
         int rc = is_contig
-            ? ata__read_sects_contig(drive, (u32)(lba + done), (u8)chunk, buf + (usize)done * 512U)
-            : ata__read_sects(drive, (u32)(lba + done), (u8)chunk, buf + (usize)done * 512U);
+                     ? ata__read_sects_contig(drive, (u32)(lba + done), (u8)chunk, buf + (usize)done * 512U)
+                     : ata__read_sects(drive, (u32)(lba + done), (u8)chunk, buf + (usize)done * 512U);
         if (rc != 0)
             return rc;
         done += chunk;
@@ -294,6 +296,8 @@ static int ata__blk_read(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig)
 static int ata__blk_write(void *ctx, u64 lba, u32 cnt, const u8 *buf)
 {
     int drive = (int)(u64)ctx;
+    if (cnt > 0 && (lba > 0x0FFFFFFFULL || (u64)cnt > 0x10000000ULL - lba))
+        return -err_inval;
     u32 done = 0;
     while (done < cnt)
     {
