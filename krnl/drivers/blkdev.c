@@ -125,29 +125,43 @@ static int blk__register_ent(int slot, bool is_part, const char *name, const cha
 static void mk_part_name(const char *parent, int part_num, char *out_name, int cap)
 {
     int i = 0;
-    while (parent[i] && i < cap - 5)
+    while (parent[i] && i < cap - 6)
     {
         out_name[i] = parent[i];
         i++;
     }
-    out_name[i++] = 'p';
-    if (part_num >= 10 && i < cap - 2)
-        out_name[i++] = (char)('0' + (part_num / 10) % 10);
     if (i < cap - 1)
-        out_name[i++] = (char)('0' + (part_num % 10));
+        out_name[i++] = 'p';
+    char digs[12];
+    int nd = 0;
+    int v = (part_num > 0) ? part_num : 0;
+    do
+    {
+        digs[nd++] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v > 0 && nd < 10);
+    while (nd > 0 && i < cap - 1)
+        out_name[i++] = digs[--nd];
     out_name[i] = '\0';
 }
 static bool has_partition(int raw_drive, u64 start_lba, u64 sect_cnt)
 {
+    irq_flags_t flags;
+    spin_lock_irqsave(&blk_lock__, &flags);
+    bool is_hit = false;
     for (int i = 0; i < BLKDEV_MAX; i++)
     {
         if (!blk_devs__[i].is_used_ || !blk_devs__[i].is_part_ || !blk_devs__[i].ctx_)
             continue;
         const struct blk_part_ctx *p = (const struct blk_part_ctx *)blk_devs__[i].ctx_;
         if (p->parent_drive_ == raw_drive && p->start_lba_ == start_lba && p->sect_cnt_ == sect_cnt)
-            return true;
+        {
+            is_hit = true;
+            break;
+        }
     }
-    return false;
+    spin_unlock_irqrestore(&blk_lock__, flags);
+    return is_hit;
 }
 static bool is_gpt_esp_guid(const u8 *guid)
 {
@@ -332,10 +346,14 @@ static int blk__unregister_parts(int raw_drive, bool is_force)
             continue;
         if (blk_devs__[i].parent_drive_ != raw_drive)
             continue;
-        if (__atomic_load_n(&blk_devs__[i].active_io_, __ATOMIC_ACQUIRE) > 0)
-            continue;
-        void *old_ctx = blk_devs__[i].ctx_;
         __atomic_store_n(&blk_devs__[i].is_used_, false, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&blk_devs__[i].active_io_, __ATOMIC_ACQUIRE) > 0)
+        {
+            spin_unlock_irqrestore(&blk_lock__, flags);
+            __asm__ __volatile__("pause");
+            spin_lock_irqsave(&blk_lock__, &flags);
+        }
+        void *old_ctx = blk_devs__[i].ctx_;
         memset(&blk_devs__[i], 0, sizeof(blk_devs__[i]));
         if (old_ctx && free_cnt < BLKDEV_MAX)
             to_free[free_cnt++] = old_ctx;
@@ -399,9 +417,23 @@ static void blk__scan_partitions(int raw_drive)
             if (ptype == 0x05U || ptype == 0x0FU || ptype == 0x85U)
             {
                 u64 ext_base = (u64)start;
+                u64 ext_end = ext_base + (u64)len;
+                if (ext_base == 0 || ext_end < ext_base || ext_end > raw_sects)
+                    continue;
                 u64 ebr_lba = ext_base;
-                for (int hop = 0; hop < 16 && ebr_lba > 0 && ebr_lba < raw_sects; hop++)
+                u64 seen_ebrs[16];
+                int seen_cnt = 0;
+                for (int hop = 0; hop < 16 && ebr_lba >= ext_base && ebr_lba < ext_end; hop++)
                 {
+                    bool is_cyc = false;
+                    for (int s = 0; s < seen_cnt; s++)
+                    {
+                        if (seen_ebrs[s] == ebr_lba)
+                            is_cyc = true;
+                    }
+                    if (is_cyc)
+                        break;
+                    seen_ebrs[seen_cnt++] = ebr_lba;
                     if (blk__read_sects(raw_drive, ebr_lba, 1, sec, false) != 0)
                         break;
                     if (sec[510] != 0x55 || sec[511] != 0xAA)
@@ -410,8 +442,10 @@ static void blk__scan_partitions(int raw_drive)
                     u8 ltype = le[4];
                     u32 lstart = rd_le32(le + 8);
                     u32 llen = rd_le32(le + 12);
-                    if (ltype != 0 && lstart > 0 && llen > 0)
-                        add_partition(raw_drive, raw_name, raw_ctrl, raw_sects, next_log++, ebr_lba + (u64)lstart, (u64)llen, ltype == 0xEFU, false);
+                    u64 pstart = ebr_lba + (u64)lstart;
+                    if (ltype != 0 && lstart > 0 && llen > 0 && pstart >= ext_base &&
+                        pstart + (u64)llen >= pstart && pstart + (u64)llen <= ext_end)
+                        add_partition(raw_drive, raw_name, raw_ctrl, raw_sects, next_log++, pstart, (u64)llen, ltype == 0xEFU, false);
                     const u8 *ne = sec + 462;
                     u32 nstart = rd_le32(ne + 8);
                     if (ne[4] == 0 || nstart == 0)
