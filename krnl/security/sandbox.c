@@ -234,6 +234,7 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_SIGPROCMASK:
     case SYS_SIGACTION:
     case SYS_SIGRETURN:
+    case SYS_SIGNAL:
     case SYS_PLEDGE:
     case SYS_UNVEIL:
     case SYS_UMASK:
@@ -304,7 +305,6 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_EXECVE:
     case SYS_FORK:
     case SYS_KILL:
-    case SYS_SIGNAL:
     case SYS_WAITPID:
     case SYS_SETSID:
     case SYS_SETPGID:
