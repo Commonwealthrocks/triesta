@@ -1,0 +1,80 @@
+// sock_internal.h
+// last updated: 17/11/2026
+#pragma once
+#include "net/socket.h"
+#include "posix/errno.h"
+#include "posix/fcntl.h"
+#include "core/task.h"
+#include "core/lock.h"
+#include "core/wait.h"
+#include "fs/vfs.h"
+#include "syscalls/syscall.h"
+#include "syscalls/uaccess.h"
+#define POLLIN_BIT         0x001
+#define POLLOUT_BIT        0x004
+#define POLLERR_BIT        0x008
+#define POLLHUP_BIT        0x010
+#define POLLNVAL_BIT       0x020
+#define UNIX_SOCK_BUF_SIZE 16384
+#define UNIX_MAX_PASS_FDS  8
+#define UNIX_MAX_FD_MSGS   16
+struct unix_fd_msg
+{
+    int count_;
+    struct vfs_node *nodes_[UNIX_MAX_PASS_FDS];
+};
+struct unix_buf
+{
+    int head_;
+    int tail_;
+    bool is_shut_rd_;
+    bool is_shut_wr_;
+    u8 data_[UNIX_SOCK_BUF_SIZE];
+    struct unix_fd_msg fd_msgs_[UNIX_MAX_FD_MSGS];
+    int fd_head_;
+    int fd_tail_;
+};
+struct unix_pair
+{
+    // locked: protects end_ and open_mask_ ->
+    smp_spinlock_t lock__;
+    struct wait_queue wq_;
+    struct unix_buf end_[2];
+    struct krnl_ucred cred_[2];
+    int open_mask_;
+};
+struct krnl_socket
+{
+    int domain_;
+    int type_;
+    int protocol_;
+    int net_idx_;
+    bool is_bound_;
+    u32 local_ip_;
+    u16 local_port_;
+    bool is_connected_;
+    bool has_conn_in_prog_;
+    u32 remote_ip_;
+    u16 remote_port_;
+    bool is_reuseaddr_;
+    bool is_keepalive_;
+    bool is_nodelay_;
+    int last_error_;
+    struct unix_pair *unix_pair_;
+    int unix_side_;
+};
+bool has_sock_signal(void);
+void sock__raise_sigpipe(void);
+int sock__alloc_fd(struct krnl_socket *ks, int sock_type_flags, int *out_fd);
+struct krnl_socket *sock__fetch_by_fd(int fd, struct vfs_node **out_node);
+int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u32 *out_src_ip, u16 *out_src_port);
+int sock__send_core(struct vfs_node *node, const u8 *kbuf, int count, int msg_flags, bool has_dest, u32 dest_ip, u16 dest_port);
+int unix__buf_used__(const struct unix_buf *b);
+void sock__rel_fd_batch(struct vfs_node **nodes, int count);
+int unix__read(struct krnl_socket *ks, u8 *out_buf, int count, bool is_nonblock, bool is_peek, struct vfs_node **out_nodes, int max_nodes, int *out_count);
+int unix__write(struct krnl_socket *ks, const u8 *buf, int count, bool is_nonblock, bool is_nosig, struct vfs_node **pass_nodes, int num_fds);
+void unix__close(struct krnl_socket *ks);
+int unix__poll_events(struct krnl_socket *ks, i16 requested_events);
+int unix__shutdown(struct krnl_socket *ks, int how);
+
+// end
