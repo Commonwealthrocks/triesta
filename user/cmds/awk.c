@@ -1,5 +1,5 @@
 // awk.c
-// last updated: 12/12/2026
+// last updated: 22/12/2026
 #include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
@@ -315,7 +315,8 @@ static void set_var(struct awk_vm *vm, const char *name, const char *key, struct
     val_free(&v->val_);
     v->val_ = nv;
 }
-static const char *ere_match_alt(const char *p, const char *pend, const char *s);
+#define AWK_RE_MAX_STEPS 200000U
+static const char *ere_match_alt(const char *p, const char *pend, const char *s, u32 *steps);
 static int ere_atom_len(const char *p, const char *pend)
 {
     if (p >= pend)
@@ -446,8 +447,11 @@ static bool is_ere_single_match(const char *p, int len, char ch)
         return is_ere_class_match(p, len, ch);
     return ch == *p;
 }
-static const char *ere_match_seq(const char *p, const char *pend, const char *s)
+static const char *ere_match_seq(const char *p, const char *pend, const char *s, u32 *steps)
 {
+    if (*steps >= AWK_RE_MAX_STEPS)
+        return NULL;
+    (*steps)++;
     if (p >= pend)
         return s;
     if (*p == '$' && p + 1 == pend)
@@ -500,14 +504,14 @@ static const char *ere_match_seq(const char *p, const char *pend, const char *s)
                     else
                         bar++;
                 }
-                const char *mid = ere_match_seq(cur, bar, s);
+                const char *mid = ere_match_seq(cur, bar, s, steps);
                 if (mid)
                 {
-                    const char *fin = ere_match_seq(rest, pend, mid);
+                    const char *fin = ere_match_seq(rest, pend, mid, steps);
                     if (fin)
                         return fin;
                 }
-                if (bar >= gend)
+                if (bar >= gend || *steps >= AWK_RE_MAX_STEPS)
                     break;
                 cur = bar + 1;
             }
@@ -515,32 +519,32 @@ static const char *ere_match_seq(const char *p, const char *pend, const char *s)
         }
         if (q == '?')
         {
-            const char *mid = ere_match_alt(gstart, gend, s);
+            const char *mid = ere_match_alt(gstart, gend, s, steps);
             if (mid)
             {
-                const char *fin = ere_match_seq(rest, pend, mid);
+                const char *fin = ere_match_seq(rest, pend, mid, steps);
                 if (fin)
                     return fin;
             }
-            return ere_match_seq(rest, pend, s);
+            return ere_match_seq(rest, pend, s, steps);
         }
         // '*' or '+' on a group
         const char *pos = s;
         int cnt = 0;
         const char *stack[256];
         stack[0] = s;
-        while (cnt < 255)
+        while (cnt < 255 && *steps < AWK_RE_MAX_STEPS)
         {
-            const char *nxt = ere_match_alt(gstart, gend, pos);
+            const char *nxt = ere_match_alt(gstart, gend, pos, steps);
             if (!nxt || nxt == pos)
                 break;
             pos = nxt;
             stack[++cnt] = pos;
         }
         int min_c = (q == '+') ? 1 : 0;
-        for (int k = cnt; k >= min_c; k--)
+        for (int k = cnt; k >= min_c && *steps < AWK_RE_MAX_STEPS; k--)
         {
-            const char *fin = ere_match_seq(rest, pend, stack[k]);
+            const char *fin = ere_match_seq(rest, pend, stack[k], steps);
             if (fin)
                 return fin;
         }
@@ -554,9 +558,9 @@ static const char *ere_match_seq(const char *p, const char *pend, const char *s)
         const char *min_s = (q == '+') ? (s + 1) : s;
         if (q == '+' && scan < min_s)
             return NULL;
-        while (scan >= min_s)
+        while (scan >= min_s && *steps < AWK_RE_MAX_STEPS)
         {
-            const char *fin = ere_match_seq(rest, pend, scan);
+            const char *fin = ere_match_seq(rest, pend, scan, steps);
             if (fin)
                 return fin;
             if (scan == min_s)
@@ -569,18 +573,20 @@ static const char *ere_match_seq(const char *p, const char *pend, const char *s)
     {
         if (*s && is_ere_single_match(p, alen, *s))
         {
-            const char *fin = ere_match_seq(rest, pend, s + 1);
+            const char *fin = ere_match_seq(rest, pend, s + 1, steps);
             if (fin)
                 return fin;
         }
-        return ere_match_seq(rest, pend, s);
+        return ere_match_seq(rest, pend, s, steps);
     }
     if (*s && is_ere_single_match(p, alen, *s))
-        return ere_match_seq(rest, pend, s + 1);
+        return ere_match_seq(rest, pend, s + 1, steps);
     return NULL;
 }
-static const char *ere_match_alt(const char *p, const char *pend, const char *s)
+static const char *ere_match_alt(const char *p, const char *pend, const char *s, u32 *steps)
 {
+    if (*steps >= AWK_RE_MAX_STEPS)
+        return NULL;
     const char *cur = p;
     while (cur <= pend)
     {
@@ -617,10 +623,10 @@ static const char *ere_match_alt(const char *p, const char *pend, const char *s)
             else
                 bar++;
         }
-        const char *res = ere_match_seq(cur, bar, s);
+        const char *res = ere_match_seq(cur, bar, s, steps);
         if (res)
             return res;
-        if (bar >= pend)
+        if (bar >= pend || *steps >= AWK_RE_MAX_STEPS)
             break;
         cur = bar + 1;
     }
@@ -631,18 +637,19 @@ static bool has_regex_span(const char *pat, const char *txt, const char **out_st
     if (!pat || !txt)
         return false;
     usize plen = strlen(pat);
+    u32 steps = 0;
     if (pat[0] == '^')
     {
-        const char *end = ere_match_alt(pat + 1, pat + plen, txt);
+        const char *end = ere_match_alt(pat + 1, pat + plen, txt, &steps);
         if (!end)
             return false;
         *out_start = txt;
         *out_end = end;
         return true;
     }
-    for (const char *p = txt;; p++)
+    for (const char *p = txt; steps < AWK_RE_MAX_STEPS; p++)
     {
-        const char *end = ere_match_alt(pat, pat + plen, p);
+        const char *end = ere_match_alt(pat, pat + plen, p, &steps);
         if (end)
         {
             *out_start = p;
@@ -1922,21 +1929,45 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
                 char spec[32];
                 int sp = 0;
                 spec[sp++] = *f++;
-                while (*f && strchr("-+ #0123456789.*", *f) && sp < 28)
+                // whitelist safe flags/width/precision; block '*' and length mods
+                while (*f && strchr("-+ #0", *f) && sp < 26)
                     spec[sp++] = *f++;
-                char conv = *f ? *f : 's';
+                while (*f >= '0' && *f <= '9' && sp < 26)
+                    spec[sp++] = *f++;
+                if (*f == '.' && sp < 26)
+                {
+                    spec[sp++] = *f++;
+                    while (*f >= '0' && *f <= '9' && sp < 26)
+                        spec[sp++] = *f++;
+                }
+                char conv = *f;
+                if (!conv)
+                    break;
                 spec[sp++] = conv;
                 spec[sp] = '\0';
-                struct awk_val av = (ai < nargs) ? args[ai++] : val_str("");
+                bool is_valid_conv = (conv == 's' || conv == 'c' ||
+                                      conv == 'd' || conv == 'i' || conv == 'u' ||
+                                      conv == 'o' || conv == 'x' || conv == 'X' ||
+                                      conv == 'f' || conv == 'F' || conv == 'e' ||
+                                      conv == 'E' || conv == 'g' || conv == 'G');
+                if (!is_valid_conv)
+                {
+                    fputs(spec, stdout);
+                    continue;
+                }
+                bool is_temp_av = (ai >= nargs);
+                struct awk_val av = !is_temp_av ? args[ai++] : val_str("");
                 if (conv == 's')
                     printf(spec, val_as_str(&av));
-                else if (conv == 'd' || conv == 'i' || conv == 'x' || conv == 'X' || conv == 'o')
+                else if (conv == 'd' || conv == 'i')
                     printf(spec, (int)val_as_num(&av));
+                else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o')
+                    printf(spec, (unsigned int)val_as_num(&av));
                 else if (conv == 'c')
                     putchar((int)val_as_num(&av));
                 else
                     printf(spec, val_as_num(&av));
-                if (ai > nargs)
+                if (is_temp_av)
                     val_free(&av);
             }
             else
