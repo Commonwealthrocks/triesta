@@ -1,5 +1,5 @@
 // sys_misc.c
-// last updated: 21/11/2026
+// last updated: 24/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -136,6 +136,7 @@ u64 sys_poweroff_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
         return (u64)-err_acces;
+    vfs__sync();
     if (arg1 == 1)
     {
         serial__puts("\nkernel: rebooting via ACPI/8042 reset...\n");
