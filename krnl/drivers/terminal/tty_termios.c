@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -17,8 +17,7 @@ static struct termios console_termios__ =
         .c_cflag = CS8 | CREAD,
         .c_lflag = ICANON | ECHO | ECHOE | ECHOK | ISIG | IEXTEN,
         .c_cc =
-            {
-                [VINTR] = 3, [VQUIT] = 28, [VERASE] = 127, [VKILL] = 21, [VEOF] = 4, [VTIME] = 0, [VMIN] = 1, [VWERASE] = 23}};
+            {[VINTR] = 3, [VQUIT] = 28, [VERASE] = 127, [VKILL] = 21, [VEOF] = 4, [VTIME] = 0, [VMIN] = 1, [VWERASE] = 23, [VSUSP] = 26}};
 static u16 ws_row__ = 0;
 static u16 ws_col__ = 0;
 static u8 canon_buf__[4096];
@@ -28,6 +27,7 @@ static int canon_pos__ = 0;
 static bool is_canon_ready__ = false;
 static smp_spinlock_t canon_lock__ = SMP_SPINLOCK_INIT;
 static bool is_canon_busy__ = false;
+static struct task *canon_owner__ = 0;
 static volatile int console_fg_pgrp__ = 0;
 void console__set_fg_pgrp(int pgid)
 {
@@ -108,6 +108,12 @@ int console__fetch_vmin(void)
 int console__fetch_vtime(void)
 {
     return console_termios__.c_cc[VTIME];
+}
+u8 console__fetch_cc(int idx)
+{
+    if (idx < 0 || idx >= NCCS)
+        return 0;
+    return console_termios__.c_cc[idx];
 }
 int console__fetch_winsize(struct winsize *out_ws)
 {
@@ -220,6 +226,14 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
         spin_lock_irqsave(&canon_lock__, &cf);
         while (is_canon_busy__)
         {
+            if (canon_owner__ && canon_owner__ != cur_task &&
+                (canon_owner__->state_ == _task_dead || canon_owner__->is_stopped_))
+            {
+                canon_len__ = 0;
+                canon_pos__ = 0;
+                is_canon_ready__ = false;
+                break;
+            }
             spin_unlock_irqrestore(&canon_lock__, cf);
             if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
                 return -err_intr;
@@ -227,6 +241,7 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
             spin_lock_irqsave(&canon_lock__, &cf);
         }
         is_canon_busy__ = true;
+        canon_owner__ = cur_task;
         spin_unlock_irqrestore(&canon_lock__, cf);
         if (!is_canon_ready__)
         {
@@ -240,10 +255,32 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
             {
                 char ch = 0;
                 int bres = kbd__fetch_char_block_ex(&ch);
+                spin_lock_irqsave(&canon_lock__, &cf);
+                if (canon_owner__ != cur_task)
+                {
+                    while (is_canon_busy__ && canon_owner__ && canon_owner__ != cur_task && canon_owner__->state_ != _task_dead && !canon_owner__->is_stopped_)
+                    {
+                        spin_unlock_irqrestore(&canon_lock__, cf);
+                        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+                            return -err_intr;
+                        task__sleep(1);
+                        spin_lock_irqsave(&canon_lock__, &cf);
+                    }
+                    is_canon_busy__ = true;
+                    canon_owner__ = cur_task;
+                    canon_len__ = 0;
+                    canon_pos__ = 0;
+                    is_canon_ready__ = false;
+                }
+                spin_unlock_irqrestore(&canon_lock__, cf);
                 if (bres < 0)
                 {
                     spin_lock_irqsave(&canon_lock__, &cf);
-                    is_canon_busy__ = false;
+                    if (canon_owner__ == cur_task)
+                    {
+                        is_canon_busy__ = false;
+                        canon_owner__ = 0;
+                    }
                     spin_unlock_irqrestore(&canon_lock__, cf);
                     return bres;
                 }
@@ -261,13 +298,9 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
                 }
                 else if (uc == 23 || (werase_ch && uc == werase_ch))
                 {
-                    while (canon_len__ > 0 &&
-                           (canon_buf__[canon_len__ - 1] == ' ' ||
-                            canon_buf__[canon_len__ - 1] == '\t'))
+                    while (canon_len__ > 0 && (canon_buf__[canon_len__ - 1] == ' ' || canon_buf__[canon_len__ - 1] == '\t'))
                         canon__pop_char__();
-                    while (canon_len__ > 0 &&
-                           canon_buf__[canon_len__ - 1] != ' ' &&
-                           canon_buf__[canon_len__ - 1] != '\t')
+                    while (canon_len__ > 0 && canon_buf__[canon_len__ - 1] != ' ' && canon_buf__[canon_len__ - 1] != '\t')
                         canon__pop_char__();
                 }
                 else if (eof_ch && uc == eof_ch)
@@ -316,7 +349,11 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
             is_canon_ready__ = false;
         }
         spin_lock_irqsave(&canon_lock__, &cf);
-        is_canon_busy__ = false;
+        if (canon_owner__ == cur_task)
+        {
+            is_canon_busy__ = false;
+            canon_owner__ = 0;
+        }
         spin_unlock_irqrestore(&canon_lock__, cf);
         return (int)read_count;
     }
