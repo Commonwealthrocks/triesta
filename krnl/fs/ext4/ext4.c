@@ -584,7 +584,7 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
         if (!last_comp[0])
         {
             spin_unlock_irqrestore(lk, ifl);
-            return -err_inval;
+            return -err_noent;
         }
         struct ext4_inode pin;
         if (ext4__read_inode(fs, parent_ino, &pin) != 0)
@@ -819,7 +819,7 @@ static int ext4__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode)
     if (rres != -err_noent || !name[0])
     {
         spin_unlock_irqrestore(lk, ifl);
-        return (rres != -err_noent) ? rres : -err_inval;
+        return rres;
     }
     struct ext4_inode pin;
     if (ext4__read_inode(fs, parent_ino, &pin) != 0)
@@ -1019,10 +1019,15 @@ static int ext4__rename(struct vfs_mount *mount, const char *old_path, const cha
         spin_unlock_irqrestore(lk, ifl);
         return r2;
     }
-    if (!old_name[0] || !new_name[0])
+    if (!old_name[0])
     {
         spin_unlock_irqrestore(lk, ifl);
-        return -err_inval;
+        return -err_busy;
+    }
+    if (!new_name[0])
+    {
+        spin_unlock_irqrestore(lk, ifl);
+        return (r2 == -err_noent) ? -err_noent : -err_busy;
     }
     if (r2 == 0 && new_ino == old_ino)
     {
@@ -1458,7 +1463,7 @@ static int ext4__link(struct vfs_mount *mount, const char *old_path, const char 
     if (r2 != -err_noent || !name[0])
     {
         spin_unlock_irqrestore(lk, ifl);
-        return (r2 != -err_noent) ? r2 : -err_inval;
+        return r2;
     }
     struct ext4_inode pin;
     if (ext4__read_inode(fs, parent_ino, &pin) != 0)
@@ -1521,7 +1526,7 @@ static int ext4__symlink(struct vfs_mount *mount, const char *target, const char
     if (rres != -err_noent || !name[0])
     {
         spin_unlock_irqrestore(lk, ifl);
-        return (rres != -err_noent) ? rres : -err_inval;
+        return rres;
     }
     struct ext4_inode pin;
     if (ext4__read_inode(fs, parent_ino, &pin) != 0)
