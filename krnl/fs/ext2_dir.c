@@ -1,5 +1,5 @@
 // ext2_dir.c
-// last updated: 04/12/2026
+// last updated: 07/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "custody.h"
@@ -54,9 +54,15 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
     u32 dir_sz = dir_inode->i_size_;
     u32 off = 0;
     usize target_len = strlen(name);
-    u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
+    bool is_owned_buf = false;
+    u8 *block_buf = fs->dir_scratch_;
     if (!block_buf)
-        return -err_nomem;
+    {
+        block_buf = (u8 *)malloc_kern(fs->blk_sz_);
+        if (!block_buf)
+            return -err_nomem;
+        is_owned_buf = true;
+    }
     while (off < dir_sz)
     {
         u32 block_idx = off / fs->blk_sz_;
@@ -68,7 +74,8 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
         }
         if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
         {
-            mfree_kern(block_buf);
+            if (is_owned_buf)
+                mfree_kern(block_buf);
             return -err_io;
         }
         u32 in_block_off = 0;
@@ -104,7 +111,8 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
                         *out_ino = entry->inode_;
                     if (out_type)
                         *out_type = entry->file_type_;
-                    mfree_kern(block_buf);
+                    if (is_owned_buf)
+                        mfree_kern(block_buf);
                     return 0;
                 }
             }
@@ -112,7 +120,8 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
         }
         off += fs->blk_sz_;
     }
-    mfree_kern(block_buf);
+    if (is_owned_buf)
+        mfree_kern(block_buf);
     return -err_noent;
 }
 int ext2__read_symlink_target(struct ext2_fs_info *fs, struct ext2_inode *inode, char *out_buf, int buf_cap)
@@ -191,18 +200,30 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
 {
     if (depth > EXT2_MAX_SYMLINK_DEPTH)
         return -err_loop;
-    if (follow_last && depth == 0 && !out_resolved && path && is_ext2_custody_ancestors_ok(fs, path))
+    if (depth == 0 && path && path[0] == '/' && is_ext2_custody_ancestors_ok(fs, path))
     {
-        int cres = custody__grp(fs, path, out_ino, out_inode);
+        u32 hit_ino = 0;
+        struct ext2_inode hit_inode;
+        int cres = custody__grp(fs, path, &hit_ino, &hit_inode);
         if (cres == 0)
         {
-            if (out_ino && out_inode)
+            struct ext2_incore_inode *ic = ext2__find_incore__(fs, hit_ino);
+            if (ic)
+                hit_inode = ic->inode_;
+            bool is_link = ((hit_inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFLNK);
+            if (!is_link || !follow_last)
             {
-                struct ext2_incore_inode *ic = ext2__find_incore__(fs, *out_ino);
-                if (ic)
-                    *out_inode = ic->inode_;
+                if (out_ino)
+                    *out_ino = hit_ino;
+                if (out_inode)
+                    *out_inode = hit_inode;
+                if (out_resolved && resolved_cap > 0)
+                {
+                    strncpy(out_resolved, path, (usize)(resolved_cap - 1));
+                    out_resolved[resolved_cap - 1] = '\0';
+                }
+                return 0;
             }
-            return 0;
         }
         if (cres > 0)
             return -err_noent;
@@ -251,7 +272,7 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
         u8 type = 0;
         if (ext2__grp_dir(fs, &curr_inode, token, &next_ino, &type) != 0)
         {
-            if (follow_last && depth == 0)
+            if (depth == 0 && path && path[0] == '/')
                 custody__insert_neg(fs, path);
             return -err_noent;
         }
@@ -322,6 +343,8 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
                 if (cl > 1 || cur_dir[0] != '/')
                     strcat(cur_dir, "/");
                 strcat(cur_dir, token);
+                if (depth == 0 && !is_last && (curr_inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFDIR)
+                    custody__insert(fs, cur_dir, curr_ino, &curr_inode);
             }
         }
     }
@@ -337,7 +360,7 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
         strncpy(out_resolved, cur_dir, (usize)(resolved_cap - 1));
         out_resolved[resolved_cap - 1] = '\0';
     }
-    if (follow_last && depth == 0 && path)
+    if (depth == 0 && path && path[0] == '/' && strstr(path, "/.") == 0)
         custody__insert(fs, path, curr_ino, &curr_inode);
     return 0;
 }
