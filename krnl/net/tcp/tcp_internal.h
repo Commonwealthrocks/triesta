@@ -1,5 +1,5 @@
 // tcp_internal.h
-// last updated: 13/12/2026
+// last updated: 17/12/2026
 #pragma once
 #include "net/tcp.h"
 #include "net/net.h"
@@ -52,6 +52,7 @@ struct tcp_socket
     bool has_fin_pending_;
     int so_error_;
     bool has_reset_rx_;
+    bool is_orphaned_;
 };
 // locked: protected by net__lock ->
 extern struct tcp_socket *tcp_sockets__;
