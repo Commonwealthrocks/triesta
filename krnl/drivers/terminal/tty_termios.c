@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -50,7 +50,7 @@ void console__wait_unpaused(void)
 {
     while (__atomic_load_n(&is_console_paused__, __ATOMIC_ACQUIRE))
     {
-        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        if (cur_task && (task__pending_unblocked(cur_task)))
             break;
         if (cur_task && cur_task->is_ring3_)
             task__sleep(2);
@@ -67,12 +67,12 @@ int console__check_bg_read(void)
         int fg = console__fetch_fg_pgrp();
         if (fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
             return 0;
-        bool is_ign = (cur_task->sig_handlers_[21] == (void (*)(int))1);
+        bool is_ign = (task__sig_handlers(cur_task)[21] == (void (*)(int))1);
         bool is_blk = ((cur_task->blocked_signals_ & (1U << 21)) != 0);
         if (is_ign || is_blk)
             return -err_io;
         task__send_sig_pgrp(cur_task->pgid_, 21);
-        if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
+        if (task__pending_unblocked(cur_task))
             return -err_intr;
     }
 }
@@ -85,12 +85,12 @@ int console__check_bg_write(void)
         int fg = console__fetch_fg_pgrp();
         if (fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
             return 0;
-        bool is_ign = (cur_task->sig_handlers_[22] == (void (*)(int))1);
+        bool is_ign = (task__sig_handlers(cur_task)[22] == (void (*)(int))1);
         bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
         if (is_ign || is_blk)
             return 0;
         task__send_sig_pgrp(cur_task->pgid_, 22);
-        if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
+        if (task__pending_unblocked(cur_task))
             return -err_intr;
     }
 }
@@ -103,12 +103,12 @@ int console__check_bg_tcset(void)
         int fg = console__fetch_fg_pgrp();
         if (fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
             return 0;
-        bool is_ign = (cur_task->sig_handlers_[22] == (void (*)(int))1);
+        bool is_ign = (task__sig_handlers(cur_task)[22] == (void (*)(int))1);
         bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
         if (is_ign || is_blk)
             return 0;
         task__send_sig_pgrp(cur_task->pgid_, 22);
-        if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
+        if (task__pending_unblocked(cur_task))
             return -err_intr;
     }
 }
@@ -313,7 +313,7 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
                 }
                 break;
             }
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && (task__pending_unblocked(cur_task)))
                 return -err_intr;
             if (timer_ticks__ - start_tick >= timeout_ticks)
                 break;
@@ -336,7 +336,7 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
                 break;
             }
             spin_unlock_irqrestore(&canon_lock__, cf);
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && (task__pending_unblocked(cur_task)))
                 return -err_intr;
             task__sleep(1);
             spin_lock_irqsave(&canon_lock__, &cf);
@@ -362,7 +362,7 @@ int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
                     while (is_canon_busy__ && canon_owner__ && canon_owner__ != cur_task && canon_owner__->state_ != _task_dead && !canon_owner__->is_stopped_)
                     {
                         spin_unlock_irqrestore(&canon_lock__, cf);
-                        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+                        if (cur_task && (task__pending_unblocked(cur_task)))
                             return -err_intr;
                         task__sleep(1);
                         spin_lock_irqsave(&canon_lock__, &cf);
