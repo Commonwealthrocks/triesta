@@ -328,6 +328,23 @@ static int dev__node_ioctl(struct vfs_node *node, u64 req, void *arg)
         }
         if (req == TIOCSCTTY)
             return 0;
+        if (req == TIOCSPGRP)
+        {
+            if (!arg)
+                return -err_fault;
+            console__set_fg_pgrp(*(const int *)arg);
+            return 0;
+        }
+        if (req == TIOCGPGRP)
+        {
+            if (!arg)
+                return -err_fault;
+            int pg = console__fetch_fg_pgrp();
+            if (pg <= 0 && fg_task__ && fg_task__->state_ != _task_dead)
+                pg = (fg_task__->pgid_ > 0) ? fg_task__->pgid_ : fg_task__->pid_;
+            *(int *)arg = pg;
+            return 0;
+        }
         return -err_notty;
     }
     return -err_noent;
