@@ -641,6 +641,71 @@ static void ramfs__node_close(struct vfs_node *node)
     }
     spin_unlock_irqrestore(&ramfs_lock__, flags);
 }
+static int ramfs__node_fchmod(struct vfs_node *node, u32 mode)
+{
+    if (!node || !node->ptr_)
+        return -err_badf;
+    struct ramfs_inode *e = (struct ramfs_inode *)node->ptr_;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ramfs_lock__, &flags);
+    if (!e->is_used_)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, flags);
+        return -err_badf;
+    }
+    if (e->flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, flags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
+        (u32)cur_task->euid_ != e->uid_)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, flags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        mode &= ~06000U;
+    e->mode_ = mode & 07777U;
+    e->mtime_ = ext2__fetch_unix_time();
+    node->mode_ = (node->mode_ & ~07777U) | (e->mode_ & 07777U);
+    node->mtime_ = e->mtime_;
+    spin_unlock_irqrestore(&ramfs_lock__, flags);
+    return 0;
+}
+static int ramfs__node_fchown(struct vfs_node *node, u32 uid, u32 gid)
+{
+    if (!node || !node->ptr_)
+        return -err_badf;
+    struct ramfs_inode *e = (struct ramfs_inode *)node->ptr_;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ramfs_lock__, &flags);
+    if (!e->is_used_)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, flags);
+        return -err_badf;
+    }
+    if (e->flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, flags);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, flags);
+        return -err_perm;
+    }
+    if (uid != (u32)-1)
+        e->uid_ = uid;
+    if (gid != (u32)-1)
+        e->gid_ = gid;
+    e->mtime_ = ext2__fetch_unix_time();
+    node->uid_ = e->uid_;
+    node->gid_ = e->gid_;
+    node->mtime_ = e->mtime_;
+    spin_unlock_irqrestore(&ramfs_lock__, flags);
+    return 0;
+}
 static int ramfs__node_truncate(struct vfs_node *node, u32 new_sz)
 {
     if (!node || !node->ptr_)
@@ -808,6 +873,9 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
         }
         if (flags & O_TRUNC)
         {
+            if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+                ramfs_inodes__[idx].mode_ &= ~06000U;
+            ramfs_inodes__[idx].mtime_ = ext2__fetch_unix_time();
             ramfs__free_file_pages__(&ramfs_inodes__[idx]);
             ramfs_inodes__[idx].size_ = 0;
         }
@@ -832,6 +900,8 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
     node->write_ = ramfs__node_write;
     node->close_ = ramfs__node_close;
     node->truncate_ = ramfs__node_truncate;
+    node->fchmod_ = ramfs__node_fchmod;
+    node->fchown_ = ramfs__node_fchown;
     node->ptr_ = &ramfs_inodes__[idx];
     ramfs_inodes__[idx].open_refs_++;
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
