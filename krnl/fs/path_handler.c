@@ -1,5 +1,5 @@
 // path_handler.c
-// last updated: 26/11/2026
+// last updated: 28/11/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
@@ -410,7 +410,7 @@ static void path__apply_posix_aliases(char *path, int out_sz)
 }
 static void path__rewrite_c_drive_alias(char *path, int out_sz)
 {
-    const char *pfx = "/System/Drives/c";
+    const char *pfx = "/system/drives/c";
     int plen = 16;
     for (int i = 0; i < plen; i++)
     {
@@ -509,6 +509,25 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
     char drv_label[12] = {0};
     char drv_id[12] = {0};
     bool has_drv = path__parse_drive_prefix(in_path, &pfx_len, drv_label, sizeof(drv_label), drv_id, sizeof(drv_id));
+    if (!has_drv && is_sep(in_path[0]))
+    {
+        const char *trimmed = in_path;
+        while (is_sep(*trimmed))
+            trimmed++;
+        int sub_pfx = 0;
+        if (path__parse_drive_prefix(trimmed, &sub_pfx, drv_label, sizeof(drv_label), drv_id, sizeof(drv_id)) &&
+            (trimmed[sub_pfx] == '\0' || is_sep(trimmed[sub_pfx])))
+        {
+            has_drv = true;
+            in_path = trimmed;
+            pfx_len = sub_pfx;
+        }
+        else
+        {
+            drv_label[0] = '\0';
+            drv_id[0] = '\0';
+        }
+    }
     const char *dev_prefix = has_drv ? (in_path + pfx_len) : in_path;
     while (*dev_prefix == '/' || *dev_prefix == '\\')
         dev_prefix++;
