@@ -1,5 +1,5 @@
 // cat.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -22,7 +22,7 @@ int main(int argc, char **argv)
         }
         if (!end_opts)
         {
-            if (strcmp(argv[i], "-n") == 0 || cmd__match_slash_ci(argv[i], "n"))
+            if (strcmp(argv[i], "-n") == 0)
             {
                 is_numbered = true;
                 continue;
@@ -33,9 +33,9 @@ int main(int argc, char **argv)
             {
                 static const char *const usage[] = {"cat [options] [files...]"};
                 static const struct cmd_opt_doc opts[] = {
-                    {"-n, /n, /N", "number all output lines"},
+                    {"-n", "number all output lines"},
                     {"-u", "unbuffered output (POSIX)"},
-                    {"-h, --help, /?, /h", "display this help and exit"}};
+                    {"-h, --help", "display this help and exit"}};
                 static const struct cmd_help_spec spec = {"cat", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
                 cmd__print_help(&spec);
                 return 0;
