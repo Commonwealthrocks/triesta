@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
@@ -125,7 +125,7 @@ struct vfs_fs_ops
     int (*chown_)(struct vfs_mount *mount, const char *path, u32 uid, u32 gid);
     int (*get_flags_)(struct vfs_mount *mount, const char *path, u32 *out_flags);
     int (*set_flags_)(struct vfs_mount *mount, const char *path, u32 flags);
-    int (*utime_)(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime);
+    int (*utime_)(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime, bool is_follow);
     int (*link_)(struct vfs_mount *mount, const char *old_path, const char *new_path);
     int (*symlink_)(struct vfs_mount *mount, const char *target, const char *link_path);
     int (*readlink_)(struct vfs_mount *mount, const char *path, char *out_buf, int max_len);
@@ -208,6 +208,7 @@ int vfs__pwrite_node(struct vfs_node *node, const u8 *buf, int count, u64 off);
 int vfs__getflags(const char *path, u32 *out_flags);
 int vfs__setflags(const char *path, u32 flags);
 int vfs__utime(const char *path, u32 atime, u32 mtime);
+int vfs__utime_ex(const char *path, u32 atime, u32 mtime, bool is_follow);
 int vfs__access(const char *path, int mode);
 int vfs__access_abs(const char *safe_path, int mode);
 void vfs__sync(void);
