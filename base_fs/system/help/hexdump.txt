@@ -1,0 +1,6 @@
+NAME
+    hexdump - inspect file contents in hexadecimal and ASCII
+
+SYNOPSIS
+    hexdump <file>
+
