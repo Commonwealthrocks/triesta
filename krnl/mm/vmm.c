@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "vmm.h"
 #include "heap.h"
 #include "page_cache.h"
@@ -397,10 +397,13 @@ static bool vmm__map_page_locked(u64 *pml4, u64 vaddr, u64 paddr, u64 flags, u64
         pt[pt_idx] = (paddr & PTE_ADDR_MASK) | (flags & ~(PAGE_PRESENT | PAGE_USER));
     else
         pt[pt_idx] = (paddr & PTE_ADDR_MASK) | flags | PAGE_PRESENT;
-    u64 cur_cr3;
-    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cur_cr3));
-    if (pml4 == kern_pml4__ || (cur_cr3 & PTE_ADDR_MASK) == ((u64)pml4 & PTE_ADDR_MASK))
-        __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
+    if (old_pte & PAGE_PRESENT)
+    {
+        u64 cur_cr3;
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(cur_cr3));
+        if (pml4 == kern_pml4__ || (cur_cr3 & PTE_ADDR_MASK) == ((u64)pml4 & PTE_ADDR_MASK))
+            __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
+    }
     return true;
 }
 bool vmm__try_map_fault_page(u64 *pml4, u64 fault_addr, u64 phys_addr, u64 page_flags)
@@ -873,7 +876,6 @@ int vmm__mprotect_pages_opt(u64 *pml4, u64 addr, u64 num_pages, bool can_user, b
             val |= PAGE_NX;
         *pte = val;
         has_modified = true;
-        __asm__ __volatile__("invlpg (%0)" : : "r"(page_vaddr) : "memory");
     }
     spin_unlock_irqrestore(&cow_lock__, flags);
     if (has_modified || df_cnt > 0)
