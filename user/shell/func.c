@@ -1,0 +1,212 @@
+// func.c
+// last updated: 04/12/2026
+#include "shell.h"
+#include <ctype.h>
+#include <stdlib.h>
+#define SHELL_MAX_FUNCS 512
+struct shell_func_ent
+{
+    char name_[64];
+    char *body_;
+};
+static struct shell_func_ent shell_funcs__[SHELL_MAX_FUNCS];
+static int shell_func_cnt__ = 0;
+static bool is_func_ident_char(char c, bool is_first)
+{
+    return is_first ? (isalpha((u8)c) || c == '_') : (isalnum((u8)c) || c == '_');
+}
+bool ctrl__is_func_hdr_prefix(const char *s, int len)
+{
+    int i = 0;
+    bool has_kw = false;
+    while (i < len && (s[i] == ' ' || s[i] == '\t'))
+        i++;
+    if (i + 8 < len && strncmp(s + i, "function", 8) == 0 && (s[i + 8] == ' ' || s[i + 8] == '\t'))
+    {
+        has_kw = true;
+        i += 8;
+        while (i < len && (s[i] == ' ' || s[i] == '\t'))
+            i++;
+    }
+    if (i >= len || !is_func_ident_char(s[i], true))
+        return false;
+    while (i < len && is_func_ident_char(s[i], false))
+        i++;
+    while (i < len && (s[i] == ' ' || s[i] == '\t'))
+        i++;
+    if (i < len && s[i] == '(')
+    {
+        i++;
+        while (i < len && (s[i] == ' ' || s[i] == '\t'))
+            i++;
+        if (i >= len || s[i] != ')')
+            return false;
+        i++;
+    }
+    else if (!has_kw)
+    {
+        return false;
+    }
+    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n'))
+        i++;
+    return i == len;
+}
+bool ctrl__parse_func_def(const char *s, char *out_name, usize name_cap, int *out_body_start, int *out_body_end)
+{
+    int i = 0;
+    bool has_func_kw = false;
+    while (s[i] == ' ' || s[i] == '\t')
+        i++;
+    if (strncmp(s + i, "function", 8) == 0 && (s[i + 8] == ' ' || s[i + 8] == '\t'))
+    {
+        has_func_kw = true;
+        i += 8;
+        while (s[i] == ' ' || s[i] == '\t')
+            i++;
+    }
+    if (!is_func_ident_char(s[i], true))
+        return false;
+    int ns = i;
+    while (is_func_ident_char(s[i], false))
+        i++;
+    int nlen = i - ns;
+    if (nlen <= 0 || (usize)nlen >= name_cap)
+        return false;
+    while (s[i] == ' ' || s[i] == '\t')
+        i++;
+    if (s[i] == '(')
+    {
+        i++;
+        while (s[i] == ' ' || s[i] == '\t')
+            i++;
+        if (s[i] != ')')
+            return false;
+        i++;
+    }
+    else if (!has_func_kw)
+    {
+        return false;
+    }
+    for (;;)
+    {
+        while (s[i] == ' ' || s[i] == '\t' || s[i] == '\n')
+            i++;
+        if (s[i] == '#')
+        {
+            while (s[i] && s[i] != '\n')
+                i++;
+            continue;
+        }
+        break;
+    }
+    if (s[i] != '{')
+        return false;
+    int brace_open = i;
+    i++;
+    int depth = 1;
+    char q = 0;
+    bool is_in_bt = false;
+    while (s[i] && depth > 0)
+    {
+        char c = s[i++];
+        if (q)
+        {
+            if (q == '"' && c == '\\' && s[i])
+                i++;
+            else if (c == q)
+                q = 0;
+        }
+        else if (is_in_bt)
+        {
+            if (c == '\\' && s[i])
+                i++;
+            else if (c == '`')
+                is_in_bt = false;
+        }
+        else if (c == '\\' && s[i])
+        {
+            i++;
+        }
+        else if (c == '\'' || c == '"')
+        {
+            q = c;
+        }
+        else if (c == '`')
+        {
+            is_in_bt = true;
+        }
+        else if (c == '#' && (i - 1 == brace_open + 1 || s[i - 2] == ' ' || s[i - 2] == '\t' || s[i - 2] == '\n' || s[i - 2] == ';'))
+        {
+            while (s[i] && s[i] != '\n')
+                i++;
+        }
+        else if (c == '{')
+            depth++;
+        else if (c == '}')
+            depth--;
+    }
+    if (depth != 0)
+        return false;
+    memcpy(out_name, s + ns, (usize)nlen);
+    out_name[nlen] = '\0';
+    *out_body_start = brace_open + 1;
+    *out_body_end = i - 1;
+    return true;
+}
+void ctrl__store_func(const char *name, const char *body, int len)
+{
+    for (int i = 0; i < shell_func_cnt__; i++)
+    {
+        if (strcmp(shell_funcs__[i].name_, name) == 0)
+        {
+            free(shell_funcs__[i].body_);
+            shell_funcs__[i].body_ = ctrl__dup_slice(body, 0, len);
+            return;
+        }
+    }
+    if (shell_func_cnt__ < SHELL_MAX_FUNCS)
+    {
+        snprintf(shell_funcs__[shell_func_cnt__].name_, sizeof(shell_funcs__[0].name_), "%s", name);
+        shell_funcs__[shell_func_cnt__].body_ = ctrl__dup_slice(body, 0, len);
+        shell_func_cnt__++;
+    }
+}
+bool shell__is_func_defined(const char *name)
+{
+    if (!name || !name[0])
+        return false;
+    for (int i = 0; i < shell_func_cnt__; i++)
+    {
+        if (strcmp(shell_funcs__[i].name_, name) == 0)
+            return true;
+    }
+    return false;
+}
+bool shell__try_call_func(const char *cmd, int argc, char **argv, int *out_rc)
+{
+    if (!cmd || !cmd[0])
+        return false;
+    for (int i = 0; i < shell_func_cnt__; i++)
+    {
+        if (strcmp(shell_funcs__[i].name_, cmd) == 0)
+        {
+            struct shell_pos_frame pos_frame;
+            shell__push_pos_args(&pos_frame, (argc > 1) ? (argc - 1) : 0, (argc > 1) ? &argv[1] : NULL);
+            bool was_returning = shell_func_returning__;
+            int saved_code = shell_func_retcode__;
+            shell_func_returning__ = false;
+            shell_func_retcode__ = 0;
+            int rc = shell__exec_posix_block(shell_funcs__[i].body_ ? shell_funcs__[i].body_ : "");
+            if (shell_func_returning__)
+                rc = shell_func_retcode__;
+            shell__pop_pos_args(&pos_frame);
+            shell_func_returning__ = was_returning;
+            shell_func_retcode__ = saved_code;
+            *out_rc = rc;
+            return true;
+        }
+    }
+    return false;
+}
+
+// end
