@@ -94,14 +94,19 @@ void ata__init_bmide(u16 bm_base)
     bmide_base__ = bm_base;
 }
 // locked: caller holds ata_lock__ ->
-static int ata__dma_rw__(int drive, u32 lba, u8 sec_cnt, void *buf, bool is_write)
+static int ata__dma_rw__(int drive, u32 lba, u8 sec_cnt, void *buf, bool is_write, bool contig_ok)
 {
     if (!bmide_base__ || !bmide_prdt__ || !bmide_bounce__ || sec_cnt < 2 || sec_cnt > 128)
         return -err_inval;
     u32 total_bytes = (u32)sec_cnt * 512U;
+    u64 buf_addr = (u64)buf;
+    bool direct = (!is_write && contig_ok &&
+                   buf_addr >= 0x100000ULL &&
+                   buf_addr + total_bytes <= 0x100000000ULL &&
+                   (buf_addr & 0x3ULL) == 0);
     if (is_write)
         memcpy(bmide_bounce__, buf, total_bytes);
-    u64 phys = (u64)bmide_bounce__;
+    u64 phys = direct ? buf_addr : (u64)bmide_bounce__;
     u32 rem = total_bytes;
     int prdt_idx = 0;
     while (rem > 0)
@@ -160,16 +165,16 @@ static int ata__dma_rw__(int drive, u32 lba, u8 sec_cnt, void *buf, bool is_writ
     outb(bm_port + 2, 0x06);
     if (!ok)
         return -err_io;
-    if (!is_write)
+    if (!is_write && !direct)
         memcpy(buf, bmide_bounce__, total_bytes);
     return 0;
 }
-int ata__read_sects(int drive, u32 lba, u8 sec_cnt, u8 *buf)
+static int ata__read_sects_opt__(int drive, u32 lba, u8 sec_cnt, u8 *buf, bool contig_ok)
 {
     irq_flags_t flags;
     spin_lock_irqsave(&ata_lock__, &flags);
     if (sec_cnt >= 2 && sec_cnt <= 128 &&
-        ata__dma_rw__(drive, lba, sec_cnt, buf, false) == 0)
+        ata__dma_rw__(drive, lba, sec_cnt, buf, false, contig_ok) == 0)
     {
         spin_unlock_irqrestore(&ata_lock__, flags);
         csprng__add_entropy_u64(((u64)lba << 8) ^ (u64)sec_cnt);
@@ -201,12 +206,20 @@ int ata__read_sects(int drive, u32 lba, u8 sec_cnt, u8 *buf)
     spin_unlock_irqrestore(&ata_lock__, flags);
     return 0;
 }
+int ata__read_sects(int drive, u32 lba, u8 sec_cnt, u8 *buf)
+{
+    return ata__read_sects_opt__(drive, lba, sec_cnt, buf, false);
+}
+int ata__read_sects_contig(int drive, u32 lba, u8 sec_cnt, u8 *buf)
+{
+    return ata__read_sects_opt__(drive, lba, sec_cnt, buf, true);
+}
 int ata__write_sects(int drive, u32 lba, u8 sec_cnt, const u8 *buf)
 {
     irq_flags_t flags;
     spin_lock_irqsave(&ata_lock__, &flags);
     if (sec_cnt >= 2 && sec_cnt <= 128 &&
-        ata__dma_rw__(drive, lba, sec_cnt, (void *)buf, true) == 0)
+        ata__dma_rw__(drive, lba, sec_cnt, (void *)buf, true, false) == 0)
     {
         spin_unlock_irqrestore(&ata_lock__, flags);
         return 0;
