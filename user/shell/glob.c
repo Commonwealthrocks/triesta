@@ -1,17 +1,56 @@
 // glob.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "shell.h"
+static char glob_lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+}
+static bool glob__match_class(const char **pat_io, char ch)
+{
+    const char *p = *pat_io + 1;
+    bool neg = false;
+    if (*p == '!' || *p == '^')
+    {
+        neg = true;
+        p++;
+    }
+    char lc = glob_lower(ch);
+    bool matched = false;
+    bool first = true;
+    while (*p && (*p != ']' || first))
+    {
+        first = false;
+        if (p[1] == '-' && p[2] && p[2] != ']')
+        {
+            char lo = glob_lower(p[0]);
+            char hi = glob_lower(p[2]);
+            if (lo > hi)
+            {
+                char t = lo;
+                lo = hi;
+                hi = t;
+            }
+            if (lc >= lo && lc <= hi)
+                matched = true;
+            p += 3;
+        }
+        else
+        {
+            if (lc == glob_lower(*p))
+                matched = true;
+            p++;
+        }
+    }
+    if (*p != ']')
+        return false;
+    *pat_io = p + 1;
+    return neg ? !matched : matched;
+}
 bool has_prefix_ci(const char *str, const char *prefix)
 {
     while (*prefix)
     {
-        char c1 = *str++;
-        char c2 = *prefix++;
-        if (c1 >= 'a' && c1 <= 'z')
-            c1 -= 32;
-        if (c2 >= 'a' && c2 <= 'z')
-            c2 -= 32;
-        if (c1 != c2)
+        if (glob_lower(*str++) != glob_lower(*prefix++))
             return false;
     }
     return true;
@@ -27,7 +66,9 @@ bool has_prefix(const char *str, const char *prefix)
 }
 bool is_glob_match(const char *pat, const char *str)
 {
-    while (*pat)
+    const char *star_p = NULL;
+    const char *star_s = NULL;
+    while (*str)
     {
         if (*pat == '*')
         {
@@ -35,36 +76,53 @@ bool is_glob_match(const char *pat, const char *str)
                 pat++;
             if (!*pat)
                 return true;
-            while (*str)
+            star_p = pat;
+            star_s = str;
+            continue;
+        }
+        if (*pat == '?')
+        {
+            pat++;
+            str++;
+            continue;
+        }
+        if (*pat == '[')
+        {
+            const char *next_pat = pat;
+            if (strchr(pat + 1, ']') != NULL)
             {
-                if (is_glob_match(pat, str))
-                    return true;
-                str++;
+                if (glob__match_class(&next_pat, *str))
+                {
+                    pat = next_pat;
+                    str++;
+                    continue;
+                }
+                if (star_p)
+                {
+                    pat = star_p;
+                    str = ++star_s;
+                    continue;
+                }
+                return false;
             }
-            return false;
         }
-        else if (*pat == '?')
+        if (glob_lower(*pat) == glob_lower(*str))
         {
-            if (!*str)
-                return false;
             pat++;
             str++;
+            continue;
         }
-        else
+        if (star_p)
         {
-            char c1 = *pat;
-            char c2 = *str;
-            if (c1 >= 'a' && c1 <= 'z')
-                c1 -= 32;
-            if (c2 >= 'a' && c2 <= 'z')
-                c2 -= 32;
-            if (c1 != c2)
-                return false;
-            pat++;
-            str++;
+            pat = star_p;
+            str = ++star_s;
+            continue;
         }
+        return false;
     }
-    return *str == '\0';
+    while (*pat == '*')
+        pat++;
+    return *pat == '\0';
 }
 bool is_entry_glob_match(const char *pat, const char *name)
 {
@@ -91,7 +149,7 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
     bool has_wildcard = false;
     for (const char *p = token; *p; p++)
     {
-        if (*p == '*' || *p == '?')
+        if (*p == '*' || *p == '?' || (*p == '[' && strchr(p + 1, ']') != NULL))
         {
             has_wildcard = true;
             break;
@@ -113,9 +171,23 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
     char prefix[256];
     if (last_slash == -1)
     {
-        strcpy(dir_path, ".");
-        strcpy(pattern, token);
-        prefix[0] = '\0';
+        const char *colon = strchr(token, ':');
+        if (colon && colon > token && (colon - token) <= 6)
+        {
+            usize dlen = (usize)(colon - token + 1);
+            memcpy(dir_path, token, dlen);
+            dir_path[dlen] = '\\';
+            dir_path[dlen + 1] = '\0';
+            memcpy(prefix, token, dlen);
+            prefix[dlen] = '\0';
+            strcpy(pattern, colon + 1);
+        }
+        else
+        {
+            strcpy(dir_path, ".");
+            strcpy(pattern, token);
+            prefix[0] = '\0';
+        }
     }
     else
     {
@@ -125,6 +197,16 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
             dir_path[1] = '\0';
             prefix[0] = token[0];
             prefix[1] = '\0';
+        }
+        else if (last_slash > 0 && token[last_slash - 1] == ':')
+        {
+            for (int i = 0; i <= last_slash; i++)
+            {
+                dir_path[i] = token[i];
+                prefix[i] = token[i];
+            }
+            dir_path[last_slash + 1] = '\0';
+            prefix[last_slash + 1] = '\0';
         }
         else
         {
