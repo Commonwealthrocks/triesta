@@ -247,6 +247,7 @@ void rm_task(struct task *t);
 int task__kill(struct task *task);
 int task__kill_pid(int pid);
 int task__oom_kill_largest(void);
+u64 task__oom_kill_count(void);
 int task__send_sig(struct task *task, int signum);
 int task__send_sig_async(struct task *task, int signum);
 int task__send_sig_pid(int pid, int signum);
