@@ -34,11 +34,11 @@ char *proc__gen_pid_status(int pid, u32 *out_len)
     proc__buf_append(&pb, s.cmdline_[0] ? s.cmdline_ : "<kernel>");
     proc__buf_append(&pb, "\nState:\t");
     proc__buf_append(&pb, st_str);
-    proc__buf_append(&pb, "\nPid:\t");
+    proc__buf_append(&pb, "\nPID:\t");
     proc__buf_append_num(&pb, (u64)s.pid_, 10);
-    proc__buf_append(&pb, "\nPPid:\t");
+    proc__buf_append(&pb, "\nPPID:\t");
     proc__buf_append_num(&pb, (u64)s.ppid_, 10);
-    proc__buf_append(&pb, "\nUid:\t");
+    proc__buf_append(&pb, "\nUID:\t");
     proc__buf_append_num(&pb, s.uid_, 10);
     proc__buf_append(&pb, "\t");
     proc__buf_append_num(&pb, s.euid_, 10);
@@ -46,14 +46,14 @@ char *proc__gen_pid_status(int pid, u32 *out_len)
     proc__buf_append_num(&pb, s.suid_, 10);
     proc__buf_append(&pb, "\t");
     proc__buf_append_num(&pb, s.euid_, 10);
-    proc__buf_append(&pb, "\nGid:\t");
+    proc__buf_append(&pb, "\nGID:\t");
     proc__buf_append_num(&pb, s.gid_, 10);
     bool is_redacted = (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 && (u32)cur_task->euid_ != s.euid_);
     proc__buf_append(&pb, "\nUser:\t");
     proc__buf_append(&pb, uname);
-    proc__buf_append(&pb, "\nCwd:\t");
+    proc__buf_append(&pb, "\nCWD:\t");
     proc__buf_append(&pb, is_redacted ? "(redacted)" : (s.cwd_[0] ? s.cwd_ : "/"));
-    proc__buf_append(&pb, "\nCpu:\t");
+    proc__buf_append(&pb, "\nCPU:\t");
     proc__buf_append_num(&pb, (u64)s.assigned_cpu_, 10);
     proc__buf_append(&pb, "\nHeapEnd:\t0x");
     proc__buf_append_num(&pb, is_redacted ? 0ULL : s.heap_end_, 16);
@@ -153,7 +153,7 @@ char *proc__gen_pid_maps(int pid, u32 *out_len, int *out_err)
             u64 *pml4 = (u64 *)(cr3 & ~0xFFFULL);
             for (int i = 0; i < 256; i++)
             {
-                if (!(pml4[i] & PAGE_PRESENT))
+                if (i == 1 || i == 2 || !(pml4[i] & PAGE_PRESENT))
                     continue;
                 u64 *pdpt = (u64 *)(pml4[i] & PTE_ADDR_MASK);
                 int start_j = (i == 0) ? kern_pdpt_cnt__ : 0;
