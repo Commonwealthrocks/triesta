@@ -1,5 +1,5 @@
 // tin_abi.h
-// last updated: 06/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 #include "tin/tin_handle.h"
@@ -8,7 +8,7 @@
 #define TIN_ABI_MAX_MSG 65536U
 #define TIN_ABI_MAX_MSG_HND 16U
 #define TIN_ABI_MAX_QUEUE 64U
-#define TIN_ABI_MAX_WAIT 64U
+#define TIN_ABI_MAX_WAIT 256U
 #define TIN_ABI_MAX_SLOTS 32U
 #define TIN_ABI_MAX_BLOB (256U * 1024U)
 #define TIN_ABI_MAX_ARGC 4096U
