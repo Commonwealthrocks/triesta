@@ -1,5 +1,5 @@
 // task.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -12,9 +12,11 @@
 #include "core/gdt.h"
 #include "dlib/string.h"
 #include "fs/vfs.h"
+#include "fs/flock.h"
 #include "core/serial.h"
 #include "arch/cpu.h"
 #include "posix/errno.h"
+#include "security/sandbox.h"
 #include "syscalls/uaccess.h"
 extern volatile u64 timer_ticks__;
 u64 cur_kern_stack__ = 0;
@@ -300,16 +302,7 @@ static void close_fd_array(struct vfs_node **fds, u8 *fd_flags)
             fds[i] = 0;
             if (fd_flags)
                 fd_flags[i] = 0;
-            if (__sync_sub_and_fetch(&node->refcount_, 1) <= 0)
-            {
-                if (node->close_)
-                {
-                    vfs_close_fn cl = node->close_;
-                    node->close_ = 0;
-                    cl(node);
-                }
-                mfree_kern(node);
-            }
+            vfs__rel_node(node);
         }
     }
 }
@@ -322,6 +315,7 @@ struct task_vm *task_vm__create(u64 cr3, int tgid, u64 heap_end, u64 mmap_end)
     vm->refcount_ = 1;
     vm->tgid_ = tgid;
     vm->vm_lock__ = SMP_SPINLOCK_INIT;
+    vm->sig_lock__ = SMP_SPINLOCK_INIT;
     vm->cr3_ = cr3;
     vm->heap_end_ = heap_end;
     vm->mmap_end_ = mmap_end;
@@ -351,6 +345,7 @@ void task_vm__release(struct task *t)
                 hnd__table_destroy(vm->handles_);
                 vm->handles_ = 0;
             }
+            flock__on_tgid_exit(vm->tgid_);
             close_fd_array(vm->fds_, vm->fd_flags_);
             if (t->is_ring3_ && vm->cr3_)
             {
@@ -587,6 +582,11 @@ void task__terminate_cur(int exit_code, int exit_signal)
         cur_task->clear_tid_ptr_ = 0;
     }
     bool is_thread = cur_task->is_thread_;
+    if (!is_thread && exit_signal == 9 && cur_task->vm_ && cur_task->vm_->group_exit_sig_ > 0)
+    {
+        exit_signal = cur_task->vm_->group_exit_sig_;
+        exit_code = 128 + exit_signal;
+    }
     tin_proc__notify_exit(cur_task, exit_code);
     tin_thread__notify_exit(cur_task);
     loop__cleanup_task(cur_task->pid_);
@@ -605,10 +605,12 @@ void task__terminate_cur(int exit_code, int exit_signal)
         parent = reparent_find_parent__(cur_task);
     if (!is_thread && parent && parent != cur_task)
     {
-        bool nocldwait = (parent->sig_handlers_[17] == (void (*)(int))1) || ((parent->sig_action_flags_[17] & 0x00000002) != 0);
-        if (nocldwait)
+        void (**p_handlers)(int) = task__sig_handlers(parent);
+        int *p_flags = task__sig_action_flags(parent);
+        bool is_nocldwait = (p_handlers[17] == (void (*)(int))1) || ((p_flags[17] & 0x00000002) != 0);
+        if (is_nocldwait)
             cur_task->is_auto_reap_ = true;
-        if (parent->sig_handlers_[17] != (void (*)(int))1)
+        if (p_handlers[17] != (void (*)(int))1)
             task__send_sig(parent, 17);
     }
     spin_unlock_irqrestore(&global_task_lock__, pflags);
@@ -622,6 +624,64 @@ void task__terminate_cur(int exit_code, int exit_signal)
     while (1)
         __asm__ __volatile__("sti\n\thlt\n\tcli");
 }
+int task__pop_deliverable_sig(struct task *t)
+{
+    if (!t)
+        return 0;
+    u32 unblocked = ~t->blocked_signals_;
+    u32 priv = __atomic_load_n(&t->pending_signals_, __ATOMIC_ACQUIRE) & unblocked;
+    if (priv)
+    {
+        for (int s = 1; s < 32; s++)
+        {
+            u32 mask = 1U << s;
+            if (priv & mask)
+            {
+                u32 prev = __atomic_fetch_and(&t->pending_signals_, ~mask, __ATOMIC_ACQ_REL);
+                if (prev & mask)
+                    return s;
+            }
+        }
+    }
+    if (t->vm_)
+    {
+        u32 sh = __atomic_load_n(&t->vm_->shared_pending_signals_, __ATOMIC_ACQUIRE) & unblocked;
+        if (sh)
+        {
+            irq_flags_t sf;
+            spin_lock_irqsave(&t->vm_->sig_lock__, &sf);
+            u32 cur_sh = t->vm_->shared_pending_signals_ & unblocked;
+            int found = 0;
+            if (cur_sh)
+            {
+                for (int s = 1; s < 32; s++)
+                {
+                    u32 mask = 1U << s;
+                    if (cur_sh & mask)
+                    {
+                        t->vm_->shared_pending_signals_ &= ~mask;
+                        found = s;
+                        break;
+                    }
+                }
+            }
+            spin_unlock_irqrestore(&t->vm_->sig_lock__, sf);
+            if (found)
+                return found;
+        }
+    }
+    return 0;
+}
+void task__fatal_sig(int signum)
+{
+    if (cur_task)
+    {
+        if (cur_task->vm_)
+            __sync_bool_compare_and_swap(&cur_task->vm_->group_exit_sig_, 0, signum);
+        task__kill_thread_group(cur_task->tgid_, cur_task);
+    }
+    task__terminate_cur(128 + signum, signum);
+}
 static int send_sig_core(struct task *task, int signum, bool is_global_locked, bool is_async)
 {
     if (!task || signum <= 0 || signum >= 32)
@@ -632,13 +692,13 @@ static int send_sig_core(struct task *task, int signum, bool is_global_locked, b
         irq_restore(flags);
         return 0;
     }
-    void (*h)(int) = task->sig_handlers_[signum];
+    void (*h)(int) = task__sig_handlers(task)[signum];
     if (signum == 19 || ((signum == 20 || signum == 21 || signum == 22) && h == 0))
     {
         bool is_stop_blocked = (signum != 19) && ((task->blocked_signals_ & (1U << signum)) != 0);
         if (is_stop_blocked)
         {
-            task->pending_signals_ |= (1U << signum);
+            __atomic_or_fetch(&task->pending_signals_, (1U << signum), __ATOMIC_RELEASE);
             irq_restore(flags);
             return 0;
         }
@@ -648,7 +708,7 @@ static int send_sig_core(struct task *task, int signum, bool is_global_locked, b
             task->stop_sig_ = signum;
             task->stop_reported_ = false;
             task->is_cont_pending_ = false;
-            task->pending_signals_ &= ~(1U << 18);
+            __atomic_and_fetch(&task->pending_signals_, ~(1U << 18), __ATOMIC_RELEASE);
             if (task->assigned_cpu_ != smp__fetch_cpu_id())
                 smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
             else if (task == cur_task)
@@ -674,7 +734,7 @@ static int send_sig_core(struct task *task, int signum, bool is_global_locked, b
     {
         bool was_stopped = task->is_stopped_;
         task->is_stopped_ = false;
-        task->pending_signals_ &= ~((1U << 19) | (1U << 20) | (1U << 21) | (1U << 22));
+        __atomic_and_fetch(&task->pending_signals_, ~((1U << 19) | (1U << 20) | (1U << 21) | (1U << 22)), __ATOMIC_RELEASE);
         if (was_stopped)
             task->is_cont_pending_ = true;
         bool has_handler = (h != 0 && h != (void (*)(int))1);
@@ -694,7 +754,7 @@ static int send_sig_core(struct task *task, int signum, bool is_global_locked, b
             }
             return 0;
         }
-        task->pending_signals_ |= (1U << 18);
+        __atomic_or_fetch(&task->pending_signals_, (1U << 18), __ATOMIC_RELEASE);
         __asm__ __volatile__("mfence" ::: "memory");
         irq_restore(flags);
         if (was_stopped)
@@ -724,10 +784,10 @@ static int send_sig_core(struct task *task, int signum, bool is_global_locked, b
     if (task == cur_task && is_fatal_dfl && !is_blocked && !is_async)
     {
         irq_restore(flags);
-        task__terminate_cur(128 + signum, signum);
+        task__fatal_sig(signum);
         return 0;
     }
-    task->pending_signals_ |= (1U << signum);
+    __atomic_or_fetch(&task->pending_signals_, (1U << signum), __ATOMIC_RELEASE);
     if (signum == 9)
     {
         task->is_stopped_ = false;
@@ -745,6 +805,81 @@ static int send_sig_core(struct task *task, int signum, bool is_global_locked, b
     }
     irq_restore(flags);
     return 0;
+}
+// locked: caller holds global_task_lock__ ->
+static int send_sig_group_locked(int tgid, int signum, bool is_async, bool *out_hit_cur)
+{
+    if (tgid <= 0 || signum <= 0 || signum >= 32 || !task_queue__)
+        return -err_srch;
+    struct task *rep = 0;
+    struct task *unblocked = 0;
+    struct task *curr = task_queue__;
+    do
+    {
+        if (curr->tgid_ == tgid && curr->state_ != _task_dead)
+        {
+            if (!rep || !curr->is_thread_)
+                rep = curr;
+            if ((signum == 9 || !(curr->blocked_signals_ & (1U << signum))) && (!unblocked || unblocked == cur_task))
+                unblocked = curr;
+        }
+        curr = curr->global_next_;
+    } while (curr && curr != task_queue__);
+    if (!rep)
+        return -err_srch;
+    void (*h)(int) = task__sig_handlers(rep)[signum];
+    bool is_stop_sig = (signum == 19) || ((signum == 20 || signum == 21 || signum == 22) && h == 0);
+    if (signum == 9 || is_stop_sig || signum == 18)
+    {
+        curr = task_queue__;
+        do
+        {
+            if (curr->tgid_ == tgid && curr->state_ != _task_dead)
+            {
+                if (curr == cur_task)
+                {
+                    if (out_hit_cur)
+                        *out_hit_cur = true;
+                }
+                else
+                {
+                    send_sig_core(curr, signum, true, is_async);
+                }
+            }
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+        return 0;
+    }
+    if (rep->pid_ == 1 && h == 0)
+        return send_sig_core(rep, signum, true, is_async);
+    if (h == (void (*)(int))1 || (h == 0 && !is_sig_fatal_default(signum)))
+        return 0;
+    bool is_fatal_dfl = (h == 0 && is_sig_fatal_default(signum));
+    if (unblocked == cur_task && is_fatal_dfl && !is_async)
+    {
+        if (out_hit_cur)
+            *out_hit_cur = true;
+        return 0;
+    }
+    if (rep->vm_)
+    {
+        irq_flags_t sf;
+        spin_lock_irqsave(&rep->vm_->sig_lock__, &sf);
+        rep->vm_->shared_pending_signals_ |= (1U << signum);
+        spin_unlock_irqrestore(&rep->vm_->sig_lock__, sf);
+        __asm__ __volatile__("mfence" ::: "memory");
+        if (unblocked)
+        {
+            if (unblocked->state_ == _task_blocked || unblocked->state_ == _task_sleeping || unblocked->state_ == _task_waiting)
+                unblocked->state_ = _task_running;
+            if (unblocked->assigned_cpu_ != smp__fetch_cpu_id())
+                smp__send_ipi(unblocked->assigned_cpu_, IPI_RESCHEDULE);
+            else if (unblocked == cur_task && is_async)
+                smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
+        }
+        return 0;
+    }
+    return send_sig_core(unblocked ? unblocked : rep, signum, true, is_async);
 }
 int task__send_sig(struct task *task, int signum)
 {
@@ -767,7 +902,9 @@ static int send_sig_pgrp_internal(int pgid, int signum, bool is_uid_checked, boo
     spin_lock_irqsave(&global_task_lock__, &flags);
     int matched = 0;
     int denied = 0;
-    bool hit_cur = false;
+    bool is_hit_cur = false;
+    int seen_tgids[64];
+    int n_seen = 0;
     if (task_queue__)
     {
         struct task *curr = task_queue__;
@@ -775,19 +912,29 @@ static int send_sig_pgrp_internal(int pgid, int signum, bool is_uid_checked, boo
         {
             if (curr->pid_ > 1 && curr->pgid_ == pgid && curr->state_ != _task_dead)
             {
-                if (is_uid_checked && caller_uid >= 0 && curr->uid_ != caller_uid)
+                int tg = curr->tgid_ ? curr->tgid_ : curr->pid_;
+                bool is_seen = false;
+                for (int si = 0; si < n_seen; si++)
                 {
-                    denied++;
-                }
-                else
-                {
-                    matched++;
-                    if (signum != 0)
+                    if (seen_tgids[si] == tg)
                     {
-                        if (curr == cur_task)
-                            hit_cur = true;
-                        else
-                            send_sig_core(curr, signum, true, is_async);
+                        is_seen = true;
+                        break;
+                    }
+                }
+                if (!is_seen)
+                {
+                    if (n_seen < 64)
+                        seen_tgids[n_seen++] = tg;
+                    if (is_uid_checked && caller_uid >= 0 && curr->uid_ != caller_uid)
+                    {
+                        denied++;
+                    }
+                    else
+                    {
+                        matched++;
+                        if (signum != 0)
+                            send_sig_group_locked(tg, signum, is_async, &is_hit_cur);
                     }
                 }
             }
@@ -795,7 +942,7 @@ static int send_sig_pgrp_internal(int pgid, int signum, bool is_uid_checked, boo
         } while (curr && curr != task_queue__);
     }
     spin_unlock_irqrestore(&global_task_lock__, flags);
-    if (hit_cur && signum != 0)
+    if (is_hit_cur && signum != 0)
         send_sig_core(cur_task, signum, false, is_async);
     if (matched > 0)
         return 0;
@@ -815,23 +962,23 @@ bool task__pgrp_accepts_sig(int pgid, int signum)
         return false;
     irq_flags_t flags;
     spin_lock_irqsave(&global_task_lock__, &flags);
-    bool accepts = false;
+    bool is_accepted = false;
     if (task_queue__)
     {
         struct task *curr = task_queue__;
         do
         {
             if (curr->pid_ > 1 && curr->pgid_ == pgid && curr->state_ != _task_dead &&
-                curr->sig_handlers_[signum] != (void (*)(int))1)
+                task__sig_handlers(curr)[signum] != (void (*)(int))1)
             {
-                accepts = true;
+                is_accepted = true;
                 break;
             }
             curr = curr->global_next_;
         } while (curr && curr != task_queue__);
     }
     spin_unlock_irqrestore(&global_task_lock__, flags);
-    return accepts;
+    return is_accepted;
 }
 int task__send_sig_pid(int pid, int signum)
 {
@@ -857,19 +1004,82 @@ int task__send_sig_pid(int pid, int signum)
     irq_flags_t flags;
     spin_lock_irqsave(&global_task_lock__, &flags);
     struct task *target = 0;
+    bool is_tgid_match = false;
     if (task_queue__)
     {
         struct task *curr = task_queue__;
         do
         {
-            if (curr->pid_ == pid)
+            if (curr->state_ != _task_dead && curr->tgid_ == pid)
             {
-                if (cur_task && cur_task->is_ring3_ &&
-                    cur_task->euid_ != 0 && cur_task->uid_ != curr->uid_)
-                {
-                    spin_unlock_irqrestore(&global_task_lock__, flags);
-                    return -err_acces;
-                }
+                target = curr;
+                is_tgid_match = true;
+                break;
+            }
+            if (curr->state_ != _task_dead && curr->pid_ == pid && !target)
+                target = curr;
+            curr = curr->global_next_;
+        } while (curr != task_queue__);
+    }
+    if (!target)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        return -err_srch;
+    }
+    if (cur_task && cur_task->is_ring3_ &&
+        cur_task->euid_ != 0 && cur_task->uid_ != target->uid_)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        return -err_acces;
+    }
+    if (signum == 0)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        return 0;
+    }
+    bool is_hit_cur = false;
+    int sig_res = 0;
+    if (is_tgid_match)
+    {
+        sig_res = send_sig_group_locked(pid, signum, false, &is_hit_cur);
+    }
+    else if (target == cur_task)
+    {
+        is_hit_cur = true;
+    }
+    else
+    {
+        sig_res = send_sig_core(target, signum, true, false);
+    }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    if (is_hit_cur)
+        return send_sig_core(cur_task, signum, false, false);
+    return sig_res;
+}
+int task__send_sig_tgkill(int tgid, int tid, int signum)
+{
+    if (tgid <= 0 || tid <= 0 || signum < 0 || signum >= 32)
+        return -err_inval;
+    if (cur_task && cur_task->is_ring3_ && cur_task->is_pledge_active_ &&
+        !(cur_task->pledge_flags_ & PLEDGE_PROC) && tgid != cur_task->tgid_)
+        return -err_perm;
+    if (tgid == 1)
+    {
+        if (signum == 9 || signum == 15 || signum == 2 || signum == 3)
+            return -err_acces;
+        if (signum != 0 && cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+            return -err_acces;
+    }
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    struct task *target = 0;
+    if (task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr->state_ != _task_dead && curr->tgid_ == tgid && curr->pid_ == tid)
+            {
                 target = curr;
                 break;
             }
@@ -881,19 +1091,34 @@ int task__send_sig_pid(int pid, int signum)
         spin_unlock_irqrestore(&global_task_lock__, flags);
         return -err_srch;
     }
+    if (cur_task && cur_task->is_ring3_ &&
+        cur_task->euid_ != 0 && cur_task->uid_ != target->uid_)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        return -err_acces;
+    }
     if (signum == 0)
     {
         spin_unlock_irqrestore(&global_task_lock__, flags);
         return 0;
     }
+    if (signum == 9 || signum == 18 || signum == 19)
+    {
+        bool is_hit_cur = false;
+        int rc = send_sig_group_locked(tgid, signum, false, &is_hit_cur);
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        if (is_hit_cur)
+            return send_sig_core(cur_task, signum, false, false);
+        return rc;
+    }
     if (target == cur_task)
     {
         spin_unlock_irqrestore(&global_task_lock__, flags);
-        return task__send_sig(cur_task, signum);
+        return send_sig_core(cur_task, signum, false, false);
     }
-    int sig_res = send_sig_core(target, signum, true, false);
+    int rc = send_sig_core(target, signum, true, false);
     spin_unlock_irqrestore(&global_task_lock__, flags);
-    return sig_res;
+    return rc;
 }
 int task__kill_pid(int pid)
 {
