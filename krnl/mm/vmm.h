@@ -1,10 +1,12 @@
 // vmm.h
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #pragma once
 #include "types.h"
 #define PAGE_PRESENT (1ULL << 0)
 #define PAGE_WRITE (1ULL << 1)
 #define PAGE_USER (1ULL << 2)
+#define PAGE_PWT (1ULL << 3)
+#define PAGE_PCD (1ULL << 4)
 #define PAGE_COW (1ULL << 9)
 #define PAGE_MMIO (1ULL << 10)
 #define PAGE_SHARED (1ULL << 11)
@@ -25,5 +27,6 @@ bool vmm__handle_cow(u64 *pml4, u64 fault_addr);
 u64 *vmm__fetch_pml4(void);
 void rm_pml4(u64 *pml4);
 bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write);
+void *vmm__map_mmio(u64 phys_addr, u64 size);
 
 // end
