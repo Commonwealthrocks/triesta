@@ -1,5 +1,5 @@
 // procfs_sys.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "procfs_internal.h"
 #include "arch/cpu.h"
 #include "dlib/string.h"
@@ -26,7 +26,7 @@ char *proc__gen_meminfo(u32 *out_len)
     u32 used_mb = total_mb > free_mb ? (total_mb - free_mb) : 0;
     buf[0] = '\0';
     strcat(buf, "TriestaOS physical memory information\n");
-    strcat(buf, "======================================\n");
+    strcat(buf, "--\n");
     char num[32];
     proc__itoa(total_mb, num, 10);
     strcat(buf, "Total RAM:   ");
@@ -291,38 +291,45 @@ char *proc__gen_tasks(u32 *out_len)
     proc__append(buf, &pos, cap, "PID   PPID  USER      STATE     RING  COMMAND\n");
     proc__append(buf, &pos, cap, "----  ----  --------  --------  ----  ------------------\n");
     proc__append(buf, &pos, cap, "0     0     root      RUNNING   R0    [swapper]\n");
+    extern smp_spinlock_t global_task_lock__;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
     if (task_queue__)
     {
         struct task *t = task_queue__;
         do
         {
-            char num[32];
-            proc__itoa((u64)t->pid_, num, 10);
-            proc__append(buf, &pos, cap, num);
-            for (int k = (int)strlen(num); k < 6; k++)
-                proc__append(buf, &pos, cap, " ");
-            proc__itoa((u64)t->ppid_, num, 10);
-            proc__append(buf, &pos, cap, num);
-            for (int k = (int)strlen(num); k < 6; k++)
-                proc__append(buf, &pos, cap, " ");
-            const char *uname = (t->username_[0] != '\0') ? t->username_ : (t->uid_ == 0 ? "root" : "user");
-            proc__append(buf, &pos, cap, uname);
-            for (int k = (int)strlen(uname); k < 10; k++)
-                proc__append(buf, &pos, cap, " ");
-            if (t->state_ == _task_running)
-                proc__append(buf, &pos, cap, "RUNNING   ");
-            else if (t->state_ == _task_sleeping)
-                proc__append(buf, &pos, cap, "SLEEPING  ");
-            else if (t->state_ == _task_blocked)
-                proc__append(buf, &pos, cap, "BLOCKED   ");
-            else
-                proc__append(buf, &pos, cap, "DEAD      ");
-            proc__append(buf, &pos, cap, t->is_ring3_ ? "R3    " : "R0    ");
-            proc__append(buf, &pos, cap, t->cmdline_[0] ? t->cmdline_ : "[unknown]");
-            proc__append(buf, &pos, cap, "\n");
+            if (t->pid_ > 0)
+            {
+                char num[32];
+                proc__itoa((u64)t->pid_, num, 10);
+                proc__append(buf, &pos, cap, num);
+                for (int k = (int)strlen(num); k < 6; k++)
+                    proc__append(buf, &pos, cap, " ");
+                proc__itoa((u64)t->ppid_, num, 10);
+                proc__append(buf, &pos, cap, num);
+                for (int k = (int)strlen(num); k < 6; k++)
+                    proc__append(buf, &pos, cap, " ");
+                const char *uname = (t->username_[0] != '\0') ? t->username_ : (t->uid_ == 0 ? "root" : "user");
+                proc__append(buf, &pos, cap, uname);
+                for (int k = (int)strlen(uname); k < 10; k++)
+                    proc__append(buf, &pos, cap, " ");
+                if (t->state_ == _task_running)
+                    proc__append(buf, &pos, cap, "RUNNING   ");
+                else if (t->state_ == _task_sleeping)
+                    proc__append(buf, &pos, cap, "SLEEPING  ");
+                else if (t->state_ == _task_blocked)
+                    proc__append(buf, &pos, cap, "BLOCKED   ");
+                else
+                    proc__append(buf, &pos, cap, "DEAD      ");
+                proc__append(buf, &pos, cap, t->is_ring3_ ? "R3    " : "R0    ");
+                proc__append(buf, &pos, cap, t->cmdline_[0] ? t->cmdline_ : "[unknown]");
+                proc__append(buf, &pos, cap, "\n");
+            }
             t = t->global_next_;
         } while (t != task_queue__ && pos < cap - 128);
     }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
     *out_len = (u32)pos;
     return buf;
 }
