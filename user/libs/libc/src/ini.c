@@ -1,6 +1,7 @@
 // ini.c
 // last updated: 17/11/2026
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <ini.h>
 #include <stdio.h>
@@ -10,6 +11,16 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #define MAX_LINE_LEN 512
+static volatile int ini_lock__ = 0;
+static inline void ini__lock(void)
+{
+    while (__atomic_test_and_set(&ini_lock__, __ATOMIC_ACQUIRE))
+        __asm__ __volatile__("pause");
+}
+static inline void ini__unlock(void)
+{
+    __atomic_clear(&ini_lock__, __ATOMIC_RELEASE);
+}
 static int strcasecmp_safe(const char *s1, const char *s2)
 {
     while (*s1 && *s2)
@@ -227,16 +238,17 @@ static char *grp_ini_key_in_sec(char *sec_pos, char *next_sec, const char *key)
 static int ini__atomic_write_text(const char *path, const char *text)
 {
     char tmp_path[256];
-    if (strlen(path) + 5 >= sizeof(tmp_path))
+    if (strlen(path) + 16 >= sizeof(tmp_path))
         return -err_nametoolong;
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", path, getpid());
+    unlink(tmp_path);
     mode_t target_mode = 0644;
     struct stat st;
     if (stat(path, &st) == 0)
         target_mode = (mode_t)(st.st_mode & 0777);
     else if (strstr(path, "users.ini") != NULL)
         target_mode = 0600;
-    int wfd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, (int)target_mode);
+    int wfd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_TRUNC, (int)target_mode);
     if (wfd < 0)
         return -err_io;
     int wr = ini__write_all_fd(wfd, text, strlen(text));
@@ -273,6 +285,7 @@ int ini_set_string(const char *path, const char *section, const char *key, const
         return -err_inval;
     if (!is_valid_ini_token(section, false, true) || !is_valid_ini_token(key, true, false) || !is_valid_ini_token(value, false, false))
         return -err_inval;
+    ini__lock();
     static char content__[16384];
     static char new_content__[16384];
     int fd = open(path, 0);
@@ -281,11 +294,22 @@ int ini_set_string(const char *path, const char *section, const char *key, const
     {
         len = read(fd, (u8 *)content__, sizeof(content__) - 1024);
         close(fd);
+        if (len < 0)
+        {
+            ini__unlock();
+            return -err_io;
+        }
     }
-    if (len < 0)
-        len = 0;
+    else if (errno != ENOENT)
+    {
+        ini__unlock();
+        return -err_io;
+    }
     if (len >= (int)(sizeof(content__) - 1024))
+    {
+        ini__unlock();
         return -err_fbig;
+    }
     content__[len] = '\0';
     char target_sec[128];
     snprintf(target_sec, sizeof(target_sec), "[%s]", section);
@@ -308,7 +332,10 @@ int ini_set_string(const char *path, const char *section, const char *key, const
             int kv_len = snprintf(kv_line, sizeof(kv_line), "%s=%s\n", key, value);
             usize post_len = strlen(line_end);
             if (kv_len < 0 || pre_len + (usize)kv_len + post_len >= sizeof(new_content__) - 1)
+            {
+                ini__unlock();
                 return -err_fbig;
+            }
             memcpy(new_content__, content__, pre_len);
             new_content__[pre_len] = '\0';
             strcat(new_content__, kv_line);
@@ -326,7 +353,10 @@ int ini_set_string(const char *path, const char *section, const char *key, const
             int kv_len = snprintf(kv_line, sizeof(kv_line), "%s=%s\n", key, value);
             usize post_len = strlen(sec_end);
             if (kv_len < 0 || pre_len + (usize)kv_len + post_len >= sizeof(new_content__) - 1)
+            {
+                ini__unlock();
                 return -err_fbig;
+            }
             memcpy(new_content__, content__, pre_len);
             new_content__[pre_len] = '\0';
             strcat(new_content__, kv_line);
@@ -339,11 +369,16 @@ int ini_set_string(const char *path, const char *section, const char *key, const
         char block[512];
         int b_len = snprintf(block, sizeof(block), "%s[%s]\n%s=%s\n", (cur_len > 0 && content__[cur_len - 1] != '\n') ? "\n" : "", section, key, value);
         if (b_len < 0 || cur_len + (usize)b_len >= sizeof(new_content__) - 1)
+        {
+            ini__unlock();
             return -err_fbig;
+        }
         strcpy(new_content__, content__);
         strcat(new_content__, block);
     }
-    return ini__atomic_write_text(path, new_content__);
+    int wres = ini__atomic_write_text(path, new_content__);
+    ini__unlock();
+    return wres;
 }
 int ini_delete_section(const char *path, const char *section)
 {
@@ -351,23 +386,36 @@ int ini_delete_section(const char *path, const char *section)
         return -err_inval;
     if (!is_valid_ini_token(section, false, true))
         return -err_inval;
+    ini__lock();
     static char content__[16384];
     static char new_content__[16384];
     int fd = open(path, 0);
     if (fd < 0)
+    {
+        ini__unlock();
         return -err_noent;
+    }
     int len = read(fd, (u8 *)content__, sizeof(content__) - 1024);
     close(fd);
     if (len < 0)
-        len = 0;
+    {
+        ini__unlock();
+        return -err_io;
+    }
     if (len >= (int)(sizeof(content__) - 1024))
+    {
+        ini__unlock();
         return -err_fbig;
+    }
     content__[len] = '\0';
     char target_sec[128];
     snprintf(target_sec, sizeof(target_sec), "[%s]", section);
     char *sec_pos = grp_ini_section(content__, target_sec);
     if (!sec_pos)
+    {
+        ini__unlock();
         return -err_noent;
+    }
     char *next_sec = sec_pos + strlen(target_sec);
     while (*next_sec)
     {
@@ -390,7 +438,10 @@ int ini_delete_section(const char *path, const char *section)
     usize pre_len = (usize)(pre - content__);
     usize post_len = strlen(next_sec);
     if (pre_len + post_len + 2 >= sizeof(new_content__))
+    {
+        ini__unlock();
         return -err_fbig;
+    }
     memcpy(new_content__, content__, pre_len);
     new_content__[pre_len] = '\0';
     if (*next_sec)
@@ -398,7 +449,9 @@ int ini_delete_section(const char *path, const char *section)
         strcat(new_content__, "\n");
         strcat(new_content__, next_sec);
     }
-    return ini__atomic_write_text(path, new_content__);
+    int wres = ini__atomic_write_text(path, new_content__);
+    ini__unlock();
+    return wres;
 }
 
 // end
