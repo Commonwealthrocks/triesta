@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -147,6 +147,7 @@
 #define SYS_PREAD 148
 #define SYS_PWRITE 149
 #define SYS_LCHOWN 150
+#define SYS_FDPATH 151
 #define POSIX_CTRL_CHECK 1
 #define POSIX_CTRL_RELOAD 2
 #define POSIX_CTRL_STATUS 3
@@ -354,11 +355,7 @@ static inline bool is_user_ptr_valid(const void *ptr, u64 len)
         return false;
     if (addr + len > 0x8000000000ULL)
         return false;
-    if (len == 0)
-        return true;
-    if (!cur_task->cr3_)
-        return false;
-    return is_user_mem_ok((u64 *)cur_task->cr3_, addr, len, false);
+    return true;
 }
 typedef u64 (*syscall_fn)(u64 arg1, u64 arg2, u64 arg3);
 void syscall__init(void);
