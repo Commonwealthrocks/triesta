@@ -1,5 +1,5 @@
 // dlfcn.c
-// last updated: 29/11/2026
+// last updated: 13/12/2026
 #include <dlfcn.h>
 #include <elf.h>
 #include <errno.h>
@@ -37,6 +37,9 @@
 #define R_X86_64_RELATIVE 8
 #define R_X86_64_32 10
 #define R_X86_64_32S 11
+#define R_X86_64_DTPMOD64 16
+#define R_X86_64_DTPOFF64 17
+#define R_X86_64_TPOFF64 18
 struct triesta_dl_obj_aux
 {
     u64 addr_;
@@ -48,6 +51,7 @@ struct dl_obj
 {
     bool in_use_;
     bool is_boot_pinned_;
+    bool is_nodelete_;
     bool is_global_;
     bool is_init_done_;
     bool is_fini_done_;
@@ -106,6 +110,7 @@ static u32 next_load_seq__ = 1;
 static unsigned long long dl_adds__ = 0;
 static unsigned long long dl_subs__ = 0;
 static pthread_mutex_t dl_lock__ = PTHREAD_MUTEX_INITIALIZER;
+static char main_exe_path__[256] = {0};
 static char fallback_dlerror__[128] = {0};
 static bool fallback_has_dlerror__ = false;
 static void dl__set_error(const char *msg, const char *detail)
@@ -321,6 +326,11 @@ static void seed_boot_objects_locked(void)
     if (boot_seeded__)
         return;
     boot_seeded__ = true;
+    ssize_t exe_len = readlink("/proc/self/exe", main_exe_path__, sizeof(main_exe_path__) - 1);
+    if (exe_len > 0)
+        main_exe_path__[exe_len] = '\0';
+    else
+        main_exe_path__[0] = '\0';
     if (boot_dl_objs__)
     {
         for (int i = 0; boot_dl_objs__[i].phdr_ != 0; i++)
@@ -337,6 +347,8 @@ static void seed_boot_objects_locked(void)
             obj->phnum_ = (u16)boot_dl_objs__[i].phnum_;
             const char *nm = boot_dl_objs__[i].name_ptr_ ? (const char *)(uintptr_t)boot_dl_objs__[i].name_ptr_ : "";
             snprintf(obj->name_, sizeof(obj->name_), "%s", nm);
+            const char *dir_src = (nm[0] != '\0') ? nm : main_exe_path__;
+            copy_dir_of(dir_src, obj->dir_, sizeof(obj->dir_));
             parse_object_dynamic(obj);
         }
         return;
@@ -354,6 +366,7 @@ static void seed_boot_objects_locked(void)
             obj->phdrs_ = boot_exec_phdr__;
             obj->phnum_ = boot_exec_phnum__;
             snprintf(obj->name_, sizeof(obj->name_), "%s", "main");
+            copy_dir_of(main_exe_path__, obj->dir_, sizeof(obj->dir_));
             parse_object_dynamic(obj);
         }
     }
@@ -557,12 +570,21 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
             *(u64 *)(uintptr_t)dest = obj->base_bias_ + (u64)r->r_addend;
             continue;
         }
+        if (type == R_X86_64_DTPMOD64)
+        {
+            if (check_bounds && (dest < span_start || dest > span_end - sizeof(u64)))
+            {
+                dl__set_error("dlopen: relocation out of bounds", obj->name_);
+                return -1;
+            }
+            *(u64 *)(uintptr_t)dest = 1ULL;
+            continue;
+        }
         const Elf64_Sym *sym = sym_idx ? sym_at(obj, sym_idx) : NULL;
         u8 bind = sym ? ELF64_ST_BIND(sym->st_info) : 0;
         u8 vis = sym ? ELF64_ST_VISIBILITY(sym->st_other) : 0;
         u64 sym_addr = 0;
-        if (sym && type != R_X86_64_COPY && sym->st_shndx != 0 &&
-            (bind == STB_LOCAL || vis >= 2 || sym->st_name == 0))
+        if (sym && type != R_X86_64_COPY && sym->st_shndx != 0 && (bind == STB_LOCAL || vis >= 2 || sym->st_name == 0))
         {
             sym_addr = (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
         }
@@ -606,6 +628,13 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
                 *(u32 *)(uintptr_t)dest = (u32)s_plus_a;
             else if (type == R_X86_64_32S)
                 *(i32 *)(uintptr_t)dest = (i32)s_plus_a;
+            else if (type == R_X86_64_DTPOFF64)
+                *(u64 *)(uintptr_t)dest = (u64)((i64)(sym ? sym->st_value : 0ULL) + r->r_addend);
+            else if (type == R_X86_64_TPOFF64)
+            {
+                usize tls_blk = __libc_pt_tls_info(NULL, NULL, NULL, NULL);
+                *(u64 *)(uintptr_t)dest = (u64)((i64)(sym ? sym->st_value : 0ULL) + r->r_addend - (i64)tls_blk);
+            }
         }
     }
     return 0;
@@ -797,7 +826,7 @@ static void free_unpinned_obj_slot(struct dl_obj *obj)
 }
 static void decref_obj_locked(struct dl_obj *obj, struct dl_obj **fini_queue, int *fini_count, int fini_cap)
 {
-    if (!obj || !obj->in_use_ || obj->is_boot_pinned_)
+    if (!obj || !obj->in_use_ || obj->is_boot_pinned_ || obj->is_nodelete_)
         return;
     if (obj->refcount_ > 1)
     {
@@ -878,14 +907,37 @@ static int apply_segment_protections(const struct dl_obj *obj)
 static int dl__load_locked(const char *lib_name, const struct dl_obj *requester, int flags, struct dl_obj **out_obj, struct dl_obj **init_queue, int *init_count, int init_cap, struct dl_obj **new_queue, int *new_count, int new_cap)
 {
     bool want_global = (flags & RTLD_GLOBAL) != 0;
+    bool want_nodelete = (flags & RTLD_NODELETE) != 0;
+    bool is_noload = (flags & RTLD_NOLOAD) != 0;
     struct dl_obj *existing = find_loaded_by_identity(lib_name, false, NULL);
     if (existing)
     {
-        existing->refcount_++;
+        if (!is_noload)
+            existing->refcount_++;
         if (want_global)
             existing->is_global_ = true;
+        if (want_nodelete)
+            existing->is_nodelete_ = true;
         *out_obj = existing;
         return 0;
+    }
+    if (is_noload)
+    {
+        struct stat nst;
+        if (stat(lib_name, &nst) == 0)
+        {
+            existing = find_loaded_by_identity(lib_name, true, &nst);
+            if (existing)
+            {
+                if (want_global)
+                    existing->is_global_ = true;
+                if (want_nodelete)
+                    existing->is_nodelete_ = true;
+                *out_obj = existing;
+                return 0;
+            }
+        }
+        return -1;
     }
     char found_path[300];
     int fd = open_so_file(lib_name, requester, found_path, sizeof(found_path));
@@ -906,6 +958,8 @@ static int dl__load_locked(const char *lib_name, const struct dl_obj *requester,
             existing->refcount_++;
             if (want_global)
                 existing->is_global_ = true;
+            if (want_nodelete)
+                existing->is_nodelete_ = true;
             *out_obj = existing;
             return 0;
         }
@@ -993,6 +1047,7 @@ static int dl__load_locked(const char *lib_name, const struct dl_obj *requester,
         return -1;
     }
     obj->is_global_ = want_global;
+    obj->is_nodelete_ = want_nodelete;
     obj->refcount_ = 1;
     obj->st_dev_ = has_stat ? (u64)st.st_dev : 0;
     obj->st_ino_ = has_stat ? (u64)st.st_ino : 0;
@@ -1264,7 +1319,7 @@ int dlclose(void *handle)
         dl__set_error("dlclose: invalid handle", NULL);
         return -1;
     }
-    if (root->is_boot_pinned_)
+    if (root->is_boot_pinned_ || root->is_nodelete_)
     {
         if (root->refcount_ > 1)
             root->refcount_--;
@@ -1306,6 +1361,60 @@ char *dlerror(void)
         return NULL;
     fallback_has_dlerror__ = false;
     return fallback_dlerror__;
+}
+int dladdr(const void *addr, Dl_info *info)
+{
+    if (!addr || !info)
+        return 0;
+    memset(info, 0, sizeof(*info));
+    u64 pc = (u64)(uintptr_t)addr;
+    pthread_mutex_lock(&dl_lock__);
+    seed_boot_objects_locked();
+    const struct dl_obj *hit = NULL;
+    for (int i = 0; i < DL_MAX_OBJS; i++)
+    {
+        if (dl_objs__[i].in_use_ && obj_contains_pc(&dl_objs__[i], pc))
+        {
+            hit = &dl_objs__[i];
+            break;
+        }
+    }
+    if (!hit)
+    {
+        pthread_mutex_unlock(&dl_lock__);
+        return 0;
+    }
+    info->dli_fname = (hit->name_[0] != '\0') ? hit->name_ : main_exe_path__;
+    info->dli_fbase = (void *)(uintptr_t)hit->base_bias_;
+    u64 best_addr = 0;
+    const char *best_name = NULL;
+    if (hit->symtab_ && hit->strtab_)
+    {
+        for (u64 idx = 1; idx < hit->sym_count_; idx++)
+        {
+            const Elf64_Sym *sym = sym_at(hit, (u32)idx);
+            if (!sym || sym->st_shndx == 0 || sym->st_name == 0)
+                continue;
+            if (ELF64_ST_BIND(sym->st_info) == STB_LOCAL)
+                continue;
+            if (hit->strsz_ && sym->st_name >= hit->strsz_)
+                continue;
+            u64 saddr = (sym->st_shndx == 0xFFF1U) ? sym->st_value : (hit->base_bias_ + sym->st_value);
+            if (saddr > pc)
+                continue;
+            if (sym->st_size > 0 && pc >= saddr + sym->st_size)
+                continue;
+            if (!best_name || saddr >= best_addr)
+            {
+                best_addr = saddr;
+                best_name = hit->strtab_ + sym->st_name;
+            }
+        }
+    }
+    info->dli_sname = best_name;
+    info->dli_saddr = best_name ? (void *)(uintptr_t)best_addr : NULL;
+    pthread_mutex_unlock(&dl_lock__);
+    return 1;
 }
 
 // end
