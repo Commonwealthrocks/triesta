@@ -1,5 +1,5 @@
 // unistd_cred.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <sys/syscall.h>
@@ -89,7 +89,7 @@ pid_t tcgetpgrp(int fd)
 }
 int setuser(int uid, const char *username)
 {
-    return (int)__syscall_ret(syscall2(SYS_SETUID, (i64)uid, (i64)username));
+    return (int)__syscall_ret(syscall3(SYS_SETUID, (i64)uid, (i64)username, 0x55534552LL));
 }
 int getusername(char *buf, int size)
 {
