@@ -1,5 +1,5 @@
 // unistd_internal.h
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #pragma once
 #define _LIBC_STAT_COMPAT_IMPL
 #include <sys/stat.h>
@@ -18,6 +18,8 @@ struct __triesta_kstat
     u32 st_dev_;
     u32 st_ino_;
 };
-void __fill_stat_from_kstat(struct stat *out_st, const struct __triesta_kstat *kst, bool should_fill_ts);
+void __fill_stat_from_kstat(struct stat *out_st, const struct __triesta_kstat *kst, bool should_fill_ts, bool should_fill_rdev);
+bool __fd_fetch_path(int fd, char *out_buf, usize out_sz);
+int __resolve_at_path(int dirfd, const char *pathname, char *out_buf, usize out_sz);
 
 // end
