@@ -1,9 +1,103 @@
 // builtins.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
 extern char **environ;
+enum cmd_path_divisor shell_path_div__ = CMD_DIV_HYBRID;
+enum cmd_path_display shell_path_disp__ = CMD_DISP_DOS;
+static const char *div_to_str(enum cmd_path_divisor div)
+{
+    if (div == CMD_DIV_SLASH)
+        return "slash";
+    if (div == CMD_DIV_BACKSLASH)
+        return "backslash";
+    return "hybrid";
+}
+static const char *disp_to_str(enum cmd_path_display disp)
+{
+    return (disp == CMD_DISP_POSIX) ? "posix-like" : "dos-like";
+}
+enum cmd_path_display shell__eff_path_display(void)
+{
+    if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
+        return CMD_DISP_POSIX;
+    if (shell_path_div__ == CMD_DIV_BACKSLASH)
+        return CMD_DISP_DOS;
+    return shell_path_disp__;
+}
+void shell__sync_path_policy_env(void)
+{
+    const char *ds = div_to_str(shell_path_div__);
+    const char *ps = disp_to_str(shell__eff_path_display());
+    setenv("TRIESTA_PATH_DIVISOR", ds, 1);
+    setenv("TRIESTA_PATH_DISPLAY", ps, 1);
+}
+bool shell__set_path_divisor(const char *val)
+{
+    enum cmd_path_divisor parsed = CMD_DIV_HYBRID;
+    if (!cmd__parse_path_divisor(val, &parsed))
+    {
+        fprintf(stderr, "shell: invalid path_divisor '%s' (expected slash, backslash, or hybrid)\n", val ? val : "");
+        return false;
+    }
+    shell_path_div__ = parsed;
+    setenv("path_divisor", div_to_str(parsed), 1);
+    shell__sync_path_policy_env();
+    return true;
+}
+bool shell__set_path_display(const char *val)
+{
+    enum cmd_path_display parsed = CMD_DISP_DOS;
+    if (!cmd__parse_path_display(val, &parsed))
+    {
+        fprintf(stderr, "shell: invalid path_display '%s' (expected dos-like or posix-like)\n", val ? val : "");
+        return false;
+    }
+    shell_path_disp__ = parsed;
+    setenv("path_display", disp_to_str(parsed), 1);
+    shell__sync_path_policy_env();
+    return true;
+}
+bool shell__apply_policy_var(const char *name, const char *val, bool *out_handled)
+{
+    if (out_handled)
+        *out_handled = false;
+    if (!name)
+        return true;
+    if (strcmp(name, "path_divisor") == 0 || strcmp(name, "TRIESTA_PATH_DIVISOR") == 0)
+    {
+        if (out_handled)
+            *out_handled = true;
+        return shell__set_path_divisor(val);
+    }
+    if (strcmp(name, "path_display") == 0 || strcmp(name, "TRIESTA_PATH_DISPLAY") == 0)
+    {
+        if (out_handled)
+            *out_handled = true;
+        return shell__set_path_display(val);
+    }
+    return true;
+}
+void shell__fmt_prompt(char *out_buf, usize cap)
+{
+    if (!out_buf || cap == 0)
+        return;
+    bool is_root = (geteuid() == 0);
+    char cwd[256];
+    if (shell__eff_path_display() == CMD_DISP_POSIX)
+    {
+        if (!getcwd(cwd, sizeof(cwd)) || cwd[0] == '\0')
+            snprintf(cwd, sizeof(cwd), "/");
+        snprintf(out_buf, cap, "%s%s", is_root ? ":" : "", cwd);
+    }
+    else
+    {
+        if (!__triesta_getcwd_win(cwd, sizeof(cwd)) || cwd[0] == '\0')
+            snprintf(cwd, sizeof(cwd), "C:\\");
+        snprintf(out_buf, cap, "%s%s", is_root ? "#" : "", cwd);
+    }
+}
 struct shell_alias_ent
 {
     char name_[64];
@@ -719,11 +813,11 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
     }
     out_buf[o] = '\0';
 }
-static void builtin__set_env_assign(char *arg)
+static bool builtin__set_env_assign(char *arg)
 {
     char *eq = strchr(arg, '=');
     if (!eq)
-        return;
+        return true;
     *eq = '\0';
     char *val = eq + 1;
     if (val[0] == '"')
@@ -733,7 +827,12 @@ static void builtin__set_env_assign(char *arg)
         if (vlen > 0 && val[vlen - 1] == '"')
             val[vlen - 1] = '\0';
     }
+    bool handled = false;
+    bool ok = shell__apply_policy_var(arg, val, &handled);
+    if (handled)
+        return ok;
     setenv(arg, val, 1);
+    return true;
 }
 static bool is_drive_switch_cmd(const char *s, char *out_canon, usize cap)
 {
@@ -787,17 +886,21 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         }
         return true;
     }
-    if (strcmp(input, "cls /?") == 0 || strcmp(input, "cls -h") == 0 ||
-        strcmp(input, "cls --help") == 0 || strcmp(input, "clear /?") == 0 ||
-        strcmp(input, "clear -h") == 0 || strcmp(input, "clear --help") == 0)
+    if (has_prefix(input, "cls ") || has_prefix(input, "clear "))
     {
-        static const char *const usage[] = {"cls", "clear"};
-        static const struct cmd_opt_doc opts[] = {
-            {"-h, --help, /?", "display this help and exit"}};
-        static const struct cmd_help_spec spec = {"cls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
-        cmd__print_help(&spec);
-        *out_exit_code = 0;
-        return true;
+        const char *arg = input + (has_prefix(input, "clear ") ? 6 : 4);
+        while (*arg == ' ' || *arg == '\t')
+            arg++;
+        if (is_help_flag(arg))
+        {
+            static const char *const usage[] = {"cls", "clear"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"cls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
+            *out_exit_code = 0;
+            return true;
+        }
     }
     if (strcmp(input, "cls") == 0 || strcmp(input, "clear") == 0)
     {
@@ -808,14 +911,14 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     }
     if (strcmp(input, "cd") == 0 || strcmp(input, "chdir") == 0)
     {
-        if (shell_posix_mode__)
+        if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
         {
             const char *home = getenv("HOME");
             *out_exit_code = (home && home[0]) ? builtin__chdir(home) : 0;
             return true;
         }
         char cwd[256];
-        if (__triesta_getcwd_win(cwd, sizeof(cwd)))
+        if (cmd__fmt_cwd(cwd, sizeof(cwd)))
             printf("%s\n", cwd);
         cmd__tty_gap();
         *out_exit_code = 0;
@@ -867,7 +970,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             if (*out_exit_code == 0)
             {
                 char now[256];
-                if (__triesta_getcwd_win(now, sizeof(now)))
+                if (cmd__fmt_cwd(now, sizeof(now)))
                     printf("%s\n", now);
                 cmd__tty_gap();
             }
@@ -906,17 +1009,21 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         *out_exit_code = builtin__chdir(path);
         return true;
     }
-    if (strcmp(input, "exit /?") == 0 || strcmp(input, "exit -h") == 0 ||
-        strcmp(input, "exit --help") == 0 || strcmp(input, "quit /?") == 0 ||
-        strcmp(input, "quit -h") == 0 || strcmp(input, "quit --help") == 0)
+    if (has_prefix(input, "exit ") || has_prefix(input, "quit "))
     {
-        static const char *const usage[] = {"exit [code]", "quit [code]"};
-        static const struct cmd_opt_doc opts[] = {
-            {"-h, --help, /?", "display this help and exit"}};
-        static const struct cmd_help_spec spec = {"exit", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
-        cmd__print_help(&spec);
-        *out_exit_code = 0;
-        return true;
+        const char *arg = input + 5;
+        while (*arg == ' ' || *arg == '\t')
+            arg++;
+        if (is_help_flag(arg))
+        {
+            static const char *const usage[] = {"exit [code]", "quit [code]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"exit", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
+            *out_exit_code = 0;
+            return true;
+        }
     }
     if (strcmp(input, "return") == 0 || has_prefix(input, "return ") || has_prefix(input, "return\t"))
     {
@@ -985,7 +1092,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         has_prefix(input, "shutdown ") ||
         strcmp(input, "reboot") == 0 || has_prefix(input, "reboot "))
     {
-        if (strstr(input, "/?") || strstr(input, "-h") ||
+        if ((cmd__allow_slash_flags() && strstr(input, "/?")) || strstr(input, "-h") ||
             strstr(input, "--help"))
         {
             static const char *const usage[] = {"shutdown [options]"};
@@ -998,7 +1105,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 0;
             return true;
         }
-        bool is_reboot = has_prefix(input, "reboot") || strstr(input, "/r") != NULL || strstr(input, "-r") != NULL;
+        bool is_reboot = has_prefix(input, "reboot") || (cmd__allow_slash_flags() && strstr(input, "/r") != NULL) || strstr(input, "-r") != NULL;
         printf(is_reboot ? "Restarting TriestaOS...\n" : "Shutting down TriestaOS...\n");
         if (cmd__request_power_state(is_reboot) < 0)
         {
@@ -1181,6 +1288,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         }
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
         char **av = (char **)malloc(128 * sizeof(char *));
+        int assign_rc = 0;
         if (abuf && av)
         {
             int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 128);
@@ -1193,12 +1301,15 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                 else if (!is_export && (av[k][0] == '-' || av[k][0] == '+') && strchr(av[k], '=') == NULL)
                     continue;
                 else if (strchr(av[k], '='))
-                    builtin__set_env_assign(av[k]);
+                {
+                    if (!builtin__set_env_assign(av[k]))
+                        assign_rc = 1;
+                }
             }
         }
         free(abuf);
         free(av);
-        *out_exit_code = 0;
+        *out_exit_code = assign_rc;
         return true;
     }
     if (strcmp(input, "env") == 0)
@@ -1299,7 +1410,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     }
     if (strcmp(input, "jobs") == 0 || has_prefix(input, "jobs "))
     {
-        if (strstr(input, "/?") || strstr(input, "-h") ||
+        if ((cmd__allow_slash_flags() && strstr(input, "/?")) || strstr(input, "-h") ||
             strstr(input, "--help"))
         {
             static const char *const usage[] = {"jobs"};
@@ -1316,7 +1427,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     }
     if (strcmp(input, "wait") == 0 || has_prefix(input, "wait "))
     {
-        if (strstr(input, "/?") || strstr(input, "-h") ||
+        if ((cmd__allow_slash_flags() && strstr(input, "/?")) || strstr(input, "-h") ||
             strstr(input, "--help"))
         {
             static const char *const usage[] = {"wait [%job | pid]"};
@@ -1343,7 +1454,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     {
         bool is_bg = (input[0] == 'b');
         const char *name = is_bg ? "bg" : "fg";
-        if (strstr(input, "/?") || strstr(input, "-h") ||
+        if ((cmd__allow_slash_flags() && strstr(input, "/?")) || strstr(input, "-h") ||
             strstr(input, "--help"))
         {
             const char *usage_s = is_bg ? "bg [%job | pid]" : "fg [%job | pid]";
@@ -1417,7 +1528,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 0;
             return true;
         }
-        if (strcmp(arg, "-c") == 0 || strcmp(arg, "/c") == 0)
+        if (strcmp(arg, "-c") == 0 || cmd__match_slash_ci(arg, "c"))
         {
             hist__clear();
             *out_exit_code = 0;
@@ -1502,7 +1613,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 0;
             return true;
         }
-        if (strcmp(arg, "-a") == 0 || strcmp(arg, "/a") == 0)
+        if (strcmp(arg, "-a") == 0 || cmd__match_slash_ci(arg, "a"))
         {
             alias__unset_all();
             *out_exit_code = 0;
@@ -1533,14 +1644,14 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 0;
             return true;
         }
-        if (strcmp(arg, "-c") == 0 || strcmp(arg, "/c") == 0)
+        if (strcmp(arg, "-c") == 0 || cmd__match_slash_ci(arg, "c"))
         {
             dir_stack_cnt__ = 0;
             *out_exit_code = 0;
             return true;
         }
         char cwd[256];
-        printf("%s", __triesta_getcwd_win(cwd, sizeof(cwd)) ? cwd : ".");
+        printf("%s", cmd__fmt_cwd(cwd, sizeof(cwd)) ? cwd : ".");
         for (int i = dir_stack_cnt__ - 1; i >= 0; i--)
             printf(" %s", dir_stack__[i]);
         printf("\n");
@@ -1564,7 +1675,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         char cur[256];
-        if (!__triesta_getcwd_win(cur, sizeof(cur)))
+        if (!cmd__fmt_cwd(cur, sizeof(cur)))
             strcpy(cur, ".");
         if (*arg == '\0')
         {
@@ -1609,7 +1720,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             snprintf(dir_stack__[dir_stack_cnt__++], sizeof(dir_stack__[0]), "%s", cur);
         }
         char now[256];
-        printf("%s", __triesta_getcwd_win(now, sizeof(now)) ? now : ".");
+        printf("%s", cmd__fmt_cwd(now, sizeof(now)) ? now : ".");
         for (int i = dir_stack_cnt__ - 1; i >= 0; i--)
             printf(" %s", dir_stack__[i]);
         printf("\n");
@@ -1646,7 +1757,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         }
         dir_stack_cnt__--;
         char now[256];
-        printf("%s", __triesta_getcwd_win(now, sizeof(now)) ? now : ".");
+        printf("%s", cmd__fmt_cwd(now, sizeof(now)) ? now : ".");
         for (int i = dir_stack_cnt__ - 1; i >= 0; i--)
             printf(" %s", dir_stack__[i]);
         printf("\n");
