@@ -4,6 +4,7 @@
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
 int shell_root_pid__ = 0;
+int shell_last_bg_pid__ = 0;
 static const char *main__basename(const char *p)
 {
     if (!p)
@@ -35,6 +36,88 @@ static bool is_line_continued(const char *line)
                 q = 0;
         }
         i++;
+    }
+    return false;
+}
+static bool scan_heredoc_delim(const char *line, char *out_delim, usize cap, bool *out_strip_tabs)
+{
+    if (!line || !out_delim || cap < 2)
+        return false;
+    out_delim[0] = '\0';
+    if (out_strip_tabs)
+        *out_strip_tabs = false;
+    char q = 0;
+    usize len = strlen(line);
+    for (usize i = 0; i < len; i++)
+    {
+        char c = line[i];
+        if (q)
+        {
+            if (q == '"' && c == '\\' && i + 1 < len)
+                i++;
+            else if (c == q)
+                q = 0;
+            continue;
+        }
+        if (c == '\\' && i + 1 < len)
+        {
+            i++;
+            continue;
+        }
+        if (c == '\'' || c == '"')
+        {
+            q = c;
+            continue;
+        }
+        if (c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t' || line[i - 1] == ';'))
+            break;
+        if (c == '<' && i + 2 < len && line[i + 1] == '<' && line[i + 2] == '<')
+        {
+            i += 2;
+            continue;
+        }
+        if (c == '<' && i + 1 < len && line[i + 1] == '<')
+        {
+            usize p = i + 2;
+            if (p < len && line[p] == '-')
+            {
+                if (out_strip_tabs)
+                    *out_strip_tabs = true;
+                p++;
+            }
+            while (p < len && (line[p] == ' ' || line[p] == '\t'))
+                p++;
+            usize o = 0;
+            char dq = 0;
+            while (p < len)
+            {
+                char dc = line[p];
+                if (dq)
+                {
+                    if (dc == dq)
+                        dq = 0;
+                    else if (o + 1 < cap)
+                        out_delim[o++] = dc;
+                    p++;
+                    continue;
+                }
+                if (dc == ' ' || dc == '\t' || dc == ';' || dc == '|' || dc == '&' || dc == '<' || dc == '>' || dc == '\n')
+                    break;
+                if (dc == '\'' || dc == '"')
+                {
+                    dq = dc;
+                    p++;
+                    continue;
+                }
+                if (dc == '\\' && p + 1 < len)
+                    p++;
+                if (o + 1 < cap)
+                    out_delim[o++] = line[p];
+                p++;
+            }
+            out_delim[o] = '\0';
+            return (o > 0);
+        }
     }
     return false;
 }
@@ -327,7 +410,48 @@ int main(int argc, char **argv)
         free(exp_buf);
         if (input[0] != '\0')
             hist__add(input);
-        shell_last_exit__ = shell__exec_cmd(input);
+        char hd_delim[128];
+        bool is_hd_strip = false;
+        bool has_hd = scan_heredoc_delim(input, hd_delim, sizeof(hd_delim), &is_hd_strip);
+        if (has_hd)
+        {
+            usize cur_len = strlen(input);
+            char *hline = (char *)malloc(4096);
+            if (hline)
+            {
+                for (;;)
+                {
+                    if (cur_len + 4 >= SHELL_LINE_MAX)
+                        break;
+                    printf("> ");
+                    fflush(stdout);
+                    hline[0] = '\0';
+                    shell__readline(hline, 4096, "");
+                    const char *chk = hline;
+                    if (is_hd_strip)
+                    {
+                        while (*chk == '\t')
+                            chk++;
+                    }
+                    int nadd = snprintf(input + cur_len, SHELL_LINE_MAX - cur_len, "\n%s", hline);
+                    if (nadd > 0)
+                        cur_len += (usize)nadd;
+                    if (strcmp(chk, hd_delim) == 0)
+                        break;
+                }
+                free(hline);
+            }
+            if (cur_len + 2 < SHELL_LINE_MAX)
+            {
+                input[cur_len++] = '\n';
+                input[cur_len] = '\0';
+            }
+            shell_last_exit__ = shell__exec_posix_block(input);
+        }
+        else
+        {
+            shell_last_exit__ = shell__exec_cmd(input);
+        }
         shell__restore_termios();
         if (has_shell_exit__ || shell_last_exit__ == 999)
             break;
