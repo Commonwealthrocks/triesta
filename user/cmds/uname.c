@@ -1,5 +1,5 @@
 // uname.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,24 +33,24 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++)
     {
         char *arg = argv[i];
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/help") == 0)
+        if (is_help_flag(arg))
         {
             print_help();
             return 0;
         }
-        if (strcmp(arg, "-a") == 0 || strcmp(arg, "/a") == 0 || strcmp(arg, "/all") == 0)
+        if (strcmp(arg, "-a") == 0 || cmd__match_slash_ci(arg, "a") || cmd__match_slash_ci(arg, "all"))
             is_s = is_n = is_r = is_v = is_m = is_o = true;
-        else if (strcmp(arg, "-s") == 0 || strcmp(arg, "/s") == 0 || strcmp(arg, "/sysname") == 0)
+        else if (strcmp(arg, "-s") == 0 || cmd__match_slash_ci(arg, "s") || cmd__match_slash_ci(arg, "sysname"))
             is_s = true;
-        else if (strcmp(arg, "-n") == 0 || strcmp(arg, "/n") == 0 || strcmp(arg, "/nodename") == 0)
+        else if (strcmp(arg, "-n") == 0 || cmd__match_slash_ci(arg, "n") || cmd__match_slash_ci(arg, "nodename"))
             is_n = true;
-        else if (strcmp(arg, "-r") == 0 || strcmp(arg, "/r") == 0 || strcmp(arg, "/release") == 0)
+        else if (strcmp(arg, "-r") == 0 || cmd__match_slash_ci(arg, "r") || cmd__match_slash_ci(arg, "release"))
             is_r = true;
-        else if (strcmp(arg, "-v") == 0 || strcmp(arg, "/v") == 0 || strcmp(arg, "/version") == 0)
+        else if (strcmp(arg, "-v") == 0 || cmd__match_slash_ci(arg, "v") || cmd__match_slash_ci(arg, "version"))
             is_v = true;
-        else if (strcmp(arg, "-m") == 0 || strcmp(arg, "/m") == 0 || strcmp(arg, "/machine") == 0)
+        else if (strcmp(arg, "-m") == 0 || cmd__match_slash_ci(arg, "m") || cmd__match_slash_ci(arg, "machine"))
             is_m = true;
-        else if (strcmp(arg, "-o") == 0 || strcmp(arg, "/o") == 0 || strcmp(arg, "/os") == 0)
+        else if (strcmp(arg, "-o") == 0 || cmd__match_slash_ci(arg, "o") || cmd__match_slash_ci(arg, "os"))
             is_o = true;
     }
     if (!is_s && !is_n && !is_r && !is_v && !is_m && !is_o)
