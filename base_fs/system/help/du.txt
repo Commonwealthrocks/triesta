@@ -1,0 +1,5 @@
+NAME
+    du - estimate file space usage
+
+SYNOPSIS
+    du [-a] [-b] [-c] [-d N] [-h] [-k] [-s] [file...]
