@@ -1,5 +1,5 @@
 // ext4_dir.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -393,17 +393,19 @@ int ext4__readlink_inode(struct ext4_fs_info *fs, u32 ino, const struct ext4_ino
     if ((in->i_mode_ & EXT4_S_IFMT) != EXT4_S_IFLNK)
         return -err_inval;
     u64 sz = ext4__inode_size(in);
-    int copy_len = ((u64)(max_len - 1) < sz) ? (max_len - 1) : (int)sz;
+    int copy_len = ((u64)max_len < sz) ? max_len : (int)sz;
     if (is_ext4_fast_symlink(in))
     {
         memcpy(out_buf, (const u8 *)in->i_block_, (usize)copy_len);
-        out_buf[copy_len] = '\0';
+        if (copy_len < max_len)
+            out_buf[copy_len] = '\0';
         return copy_len;
     }
     int r = ext4__inode_read_data(fs, ino, in, 0, (u32)copy_len, (u8 *)out_buf);
     if (r < 0)
         return r;
-    out_buf[r] = '\0';
+    if (r < max_len)
+        out_buf[r] = '\0';
     return r;
 }
 struct ext4_path_work
