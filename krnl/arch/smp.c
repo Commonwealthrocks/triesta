@@ -128,6 +128,8 @@ void smp__ap_main(u64 cpu_id)
     lapic__set(LAPIC_LVT_TIMER, LAPIC_TIMER_PERIODIC | 32);
     lapic__set(LAPIC_TIMER_INITCNT, smp_lapic_cnt__);
     fpu__init_hw();
+    extern void video__init_pat_cpu(void);
+    video__init_pat_cpu();
     extern void syscall__init_cpu(int cpu_id);
     syscall__init_cpu((int)cpu_id);
     volatile struct ap_mailbox *mb = (volatile struct ap_mailbox *)AP_TRAMPOLINE_ADDR;
