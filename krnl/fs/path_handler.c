@@ -1,5 +1,5 @@
 // path_handler.c
-// last updated: 28/11/2026
+// last updated: 30/11/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
@@ -482,9 +482,12 @@ void path__norm(const char *in_path, char *out_path, int out_sz)
         }
         else
         {
-            if (out_idx > 1 && out_idx < out_sz - 1)
+            int need = len + (out_idx > 1 ? 1 : 0);
+            if (out_idx + need >= out_sz)
+                break;
+            if (out_idx > 1)
                 out_path[out_idx++] = '/';
-            for (int i = 0; i < len && out_idx < out_sz - 1; i++)
+            for (int i = 0; i < len; i++)
                 out_path[out_idx++] = in_path[start + i];
         }
     }
@@ -629,16 +632,18 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
         path__copy(combined, (cwd && cwd[0]) ? cwd : "/", (int)sizeof(combined));
         path_to_norm = combined;
     }
-    path__norm(path_to_norm, out_path, out_sz);
+    char work[512];
+    path__norm(path_to_norm, work, (int)sizeof(work));
     for (int pass = 0; pass < 128; pass++)
     {
         char before[512];
-        path__copy(before, out_path, (int)sizeof(before));
-        path__apply_posix_aliases(out_path, out_sz);
-        path__rewrite_c_drive_alias(out_path, out_sz);
-        if (is_str_case_eq(before, out_path))
+        path__copy(before, work, (int)sizeof(before));
+        path__apply_posix_aliases(work, (int)sizeof(work));
+        path__rewrite_c_drive_alias(work, (int)sizeof(work));
+        if (is_str_case_eq(before, work))
             break;
     }
+    path__norm(work, out_path, out_sz);
 }
 
 // end
