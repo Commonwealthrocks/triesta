@@ -1,5 +1,5 @@
 // task.h
-// last updated: 01/12/2026
+// last updated: 05/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -83,6 +83,8 @@ struct task
     bool is_sigret_iretq_;
     bool is_pledge_active_;
     u32 pledge_flags_;
+    bool has_exec_pledge_;
+    u32 exec_pledge_flags_;
     bool is_unveil_active_;
     bool is_unveil_locked_;
     int unveil_count_;
