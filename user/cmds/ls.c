@@ -101,7 +101,32 @@ static u32 resolve_entry_mode(const char *dir_path, const char *name, bool is_di
         mode = st.mode;
     return mode;
 }
-static void print_long_entry(const char *dir_path, const char *name, u32 size, bool is_dir, const struct ls_opts *opts)
+static const char *ls_sort_dir__ = NULL;
+static int cmp_dirent_mtime(const void *a, const void *b)
+{
+    const struct tin_dirent *da = (const struct tin_dirent *)a;
+    const struct tin_dirent *db = (const struct tin_dirent *)b;
+    char pa[PATH_MAX], pb[PATH_MAX];
+    if (ls_sort_dir__ && ls_sort_dir__[0] != '\0')
+    {
+        cmd__join_path(pa, sizeof(pa), ls_sort_dir__, da->name);
+        cmd__join_path(pb, sizeof(pb), ls_sort_dir__, db->name);
+    }
+    else
+    {
+        snprintf(pa, sizeof(pa), "%s", da->name);
+        snprintf(pb, sizeof(pb), "%s", db->name);
+    }
+    struct stat sta, stb;
+    memset(&sta, 0, sizeof(sta));
+    memset(&stb, 0, sizeof(stb));
+    lstat(pa, &sta);
+    lstat(pb, &stb);
+    if (stb.st_mtime != sta.st_mtime)
+        return (stb.st_mtime > sta.st_mtime) ? 1 : -1;
+    return strcmp(da->name, db->name);
+}
+static void print_long_entry(const char *dir_path, const char *name, u64 size, bool is_dir, const struct ls_opts *opts)
 {
     char full_path[PATH_MAX];
     if (dir_path && dir_path[0] != '\0')
@@ -111,6 +136,7 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
     struct stat st;
     u32 mode = is_dir ? 0755U : 0644U;
     u32 uid = 0, gid = 0;
+    u32 nlink = is_dir ? 2U : 1U;
     bool entry_is_dir = is_dir;
     u64 ino = 0;
     if (lstat(full_path, &st) == 0)
@@ -122,8 +148,9 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
         }
         uid = st.uid;
         gid = st.gid;
-        size = st.size;
+        size = (u64)st.size;
         ino = (u64)st.st_ino;
+        nlink = st.st_nlink ? st.st_nlink : (entry_is_dir ? 2U : 1U);
     }
     u32 raw_fl = 0;
     if (getflags(full_path, &raw_fl) != 0)
@@ -176,7 +203,7 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
         }
     }
     else
-        snprintf(sz_buf, sizeof(sz_buf), "%8u", size);
+        snprintf(sz_buf, sizeof(sz_buf), "%8llu", (unsigned long long)size);
     if (S_ISLNK(mode))
     {
         char target[PATH_MAX];
@@ -184,10 +211,10 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
         if (tlen < 0)
             tlen = 0;
         target[tlen] = '\0';
-        printf("%s %s %2d %-8s %-8s %s %s%s%s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, sz_buf, col, name, rst, suf, target);
+        printf("%s %s %2u %-8s %-8s %s %s%s%s%s -> %s\n", mode_str, flags_str, nlink, owner_str, group_str, sz_buf, col, name, rst, suf, target);
     }
     else
-        printf("%s %s %2d %-8s %-8s %s %s%s%s%s\n", mode_str, flags_str, entry_is_dir ? 2 : 1, owner_str, group_str, sz_buf, col, name, rst, suf);
+        printf("%s %s %2u %-8s %-8s %s %s%s%s%s\n", mode_str, flags_str, nlink, owner_str, group_str, sz_buf, col, name, rst, suf);
 }
 static void print_name_grid(const char *dir_path, const struct tin_dirent *entries, int count, const struct ls_opts *opts)
 {
@@ -293,7 +320,14 @@ static void list_dir(const char *path, const struct ls_opts *opts, bool show_hea
             *out_err = 2;
         return;
     }
-    qsort(entries, (usize)count, sizeof(entries[0]), cmp_dirent_name);
+    if (opts->is_sort_time_)
+    {
+        ls_sort_dir__ = path;
+        qsort(entries, (usize)count, sizeof(entries[0]), cmp_dirent_mtime);
+        ls_sort_dir__ = NULL;
+    }
+    else
+        qsort(entries, (usize)count, sizeof(entries[0]), cmp_dirent_name);
     int shown_cnt = 0;
     for (int i = 0; i < count; i++)
     {
