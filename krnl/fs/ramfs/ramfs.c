@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "fs/ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -137,9 +137,15 @@ static void ramfs__free_file_pages__(struct ramfs_inode *e)
                         e->cap_ -= PAGE_SIZE;
                 }
             }
+            u64 tbl_bytes = (u64)RAMFS_CHUNK_PAGES * sizeof(u8 *);
+            if (ramfs_total_bytes__ >= tbl_bytes)
+                ramfs_total_bytes__ -= tbl_bytes;
             mfree_kern(e->chunks_[c]);
             e->chunks_[c] = 0;
         }
+        u64 dir_bytes = (u64)e->chunk_cap_ * sizeof(u8 **);
+        if (ramfs_total_bytes__ >= dir_bytes)
+            ramfs_total_bytes__ -= dir_bytes;
         mfree_kern(e->chunks_);
         e->chunks_ = 0;
     }
@@ -176,6 +182,13 @@ static u8 *ramfs__fetch_page__(struct ramfs_inode *e, u32 pg_idx, bool is_alloc,
             new_cc = (u16)(new_cc * 2U);
         if ((u32)new_cc > RAMFS_MAX_CHUNKS)
             new_cc = (u16)RAMFS_MAX_CHUNKS;
+        u64 add_dir_bytes = (u64)(new_cc - e->chunk_cap_) * sizeof(u8 **);
+        if (ramfs_total_bytes__ + add_dir_bytes > RAMFS_MAX_BYTES)
+        {
+            if (out_err)
+                *out_err = -err_nospc;
+            return 0;
+        }
         u8 ***new_chunks = (u8 ***)malloc_kern((usize)new_cc * sizeof(u8 **));
         if (!new_chunks)
         {
@@ -191,18 +204,27 @@ static u8 *ramfs__fetch_page__(struct ramfs_inode *e, u32 pg_idx, bool is_alloc,
         }
         e->chunks_ = new_chunks;
         e->chunk_cap_ = new_cc;
+        ramfs_total_bytes__ += add_dir_bytes;
     }
     if (!e->chunks_[c])
     {
-        u8 **tbl = (u8 **)malloc_kern((usize)RAMFS_CHUNK_PAGES * sizeof(u8 *));
+        u64 tbl_bytes = (u64)RAMFS_CHUNK_PAGES * sizeof(u8 *);
+        if (ramfs_total_bytes__ + tbl_bytes > RAMFS_MAX_BYTES)
+        {
+            if (out_err)
+                *out_err = -err_nospc;
+            return 0;
+        }
+        u8 **tbl = (u8 **)malloc_kern((usize)tbl_bytes);
         if (!tbl)
         {
             if (out_err)
                 *out_err = -err_nomem;
             return 0;
         }
-        memset(tbl, 0, (usize)RAMFS_CHUNK_PAGES * sizeof(u8 *));
+        memset(tbl, 0, (usize)tbl_bytes);
         e->chunks_[c] = tbl;
+        ramfs_total_bytes__ += tbl_bytes;
     }
     if (!e->chunks_[c][p])
     {
@@ -699,9 +721,11 @@ static int ramfs__node_fchown(struct vfs_node *node, u32 uid, u32 gid)
         e->uid_ = uid;
     if (gid != (u32)-1)
         e->gid_ = gid;
+    e->mode_ &= ~06000U;
     e->mtime_ = vfs__fetch_unix_time();
     node->uid_ = e->uid_;
     node->gid_ = e->gid_;
+    node->mode_ = (node->mode_ & ~07777U) | (e->mode_ & 07777U);
     node->mtime_ = e->mtime_;
     spin_unlock_irqrestore(&ramfs_lock__, flags);
     return 0;
@@ -1290,7 +1314,8 @@ static int ramfs__link(struct vfs_mount *mount, const char *old_path, const char
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return is_ramfs_fatal_lookup_err(rres) ? rres : -err_noent;
     }
-    if (ramfs_inodes__[target_ino].is_dir_)
+    if (ramfs_inodes__[target_ino].is_dir_ ||
+        (ramfs_inodes__[target_ino].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND)))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
