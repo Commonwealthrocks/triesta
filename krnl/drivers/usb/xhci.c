@@ -1,5 +1,5 @@
 // xhci.c
-// last updated: 16/12/2026
+// last updated: 21/12/2026
 #include "drivers/usb/usb_internal.h"
 #include "arch/tsc.h"
 #include "core/serial.h"
@@ -94,8 +94,11 @@ static void xhci__handle_evt(struct xhci_ctrl *c, const struct xhci_trb *ev)
     if (type == XHCI_TRB_PORT_EVT)
     {
         u8 port = (u8)((ev->param_ >> 24) & 0xFFU);
-        if (port >= 1U && port <= 32U && port <= c->max_ports_)
-            __atomic_fetch_or(&c->hotplug_mask_, 1U << (port - 1U), __ATOMIC_RELEASE);
+        if (port >= 1U && port <= c->max_ports_)
+        {
+            u32 idx = (u32)(port - 1U);
+            __atomic_fetch_or(&c->hotplug_mask_[idx >> 6], 1ULL << (idx & 63U), __ATOMIC_RELEASE);
+        }
         return;
     }
     if (type != XHCI_TRB_XFER_EVT)
@@ -103,12 +106,13 @@ static void xhci__handle_evt(struct xhci_ctrl *c, const struct xhci_trb *ev)
     u8 slot = (u8)((ev->ctrl_ >> 24) & 0xFFU);
     u8 ep_id = (u8)((ev->ctrl_ >> 16) & 0x1FU);
     u8 cc = (u8)((ev->status_ >> 24) & 0xFFU);
+    u32 residual = ev->status_ & 0xFFFFFFU;
     for (int i = 0; i < XHCI_MAX_DEVS; i++)
     {
         struct xhci_usb_dev *d = &c->devs_[i];
         if (d->is_used_ && d->is_kbd_ && d->slot_id_ == slot && d->kbd_dci_ == ep_id)
         {
-            usb_hid__on_xfer(d, cc);
+            usb_hid__on_xfer(d, cc, residual);
             return;
         }
     }
@@ -194,6 +198,18 @@ bool xhci__reset_ep(struct xhci_ctrl *c, u8 slot_id, u8 dci, struct xhci_ring *r
     xhci__ring_db(c, 0, 0);
     return xhci__wait_evt(c, XHCI_TRB_CMD_EVT, slot_id, 0, trb2, 500000ULL, 0, 0);
 }
+bool xhci__stop_ep(struct xhci_ctrl *c, u8 slot_id, u8 dci, struct xhci_ring *r)
+{
+    if (!c || !r || !r->trbs_ || slot_id == 0 || slot_id > c->max_slots_ || dci == 0)
+        return false;
+    u64 trb1 = xhci__ring_push(&c->cmd_ring_, 0, 0, (XHCI_TRB_STOP_EP << 10) | ((u32)dci << 16) | ((u32)slot_id << 24));
+    xhci__ring_db(c, 0, 0);
+    xhci__wait_evt(c, XHCI_TRB_CMD_EVT, slot_id, 0, trb1, 500000ULL, 0, 0);
+    u64 deq = (u64)&r->trbs_[r->enq_] | (u64)r->pcs_;
+    u64 trb2 = xhci__ring_push(&c->cmd_ring_, deq, 0, (XHCI_TRB_SET_TR_DEQ << 10) | ((u32)dci << 16) | ((u32)slot_id << 24));
+    xhci__ring_db(c, 0, 0);
+    return xhci__wait_evt(c, XHCI_TRB_CMD_EVT, slot_id, 0, trb2, 500000ULL, 0, 0);
+}
 void xhci__setup_ep_ctx(volatile u32 *ep, u8 ep_type, u16 mps, u32 interval, u64 ring_phys, u16 avg_trb)
 {
     ep[0] = (interval << 16);
@@ -220,6 +236,8 @@ bool xhci__ctrl_xfer(struct xhci_usb_dev *d, u8 req_type, u8 req, u16 val, u16 i
         return true;
     if (cc == XHCI_CC_STALL)
         xhci__reset_ep(d->ctrl_, d->slot_id_, 1U, &d->ep0_ring_);
+    else if (cc == 0)
+        xhci__stop_ep(d->ctrl_, d->slot_id_, 1U, &d->ep0_ring_);
     return false;
 }
 bool xhci__bulk_xfer(struct xhci_usb_dev *d, bool is_in, void *buf, u32 len, u8 *out_cc, u32 *out_actual)
@@ -228,6 +246,9 @@ bool xhci__bulk_xfer(struct xhci_usb_dev *d, bool is_in, void *buf, u32 len, u8 
     u8 dci = is_in ? d->bulk_in_dci_ : d->bulk_out_dci_;
     u32 rem = len;
     u64 p = (u64)buf;
+    u64 trb_addrs[16];
+    u32 trb_lens[16];
+    int trb_cnt = 0;
     u64 last_trb = 0;
     while (rem > 0)
     {
@@ -238,22 +259,63 @@ bool xhci__bulk_xfer(struct xhci_usb_dev *d, bool is_in, void *buf, u32 len, u8 
         if (chunk > bdy_cap)
             chunk = bdy_cap;
         bool is_last = (rem == chunk);
-        u32 flags = is_last ? (1U << 5) : (1U << 4);
+        u32 flags = is_last ? (1U << 5) : ((1U << 4) | (1U << 2));
         last_trb = xhci__ring_push(r, p, chunk, (XHCI_TRB_NORMAL << 10) | flags);
+        if (trb_cnt < 16)
+        {
+            trb_addrs[trb_cnt] = last_trb;
+            trb_lens[trb_cnt] = chunk;
+            trb_cnt++;
+        }
         p += chunk;
         rem -= chunk;
     }
     if (len == 0)
+    {
         last_trb = xhci__ring_push(r, 0, 0, (XHCI_TRB_NORMAL << 10) | (1U << 5));
+        trb_addrs[0] = last_trb;
+        trb_lens[0] = 0;
+        trb_cnt = 1;
+    }
     xhci__ring_db(d->ctrl_, d->slot_id_, dci);
     struct xhci_trb ev;
     memset(&ev, 0, sizeof(ev));
-    bool ok = xhci__wait_evt(d->ctrl_, XHCI_TRB_XFER_EVT, d->slot_id_, dci, last_trb, 2000000ULL, &ev, out_cc);
-    if (out_actual)
+    u8 cc = 0;
+    u64 match_trb = (trb_cnt <= 1) ? last_trb : 0ULL;
+    bool ok = xhci__wait_evt(d->ctrl_, XHCI_TRB_XFER_EVT, d->slot_id_, dci, match_trb, 2000000ULL, &ev, &cc);
+    if (out_cc)
+        *out_cc = cc;
+    if (!ok && cc == 0)
+        xhci__stop_ep(d->ctrl_, d->slot_id_, dci, r);
+    u32 actual = 0;
+    if (ok)
     {
         u32 residual = ev.status_ & 0xFFFFFFU;
-        *out_actual = (ok && residual <= len) ? (len - residual) : 0U;
+        if (trb_cnt <= 1 || ev.param_ == last_trb)
+        {
+            actual = (residual <= len) ? (len - residual) : 0U;
+        }
+        else
+        {
+            u32 done = 0;
+            for (int k = 0; k < trb_cnt; k++)
+            {
+                if (trb_addrs[k] == ev.param_)
+                {
+                    if (residual <= trb_lens[k])
+                        done += (trb_lens[k] - residual);
+                    break;
+                }
+                done += trb_lens[k];
+            }
+            actual = done;
+            // drain trailing IOC event on last_trb if controller emits one
+            struct xhci_trb ev2;
+            xhci__wait_evt(d->ctrl_, XHCI_TRB_XFER_EVT, d->slot_id_, dci, last_trb, 50000ULL, &ev2, 0);
+        }
     }
+    if (out_actual)
+        *out_actual = actual;
     return ok;
 }
 bool xhci__reset_root_port(struct xhci_ctrl *c, u8 port, u8 *out_speed)
@@ -366,7 +428,6 @@ static void xhci__bios_handoff(volatile u8 *mmio, u64 bar_sz, u32 hcc1)
                     xhci__w32(mmio, xecp, (cur & ~(1U << 16)) | (1U << 24));
             }
             u32 ctl = xhci__r32(mmio, xecp + 4U);
-            // disable legacy smi enables and clear rw1c status bits
             ctl = (ctl & 0x000E0000U) | 0xE0000000U;
             xhci__w32(mmio, xecp + 4U, ctl);
         }
@@ -551,16 +612,23 @@ void xhci__poll_hotplug(void)
     {
         struct xhci_ctrl *c = &xhci_ctrls__[i];
         usb_hid__poll_housekeeping(c);
-        u32 mask = __atomic_exchange_n(&c->hotplug_mask_, 0U, __ATOMIC_ACQ_REL);
-        if (mask != 0)
+        u64 masks[4];
+        u64 any_mask = 0;
+        for (int w = 0; w < 4; w++)
+        {
+            masks[w] = __atomic_exchange_n(&c->hotplug_mask_[w], 0ULL, __ATOMIC_ACQ_REL);
+            any_mask |= masks[w];
+        }
+        if (any_mask != 0)
         {
             irq_flags_t flags;
             spin_lock_irqsave(&c->lock_, &flags);
-            for (u8 p = 1; p <= c->max_ports_ && p <= 32U; p++)
+            for (u32 p = 1U; p <= (u32)c->max_ports_; p++)
             {
-                if (!(mask & (1U << (p - 1U))))
+                u32 idx = p - 1U;
+                if (!(masks[idx >> 6] & (1ULL << (idx & 63U))))
                     continue;
-                u32 port_off = 0x400U + (u32)(p - 1U) * 0x10U;
+                u32 port_off = 0x400U + idx * 0x10U;
                 u32 sc = xhci__r32(c->op_, port_off);
                 u32 clr = xhci__portsc_rw_preserve(sc) | (1U << 17) | (1U << 18) | (1U << 21);
                 xhci__w32(c->op_, port_off, clr);
@@ -569,7 +637,7 @@ void xhci__poll_hotplug(void)
                     bool has_dev = false;
                     for (int k = 0; k < XHCI_MAX_DEVS; k++)
                     {
-                        if (c->devs_[k].is_used_ && c->devs_[k].depth_ == 0 && c->devs_[k].root_port_ == p)
+                        if (c->devs_[k].is_used_ && c->devs_[k].depth_ == 0 && c->devs_[k].root_port_ == (u8)p)
                         {
                             has_dev = true;
                             break;
@@ -578,13 +646,13 @@ void xhci__poll_hotplug(void)
                     if (!has_dev)
                     {
                         u8 spd = 0;
-                        if (xhci__reset_root_port(c, p, &spd))
-                            usb__attach_device(c, p, p, spd, 0U, 0U, 0U, 0U, 0U);
+                        if (xhci__reset_root_port(c, (u8)p, &spd))
+                            usb__attach_device(c, (u8)p, (u8)p, spd, 0U, 0U, 0U, 0U, 0U);
                     }
                 }
                 else
                 {
-                    usb__detach_port(c, p, 0U, p);
+                    usb__detach_port(c, (u8)p, 0U, (u8)p);
                 }
             }
             spin_unlock_irqrestore(&c->lock_, flags);
