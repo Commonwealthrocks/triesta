@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -8,6 +8,7 @@
 #include "core/serial.h"
 #include "crypto/random.h"
 #include "drivers/keyboard.h"
+#include "drivers/xhci.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
@@ -67,6 +68,7 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         if ((timer_ticks__ & 15ULL) == 0)
             csprng__add_entropy_u64(timer_ticks__);
         console__poll_serial();
+        xhci__poll();
     }
     if (!is_sched_ready__ || !cur_task || !my_cpu)
         return current_rsp;
