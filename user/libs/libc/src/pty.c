@@ -1,5 +1,6 @@
 // pty.c
-// last updated: 17/11/2026
+// last updated: 27/11/2026
+#include <errno.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <termios.h>
@@ -107,6 +108,15 @@ int login_tty(int fd)
     if (fd > 2)
         close(fd);
     return 0;
+}
+char *ptsname(int fd)
+{
+    if (!isatty(fd))
+    {
+        errno = ENOTTY;
+        return 0;
+    }
+    return ttyname(fd);
 }
 
 // end
