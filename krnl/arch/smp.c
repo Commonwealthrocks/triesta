@@ -1,5 +1,5 @@
 // smp.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include "smp.h"
 #include "apic.h"
 #include "acpi.h"
@@ -9,13 +9,15 @@
 #include "core/io.h"
 #include "dlib/string.h"
 #include "mm/pmm.h"
+#include "core/lock.h"
 #include "core/task.h"
 static struct per_cpu smp_cpus__[MAX_CPUS];
 static i32 smp_total_cores__ = 1;
 static i32 smp_online_cores__ = 1;
 static u32 smp_lapic_cnt__ = 40000;
 static smp_spinlock_t tlb_lock__ = SMP_SPINLOCK_INIT;
-static volatile i32 tlb_acks__ = 0;
+static smp_spinlock_t ipi_lock__ = SMP_SPINLOCK_INIT;
+static volatile u32 tlb_pending_mask__ = 0;
 int smp__fetch_cpu_id(void)
 {
     i32 id;
@@ -243,14 +245,18 @@ void smp__send_ipi(int target_cpu_id, u8 vector)
 {
     if (target_cpu_id < 0 || target_cpu_id >= smp_total_cores__)
         return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ipi_lock__, &flags);
     if (target_cpu_id == smp__fetch_cpu_id())
     {
         lapic__set(LAPIC_ICR_LOW, 0x00044000U | vector);
+        spin_unlock_irqrestore(&ipi_lock__, flags);
         return;
     }
     int lapic_id = smp_cpus__[target_cpu_id].lapic_id_;
     lapic__set(LAPIC_ICR_HIGH, (u32)(lapic_id << 24));
     lapic__set(LAPIC_ICR_LOW, 0x00004000U | vector);
+    spin_unlock_irqrestore(&ipi_lock__, flags);
 }
 void smp__broadcast_ipi(u8 vector, int include_self)
 {
@@ -261,7 +267,9 @@ void smp__broadcast_ipi(u8 vector, int include_self)
 }
 void smp__tlb_ack(void)
 {
-    __atomic_add_fetch(&tlb_acks__, 1, __ATOMIC_SEQ_CST);
+    int cid = smp__fetch_cpu_id();
+    if (cid >= 0 && cid < 32)
+        __atomic_fetch_and(&tlb_pending_mask__, ~(1U << cid), __ATOMIC_SEQ_CST);
     lapic__eoi();
 }
 void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
@@ -275,11 +283,10 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
         else
             __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
     }
-    if (smp_online_cores__ <= 1)
+    if (__atomic_load_n(&smp_online_cores__, __ATOMIC_ACQUIRE) <= 1)
         return;
     int cur_cpu = smp__fetch_cpu_id();
     u32 target_mask = 0;
-    int expected = 0;
     extern u64 *kern_pml4__;
     bool is_global = (target_cr3 == 0) || ((target_cr3 & ~0xFFFULL) == ((u64)kern_pml4__ & ~0xFFFULL));
     for (int c = 0; c < smp_total_cores__ && c < 32; c++)
@@ -289,17 +296,15 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
         struct per_cpu *cpu = &smp_cpus__[c];
         if (!cpu->is_online_)
             continue;
-        if (is_global ||
-            (cpu->run_task_ && (cpu->run_task_->cr3_ & ~0xFFFULL) == (target_cr3 & ~0xFFFULL)))
-        {
+        struct task *rt = __atomic_load_n(&cpu->run_task_, __ATOMIC_ACQUIRE);
+        if (is_global || (rt && (rt->cr3_ & ~0xFFFULL) == (target_cr3 & ~0xFFFULL)))
             target_mask |= (1U << c);
-            expected++;
-        }
     }
-    if (expected > 0)
+    if (target_mask != 0)
     {
-        smp__lock(&tlb_lock__);
-        __atomic_store_n(&tlb_acks__, 0, __ATOMIC_SEQ_CST);
+        irq_flags_t tflags;
+        spin_lock_irqsave(&tlb_lock__, &tflags);
+        __atomic_store_n(&tlb_pending_mask__, target_mask, __ATOMIC_SEQ_CST);
         for (int c = 0; c < smp_total_cores__ && c < 32; c++)
         {
             if (target_mask & (1U << c))
@@ -307,11 +312,12 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
         }
         for (int wait = 0; wait < 2000000; wait++)
         {
-            if (__atomic_load_n(&tlb_acks__, __ATOMIC_ACQUIRE) >= expected)
+            if (__atomic_load_n(&tlb_pending_mask__, __ATOMIC_ACQUIRE) == 0)
                 break;
             __asm__ __volatile__("pause");
         }
-        smp__unlock(&tlb_lock__);
+        __atomic_store_n(&tlb_pending_mask__, 0, __ATOMIC_RELEASE);
+        spin_unlock_irqrestore(&tlb_lock__, tflags);
     }
 }
 void smp__broadcast_tlb(u64 vaddr)
