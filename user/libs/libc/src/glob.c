@@ -1,16 +1,18 @@
 // glob.c
-// last updated: 16/12/2026
+// last updated: 22/12/2026
 #include <dirent.h>
 #include <errno.h>
 #include <fnmatch.h>
 #include <glob.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #define GLOB_MAX_DEPTH 32
 #define GLOB_MAX_MATCHES 8192U
+#define GLOB_MAX_OFFS 65536U
 static bool is_glob_magic(const char *s, int flags)
 {
     bool is_noesc = (flags & GLOB_NOESCAPE) != 0;
@@ -29,18 +31,25 @@ static bool is_glob_magic(const char *s, int flags)
 static int glob_push(glob_t *pg, const char *path, size_t *cap)
 {
     size_t offs = pg->gl_offs;
-    size_t total = offs + pg->gl_pathc;
-    if (pg->gl_pathc >= GLOB_MAX_MATCHES)
+    if (offs > GLOB_MAX_OFFS || pg->gl_pathc >= GLOB_MAX_MATCHES)
         return GLOB_NOSPACE;
-    if (total + 2U > *cap)
+    size_t total = offs + pg->gl_pathc;
+    size_t need = total + 2U;
+    if (need > *cap)
     {
         size_t ncap = (*cap == 0) ? 16U : (*cap * 2U);
-        while (ncap < total + 2U)
+        size_t limit = GLOB_MAX_MATCHES + GLOB_MAX_OFFS + 16U;
+        while (ncap < need)
         {
-            if (ncap > (GLOB_MAX_MATCHES + offs + 16U))
-                return GLOB_NOSPACE;
+            if (ncap > limit / 2U)
+            {
+                ncap = need;
+                break;
+            }
             ncap *= 2U;
         }
+        if (ncap > SIZE_MAX / sizeof(char *))
+            return GLOB_NOSPACE;
         char **nv = (char **)realloc(pg->gl_pathv, ncap * sizeof(char *));
         if (!nv)
             return GLOB_NOSPACE;
@@ -194,6 +203,8 @@ int glob(const char *pattern, int flags, int (*errfunc)(const char *epath, int e
     size_t old_cnt = 0;
     if (flags & GLOB_APPEND)
     {
+        if (pglob->gl_offs > GLOB_MAX_OFFS || pglob->gl_pathc > GLOB_MAX_MATCHES)
+            return GLOB_NOSPACE;
         old_cnt = pglob->gl_pathc;
         cap = pglob->gl_offs + pglob->gl_pathc + 1U;
     }
@@ -203,6 +214,8 @@ int glob(const char *pattern, int flags, int (*errfunc)(const char *epath, int e
         pglob->gl_pathv = NULL;
         if (!(flags & GLOB_DOOFFS))
             pglob->gl_offs = 0;
+        else if (pglob->gl_offs > GLOB_MAX_OFFS)
+            return GLOB_NOSPACE;
     }
     char pat_buf[512];
     const char *use_pat = pattern;
