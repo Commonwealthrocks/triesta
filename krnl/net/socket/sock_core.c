@@ -1,5 +1,5 @@
 // sock_core.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -62,19 +62,35 @@ int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u
     }
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_DGRAM)
     {
-        if (ks->net_idx_ < 0)
+        irq_flags_t kflags;
+        spin_lock_irqsave(&ks->lock__, &kflags);
+        int net_idx = ks->net_idx_;
+        spin_unlock_irqrestore(&ks->lock__, kflags);
+        if (net_idx < 0)
         {
             int b = udp__sock_bind(-1, 0);
             if (b < 0)
                 return b;
-            ks->net_idx_ = b;
-            ks->is_bound_ = true;
-            ks->local_port_ = udp__sock_fetch_port(b);
+            spin_lock_irqsave(&ks->lock__, &kflags);
+            if (ks->net_idx_ < 0)
+            {
+                ks->net_idx_ = b;
+                ks->is_bound_ = true;
+                ks->local_port_ = udp__sock_fetch_port(b);
+                net_idx = b;
+                spin_unlock_irqrestore(&ks->lock__, kflags);
+            }
+            else
+            {
+                net_idx = ks->net_idx_;
+                spin_unlock_irqrestore(&ks->lock__, kflags);
+                udp__sock_close(b);
+            }
         }
         int chunk = count > 1500 ? 1500 : count;
         while (1)
         {
-            int r = udp__sock_recv_nb(ks->net_idx_, kbuf, (u16)chunk, out_src_ip, out_src_port, is_peek);
+            int r = udp__sock_recv_nb(net_idx, kbuf, (u16)chunk, out_src_ip, out_src_port, is_peek);
             if (r >= 0 || r != -err_again)
                 return r;
             if (is_nonblock)
@@ -116,24 +132,42 @@ int sock__send_core(struct vfs_node *node, const u8 *kbuf, int count, int msg_fl
     }
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_DGRAM)
     {
+        irq_flags_t kflags;
+        spin_lock_irqsave(&ks->lock__, &kflags);
         u32 tip = has_dest ? dest_ip : ks->remote_ip_;
         u16 tport = has_dest ? dest_port : ks->remote_port_;
+        bool is_conn = ks->is_connected_;
+        int net_idx = ks->net_idx_;
+        u16 lport = ks->local_port_;
+        spin_unlock_irqrestore(&ks->lock__, kflags);
         if (!tip && tport == 0)
             return -err_destaddrreq;
-        if (!has_dest && !ks->is_connected_)
+        if (!has_dest && !is_conn)
             return -err_destaddrreq;
-        if (ks->net_idx_ < 0)
+        if (net_idx < 0)
         {
             int b = udp__sock_bind(-1, 0);
             if (b < 0)
                 return b;
-            ks->net_idx_ = b;
-            ks->is_bound_ = true;
-            ks->local_port_ = udp__sock_fetch_port(b);
+            spin_lock_irqsave(&ks->lock__, &kflags);
+            if (ks->net_idx_ < 0)
+            {
+                ks->net_idx_ = b;
+                ks->is_bound_ = true;
+                ks->local_port_ = udp__sock_fetch_port(b);
+                lport = ks->local_port_;
+                spin_unlock_irqrestore(&ks->lock__, kflags);
+            }
+            else
+            {
+                lport = ks->local_port_;
+                spin_unlock_irqrestore(&ks->lock__, kflags);
+                udp__sock_close(b);
+            }
         }
         if (count > 1472)
             return -err_msgsize;
-        return (int)udp__sys_send(tip, tport, ks->local_port_, kbuf, (u16)count);
+        return (int)udp__sys_send(tip, tport, lport, kbuf, (u16)count);
     }
     return -err_opnotsupp;
 }
