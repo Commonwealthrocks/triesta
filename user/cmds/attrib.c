@@ -1,5 +1,5 @@
 // attrib.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -99,7 +99,7 @@ static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_
             {
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
                     continue;
-                char sub[512];
+                char sub[PATH_MAX];
                 cmd__join_path(sub, sizeof(sub), path, entries[i].name);
                 if (apply_attrib(sub, add_mask, clear_mask, is_modifying, is_recursive) != 0)
                     err = 1;
@@ -116,7 +116,9 @@ int main(int argc, char **argv)
     u32 clear_mask = 0;
     bool is_modifying = false;
     bool is_recursive = false;
-    const char *targets[128];
+    const char **targets = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!targets)
+        return 1;
     int ntargets = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -160,21 +162,15 @@ int main(int argc, char **argv)
                 continue;
             }
         }
-        if (ntargets < 128)
-            targets[ntargets++] = a;
+        targets[ntargets++] = a;
     }
     if (ntargets == 0)
     {
-        struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
+        free(targets);
+        int count = 0;
+        struct tin_dirent *entries = cmd__alloc_readdir("attrib", ".", 256, &count, NULL);
         if (!entries)
             return 1;
-        int count = triesta_readdir(".", entries, 1024);
-        if (count < 0)
-        {
-            cmd__err_errno("attrib", errno, "cannot list current directory");
-            free(entries);
-            return 1;
-        }
         int ret = 0;
         for (int i = 0; i < count; i++)
         {
