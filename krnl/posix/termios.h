@@ -1,5 +1,5 @@
 // termios.h
-// last updated: 18/11/2026
+// last updated: 01/12/2026
 #pragma once
 #include "types.h"
 typedef u8 cc_t;
@@ -78,6 +78,32 @@ struct winsize
 #define FIONREAD 0x541B
 #define FIONBIO 0x5421
 #define TIOCNOTTY 0x5422
+#define TIOCGPTN 0x80045430U
+#define TIOCSPTLCK 0x40045431U
+#define FBIOGET_VSCREENINFO 0x4600U
+#define FBIOGET_FSCREENINFO 0x4602U
+struct fb_var_screeninfo
+{
+    u32 xres_;
+    u32 yres_;
+    u32 xres_virtual_;
+    u32 yres_virtual_;
+    u32 xoffset_;
+    u32 yoffset_;
+    u32 bits_per_pixel_;
+    u32 grayscale_;
+    u32 reserved_[4];
+};
+struct fb_fix_screeninfo
+{
+    char id_[16];
+    u64 smem_start_;
+    u32 smem_len_;
+    u32 type_;
+    u32 visual_;
+    u32 line_length_;
+    u32 reserved_[4];
+};
 #define TCIFLUSH 0
 #define TCOFLUSH 1
 #define TCIOFLUSH 2
