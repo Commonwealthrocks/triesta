@@ -1,0 +1,7 @@
+NAME
+    ipconfig, ifconfig - display network interface configuration
+
+SYNOPSIS
+    ipconfig [/all]
+    ifconfig [-a]
+
