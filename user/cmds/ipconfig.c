@@ -1,9 +1,10 @@
 // ipconfig.c
-// last updated: 19/11/2026
+// last updated: 25/11/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 int main(int argc, char **argv)
 {
     bool is_show_all = false;
@@ -26,22 +27,15 @@ int main(int argc, char **argv)
         {
             is_show_all = true;
         }
-        else if (strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "/h") == 0)
+        else if (is_help_flag(argv[i]))
         {
-            if (is_ifconfig)
-            {
-                printf("usage: ifconfig [options]\n\n");
-                printf("Options:\n");
-                printf("  -a, --all, /all Display all interfaces\n");
-                printf("  -h, /?, --help  Show this help message\n");
-            }
-            else
-            {
-                printf("usage: ipconfig [options]\n\n");
-                printf("Options:\n");
-                printf("  /all, -a, --all Display full network configuration\n");
-                printf("  /?, -h, --help  Show this help message\n\n");
-            }
+            const char *name = is_ifconfig ? "ifconfig" : "ipconfig";
+            const char *usage[1] = {is_ifconfig ? "ifconfig [options]" : "ipconfig [options]"};
+            struct cmd_opt_doc opts[] = {
+                {"-a, --all, /all", is_ifconfig ? "display all interfaces" : "display full network configuration"},
+                {"-h, --help, /?, /h", "display this help and exit"}};
+            struct cmd_help_spec spec = {name, usage, 1, opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             return 0;
         }
     }
@@ -51,7 +45,7 @@ int main(int argc, char **argv)
     {
         if (!has_net && !is_show_all)
         {
-            printf("No active network interfaces.\n\n");
+            cmd__info("ifconfig", "no active network interfaces");
             return 0;
         }
         printf("eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n");
@@ -65,11 +59,12 @@ int main(int argc, char **argv)
             printf("        inet 127.0.0.1  netmask 255.0.0.0\n");
             printf("        loop  txqueuelen 1000  (Local Loopback)\n");
             printf("        RX packets 0  0 byte(s) (0.0 KB(s))\n");
-            printf("        TX packets 0  0 byte(s) (0.0 KB(s))\n\n");
+            printf("        TX packets 0  0 byte(s) (0.0 KB(s))\n");
         }
+        printf("\n");
         return 0;
     }
-    printf("\nTriestaOS IP Configuration\n\n");
+    printf("\nTriestaOS IP configuration\n\n");
     if (is_show_all)
     {
         printf("   Host Name . . . . . . . . . . . . : triesta\n");
@@ -79,7 +74,7 @@ int main(int argc, char **argv)
     }
     if (!has_net)
     {
-        printf("No network adapter detected or driver initialization failed.\n\n");
+        cmd__err("ipconfig", "no network adapter detected or driver initialization failed");
         return 0;
     }
     printf("Ethernet adapter eth0:\n\n");
@@ -93,7 +88,7 @@ int main(int argc, char **argv)
         printf("   Subnet mask . . . . . . . . . . . : 255.255.255.0\n");
         printf("   Default gateway . . . . . . . . . : 10.0.2.2\n");
         printf("   DNS servers . . . . . . . . . . . : 10.0.2.3\n");
-        printf("   Link speed  . . . . . . . . . . . : 1000 Mbps Full-Duplex\n");
+        printf("   Link speed  . . . . . . . . . . . : N/A\n\n");
     }
     else
     {
