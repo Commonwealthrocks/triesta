@@ -1,5 +1,5 @@
 // ipcfs.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "ipcfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -14,20 +14,28 @@ struct ipc_chan
     u32 head_;
     u32 tail_;
     u32 cnt_;
+    int open_refs_;
     bool is_used_;
 };
 static struct ipc_chan channels__[MAX_IPC_CHANNELS];
 static bool is_ipc_init__ = false;
+static smp_spinlock_t ipc_lock__ = SMP_SPINLOCK_INIT;
 void ipcfs__init(void)
 {
+    irq_flags_t flags;
+    spin_lock_irqsave(&ipc_lock__, &flags);
     if (is_ipc_init__)
+    {
+        spin_unlock_irqrestore(&ipc_lock__, flags);
         return;
+    }
     for (int i = 0; i < MAX_IPC_CHANNELS; i++)
     {
         channels__[i].is_used_ = false;
         channels__[i].head_ = 0;
         channels__[i].tail_ = 0;
         channels__[i].cnt_ = 0;
+        channels__[i].open_refs_ = 0;
         channels__[i].name_[0] = '\0';
         channels__[i].buf_ = (char *)malloc_kern(IPC_BUFFER_SIZE);
         if (channels__[i].buf_)
@@ -41,6 +49,7 @@ void ipcfs__init(void)
         channels__[i].name_[63] = '\0';
     }
     is_ipc_init__ = true;
+    spin_unlock_irqrestore(&ipc_lock__, flags);
 }
 static int ipcfs__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
 {
@@ -50,10 +59,11 @@ static int ipcfs__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
     struct ipc_chan *ch = (struct ipc_chan *)node->ptr_;
     if (!ch->buf_)
         return 0;
-    irq_flags_t flags = irq_save();
-    if (ch->cnt_ == 0)
+    irq_flags_t flags;
+    spin_lock_irqsave(&ipc_lock__, &flags);
+    if (!ch->is_used_ || ch->cnt_ == 0)
     {
-        irq_restore(flags);
+        spin_unlock_irqrestore(&ipc_lock__, flags);
         return 0;
     }
     u32 to_read = sz;
@@ -65,7 +75,7 @@ static int ipcfs__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
         ch->tail_ = (ch->tail_ + 1) % IPC_BUFFER_SIZE;
     }
     ch->cnt_ -= to_read;
-    irq_restore(flags);
+    spin_unlock_irqrestore(&ipc_lock__, flags);
     return (int)to_read;
 }
 static int ipcfs__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
@@ -76,11 +86,17 @@ static int ipcfs__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
     struct ipc_chan *ch = (struct ipc_chan *)node->ptr_;
     if (!ch->buf_)
         return 0;
-    irq_flags_t flags = irq_save();
+    irq_flags_t flags;
+    spin_lock_irqsave(&ipc_lock__, &flags);
+    if (!ch->is_used_)
+    {
+        spin_unlock_irqrestore(&ipc_lock__, flags);
+        return -err_pipe;
+    }
     u32 space_left = IPC_BUFFER_SIZE - ch->cnt_;
     if (space_left == 0)
     {
-        irq_restore(flags);
+        spin_unlock_irqrestore(&ipc_lock__, flags);
         return 0;
     }
     u32 to_write = sz;
@@ -92,12 +108,19 @@ static int ipcfs__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
         ch->head_ = (ch->head_ + 1) % IPC_BUFFER_SIZE;
     }
     ch->cnt_ += to_write;
-    irq_restore(flags);
+    spin_unlock_irqrestore(&ipc_lock__, flags);
     return (int)to_write;
 }
 static void ipcfs__close(struct vfs_node *node)
 {
-    (void)node;
+    if (!node || !node->ptr_)
+        return;
+    struct ipc_chan *ch = (struct ipc_chan *)node->ptr_;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ipc_lock__, &flags);
+    if (ch->open_refs_ > 0)
+        ch->open_refs_--;
+    spin_unlock_irqrestore(&ipc_lock__, flags);
 }
 bool has_ipc_data(struct vfs_node *node)
 {
@@ -132,6 +155,11 @@ static int ipcfs__open_node(struct vfs_mount *mount, const char *path, int flags
         path++;
     if (*path == '\0')
         return -err_isdir;
+    struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+    if (!node)
+        return -err_nomem;
+    irq_flags_t flags_irq;
+    spin_lock_irqsave(&ipc_lock__, &flags_irq);
     struct ipc_chan *target = 0;
     for (int i = 0; i < MAX_IPC_CHANNELS; i++)
     {
@@ -145,7 +173,7 @@ static int ipcfs__open_node(struct vfs_mount *mount, const char *path, int flags
     {
         for (int i = 0; i < MAX_IPC_CHANNELS; i++)
         {
-            if (!channels__[i].is_used_)
+            if (!channels__[i].is_used_ && channels__[i].open_refs_ == 0)
             {
                 channels__[i].is_used_ = true;
                 strncpy(channels__[i].name_, path, 63);
@@ -159,14 +187,21 @@ static int ipcfs__open_node(struct vfs_mount *mount, const char *path, int flags
         }
     }
     if (!target)
+    {
+        spin_unlock_irqrestore(&ipc_lock__, flags_irq);
+        mfree_kern(node);
         return (flags & O_CREAT) ? -err_nospc : -err_noent;
-    struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
-    if (!node)
-        return -err_nomem;
+    }
+    target->open_refs_++;
+    u32 cnt = target->cnt_;
+    char cname[64];
+    strncpy(cname, target->name_, 63);
+    cname[63] = '\0';
+    spin_unlock_irqrestore(&ipc_lock__, flags_irq);
     memset(node, 0, sizeof(struct vfs_node));
-    strncpy(node->name_, target->name_, 255);
+    strncpy(node->name_, cname, 255);
     node->name_[255] = '\0';
-    node->size_ = target->cnt_;
+    node->size_ = cnt;
     node->inode_ = 1;
     node->read_ = ipcfs__read;
     node->write_ = ipcfs__write;
@@ -234,7 +269,8 @@ static int ipcfs__unlink(struct vfs_mount *mount, const char *path)
         path++;
     if (*path == '\0')
         return -err_isdir;
-    irq_flags_t flags = irq_save();
+    irq_flags_t flags;
+    spin_lock_irqsave(&ipc_lock__, &flags);
     for (int i = 0; i < MAX_IPC_CHANNELS; i++)
     {
         if (channels__[i].is_used_ && strcmp(channels__[i].name_, path) == 0)
@@ -244,11 +280,11 @@ static int ipcfs__unlink(struct vfs_mount *mount, const char *path)
             channels__[i].tail_ = 0;
             channels__[i].cnt_ = 0;
             channels__[i].name_[0] = '\0';
-            irq_restore(flags);
+            spin_unlock_irqrestore(&ipc_lock__, flags);
             return 0;
         }
     }
-    irq_restore(flags);
+    spin_unlock_irqrestore(&ipc_lock__, flags);
     return -err_noent;
 }
 struct vfs_fs_ops ipc_fs_ops__ =
