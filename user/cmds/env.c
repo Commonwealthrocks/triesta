@@ -1,18 +1,19 @@
 // env.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: env [options] [NAME=VALUE...] [command [args...]]\n");
-    printf("Set each NAME to VALUE in the environment and run COMMAND.\n");
-    printf("If no command is specified, print the resulting environment.\n\n");
-    printf("Options (supports both UNIX - and DOS / flags):\n");
-    printf("  -u, /u, /unset <name>   remove variable from the environment\n");
-    printf("  -h, --help, /?          display this help and exit\n\n");
+    static const char *const usage[] = {"env [options] [NAME=VALUE...] [command [args...]]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-u, /u, /unset <name>", "remove variable from the environment"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"env", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
