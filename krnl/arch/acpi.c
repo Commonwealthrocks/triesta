@@ -12,6 +12,7 @@ static i32 smp_cpu_cnt__ = 0;
 static u64 lapic_phys_base__ = LAPIC_DEFAULT_BASE;
 static u64 ioapic_phys_base__ = 0;
 static u64 vmgenid_phys_base__ = 0;
+static void acpi_parse_fadt(const struct acpi_fadt *fadt);
 static bool is_checksum_ok(const u8 *ptr, int len)
 {
     u8 sum = 0;
@@ -78,6 +79,7 @@ int acpi__init(void)
     serial__puts(", Rev: ");
     serial__putc('0' + rsdp__->rev_);
     serial__puts(")\n");
+    const struct acpi_fadt *fadt = 0;
     if (rsdp__->rev_ >= 2 && rsdp__->xsdt_addr_ != 0 && rsdp__->xsdt_addr_ < 0x100000000ULL)
     {
         struct acpi_sdt_hdr *xsdt = (struct acpi_sdt_hdr *)rsdp__->xsdt_addr_;
@@ -93,6 +95,8 @@ int acpi__init(void)
                 struct acpi_sdt_hdr *hdr = (struct acpi_sdt_hdr *)x_ents[i];
                 if (memcmp(hdr->sig_, "APIC", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
                     madt__ = (struct acpi_madt *)hdr;
+                else if (memcmp(hdr->sig_, "FACP", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+                    fadt = (const struct acpi_fadt *)hdr;
                 else if (memcmp(hdr->sig_, "VGIA", 4) == 0 &&
                          hdr->len_ >= sizeof(struct acpi_sdt_hdr) + 8 &&
                          is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
@@ -100,7 +104,7 @@ int acpi__init(void)
             }
         }
     }
-    if (!madt__ && rsdp__->rsdt_addr_ != 0)
+    if ((!madt__ || !fadt) && rsdp__->rsdt_addr_ != 0)
     {
         struct acpi_sdt_hdr *rsdt = (struct acpi_sdt_hdr *)((u64)rsdp__->rsdt_addr_);
         if (!rsdt || memcmp(rsdt->sig_, "RSDT", 4) != 0 ||
@@ -116,8 +120,10 @@ int acpi__init(void)
             struct acpi_sdt_hdr *hdr = (struct acpi_sdt_hdr *)((u64)entries[i]);
             if (!hdr)
                 continue;
-            if (memcmp(hdr->sig_, "APIC", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+            if (!madt__ && memcmp(hdr->sig_, "APIC", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
                 madt__ = (struct acpi_madt *)hdr;
+            else if (!fadt && memcmp(hdr->sig_, "FACP", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+                fadt = (const struct acpi_fadt *)hdr;
             else if (memcmp(hdr->sig_, "VGIA", 4) == 0 &&
                      hdr->len_ >= sizeof(struct acpi_sdt_hdr) + 8 &&
                      is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
@@ -126,6 +132,8 @@ int acpi__init(void)
             }
         }
     }
+    if (fadt)
+        acpi_parse_fadt(fadt);
     if (!madt__)
     {
         serial__puts("kernel: ACPI: MADT (APIC table) not found\n");
@@ -170,6 +178,13 @@ int acpi__init(void)
             const struct acpi_madt_ioapic *io_rec = (const struct acpi_madt_ioapic *)rec;
             ioapic_phys_base__ = io_rec->ioapic_addr_;
         }
+        else if (rec->type_ == 2 && rec->len_ >= sizeof(struct acpi_madt_iso))
+        {
+            const struct acpi_madt_iso *iso = (const struct acpi_madt_iso *)rec;
+            extern void acpi_set_isa_iso__(u8 src, u32 gsi);
+            if (iso->bus_ == 0 && iso->src_ < 16)
+                acpi_set_isa_iso__(iso->src_, iso->gsi_);
+        }
         p += rec->len_;
     }
     serial__puts("kernel: ACPI: MADT parsed; discovered ");
@@ -194,6 +209,123 @@ u64 acpi__fetch_lapic_addr(void)
 u64 acpi__fetch_ioapic_addr(void)
 {
     return ioapic_phys_base__;
+}
+static const struct acpi_fadt *fadt__ = 0;
+static u16 acpi_pm1a_cnt__ = 0;
+static u16 acpi_pm1b_cnt__ = 0;
+static u16 acpi_slp_typa__ = 0;
+static u16 acpi_slp_typb__ = 0;
+static bool acpi_has_s5__ = false;
+static u32 acpi_smi_cmd__ = 0;
+static u8 acpi_enable_cmd__ = 0;
+static bool acpi_has_reset__ = false;
+static u16 acpi_reset_port__ = 0;
+static u8 acpi_reset_val__ = 0;
+static void acpi_parse_fadt(const struct acpi_fadt *fadt)
+{
+    if (!fadt || fadt->hdr_.len_ < 72U)
+        return;
+    fadt__ = fadt;
+    acpi_pm1a_cnt__ = (u16)fadt->pm1a_cnt_blk_;
+    acpi_pm1b_cnt__ = (u16)fadt->pm1b_cnt_blk_;
+    acpi_smi_cmd__ = fadt->smi_cmd_;
+    acpi_enable_cmd__ = fadt->acpi_enable_;
+    if (fadt->hdr_.len_ >= 129U && (fadt->flags_ & (1U << 10)) &&
+        fadt->reset_reg_.addr_space_id_ == 1U && fadt->reset_reg_.addr_ != 0)
+    {
+        acpi_has_reset__ = true;
+        acpi_reset_port__ = (u16)fadt->reset_reg_.addr_;
+        acpi_reset_val__ = fadt->reset_value_;
+    }
+    u64 dsdt_phys = (fadt->hdr_.len_ >= 148U && fadt->x_dsdt_addr_ != 0)
+                        ? fadt->x_dsdt_addr_
+                        : (u64)fadt->dsdt_addr_;
+    if (dsdt_phys == 0 || dsdt_phys >= 0x100000000ULL)
+        return;
+    const struct acpi_sdt_hdr *dsdt = (const struct acpi_sdt_hdr *)dsdt_phys;
+    if (memcmp(dsdt->sig_, "DSDT", 4) != 0 || dsdt->len_ <= sizeof(struct acpi_sdt_hdr) ||
+        dsdt->len_ > 0x100000U)
+        return;
+    const u8 *aml = (const u8 *)dsdt + sizeof(struct acpi_sdt_hdr);
+    u32 aml_len = dsdt->len_ - (u32)sizeof(struct acpi_sdt_hdr);
+    for (u32 i = 0; i + 8 < aml_len; i++)
+    {
+        if (aml[i] == '_' && aml[i + 1] == 'S' && aml[i + 2] == '5' && aml[i + 3] == '_')
+        {
+            u32 j = i + 4;
+            if (j < aml_len && aml[j] == 0x12)
+            {
+                j++;
+                u8 pkg_len_byte = aml[j++];
+                u32 follow = (u32)(pkg_len_byte >> 6);
+                j += follow;
+                if (j + 1 < aml_len)
+                {
+                    j++;
+                    if (j < aml_len && aml[j] == 0x0A && j + 1 < aml_len)
+                    {
+                        acpi_slp_typa__ = aml[j + 1];
+                        j += 2;
+                    }
+                    else if (j < aml_len && (aml[j] == 0x00 || aml[j] == 0x01))
+                    {
+                        acpi_slp_typa__ = aml[j];
+                        j += 1;
+                    }
+                    else if (j + 2 < aml_len && aml[j] == 0x0B)
+                    {
+                        acpi_slp_typa__ = (u16)(aml[j + 1] | ((u16)aml[j + 2] << 8));
+                        j += 3;
+                    }
+                    if (j < aml_len && aml[j] == 0x0A && j + 1 < aml_len)
+                        acpi_slp_typb__ = aml[j + 1];
+                    else if (j < aml_len && (aml[j] == 0x00 || aml[j] == 0x01))
+                        acpi_slp_typb__ = aml[j];
+                    else
+                        acpi_slp_typb__ = acpi_slp_typa__;
+                    acpi_has_s5__ = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+static u32 acpi_isa_gsi__[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+void acpi_set_isa_iso__(u8 src, u32 gsi)
+{
+    if (src < 16)
+        acpi_isa_gsi__[src] = gsi;
+}
+u32 acpi__map_isa_irq(u8 isa_irq)
+{
+    return (isa_irq < 16) ? acpi_isa_gsi__[isa_irq] : (u32)isa_irq;
+}
+bool acpi__shutdown(void)
+{
+    if (!acpi_has_s5__ || acpi_pm1a_cnt__ == 0)
+        return false;
+    if (acpi_smi_cmd__ != 0 && acpi_enable_cmd__ != 0)
+    {
+        u16 pm1_val;
+        __asm__ __volatile__("inw %1, %0" : "=a"(pm1_val) : "Nd"(acpi_pm1a_cnt__));
+        if (!(pm1_val & 1U))
+            __asm__ __volatile__("outb %0, %1" : : "a"(acpi_enable_cmd__), "Nd"((u16)acpi_smi_cmd__));
+    }
+    u16 cmd_a = (u16)((acpi_slp_typa__ << 10) | (1U << 13));
+    __asm__ __volatile__("outw %0, %1" : : "a"(cmd_a), "Nd"(acpi_pm1a_cnt__));
+    if (acpi_pm1b_cnt__ != 0)
+    {
+        u16 cmd_b = (u16)((acpi_slp_typb__ << 10) | (1U << 13));
+        __asm__ __volatile__("outw %0, %1" : : "a"(cmd_b), "Nd"(acpi_pm1b_cnt__));
+    }
+    return true;
+}
+bool acpi__reboot(void)
+{
+    if (!acpi_has_reset__ || acpi_reset_port__ == 0)
+        return false;
+    __asm__ __volatile__("outb %0, %1" : : "a"(acpi_reset_val__), "Nd"(acpi_reset_port__));
+    return true;
 }
 u64 acpi__fetch_vmgenid_phys(void)
 {
