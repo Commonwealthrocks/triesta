@@ -1,5 +1,5 @@
 // task.h
-// last updated: 05/12/2026
+// last updated: 07/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -163,14 +163,16 @@ void rm_task(struct task *t);
 int task__kill(struct task *task);
 int task__kill_pid(int pid);
 int task__send_sig(struct task *task, int signum);
+int task__send_sig_async(struct task *task, int signum);
 int task__send_sig_pid(int pid, int signum);
 int task__send_sig_pgrp(int pgid, int signum);
+int task__send_sig_pgrp_async(int pgid, int signum);
 bool task__pgrp_accepts_sig(int pgid, int signum);
 int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void (*handler)(int));
 void task__terminate_cur(int exit_code, int exit_signal);
 static inline bool is_sig_fatal_default(int sig)
 {
-    return (sig == 1 || sig == 2 || sig == 3 || sig == 4 || sig == 6 || sig == 7 || sig == 8 || sig == 9 || sig == 11 || sig == 13 || sig == 14 || sig == 15);
+    return (sig == 1 || sig == 2 || sig == 3 || sig == 4 || sig == 5 || sig == 6 || sig == 7 || sig == 8 || sig == 9 || sig == 10 || sig == 11 || sig == 12 || sig == 13 || sig == 14 || sig == 15 || sig == 16 || sig == 24 || sig == 25 || sig == 26 || sig == 27 || sig == 29 || sig == 30 || sig == 31);
 }
 void sched__init(void);
 
