@@ -1,0 +1,154 @@
+// vfs.h
+// last updated: 17/11/2026
+#pragma once
+#include "types.h"
+#define O_RDONLY 0x0000
+#define O_WRONLY 0x0001
+#define O_RDWR 0x0002
+#define O_CREAT 0x0040
+#define O_EXCL 0x0080
+#define O_TRUNC 0x0200
+#define O_APPEND 0x0400
+#define O_NONBLOCK 0x0800
+#define O_CLOEXEC 0x80000
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#define F_DUPFD 0
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_GETFL 3
+#define F_SETFL 4
+#define F_DUPFD_CLOEXEC 1030
+#define FD_CLOEXEC 1
+#define MAX_FD 256
+#define TRIESTA_FL_IMMUTABLE 0x00000010U
+#define TRIESTA_FL_APPEND 0x00000020U
+#define TRIESTA_FL_NODUMP 0x00000040U
+#define TRIESTA_FL_HIDDEN 0x00010000U
+#define TRIESTA_FL_SYSTEM 0x00020000U
+#define TRIESTA_FL_READONLY 0x00040000U
+#define CHFLAGS_GET 0
+#define CHFLAGS_SET 1
+#define MNT_NOSUID 0x01
+#define MNT_NODEV 0x02
+struct vfs_node;
+struct vfs_mount;
+typedef int (*vfs_read_fn)(struct vfs_node *node, u64 off, u32 sz, u8 *buf);
+typedef int (*vfs_write_fn)(struct vfs_node *node, u64 off, u32 sz, const u8 *buf);
+typedef void (*vfs_close_fn)(struct vfs_node *node);
+typedef int (*vfs_ioctl_fn)(struct vfs_node *node, u64 req, void *arg);
+typedef int (*vfs_truncate_fn)(struct vfs_node *node, u32 new_sz);
+struct vfs_node
+{
+    char name_[256];
+    u32 flags_;
+    u32 size_;
+    u32 inode_;
+    u32 position_;
+    u32 mode_;
+    u32 uid_;
+    u32 gid_;
+    u32 mtime_;
+    u32 dev_;
+    vfs_read_fn read_;
+    vfs_write_fn write_;
+    vfs_close_fn close_;
+    vfs_ioctl_fn ioctl_;
+    vfs_truncate_fn truncate_;
+    // 1 = pty master
+    // 2 = pty slave
+    // 0 = other
+    int is_pty_;
+    int is_socket_;
+    int refcount_;
+    char vfs_path_[256];
+    void *ptr_;
+};
+struct vfs_dirent
+{
+    char name_[64];
+    u32 size_;
+    bool is_dir_;
+};
+struct stat
+{
+    u32 size_;
+    int is_dir_;
+    u32 mode_;
+    u32 uid_;
+    u32 gid_;
+    u32 mtime_;
+    u32 st_dev_;
+    u32 st_ino_;
+};
+struct vfs_fs_ops
+{
+    const char *name_;
+    int (*mount_)(int drive, struct vfs_mount *mount);
+    int (*open_node_)(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node);
+    int (*readdir_)(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries);
+    int (*mkdir_)(struct vfs_mount *mount, const char *path);
+    int (*mkdir_mode_)(struct vfs_mount *mount, const char *path, u32 mode);
+    int (*unlink_)(struct vfs_mount *mount, const char *path);
+    int (*rename_)(struct vfs_mount *mount, const char *old_path, const char *new_path);
+    int (*stat_)(struct vfs_mount *mount, const char *path, struct stat *out_st);
+    int (*chmod_)(struct vfs_mount *mount, const char *path, u32 mode);
+    int (*chown_)(struct vfs_mount *mount, const char *path, u32 uid, u32 gid);
+    int (*get_flags_)(struct vfs_mount *mount, const char *path, u32 *out_flags);
+    int (*set_flags_)(struct vfs_mount *mount, const char *path, u32 flags);
+    int (*utime_)(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime);
+};
+struct vfs_mount
+{
+    char mount_point_[64];
+    int drive_;
+    struct vfs_fs_ops *ops_;
+    void *fs_data_;
+    u32 flags_;
+};
+void vfs__init(void);
+int vfs__open(const char *path, int flags);
+int vfs__read(int fd, u8 *buf, int count);
+int vfs__write(int fd, const u8 *buf, int count);
+int vfs__seek(int fd, int off);
+i64 vfs__seek2(int fd, i64 off, int whence);
+struct vfs_node *vfs__open_node_detached(const char *path, int flags);
+void vfs__rel_node(struct vfs_node *node);
+void vfs__close(int fd);
+int vfs__create(const char *path);
+int vfs__dup2(int oldfd, int newfd);
+int vfs__dup_min(int oldfd, int minfd, int cloexec);
+int vfs__fcntl(int fd, int cmd, i64 arg);
+int vfs__ftruncate(int fd, u64 length);
+bool is_vfs_redirected(int fd);
+int vfs__alloc_fd(struct vfs_node *node);
+int vfs__ioctl(int fd, u64 req, void *arg);
+int vfs__readdir(const char *path, struct vfs_dirent *out_entries, int max_entries);
+int vfs__chdir(const char *path);
+const char *vfs__getcwd(void);
+char *vfs__fetch_cur_cwd(void);
+struct vfs_node **vfs__fetch_cur_fds(void);
+void vfs__getcwd_win(char *out_buf, int buf_sz);
+int vfs__mkdir(const char *path);
+int vfs__mkdir_mode(const char *path, u32 mode);
+int vfs__rmdir(const char *path);
+int vfs__unlink(const char *path);
+int vfs__rename(const char *old_path, const char *new_path);
+int vfs__chmod(const char *path, u32 mode);
+int vfs__fchmod(int fd, u32 mode);
+int vfs__chown(const char *path, u32 uid, u32 gid);
+int vfs__fchown(int fd, u32 uid, u32 gid);
+int vfs__getflags(const char *path, u32 *out_flags);
+int vfs__setflags(const char *path, u32 flags);
+int vfs__utime(const char *path, u32 atime, u32 mtime);
+int vfs__access(const char *path, int mode);
+void vfs__sync(void);
+int vfs__stat(const char *path, struct stat *out_st);
+int vfs__fstat(int fd, struct stat *out_st);
+int vfs__mount(const char *mount_point, int drive, struct vfs_fs_ops *ops);
+struct vfs_mount *vfs__fetch_root_mount(void);
+struct vfs_mount *vfs__fetch_mount_by_path(const char *path);
+int vfs__fetch_mounts(struct vfs_mount **out_mounts, int max_count);
+
+// end
