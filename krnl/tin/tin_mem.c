@@ -1,5 +1,5 @@
 // tin_mem.c
-// last updated: 09/12/2026
+// last updated: 13/12/2026
 #include "tin/tin_obj.h"
 #include "arch/smp.h"
 #include "arch/tsc.h"
@@ -441,6 +441,7 @@ u64 sys_tin__mem_map(u64 arg1, u64 arg2, u64 arg3)
         if (shm->sealed_)
         {
             spin_unlock_irqrestore(&shm->lock__, sf);
+            mmap__remove_vma_locked(vm, vaddr, aligned_len);
             spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
             mfree_kern(reg);
             tin_kobj__unref(&shm->base_);
