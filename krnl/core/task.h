@@ -1,5 +1,5 @@
 // task.h
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -23,6 +23,7 @@ struct mmap_shared_region;
 #define VMA_FLAG_SHARED (1U << 1)
 #define VMA_FLAG_TIN (1U << 2)
 #define VMA_FLAG_LAZY_FILE (1U << 3)
+#define VMA_FLAG_NOEXEC (1U << 4)
 struct vm_area
 {
     u64 start_;
@@ -225,6 +226,9 @@ int task__send_sig_pid(int pid, int signum);
 int task__send_sig_pgrp(int pgid, int signum);
 int task__send_sig_pgrp_async(int pgid, int signum);
 bool task__pgrp_accepts_sig(int pgid, int signum);
+bool is_task_pgrp_settable(const struct task *caller, int pgid);
+bool is_task_pid_alive_unstopped(int pid);
+void task__restore_fg_pid(int prev_pid, const struct task *exclude);
 int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void (*handler)(int));
 void task__terminate_cur(int exit_code, int exit_signal);
 static inline bool is_sig_fatal_default(int sig)
