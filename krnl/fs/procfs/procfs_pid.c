@@ -1,5 +1,5 @@
 // procfs_pid.c
-// last updated: 18/11/2026
+// last updated: 13/12/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -18,8 +18,8 @@ struct proc_fd_snap
 {
     int fd_;
     char name_[64];
-    u32 pos_;
-    u32 size_;
+    u64 pos_;
+    u64 size_;
 };
 char *proc__gen_pid_status(int pid, u32 *out_len)
 {
@@ -133,8 +133,12 @@ char *proc__gen_pid_maps(int pid, u32 *out_len, int *out_err)
                      (u32)t->egid_ == (u32)t->sgid_))
                 {
                     is_allowed = true;
-                    if (t->is_ring3_ && t->cr3_)
+                    if (t->state_ != _task_dead && t->is_ring3_ && t->cr3_)
                     {
+                        irq_flags_t vmf = 0;
+                        struct task_vm *vm = t->vm_;
+                        if (vm)
+                            spin_lock_irqsave(&vm->vm_lock__, &vmf);
                         u64 *pml4 = (u64 *)(t->cr3_ & ~0xFFFULL);
                         for (int i = 0; i < 256; i++)
                         {
@@ -181,6 +185,8 @@ char *proc__gen_pid_maps(int pid, u32 *out_len, int *out_err)
                                 }
                             }
                         }
+                        if (vm)
+                            spin_unlock_irqrestore(&vm->vm_lock__, vmf);
                     }
                 }
                 break;
@@ -238,8 +244,24 @@ char *proc__gen_pid_fd(int pid, u32 *out_len, int *out_err)
         *out_err = -err_nomem;
     struct proc_fd_snap *fds =
         (struct proc_fd_snap *)malloc_kern(sizeof(struct proc_fd_snap) * MAX_FD);
-    if (!fds)
+    int *fd_nums = (int *)malloc_kern(sizeof(int) * MAX_FD);
+    char (*fd_names)[64] = (char (*)[64])malloc_kern(64 * MAX_FD);
+    u64 *fd_pos = (u64 *)malloc_kern(sizeof(u64) * MAX_FD);
+    u64 *fd_sz = (u64 *)malloc_kern(sizeof(u64) * MAX_FD);
+    if (!fds || !fd_nums || !fd_names || !fd_pos || !fd_sz)
+    {
+        if (fds)
+            mfree_kern(fds);
+        if (fd_nums)
+            mfree_kern(fd_nums);
+        if (fd_names)
+            mfree_kern(fd_names);
+        if (fd_pos)
+            mfree_kern(fd_pos);
+        if (fd_sz)
+            mfree_kern(fd_sz);
         return 0;
+    }
     int fd_count = 0;
     bool is_allowed = false;
     bool is_found = false;
@@ -263,17 +285,15 @@ char *proc__gen_pid_fd(int pid, u32 *out_len, int *out_err)
                      (u32)t->egid_ == (u32)t->sgid_))
                 {
                     is_allowed = true;
-                    struct vfs_node **tfds = task__fds(t);
-                    for (int i = 0; tfds && i < MAX_FD; i++)
+                    if (t->state_ != _task_dead)
                     {
-                        if (tfds[i])
+                        fd_count = vfs__snapshot_task_fds(t, fd_nums, fd_names, fd_pos, fd_sz, MAX_FD);
+                        for (int i = 0; i < fd_count; i++)
                         {
-                            fds[fd_count].fd_ = i;
-                            strncpy(fds[fd_count].name_, tfds[i]->name_[0] ? tfds[i]->name_ : "<anon>", 63);
-                            fds[fd_count].name_[63] = '\0';
-                            fds[fd_count].pos_ = tfds[i]->position_;
-                            fds[fd_count].size_ = tfds[i]->size_;
-                            fd_count++;
+                            fds[i].fd_ = fd_nums[i];
+                            memcpy(fds[i].name_, fd_names[i], 64);
+                            fds[i].pos_ = fd_pos[i];
+                            fds[i].size_ = fd_sz[i];
                         }
                     }
                 }
@@ -283,6 +303,10 @@ char *proc__gen_pid_fd(int pid, u32 *out_len, int *out_err)
         } while (t && t != task_queue__);
     }
     spin_unlock_irqrestore(&global_task_lock__, flags);
+    mfree_kern(fd_nums);
+    mfree_kern(fd_names);
+    mfree_kern(fd_pos);
+    mfree_kern(fd_sz);
     if (!is_found)
     {
         mfree_kern(fds);
