@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -47,11 +47,15 @@ struct vfs_node *vfs__open_node_detached(const char *path, int flags)
     }
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
-    if (!m || !m->ops_ || !m->ops_->open_node_)
+    if (!m || !m->ops_ || !m->ops_->open_node_ || !vfs__mount_try_ref(m))
         return 0;
     struct vfs_node *node = 0;
     if (m->ops_->open_node_(m, rel_path, flags, &node) < 0 || !node)
+    {
+        vfs__mount_dec_ref(m);
         return 0;
+    }
+    node->mount_ = m;
     node->refcount_ = 1;
     node->flags_ = (u32)flags;
     return node;
@@ -62,12 +66,16 @@ void vfs__rel_node(struct vfs_node *node)
         return;
     if (__sync_sub_and_fetch(&node->refcount_, 1) <= 0)
     {
+        struct vfs_mount *mnt = node->mount_;
+        node->mount_ = 0;
         if (node->close_)
         {
             vfs_close_fn cl = node->close_;
             node->close_ = 0;
             cl(node);
         }
+        if (mnt)
+            vfs__mount_dec_ref(mnt);
         mfree_kern(node);
     }
 }
