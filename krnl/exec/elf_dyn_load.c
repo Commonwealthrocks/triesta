@@ -1,5 +1,5 @@
 // elf_dyn_load.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -207,7 +207,8 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, st
         if (file_size > mem_size)
             file_size = mem_size;
         u64 seg_vaddr = lib_base + phdr->p_vaddr_;
-        if (seg_vaddr < lib_base || !is_elf_user_range_valid(seg_vaddr, mem_size))
+        if (seg_vaddr < lib_base || !is_elf_user_range_valid(seg_vaddr, mem_size) ||
+            seg_vaddr + mem_size > (ELF_USER_STACK_TOP - 0x800000ULL))
         {
             if (heap_chunk)
                 mfree_kern(heap_chunk);
@@ -246,7 +247,8 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, st
             u64 *existing_pte = vmm__fetch_pte(pml4, curr_vaddr);
             if (existing_pte && (*existing_pte & PAGE_PRESENT))
             {
-                if ((page_flags & PAGE_WRITE) && !(*existing_pte & PAGE_NX))
+                if (((page_flags & PAGE_WRITE) && !(*existing_pte & PAGE_NX)) ||
+                    (!(page_flags & PAGE_NX) && (*existing_pte & PAGE_WRITE)))
                 {
                     if (heap_chunk)
                         mfree_kern(heap_chunk);
@@ -256,6 +258,8 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, st
                 }
                 if (page_flags & PAGE_WRITE)
                     *existing_pte |= PAGE_WRITE;
+                if (!(page_flags & PAGE_NX))
+                    *existing_pte &= ~PAGE_NX;
             }
             else
             {
