@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 21/11/2026
+## last updated: 24/11/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -8,7 +8,7 @@ mk_ext2() {
     stg=$(mktemp -d /tmp/triesta_staging.XXXXXX)
     trap 'rm -rf "$stg"' EXIT
     for d in \
-        System/Commands System/Process System/Drivers System/Server/ssh \
+        System/Commands System/Process System/Drivers System/Drives System/Server/ssh \
         System/Server/ssh-empty System/IPC System/Configuration System/Help \
         System/Libraries/tin32b/docs System/Libraries/tin32b/include System/Libraries/tin32b/lib System/Libraries/tin32b/src/crt \
         System/Libraries/libc/include System/Libraries/libc/lib \
