@@ -1,11 +1,12 @@
 // poll.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "core/task.h"
 #include "core/wait.h"
 #include "fs/vfs.h"
+#include "mm/heap.h"
 #include "fs/devfs.h"
 #include "fs/pipe.h"
 #include "fs/ipcfs.h"
@@ -137,13 +138,26 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
     if (raw_timeout < -2147483648LL || raw_timeout > 2147483647LL)
         return (u64)-err_inval;
     int timeout_ms = (int)raw_timeout;
-    if (nfds > 128 || !cur_task)
+    if (nfds > (u64)MAX_FD || !cur_task)
         return (u64)-err_inval;
-    struct pollfd kfds[128];
+    struct pollfd stack_fds[64];
+    struct pollfd *kfds = stack_fds;
+    bool is_heap = false;
+    if (nfds > 64)
+    {
+        kfds = (struct pollfd *)malloc_kern(sizeof(struct pollfd) * nfds);
+        if (!kfds)
+            return (u64)-err_nomem;
+        is_heap = true;
+    }
+    u64 ret_val = 0;
     if (nfds > 0)
     {
         if (!user_fds || uaccess__from_user(kfds, user_fds, sizeof(struct pollfd) * nfds) != 0)
-            return (u64)-err_fault;
+        {
+            ret_val = (u64)-err_fault;
+            goto poll_done;
+        }
     }
     u64 seen_gen = poll__fetch_gen();
     u64 next_timer = 0;
@@ -151,8 +165,10 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
     if (ready > 0 || timeout_ms == 0)
     {
         if (nfds > 0 && uaccess__to_user(user_fds, kfds, sizeof(struct pollfd) * nfds) != 0)
-            return (u64)-err_fault;
-        return (u64)ready;
+            ret_val = (u64)-err_fault;
+        else
+            ret_val = (u64)ready;
+        goto poll_done;
     }
     u64 start_tick = timer_ticks__;
     u64 wait_ticks = (timeout_ms > 0) ? (((u64)(u32)timeout_ms + 3ULL) / 4ULL) : 0ULL;
@@ -160,7 +176,10 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
     while (timeout_ms < 0 || timer_ticks__ < deadline)
     {
         if (task__pending_unblocked(cur_task))
-            return (u64)-err_intr;
+        {
+            ret_val = (u64)-err_intr;
+            goto poll_done;
+        }
         bool has_to = (timeout_ms > 0) || (next_timer != 0);
         u64 wake_t = deadline;
         if (next_timer != 0 && (wake_t == 0 || next_timer < wake_t))
@@ -172,14 +191,19 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
         if (ready > 0)
         {
             if (nfds > 0 && uaccess__to_user(user_fds, kfds, sizeof(struct pollfd) * nfds) != 0)
-                return (u64)-err_fault;
-            return (u64)ready;
+                ret_val = (u64)-err_fault;
+            else
+                ret_val = (u64)ready;
+            goto poll_done;
         }
     }
     if (nfds > 0 &&
         uaccess__to_user(user_fds, kfds, sizeof(struct pollfd) * nfds) != 0)
-        return (u64)-err_fault;
-    return 0;
+        ret_val = (u64)-err_fault;
+poll_done:
+    if (is_heap)
+        mfree_kern(kfds);
+    return ret_val;
 }
 
 // end
