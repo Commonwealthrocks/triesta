@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include "syscalls/syscall.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
@@ -205,7 +205,6 @@ void syscall__init(void)
     syscall__reg(SYS_WAITPID, sys_waitpid_handler);
     syscall__reg(SYS_CHMOD, sys_chmod_handler);
     syscall__reg(SYS_CHOWN, sys_chown_handler);
-    syscall__reg(SYS_OPENPTY, sys_openpty_handler);
     syscall__reg(SYS_IOCTL, sys_ioctl_handler);
     syscall__reg(SYS_PLEDGE, sys_pledge_handler);
     syscall__reg(SYS_UNVEIL, sys_unveil_handler);
@@ -387,7 +386,6 @@ static bool is_posix_subsys_syscall(u64 sys_num)
     case SYS_EXECVE:
     case SYS_SETSID:
     case SYS_SETPGID:
-    case SYS_OPENPTY:
     case SYS_SOCKET:
     case SYS_SOCKETPAIR:
     case SYS_SIGACTION:
