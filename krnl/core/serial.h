@@ -1,5 +1,5 @@
 // serial.h
-// last updated: 18/11/2026
+// last updated: 30/11/2026
 #pragma once
 #include "types.h"
 #include "core/io.h"
@@ -25,11 +25,16 @@ static inline char serial__read_byte(void)
     return (char)inb(0x3F8);
 }
 // locked ->
-static inline void serial__putc_unlocked__(char c)
+static inline void serial__wait_thre_unlocked__(void)
 {
     int timeout = 2000000;
     while (((inb(0x3F8 + 5) & 0x20) == 0) && --timeout > 0)
         __asm__ __volatile__("pause");
+}
+// locked ->
+static inline void serial__putc_unlocked__(char c)
+{
+    serial__wait_thre_unlocked__();
     outb(0x3F8, (u8)c);
 }
 static inline void serial__putc(char c)
@@ -47,10 +52,24 @@ static inline void serial__puts_unlocked__(const char *s)
     char prev = 0;
     while (*s)
     {
-        if (*s == '\n' && prev != '\r')
-            serial__putc_unlocked__('\r');
-        prev = *s;
-        serial__putc_unlocked__(*s++);
+        serial__wait_thre_unlocked__();
+        int burst = 0;
+        while (*s && burst < 16)
+        {
+            if (*s == '\n' && prev != '\r')
+            {
+                outb(0x3F8, '\r');
+                burst++;
+                if (burst >= 16)
+                {
+                    prev = '\r';
+                    break;
+                }
+            }
+            prev = *s;
+            outb(0x3F8, (u8)(*s++));
+            burst++;
+        }
     }
 }
 static inline void serial__puts(const char *s)
