@@ -1,9 +1,10 @@
 // time.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "errno.h"
 #include "stdio.h"
 #include "sys/syscall.h"
 #include "sys/time.h"
+#include "sys/times.h"
 #include "time.h"
 #include <triesta_types.h>
 int getdate(struct rtc_time *time)
@@ -33,6 +34,20 @@ int clock_gettime(clockid_t clk_id, struct timespec *tp)
     {
         errno = (int)-ret;
         return -1;
+    }
+    return 0;
+}
+int clock_getres(clockid_t clk_id, struct timespec *res)
+{
+    if (clk_id != CLOCK_REALTIME && clk_id != CLOCK_MONOTONIC && clk_id != CLOCK_PROCESS_CPUTIME_ID && clk_id != CLOCK_THREAD_CPUTIME_ID)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    if (res)
+    {
+        res->tv_sec = 0;
+        res->tv_nsec = 1000LL;
     }
     return 0;
 }
@@ -89,6 +104,21 @@ clock_t clock(void)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
         return (clock_t)-1;
     return (clock_t)(ts.tv_sec * 1000000LL + ts.tv_nsec / 1000LL);
+}
+clock_t times(struct tms *buf)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
+        return (clock_t)-1;
+    clock_t ticks = (clock_t)(ts.tv_sec * 100LL + ts.tv_nsec / 10000000LL);
+    if (buf)
+    {
+        buf->tms_utime = ticks;
+        buf->tms_stime = 0;
+        buf->tms_cutime = 0;
+        buf->tms_cstime = 0;
+    }
+    return ticks;
 }
 double difftime(time_t time1, time_t time0)
 {
