@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -226,19 +226,31 @@ void vfs__getcwd_win(char *out_buf, int buf_sz)
     if (!out_buf || buf_sz < 4)
         return;
     const char *cwd = vfs__fetch_cur_cwd();
-    out_buf[0] = 'C';
-    out_buf[1] = ':';
-    int out_idx = 2;
-    int in_idx = 0;
-    if (cwd[0] == '/' && cwd[1] == '\0')
+    char label[12] = "C:";
+    const char *rel = cwd;
+    if (vfs__match_drive_for_path(cwd, label, (int)sizeof(label), &rel) != 0)
     {
-        out_buf[out_idx++] = '\\';
+        label[0] = 'C';
+        label[1] = ':';
+        label[2] = '\0';
+        rel = cwd;
+    }
+    int out_idx = 0;
+    for (int i = 0; label[i] && out_idx < buf_sz - 2; i++)
+        out_buf[out_idx++] = label[i];
+    if (!rel || (rel[0] == '/' && rel[1] == '\0') || rel[0] == '\0')
+    {
+        if (out_idx < buf_sz - 1)
+            out_buf[out_idx++] = '\\';
     }
     else
     {
-        while (cwd[in_idx] && out_idx < buf_sz - 1)
+        int in_idx = 0;
+        if (rel[0] != '/' && out_idx < buf_sz - 1)
+            out_buf[out_idx++] = '\\';
+        while (rel[in_idx] && out_idx < buf_sz - 1)
         {
-            out_buf[out_idx++] = (cwd[in_idx] == '/') ? '\\' : cwd[in_idx];
+            out_buf[out_idx++] = (rel[in_idx] == '/') ? '\\' : rel[in_idx];
             in_idx++;
         }
     }
