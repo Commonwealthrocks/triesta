@@ -1,0 +1,22 @@
+## DOS / CMD compatibility aliases
+alias type=cat
+alias copy=cp
+alias del=rm
+alias erase=rm
+alias ren=mv
+alias move=mv
+alias md=mkdir
+alias clear=cls
+alias amievil?=amievil
+alias ifconfig=ipconfig
+alias nslookup=host
+alias wget=fetch
+alias taskkill=kill
+alias checkdisk=chkdsk
+alias where=which
+alias tasklist=ps
+alias man=help
+
+## common navigation shortcuts
+alias ll="ls -l"
+alias la="ls -la"
