@@ -1,0 +1,6 @@
+NAME
+    su - switch session user identity
+
+SYNOPSIS
+    su [username]
+
