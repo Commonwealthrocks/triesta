@@ -1,5 +1,5 @@
 // cmd_common.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -32,6 +32,100 @@ static inline bool cmd__fmt_cwd(char *out_buf, usize cap)
     if (cmd__path_display() == CMD_DISP_POSIX)
         return getcwd(out_buf, cap) != NULL;
     return __triesta_getcwd_win(out_buf, cap) != NULL;
+}
+static inline bool is_cmd_ci_prefix(const char *s, const char *pfx, usize pfx_len)
+{
+    for (usize i = 0; i < pfx_len; i++)
+    {
+        char a = s[i];
+        char b = pfx[i];
+        if (a >= 'A' && a <= 'Z')
+            a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z')
+            b = (char)(b + 32);
+        if (a != b)
+            return false;
+    }
+    return s[pfx_len] == '\0' || s[pfx_len] == '/';
+}
+static inline void cmd__expand_posix_alias(const char *path, char *out_buf, usize cap)
+{
+    if (!out_buf || cap == 0)
+        return;
+    if (!path || !path[0])
+    {
+        out_buf[0] = '\0';
+        return;
+    }
+    static const struct
+    {
+        const char *pfx_;
+        usize plen_;
+        const char *tgt_;
+    } aliases[] = {
+        {"/usr/x86_64-pc-triesta", 22, "/System/POSIX/Target/x86_64-pc-triesta"},
+        {"/usr/libexec", 12, "/System/POSIX/Libexec"},
+        {"/usr/include", 12, "/System/POSIX/Include"},
+        {"/usr/lib", 8, "/System/POSIX/Lib"},
+        {"/usr/bin", 8, "/System/Commands"},
+        {"/dev/shm", 8, "/tmp/.shm"},
+        {"/usr", 4, "/System/POSIX"},
+        {"/bin", 4, "/System/Commands"},
+        {"/lib", 4, "/System/Libraries"},
+        {"/etc", 4, "/System/Configuration"},
+        {"/mnt", 4, "/System/Drives"},
+        {"/dev", 4, "/System/Drivers"},
+        {"/proc", 5, "/System/Process"},
+        {"/sys", 4, "/System/Hardware"},
+        {"/temp", 5, "/tmp"}};
+    for (usize i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++)
+    {
+        if (is_cmd_ci_prefix(path, aliases[i].pfx_, aliases[i].plen_))
+        {
+            snprintf(out_buf, cap, "%s%s", aliases[i].tgt_, path + aliases[i].plen_);
+            return;
+        }
+    }
+    snprintf(out_buf, cap, "%s", path);
+}
+static inline void cmd__fmt_display_path(const char *path, char *out_buf, usize cap)
+{
+    if (!out_buf || cap == 0)
+        return;
+    if (!path || !path[0])
+    {
+        out_buf[0] = '\0';
+        return;
+    }
+    char expanded[PATH_MAX];
+    cmd__expand_posix_alias(path, expanded, sizeof(expanded));
+    if (cmd__path_display() == CMD_DISP_POSIX)
+    {
+        snprintf(out_buf, cap, "%s", expanded);
+        return;
+    }
+    if (is_cmd_ci_prefix(expanded, "/System/Drives", 14) && expanded[14] == '/' && expanded[15] != '\0')
+    {
+        const char *drv = expanded + 15;
+        const char *slash = strchr(drv, '/');
+        usize dlen = slash ? (usize)(slash - drv) : strlen(drv);
+        if (dlen > 0 && dlen < 12)
+        {
+            char label[16];
+            memcpy(label, drv, dlen);
+            if (label[dlen - 1] >= 'a' && label[dlen - 1] <= 'z')
+                label[dlen - 1] = (char)(label[dlen - 1] - 32);
+            label[dlen] = '\0';
+            snprintf(out_buf, cap, "%s:%s", label, slash ? slash : "/");
+            return;
+        }
+    }
+    if (expanded[0] == '/')
+    {
+        snprintf(out_buf, cap, "C:%s", expanded);
+        return;
+    }
+    snprintf(out_buf, cap, "%s", expanded);
 }
 static inline bool is_path_sep(char c)
 {
