@@ -8,6 +8,7 @@
 #include "dlib/string.h"
 #include "mm/heap.h"
 #define PIPE_BUF_SIZE 65536
+#define PIPE_ATOMIC_MAX 4096
 struct pipe_buf
 {
     smp_spinlock_t lock__;
@@ -17,9 +18,18 @@ struct pipe_buf
     int cnt_;
     int readers_;
     int writers_;
+    int refcnt_;
     struct wait_queue read_wait_;
     struct wait_queue write_wait_;
 };
+static void pipe_put_locked(struct pipe_buf *p, irq_flags_t flags)
+{
+    p->refcnt_--;
+    bool should_free = (p->refcnt_ <= 0);
+    spin_unlock_irqrestore(&p->lock__, flags);
+    if (should_free)
+        mfree_kern(p);
+}
 static int pipe__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
 {
     (void)off;
@@ -28,44 +38,46 @@ static int pipe__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
     struct pipe_buf *p = (struct pipe_buf *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&p->lock__, &flags);
+    p->refcnt_++;
     while (p->cnt_ == 0)
     {
         if (p->writers_ == 0)
         {
-            spin_unlock_irqrestore(&p->lock__, flags);
+            pipe_put_locked(p, flags);
             return 0;
         }
         if (node->flags_ & O_NONBLOCK)
         {
-            spin_unlock_irqrestore(&p->lock__, flags);
+            pipe_put_locked(p, flags);
             return -err_again;
         }
         if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
         {
-            spin_unlock_irqrestore(&p->lock__, flags);
+            pipe_put_locked(p, flags);
             return -err_intr;
         }
         wq__sleep_unlock(&p->read_wait_, &p->lock__, &flags);
         if (cur_task && cur_task->state_ == _task_dead)
         {
-            spin_unlock_irqrestore(&p->lock__, flags);
+            pipe_put_locked(p, flags);
             return -err_perm;
         }
         if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
         {
-            spin_unlock_irqrestore(&p->lock__, flags);
+            pipe_put_locked(p, flags);
             return -err_intr;
         }
     }
+    int want = (sz > (u32)PIPE_BUF_SIZE) ? PIPE_BUF_SIZE : (int)sz;
     int read_bytes = 0;
-    while (read_bytes < (int)sz && p->cnt_ > 0)
+    while (read_bytes < want && p->cnt_ > 0)
     {
         out_buf[read_bytes++] = p->data_[p->tail_];
         p->tail_ = (p->tail_ + 1) % PIPE_BUF_SIZE;
         p->cnt_--;
     }
     wq__wake_all(&p->write_wait_);
-    spin_unlock_irqrestore(&p->lock__, flags);
+    pipe_put_locked(p, flags);
     return read_bytes;
 }
 static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
@@ -73,48 +85,54 @@ static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
     (void)off;
     if (!node || !node->ptr_ || !buf || sz == 0)
         return 0;
+    if (sz > 0x7FFFFFFFU)
+        return -err_inval;
     struct pipe_buf *p = (struct pipe_buf *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&p->lock__, &flags);
+    p->refcnt_++;
     if (p->readers_ == 0)
     {
-        spin_unlock_irqrestore(&p->lock__, flags);
+        pipe_put_locked(p, flags);
         return -err_pipe;
     }
+    int total = (int)sz;
     int written = 0;
-    while (written < (int)sz)
+    int min_need = (total <= PIPE_ATOMIC_MAX) ? total : 1;
+    while (written < total)
     {
-        while (p->cnt_ >= PIPE_BUF_SIZE)
+        int need = (written == 0) ? min_need : 1;
+        while ((PIPE_BUF_SIZE - p->cnt_) < need)
         {
             if (p->readers_ == 0)
             {
-                spin_unlock_irqrestore(&p->lock__, flags);
+                pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_pipe;
             }
             if (node->flags_ & O_NONBLOCK)
             {
-                spin_unlock_irqrestore(&p->lock__, flags);
+                pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_again;
             }
             if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
             {
-                spin_unlock_irqrestore(&p->lock__, flags);
+                pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_intr;
             }
             wq__wake_all(&p->read_wait_);
             wq__sleep_unlock(&p->write_wait_, &p->lock__, &flags);
             if (cur_task && cur_task->state_ == _task_dead)
             {
-                spin_unlock_irqrestore(&p->lock__, flags);
+                pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_perm;
             }
             if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
             {
-                spin_unlock_irqrestore(&p->lock__, flags);
+                pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_intr;
             }
         }
-        while (written < (int)sz && p->cnt_ < PIPE_BUF_SIZE)
+        while (written < total && p->cnt_ < PIPE_BUF_SIZE)
         {
             p->data_[p->head_] = buf[written++];
             p->head_ = (p->head_ + 1) % PIPE_BUF_SIZE;
@@ -122,7 +140,7 @@ static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
         }
         wq__wake_all(&p->read_wait_);
     }
-    spin_unlock_irqrestore(&p->lock__, flags);
+    pipe_put_locked(p, flags);
     return written;
 }
 static void pipe__read_close(struct vfs_node *node)
@@ -134,10 +152,7 @@ static void pipe__read_close(struct vfs_node *node)
     spin_lock_irqsave(&p->lock__, &flags);
     p->readers_--;
     wq__wake_all(&p->write_wait_);
-    bool should_free = (p->readers_ <= 0 && p->writers_ <= 0);
-    spin_unlock_irqrestore(&p->lock__, flags);
-    if (should_free)
-        mfree_kern(p);
+    pipe_put_locked(p, flags);
 }
 static void pipe__write_close(struct vfs_node *node)
 {
@@ -148,10 +163,7 @@ static void pipe__write_close(struct vfs_node *node)
     spin_lock_irqsave(&p->lock__, &flags);
     p->writers_--;
     wq__wake_all(&p->read_wait_);
-    bool should_free = (p->readers_ <= 0 && p->writers_ <= 0);
-    spin_unlock_irqrestore(&p->lock__, flags);
-    if (should_free)
-        mfree_kern(p);
+    pipe_put_locked(p, flags);
 }
 int mk_pipe(int out_fds[2])
 {
@@ -164,6 +176,7 @@ int mk_pipe(int out_fds[2])
     p->lock__ = SMP_SPINLOCK_INIT;
     p->readers_ = 1;
     p->writers_ = 1;
+    p->refcnt_ = 2;
     wq__init(&p->read_wait_);
     wq__init(&p->write_wait_);
     struct vfs_node *r_node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
