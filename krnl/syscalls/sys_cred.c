@@ -1,5 +1,5 @@
 // sys_cred.c
-// last updated: 28/11/2026
+// last updated: 04/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -387,8 +387,35 @@ u64 sys_setpgid_handler(u64 arg1, u64 arg2, u64 arg3)
         spin_unlock_irqrestore(&global_task_lock__, flags);
         return (u64)-err_perm;
     }
+    if (target->sid_ != cur_task->sid_ || target->sid_ == target->pid_)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        return (u64)-err_perm;
+    }
     if (pgid == 0)
         pgid = target->pid_;
+    if (pgid != target->pid_)
+    {
+        bool is_pgrp_in_sid = false;
+        if (task_queue__)
+        {
+            struct task *curr = task_queue__;
+            do
+            {
+                if (curr->pgid_ == pgid && curr->sid_ == cur_task->sid_)
+                {
+                    is_pgrp_in_sid = true;
+                    break;
+                }
+                curr = curr->global_next_;
+            } while (curr != task_queue__);
+        }
+        if (!is_pgrp_in_sid)
+        {
+            spin_unlock_irqrestore(&global_task_lock__, flags);
+            return (u64)-err_perm;
+        }
+    }
     target->pgid_ = pgid;
     spin_unlock_irqrestore(&global_task_lock__, flags);
     return 0;
@@ -431,8 +458,9 @@ u64 sys_chroot_handler(u64 arg1, u64 arg2, u64 arg3)
     isize slen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
     if (slen < 0)
         return (u64)slen;
-    if (!is_unveil_ok(cur_task, kpath, UNVEIL_READ))
-        return (u64)-err_acces;
+    int uerr = -err_acces;
+    if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ, &uerr))
+        return (u64)uerr;
     struct stat st;
     int sres = vfs__stat(kpath, &st);
     if (sres != 0)
