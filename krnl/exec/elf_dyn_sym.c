@@ -1,5 +1,5 @@
 // elf_dyn_sym.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "core/serial.h"
@@ -62,6 +62,19 @@ int elf__write_vmm_virt(u64 *pml4, u64 vaddr, const void *src, u64 len)
         if (!pte || !(*pte & PAGE_PRESENT) || !(*pte & PAGE_USER))
             return -err_fault;
         u64 phys = *pte & PTE_ADDR_MASK;
+        if (!(*pte & PAGE_SHARED) &&
+            ((*pte & PAGE_COW) || (!(*pte & PAGE_WRITE) && pmm__fetch_ref(phys) > 1)))
+        {
+            void *new_page = pmm__malloc_page();
+            if (!new_page)
+                return -err_nomem;
+            memcpy(new_page, (const void *)phys, 4096);
+            pmm__dec_ref(phys);
+            u64 keep = *pte & ~(PTE_ADDR_MASK | PAGE_COW);
+            *pte = ((u64)new_page & PTE_ADDR_MASK) | keep;
+            phys = (u64)new_page;
+            __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr & ~0xFFFULL) : "memory");
+        }
         memcpy((u8 *)(phys + page_off), s, chunk);
         s += chunk;
         vaddr += chunk;
@@ -448,12 +461,14 @@ static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, co
                 const u32 *buckets = (const u32 *)(cache->sysv_hash_ + 8);
                 const u32 *chains = (const u32 *)(cache->sysv_hash_ + chains_off);
                 u32 idx = buckets[elf_sysv_hash(name) % nbucket];
-                while (idx != 0 && idx < cache->sym_count_ && idx < nchain)
+                u32 steps = 0;
+                while (idx != 0 && idx < cache->sym_count_ && idx < nchain && steps < nchain)
                 {
                     u64 addr = elf_match_sym_addr(&cache->syms_[idx], cache, lib->base_vaddr_, name);
                     if (addr)
                         return addr;
                     idx = chains[idx];
+                    steps++;
                 }
                 return 0;
             }
