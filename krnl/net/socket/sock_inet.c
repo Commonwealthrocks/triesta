@@ -1,5 +1,5 @@
 // sock_inet.c
-// last updated: 23/12/2026
+// last updated: 27/12/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -112,9 +112,10 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
         spin_lock_irqsave(&ks->lock__, &kflags);
         int cur_idx = ks->net_idx_;
         u32 cur_gen = ks->net_gen_;
+        bool is_reuse = ks->is_reuseaddr_;
         spin_unlock_irqrestore(&ks->lock__, kflags);
         u32 new_gen = 0;
-        int b = udp__sock_bind(cur_idx, cur_gen, port, &new_gen);
+        int b = udp__sock_bind_ex(cur_idx, cur_gen, port, is_reuse, &new_gen);
         if (b < 0)
         {
             rc = (u64)b;
@@ -410,12 +411,14 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
         irq_flags_t kflags;
         spin_lock_irqsave(&ks->lock__, &kflags);
         int cur_idx = ks->net_idx_;
+        u32 cur_gen = ks->net_gen_;
         u16 lport = ks->local_port_;
+        bool is_reuse = ks->is_reuseaddr_;
         spin_unlock_irqrestore(&ks->lock__, kflags);
         if (cur_idx < 0)
         {
             u32 new_gen = 0;
-            int b = udp__sock_bind(-1, 0, lport, &new_gen);
+            int b = udp__sock_bind_ex(-1, 0, lport, is_reuse, &new_gen);
             if (b < 0)
             {
                 rc = (u64)b;
@@ -428,14 +431,19 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
                 ks->net_gen_ = new_gen;
                 ks->is_bound_ = true;
                 ks->local_port_ = udp__sock_fetch_port(b, new_gen);
+                cur_idx = b;
+                cur_gen = new_gen;
                 spin_unlock_irqrestore(&ks->lock__, kflags);
             }
             else
             {
+                cur_idx = ks->net_idx_;
+                cur_gen = ks->net_gen_;
                 spin_unlock_irqrestore(&ks->lock__, kflags);
                 udp__sock_close(b, new_gen);
             }
         }
+        udp__sock_set_peer(cur_idx, cur_gen, dip, dport);
         spin_lock_irqsave(&ks->lock__, &kflags);
         ks->remote_ip_ = dip;
         ks->remote_port_ = dport;
