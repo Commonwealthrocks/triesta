@@ -1,10 +1,11 @@
 // asi.c
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #include <triesta/fs.h>
 #include <triesta/handle.h>
 #include <triesta/io.h>
 #include <triesta/path.h>
 #include <triesta/proc.h>
+#include <triesta/sys.h>
 #include <triesta/wait.h>
 extern void *memcpy(void *dst, const void *src, usize n);
 extern void *memset(void *dst, int c, usize n);
@@ -19,6 +20,9 @@ extern char *strchr(const char *s, int c);
 #define USERS_INI_REL "System/Configuration/users.ini"
 #define ASI_STATUS_REL "System/Configuration/services.status"
 #define ASI_CMD_REL "System/Configuration/asi.cmd"
+#define ASI_REPLY_REL "System/Configuration/asi.reply"
+#define CRASH_WINDOW_NS (15000000000ULL)
+#define CRASH_MAX_RAPID 5U
 struct service
 {
     char name_[32];
@@ -31,7 +35,29 @@ struct service
     tin_handle proc_h_;
     i32 pid_;
     int restart_cnt_;
+    u32 rapid_crashes_;
+    u64 window_start_ns_;
+    u64 next_restart_ns_;
+    bool pending_restart_;
     char status_[16];
+};
+struct asi_cfg_entry
+{
+    char name_[32];
+    char desc_[64];
+    char cmd_[256];
+    char type_[16];
+    char user_[32];
+    bool is_enabled_;
+    bool should_restart_;
+    bool has_type_;
+    bool has_enabled_;
+};
+struct asi_cfg_plan
+{
+    bool quiet_boot_;
+    int count_;
+    struct asi_cfg_entry svcs_[MAX_SERVICES];
 };
 static struct service services__[MAX_SERVICES];
 static int num_services__ = 0;
@@ -103,6 +129,52 @@ static void trim_ws(char *s)
     usize len = strlen(s);
     while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n'))
         s[--len] = '\0';
+}
+static void strip_comment(char *s)
+{
+    bool prev_ws = true;
+    for (usize i = 0; s[i]; i++)
+    {
+        if (prev_ws && (s[i] == ';' || s[i] == '#'))
+        {
+            s[i] = '\0';
+            return;
+        }
+        prev_ws = (s[i] == ' ' || s[i] == '\t');
+    }
+}
+static bool is_case_eq(const char *a, const char *b)
+{
+    if (!a || !b)
+        return false;
+    while (*a && *b)
+    {
+        char ca = *a++;
+        char cb = *b++;
+        if (ca >= 'A' && ca <= 'Z')
+            ca += 32;
+        if (cb >= 'A' && cb <= 'Z')
+            cb += 32;
+        if (ca != cb)
+            return false;
+    }
+    return *a == '\0' && *b == '\0';
+}
+static bool parse_strict_bool(const char *s, bool *out_b)
+{
+    if (!s || !out_b)
+        return false;
+    if (is_case_eq(s, "1") || is_case_eq(s, "true") || is_case_eq(s, "yes") || is_case_eq(s, "on"))
+    {
+        *out_b = true;
+        return true;
+    }
+    if (is_case_eq(s, "0") || is_case_eq(s, "false") || is_case_eq(s, "no") || is_case_eq(s, "off"))
+    {
+        *out_b = false;
+        return true;
+    }
+    return false;
 }
 static bool has_rel_file(const char *rel)
 {
@@ -177,8 +249,9 @@ static bool ini_buf_get(const char *ini_text, const char *section, const char *k
         if (*p == '\n')
             p++;
         line[li] = '\0';
+        strip_comment(line);
         trim_ws(line);
-        if (line[0] == '\0' || line[0] == ';' || line[0] == '#')
+        if (line[0] == '\0')
             continue;
         if (line[0] == '[')
         {
@@ -301,22 +374,287 @@ static void ini_set_rel(const char *rel, const char *section, const char *key, c
     if (replaced)
         write_rel_file(rel, out, oi, 0644U);
 }
-static i32 lookup_latest_pid(const char *cmd_name)
+static bool has_users_section(const char *users_text, const char *user)
 {
-    tin_proc_info plist[64];
-    usize cnt = 0;
-    if (tin_proc_list(plist, 64, &cnt) != 0)
-        return 1;
-    i32 best = -1;
-    for (usize i = 0; i < cnt; i++)
+    char sec[64];
+    if (!user || !user[0])
+        return false;
+    if (strcmp(user, "root") == 0)
+        return true;
+    const char *p = users_text;
+    while (p && *p)
     {
-        if (plist[i].ppid_ == 1 && strcmp(plist[i].name_, cmd_name) == 0)
+        char line[128];
+        usize li = 0;
+        while (*p && *p != '\n' && li + 1 < sizeof(line))
         {
-            if (plist[i].pid_ > best)
-                best = plist[i].pid_;
+            if (*p != '\r')
+                line[li++] = *p;
+            p++;
+        }
+        while (*p && *p != '\n')
+            p++;
+        if (*p == '\n')
+            p++;
+        line[li] = '\0';
+        trim_ws(line);
+        if (line[0] == '[')
+        {
+            char *end = strchr(line + 1, ']');
+            if (end)
+            {
+                *end = '\0';
+                strncpy(sec, line + 1, sizeof(sec) - 1);
+                sec[sizeof(sec) - 1] = '\0';
+                trim_ws(sec);
+                if (strcmp(sec, user) == 0)
+                    return true;
+            }
         }
     }
-    return best > 0 ? best : 1;
+    return false;
+}
+static void set_asi_err(char *err_buf, usize cap, int line, const char *a, const char *b)
+{
+    if (!err_buf || cap == 0)
+        return;
+    char *p = err_buf;
+    char *end = err_buf + cap - 1;
+    fmt_str(&p, end, "ERR asi.ini");
+    if (line > 0)
+    {
+        fmt_str(&p, end, ":");
+        fmt_i32(&p, end, line);
+    }
+    fmt_str(&p, end, ": error: ");
+    fmt_str(&p, end, a);
+    if (b)
+        fmt_str(&p, end, b);
+    fmt_str(&p, end, "\n");
+    *p = '\0';
+}
+static bool asi__validate_ini(const char *ini_text, const char *users_text, struct asi_cfg_plan *out_plan, char *err_buf, usize err_cap)
+{
+    memset(out_plan, 0, sizeof(*out_plan));
+    out_plan->quiet_boot_ = true;
+    int cur_mode = 0;
+    struct asi_cfg_entry *cur_svc = (struct asi_cfg_entry *)0;
+    int line_no = 0;
+    const char *p = ini_text;
+    while (*p)
+    {
+        line_no++;
+        char line[320];
+        usize li = 0;
+        bool overflow = false;
+        while (*p && *p != '\n')
+        {
+            if (*p != '\r')
+            {
+                if (li + 1 < sizeof(line))
+                    line[li++] = *p;
+                else
+                    overflow = true;
+            }
+            p++;
+        }
+        if (*p == '\n')
+            p++;
+        line[li] = '\0';
+        strip_comment(line);
+        trim_ws(line);
+        if (!line[0])
+            continue;
+        if (overflow)
+        {
+            set_asi_err(err_buf, err_cap, line_no, "line exceeds maximum length", (const char *)0);
+            return false;
+        }
+        if (line[0] == '[')
+        {
+            char *rbr = strchr(line + 1, ']');
+            if (!rbr)
+            {
+                set_asi_err(err_buf, err_cap, line_no, "unclosed section header", (const char *)0);
+                return false;
+            }
+            char *trail = rbr + 1;
+            trim_ws(trail);
+            if (trail[0] != '\0')
+            {
+                set_asi_err(err_buf, err_cap, line_no, "unexpected text after ']'", (const char *)0);
+                return false;
+            }
+            *rbr = '\0';
+            char *sname = line + 1;
+            trim_ws(sname);
+            if (is_case_eq(sname, "system"))
+            {
+                cur_mode = 1;
+                cur_svc = (struct asi_cfg_entry *)0;
+                continue;
+            }
+            if (strncmp(sname, "service:", 8) == 0 || strncmp(sname, "SERVICE:", 8) == 0)
+            {
+                char *svc_name = sname + 8;
+                trim_ws(svc_name);
+                if (!svc_name[0] || strlen(svc_name) >= 32)
+                {
+                    set_asi_err(err_buf, err_cap, line_no, "invalid service name in section header", (const char *)0);
+                    return false;
+                }
+                for (int i = 0; i < out_plan->count_; i++)
+                {
+                    if (strcmp(out_plan->svcs_[i].name_, svc_name) == 0)
+                    {
+                        set_asi_err(err_buf, err_cap, line_no, "duplicate service section: ", svc_name);
+                        return false;
+                    }
+                }
+                if (out_plan->count_ >= MAX_SERVICES)
+                {
+                    set_asi_err(err_buf, err_cap, line_no, "exceeded max services limit", (const char *)0);
+                    return false;
+                }
+                cur_mode = 2;
+                cur_svc = &out_plan->svcs_[out_plan->count_++];
+                memset(cur_svc, 0, sizeof(*cur_svc));
+                strncpy(cur_svc->name_, svc_name, 31);
+                strcpy(cur_svc->desc_, svc_name);
+                strcpy(cur_svc->type_, "daemon");
+                strcpy(cur_svc->user_, "root");
+                cur_svc->is_enabled_ = true;
+                cur_svc->should_restart_ = true;
+                continue;
+            }
+            set_asi_err(err_buf, err_cap, line_no, "unknown section: ", sname);
+            return false;
+        }
+        if (cur_mode == 0)
+        {
+            set_asi_err(err_buf, err_cap, line_no, "key-value pair outside any [section]", (const char *)0);
+            return false;
+        }
+        char *eq = strchr(line, '=');
+        if (!eq)
+        {
+            set_asi_err(err_buf, err_cap, line_no, "syntax error: missing '=' in ", line);
+            return false;
+        }
+        *eq = '\0';
+        char *key = line;
+        char *val = eq + 1;
+        trim_ws(key);
+        trim_ws(val);
+        if (!key[0])
+        {
+            set_asi_err(err_buf, err_cap, line_no, "empty key name before '='", (const char *)0);
+            return false;
+        }
+        if (cur_mode == 1)
+        {
+            if (is_case_eq(key, "quiet_boot"))
+            {
+                if (!parse_strict_bool(val, &out_plan->quiet_boot_))
+                {
+                    set_asi_err(err_buf, err_cap, line_no, "invalid boolean for quiet_boot: ", val);
+                    return false;
+                }
+            }
+            else if (!is_case_eq(key, "hostname") && !is_case_eq(key, "default_user"))
+            {
+                set_asi_err(err_buf, err_cap, line_no, "unknown [system] key: ", key);
+                return false;
+            }
+            continue;
+        }
+        if (cur_mode == 2 && cur_svc)
+        {
+            if (is_case_eq(key, "description"))
+            {
+                strncpy(cur_svc->desc_, val, 63);
+            }
+            else if (is_case_eq(key, "command"))
+            {
+                if (!val[0])
+                {
+                    set_asi_err(err_buf, err_cap, line_no, "empty command value", (const char *)0);
+                    return false;
+                }
+                strncpy(cur_svc->cmd_, val, 255);
+            }
+            else if (is_case_eq(key, "type"))
+            {
+                if (!is_case_eq(val, "oneshot") && !is_case_eq(val, "daemon") && !is_case_eq(val, "interactive"))
+                {
+                    set_asi_err(err_buf, err_cap, line_no, "invalid service type (expected oneshot|daemon|interactive): ", val);
+                    return false;
+                }
+                strncpy(cur_svc->type_, val, 15);
+                cur_svc->has_type_ = true;
+            }
+            else if (is_case_eq(key, "user"))
+            {
+                if (!val[0])
+                {
+                    set_asi_err(err_buf, err_cap, line_no, "empty user value", (const char *)0);
+                    return false;
+                }
+                if (users_text[0] && !has_users_section(users_text, val))
+                {
+                    set_asi_err(err_buf, err_cap, line_no, "unknown service user not in users.ini: ", val);
+                    return false;
+                }
+                strncpy(cur_svc->user_, val, 31);
+            }
+            else if (is_case_eq(key, "restart"))
+            {
+                if (!parse_strict_bool(val, &cur_svc->should_restart_))
+                {
+                    set_asi_err(err_buf, err_cap, line_no, "invalid boolean for restart: ", val);
+                    return false;
+                }
+            }
+            else if (is_case_eq(key, "enabled"))
+            {
+                if (!parse_strict_bool(val, &cur_svc->is_enabled_))
+                {
+                    set_asi_err(err_buf, err_cap, line_no, "invalid boolean for enabled: ", val);
+                    return false;
+                }
+                cur_svc->has_enabled_ = true;
+            }
+            else
+            {
+                set_asi_err(err_buf, err_cap, line_no, "unknown service key: ", key);
+                return false;
+            }
+        }
+    }
+    for (int i = 0; i < out_plan->count_; i++)
+    {
+        struct asi_cfg_entry *e = &out_plan->svcs_[i];
+        if (!e->cmd_[0])
+        {
+            set_asi_err(err_buf, err_cap, 0, "service missing command=: ", e->name_);
+            return false;
+        }
+        char exe_rel[128];
+        const char *cp = e->cmd_;
+        while (*cp == ' ' || *cp == '\t')
+            cp++;
+        usize ei = 0;
+        while (*cp && *cp != ' ' && *cp != '\t' && ei + 1 < sizeof(exe_rel))
+            exe_rel[ei++] = *cp++;
+        exe_rel[ei] = '\0';
+        const char *rel = exe_rel[0] == '/' ? exe_rel + 1 : exe_rel;
+        if (e->is_enabled_ && (!exe_rel[0] || !has_rel_file(rel)))
+        {
+            set_asi_err(err_buf, err_cap, 0, "enabled service command not found: ", exe_rel);
+            return false;
+        }
+    }
+    return true;
 }
 static tin_handle asi__spawn_cmd(const char *cmd_line, i32 *out_pid)
 {
@@ -396,7 +734,15 @@ static tin_handle asi__spawn_cmd(const char *cmd_line, i32 *out_pid)
     if (rc != 0)
         return TIN_HANDLE_INVALID;
     if (out_pid)
-        *out_pid = lookup_latest_pid(exe_rel);
+    {
+        tin_handle_desc desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.size_ = sizeof(desc);
+        if (tin_handle_info(proc_h, &desc) == 0 && desc.obj_id_ > 0)
+            *out_pid = desc.obj_id_;
+        else
+            *out_pid = 1;
+    }
     return proc_h;
 }
 static struct service *grp_service(const char *name)
@@ -451,102 +797,86 @@ static void asi__write_status(void)
     *p = '\0';
     write_rel_file(ASI_STATUS_REL, out, (usize)(p - out), 0644U);
 }
-static void asi__discover_services(const char *ini_text)
+static void seed_fallback_plan(struct asi_cfg_plan *plan)
 {
-    const char *p = ini_text;
-    while (*p)
-    {
-        char line[256];
-        usize li = 0;
-        while (*p && *p != '\n' && li + 1 < sizeof(line))
-        {
-            if (*p != '\r')
-                line[li++] = *p;
-            p++;
-        }
-        while (*p && *p != '\n')
-            p++;
-        if (*p == '\n')
-            p++;
-        line[li] = '\0';
-        trim_ws(line);
-        if (line[0] == '[' && (strncmp(line, "[service:", 9) == 0 || strncmp(line, "[SERVICE:", 9) == 0))
-        {
-            char *ns = line + 9;
-            char *end = strchr(ns, ']');
-            if (end)
-            {
-                *end = '\0';
-                asi__get_or_add_service(ns);
-            }
-        }
-    }
+    memset(plan, 0, sizeof(*plan));
+    plan->quiet_boot_ = true;
+    plan->count_ = 3;
+    strcpy(plan->svcs_[0].name_, "startup");
+    strcpy(plan->svcs_[0].desc_, "System Startup Script");
+    strcpy(plan->svcs_[0].cmd_, "/System/shell.elf /System/Configuration/startup.sh");
+    strcpy(plan->svcs_[0].type_, "oneshot");
+    strcpy(plan->svcs_[0].user_, "root");
+    plan->svcs_[0].is_enabled_ = true;
+    strcpy(plan->svcs_[1].name_, "console");
+    strcpy(plan->svcs_[1].desc_, "Interactive User Console Session");
+    strcpy(plan->svcs_[1].cmd_, "/System/shell.elf -u Common");
+    strcpy(plan->svcs_[1].type_, "interactive");
+    strcpy(plan->svcs_[1].user_, "Common");
+    plan->svcs_[1].is_enabled_ = true;
+    plan->svcs_[1].should_restart_ = true;
+    strcpy(plan->svcs_[2].name_, "telnetd");
+    strcpy(plan->svcs_[2].desc_, "Remote Telnet Terminal Daemon");
+    strcpy(plan->svcs_[2].cmd_, "/System/Server/telnetd.elf");
+    strcpy(plan->svcs_[2].type_, "daemon");
+    strcpy(plan->svcs_[2].user_, "root");
+    plan->svcs_[2].is_enabled_ = false;
+    plan->svcs_[2].should_restart_ = true;
 }
-static void sleep_ms(tin_handle timer_h, u64 ms)
-{
-    if (timer_h == TIN_HANDLE_INVALID)
-        return;
-    tin_timer_set(timer_h, ms * 1000000ULL, false);
-    usize idx = 0;
-    tin_wait(&timer_h, 1, TIN_WAIT_FOREVER, &idx);
-}
-static void asi__load_config(bool is_initial, tin_handle timer_h)
+static bool asi__read_and_validate(struct asi_cfg_plan *out_plan, char *err_buf, usize err_cap)
 {
     char ini_text[4096];
     usize ilen = 0;
     if (read_rel_file(ASI_CONFIG_REL, ini_text, sizeof(ini_text), &ilen) != 0)
-        return;
+    {
+        set_asi_err(err_buf, err_cap, 0, "cannot read /System/Configuration/asi.ini", (const char *)0);
+        return false;
+    }
     char users_text[2048];
     users_text[0] = '\0';
     read_rel_file(USERS_INI_REL, users_text, sizeof(users_text), (usize *)0);
-    char vbuf[256];
-    if (ini_buf_get(ini_text, "system", "quiet_boot", vbuf, sizeof(vbuf)))
-        is_quiet_boot__ = (parse_int_val(vbuf, 1) != 0);
-    asi__get_or_add_service("startup");
-    asi__get_or_add_service("console");
-    asi__get_or_add_service("telnetd");
-    asi__discover_services(ini_text);
-    for (int i = 0; i < num_services__; i++)
+    if (!asi__validate_ini(ini_text, users_text, out_plan, err_buf, err_cap))
+        return false;
+    char vbuf[64];
+    for (int i = 0; i < out_plan->count_; i++)
     {
-        struct service *s = &services__[i];
-        char sec[64];
-        char *sp = sec;
-        fmt_str(&sp, sec + sizeof(sec) - 1, "service:");
-        fmt_str(&sp, sec + sizeof(sec) - 1, s->name_);
-        *sp = '\0';
-        if (!ini_buf_get(ini_text, sec, "description", s->desc_, sizeof(s->desc_)))
-            strncpy(s->desc_, s->name_, sizeof(s->desc_) - 1);
-        if (!ini_buf_get(ini_text, sec, "command", s->cmd_, sizeof(s->cmd_)))
-            s->cmd_[0] = '\0';
-        if (!ini_buf_get(ini_text, sec, "type", s->type_, sizeof(s->type_)))
-            strcpy(s->type_, "daemon");
-        if (!ini_buf_get(ini_text, sec, "user", s->user_, sizeof(s->user_)))
-            strcpy(s->user_, "root");
-        s->should_restart_ = ini_buf_get(ini_text, sec, "restart", vbuf, sizeof(vbuf)) ? (parse_int_val(vbuf, 1) != 0) : true;
-        s->is_enabled_ = ini_buf_get(ini_text, sec, "enabled", vbuf, sizeof(vbuf)) ? (parse_int_val(vbuf, 1) != 0) : true;
-        if (s->is_enabled_ && s->user_[0] != '\0' && strcmp(s->user_, "root") != 0 && users_text[0])
+        struct asi_cfg_entry *e = &out_plan->svcs_[i];
+        if (e->is_enabled_ && strcmp(e->user_, "root") != 0 && users_text[0])
         {
-            if (ini_buf_get(users_text, s->user_, "nologin", vbuf, sizeof(vbuf)) && parse_int_val(vbuf, 0) != 0)
-                s->is_enabled_ = false;
-        }
-        if (s->cmd_[0] == '\0')
-        {
-            if (strcmp(s->name_, "startup") == 0)
+            if (ini_buf_get(users_text, e->user_, "nologin", vbuf, sizeof(vbuf)))
             {
-                strcpy(s->cmd_, "/System/shell.elf /System/Configuration/startup.sh");
-                strcpy(s->type_, "oneshot");
-            }
-            else if (strcmp(s->name_, "console") == 0)
-            {
-                strcpy(s->cmd_, "/System/shell.elf -u Common");
-                strcpy(s->type_, "interactive");
-            }
-            else if (strcmp(s->name_, "telnetd") == 0)
-            {
-                strcpy(s->cmd_, "/System/Server/telnetd.elf");
-                strcpy(s->type_, "daemon");
+                bool nolog = false;
+                if (parse_strict_bool(vbuf, &nolog) && nolog)
+                    e->is_enabled_ = false;
             }
         }
+    }
+    return true;
+}
+static bool asi__load_config(bool is_initial, char *out_err, usize err_cap)
+{
+    struct asi_cfg_plan plan;
+    if (!asi__read_and_validate(&plan, out_err, err_cap))
+    {
+        if (!is_initial)
+            return false;
+        asi_print(out_err);
+        asi_print("asi: falling back to safe emergency defaults\n");
+        seed_fallback_plan(&plan);
+    }
+    is_quiet_boot__ = plan.quiet_boot_;
+    for (int i = 0; i < plan.count_; i++)
+    {
+        struct asi_cfg_entry *e = &plan.svcs_[i];
+        struct service *s = asi__get_or_add_service(e->name_);
+        if (!s)
+            continue;
+        strcpy(s->desc_, e->desc_);
+        strcpy(s->cmd_, e->cmd_);
+        strcpy(s->type_, e->type_);
+        strcpy(s->user_, e->user_);
+        s->should_restart_ = e->should_restart_;
+        s->is_enabled_ = e->is_enabled_;
     }
     if (is_initial)
     {
@@ -606,6 +936,7 @@ static void asi__load_config(bool is_initial, tin_handle timer_h)
             struct service *s = &services__[i];
             if (s->is_enabled_)
             {
+                s->pending_restart_ = false;
                 if (s->proc_h_ == TIN_HANDLE_INVALID && strcmp(s->type_, "oneshot") != 0)
                 {
                     s->proc_h_ = asi__spawn_cmd(s->cmd_, &s->pid_);
@@ -628,12 +959,14 @@ static void asi__load_config(bool is_initial, tin_handle timer_h)
                 tin_handle_close(s->proc_h_);
                 s->proc_h_ = TIN_HANDLE_INVALID;
                 s->pid_ = -1;
+                s->pending_restart_ = false;
                 strcpy(s->status_, "disabled");
             }
         }
+        asi__write_status();
     }
-    (void)timer_h;
     asi__write_status();
+    return true;
 }
 static void asi__handle_ctrl_file(tin_handle timer_h)
 {
@@ -645,10 +978,28 @@ static void asi__handle_ctrl_file(tin_handle timer_h)
     trim_ws(cmd);
     if (cmd[0] == '\0')
         return;
+    if (strcmp(cmd, "CHECK") == 0)
+    {
+        struct asi_cfg_plan plan;
+        char err[256];
+        if (asi__read_and_validate(&plan, err, sizeof(err)))
+            write_rel_file(ASI_REPLY_REL, "OK\n", 3, 0644U);
+        else
+            write_rel_file(ASI_REPLY_REL, err, strlen(err), 0644U);
+        return;
+    }
     if (strcmp(cmd, "RELOAD") == 0)
     {
+        char err[256];
+        err[0] = '\0';
         asi_print("asi: control command -> RELOAD\n");
-        asi__load_config(false, timer_h);
+        if (asi__load_config(false, err, sizeof(err)))
+            write_rel_file(ASI_REPLY_REL, "OK\n", 3, 0644U);
+        else
+        {
+            asi_print(err);
+            write_rel_file(ASI_REPLY_REL, err, strlen(err), 0644U);
+        }
         return;
     }
     if (strncmp(cmd, "START ", 6) == 0 || strncmp(cmd, "STOP ", 5) == 0 || strncmp(cmd, "RESTART ", 8) == 0)
@@ -665,6 +1016,9 @@ static void asi__handle_ctrl_file(tin_handle timer_h)
         fmt_str(&sp, sec + sizeof(sec) - 1, "service:");
         fmt_str(&sp, sec + sizeof(sec) - 1, s->name_);
         *sp = '\0';
+        s->rapid_crashes_ = 0;
+        s->window_start_ns_ = 0;
+        s->pending_restart_ = false;
         if (is_start)
         {
             s->is_enabled_ = true;
@@ -702,13 +1056,53 @@ static void asi__handle_ctrl_file(tin_handle timer_h)
                 s->proc_h_ = TIN_HANDLE_INVALID;
                 s->pid_ = -1;
             }
-            sleep_ms(timer_h, 100);
+            tin_timer_set(timer_h, 100ULL * 1000000ULL, false);
+            usize tidx = 0;
+            tin_wait(&timer_h, 1, TIN_WAIT_FOREVER, &tidx);
             s->proc_h_ = asi__spawn_cmd(s->cmd_, &s->pid_);
             strcpy(s->status_, s->proc_h_ != TIN_HANDLE_INVALID ? "running" : "failed");
             if (s->proc_h_ != TIN_HANDLE_INVALID)
                 asi_print_svc("asi: restarted service '", s->name_, s->pid_);
         }
         asi__write_status();
+    }
+}
+static void handle_exited_service(struct service *s, u64 now_ns)
+{
+    tin_handle_close(s->proc_h_);
+    s->proc_h_ = TIN_HANDLE_INVALID;
+    s->pid_ = -1;
+    if (s->is_enabled_ && s->should_restart_)
+    {
+        if (s->window_start_ns_ == 0 || (now_ns - s->window_start_ns_) > CRASH_WINDOW_NS)
+        {
+            s->window_start_ns_ = now_ns;
+            s->rapid_crashes_ = 1U;
+        }
+        else
+        {
+            s->rapid_crashes_++;
+        }
+        if (s->rapid_crashes_ > CRASH_MAX_RAPID && strcmp(s->name_, "console") != 0)
+        {
+            s->pending_restart_ = false;
+            strcpy(s->status_, "failed");
+            asi_print("asi: service crash-loop limit reached, pausing respawn\n");
+        }
+        else
+        {
+            u32 shift = (s->rapid_crashes_ > 1U) ? (s->rapid_crashes_ - 1U) : 0U;
+            if (shift > 4U)
+                shift = 4U;
+            u64 delay_ns = (200ULL * 1000000ULL) << shift;
+            s->next_restart_ns_ = now_ns + delay_ns;
+            s->pending_restart_ = true;
+            strcpy(s->status_, "restarting");
+        }
+    }
+    else
+    {
+        strcpy(s->status_, "stopped");
     }
 }
 int main(int argc, char **argv, char **envp)
@@ -720,54 +1114,74 @@ int main(int argc, char **argv, char **envp)
     root_h__ = si__ ? si__->slots_[4] : TIN_HANDLE_INVALID;
     tin_handle timer_h = TIN_HANDLE_INVALID;
     tin_timer_create(0, &timer_h);
-    asi__load_config(true, timer_h);
+    char boot_err[256];
+    boot_err[0] = '\0';
+    asi__load_config(true, boot_err, sizeof(boot_err));
     if (!is_quiet_boot__)
         asi_print("asi: ASI (A System Initializer) [Tin32b PID 1] active\n");
     for (;;)
     {
         if (has_rel_file(ASI_CMD_REL))
             asi__handle_ctrl_file(timer_h);
+        u64 now_ns = tin_sys_mono_ns();
+        bool status_dirty = false;
         for (int i = 0; i < num_services__; i++)
         {
             struct service *s = &services__[i];
-            if (s->proc_h_ == TIN_HANDLE_INVALID)
-                continue;
-            i32 code = 0;
-            if (tin_proc_exit_code(s->proc_h_, &code) == 0)
+            if (s->proc_h_ != TIN_HANDLE_INVALID)
             {
-                tin_handle_close(s->proc_h_);
-                s->proc_h_ = TIN_HANDLE_INVALID;
-                s->pid_ = -1;
-                if (s->is_enabled_ && s->should_restart_)
+                i32 code = 0;
+                if (tin_proc_exit_code(s->proc_h_, &code) == 0)
                 {
-                    s->restart_cnt_++;
-                    sleep_ms(timer_h, 200);
-                    s->proc_h_ = asi__spawn_cmd(s->cmd_, &s->pid_);
-                    strcpy(s->status_, s->proc_h_ != TIN_HANDLE_INVALID ? "running" : "failed");
-                    if (!is_quiet_boot__ && s->proc_h_ != TIN_HANDLE_INVALID)
-                        asi_print_svc("asi: respawned service '", s->name_, s->pid_);
+                    handle_exited_service(s, now_ns);
+                    status_dirty = true;
                 }
-                else
+            }
+            if (s->pending_restart_ && s->is_enabled_ && s->proc_h_ == TIN_HANDLE_INVALID && now_ns >= s->next_restart_ns_)
+            {
+                s->pending_restart_ = false;
+                s->restart_cnt_++;
+                s->proc_h_ = asi__spawn_cmd(s->cmd_, &s->pid_);
+                if (s->proc_h_ == TIN_HANDLE_INVALID && strcmp(s->name_, "console") == 0)
                 {
-                    strcpy(s->status_, "stopped");
+                    asi_print("asi: fatal: console failed, fallback root shell\n");
+                    s->proc_h_ = asi__spawn_cmd("/System/shell.elf", &s->pid_);
                 }
-                asi__write_status();
+                strcpy(s->status_, s->proc_h_ != TIN_HANDLE_INVALID ? "running" : "failed");
+                if (!is_quiet_boot__ && s->proc_h_ != TIN_HANDLE_INVALID)
+                    asi_print_svc("asi: respawned service '", s->name_, s->pid_);
+                status_dirty = true;
             }
         }
-        struct service *con = grp_service("console");
-        if (con && con->is_enabled_ && con->proc_h_ == TIN_HANDLE_INVALID)
-        {
-            sleep_ms(timer_h, 500);
-            con->proc_h_ = asi__spawn_cmd(con->cmd_, &con->pid_);
-            if (con->proc_h_ == TIN_HANDLE_INVALID)
-            {
-                asi_print("asi: fatal: console failed, fallback root shell\n");
-                con->proc_h_ = asi__spawn_cmd("/System/shell.elf", &con->pid_);
-            }
-            strcpy(con->status_, con->proc_h_ != TIN_HANDLE_INVALID ? "running" : "failed");
+        if (status_dirty)
             asi__write_status();
+        tin_handle wait_hs[MAX_SERVICES + 1];
+        usize wait_cnt = 0;
+        for (int i = 0; i < num_services__; i++)
+        {
+            if (services__[i].proc_h_ != TIN_HANDLE_INVALID)
+                wait_hs[wait_cnt++] = services__[i].proc_h_;
         }
-        sleep_ms(timer_h, 50);
+        u64 wait_ns = TIN_WAIT_FOREVER;
+        for (int i = 0; i < num_services__; i++)
+        {
+            if (services__[i].pending_restart_ && services__[i].is_enabled_)
+            {
+                u64 rem = (services__[i].next_restart_ns_ > now_ns) ? (services__[i].next_restart_ns_ - now_ns) : 1000000ULL;
+                if (wait_ns == TIN_WAIT_FOREVER || rem < wait_ns)
+                    wait_ns = rem;
+            }
+        }
+        if (wait_cnt == 0)
+        {
+            u64 armed = (wait_ns == TIN_WAIT_FOREVER) ? 60000000000ULL : wait_ns;
+            tin_timer_set(timer_h, armed, false);
+            wait_hs[0] = timer_h;
+            wait_cnt = 1;
+            wait_ns = TIN_WAIT_FOREVER;
+        }
+        usize ready_idx = 0;
+        tin_wait(wait_hs, wait_cnt, wait_ns, &ready_idx);
     }
     return 0;
 }
