@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -1327,6 +1327,9 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     kstack[-3] = entry;
     for (int r = 5; r <= 16; r++)
         kstack[-r] = 0;
+    cur_task->sigret_rcx_ = 0;
+    cur_task->sigret_r11_ = 0;
+    cur_task->is_sigret_iretq_ = true;
     return 0;
 }
 
