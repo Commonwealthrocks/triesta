@@ -1,5 +1,5 @@
 // stdlib_misc.c
-// last updated: 17/11/2026
+// last updated: 28/11/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -56,6 +56,32 @@ int mkstemp(char *tmpl)
     memcpy(tmpl + len - 6, "XXXXXX", 6);
     errno = EEXIST;
     return -1;
+}
+char *mkdtemp(char *tmpl)
+{
+    if (!tmpl)
+    {
+        errno = EINVAL;
+        return 0;
+    }
+    usize len = strlen(tmpl);
+    if (len < 6 || strcmp(tmpl + len - 6, "XXXXXX") != 0)
+    {
+        errno = EINVAL;
+        return 0;
+    }
+    u64 rng = mk_temp_seed(tmpl);
+    for (int attempt = 0; attempt < 256; attempt++)
+    {
+        fill_temp_suffix(tmpl + len - 6, rng, attempt);
+        if (mkdir(tmpl, 0700) == 0)
+            return tmpl;
+        if (errno != EEXIST)
+            return 0;
+    }
+    memcpy(tmpl + len - 6, "XXXXXX", 6);
+    errno = EEXIST;
+    return 0;
 }
 char *mktemp(char *tmpl)
 {
@@ -114,6 +140,16 @@ char *realpath(const char *path, char *resolved_path)
             combined[pos++] = '/';
     }
     const char *p = path;
+    while (*p == '/' || *p == '\\')
+    {
+        if (p[1] && (((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':') &&
+            (p[3] == '\0' || p[3] == '/' || p[3] == '\\'))
+        {
+            p++;
+            break;
+        }
+        break;
+    }
     if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
         p += 2;
     while (*p && pos + 1 < sizeof(combined))
@@ -354,6 +390,13 @@ size_t wcstombs(char *s, const wchar_t *pwcs, size_t n)
 {
     const wchar_t *src = pwcs;
     return wcsrtombs(s, &src, n, 0);
+}
+int getloadavg(double loadavg[], int nelem)
+{
+    (void)loadavg;
+    (void)nelem;
+    errno = ENOSYS;
+    return -1;
 }
 
 // end
