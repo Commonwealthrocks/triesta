@@ -1,5 +1,5 @@
 // io.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -118,8 +118,19 @@ u64 sys_read_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     int fd = (int)arg1;
     u8 *buf = (u8 *)arg2;
-    if (arg3 == 0 || arg3 > 16ULL * 1024ULL * 1024ULL)
+    if (arg3 > 16ULL * 1024ULL * 1024ULL)
         return (u64)-err_inval;
+    if (arg3 == 0)
+    {
+        if (fd == 0 && !is_vfs_redirected(0))
+            return 0;
+        struct vfs_node *node = vfs__get_fd(fd);
+        if (!node)
+            return (u64)-err_badf;
+        int err = ((node->flags_ & 3) == O_WRONLY) ? -err_badf : (((node->mode_ & 0170000U) == 0040000U) ? -err_isdir : 0);
+        vfs__rel_node(node);
+        return (u64)err;
+    }
     int count = (int)arg3;
     if (!buf)
         return (u64)-err_fault;
@@ -155,8 +166,19 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     int fd = (int)arg1;
     const u8 *buf = (const u8 *)arg2;
-    if (arg3 == 0 || arg3 > 16ULL * 1024ULL * 1024ULL)
+    if (arg3 > 16ULL * 1024ULL * 1024ULL)
         return (u64)-err_inval;
+    if (arg3 == 0)
+    {
+        if ((fd == 1 || fd == 2) && !is_vfs_redirected(fd))
+            return 0;
+        struct vfs_node *node = vfs__get_fd(fd);
+        if (!node)
+            return (u64)-err_badf;
+        int err = ((node->flags_ & (O_WRONLY | O_RDWR)) == 0) ? -err_badf : 0;
+        vfs__rel_node(node);
+        return (u64)err;
+    }
     int count = (int)arg3;
     if (!buf)
         return (u64)-err_fault;
