@@ -1,5 +1,5 @@
 // io.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -282,16 +282,32 @@ u64 sys_chdir_handler(u64 arg1, u64 arg2, u64 arg3)
 }
 u64 sys_getcwd_handler(u64 arg1, u64 arg2, u64 arg3)
 {
-    (void)arg3;
     void *user_buf = (void *)arg1;
     int size = (int)arg2;
+    int win_mode = (int)arg3;
     if (!user_buf || size <= 0)
         return (u64)-err_inval;
     char kbuf[256];
-    vfs__getcwd_win(kbuf, (int)sizeof(kbuf));
+    if (win_mode == 1)
+    {
+        vfs__getcwd_win(kbuf, (int)sizeof(kbuf));
+    }
+    else
+    {
+        const char *cwd = vfs__getcwd();
+        if (!cwd || cwd[0] == '\0')
+            cwd = "/";
+        int i = 0;
+        while (cwd[i] && i < (int)sizeof(kbuf) - 1)
+        {
+            kbuf[i] = cwd[i];
+            i++;
+        }
+        kbuf[i] = '\0';
+    }
     int len = (int)strlen(kbuf) + 1;
     if (len > size)
-        len = size;
+        return (u64)-err_range;
     if (uaccess__to_user(user_buf, kbuf, (u64)len) != 0)
         return (u64)-err_fault;
     return 0;
