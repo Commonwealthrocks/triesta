@@ -1,5 +1,5 @@
 // sys_cred.c
-// last updated: 18/11/2026
+// last updated: 20/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -11,6 +11,7 @@
 #include "dlib/string.h"
 extern struct task *task_queue__;
 extern smp_spinlock_t global_task_lock__;
+extern void elf__refresh_posix_perm(struct task *t);
 static int grp_uid_username(int target_uid, char *out_buf, int out_sz)
 {
     if (!out_buf || out_sz <= 1 || target_uid < 0)
@@ -133,7 +134,6 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
     int new_uid = (int)arg1;
     if (new_uid < 0)
         return (u64)-err_inval;
-    int prev_euid = cur_task->euid_;
     if (cur_task->euid_ != 0)
     {
         if (new_uid == cur_task->uid_ || new_uid == cur_task->suid_)
@@ -144,9 +144,7 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
                 strncpy(cur_task->username_, "root", 31);
                 cur_task->username_[31] = '\0';
             }
-            cur_task->is_posix_allowed_ = (cur_task->euid_ == 0)
-                                              ? 1
-                                              : ((prev_euid == 0) ? 0 : cur_task->is_posix_allowed_);
+            elf__refresh_posix_perm(cur_task);
             return 0;
         }
         return (u64)-err_perm;
@@ -163,9 +161,7 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
     cur_task->uid_ = new_uid;
     cur_task->euid_ = new_uid;
     cur_task->suid_ = new_uid;
-    cur_task->is_posix_allowed_ = (cur_task->euid_ == 0)
-                                      ? 1
-                                      : ((prev_euid == 0) ? 0 : cur_task->is_posix_allowed_);
+    elf__refresh_posix_perm(cur_task);
     return 0;
 }
 u64 sys_getuser_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -234,7 +230,6 @@ u64 sys_setresuid_handler(u64 arg1, u64 arg2, u64 arg3)
     int suid = (int)arg3;
     if (ruid < -1 || euid < -1 || suid < -1)
         return (u64)-err_inval;
-    int prev_euid = cur_task->euid_;
     if (cur_task->euid_ != 0)
     {
         if (ruid != -1 && ruid != cur_task->uid_ &&
@@ -256,9 +251,7 @@ u64 sys_setresuid_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     if (suid != -1)
         cur_task->suid_ = suid;
-    cur_task->is_posix_allowed_ = (cur_task->euid_ == 0)
-                                      ? 1
-                                      : ((prev_euid == 0) ? 0 : cur_task->is_posix_allowed_);
+    elf__refresh_posix_perm(cur_task);
     return 0;
 }
 u64 sys_setresgid_handler(u64 arg1, u64 arg2, u64 arg3)
