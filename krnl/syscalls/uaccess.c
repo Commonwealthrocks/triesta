@@ -1,5 +1,5 @@
 // uaccess.c
-// last updated: 13/12/2026
+// last updated: 23/12/2026
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -55,8 +55,8 @@ int uaccess__from_user(void *out_kdst, const void *user_src, u64 len)
         memcpy(out_kdst, user_src, len);
         return 0;
     }
-    u64 *pml4 = (u64 *)cur_task->cr3_;
-    if (!pml4 || !is_user_mem_ok(pml4, (u64)user_src, len, false))
+    u64 addr = (u64)user_src;
+    if (addr < 0x400000000ULL || addr + len < addr || addr + len > 0x8000000000ULL)
         return -err_fault;
     return uaccess_copy_safe(out_kdst, user_src, len);
 }
@@ -71,8 +71,8 @@ int uaccess__to_user(void *user_dst, const void *kern_src, u64 len)
         memcpy(user_dst, kern_src, len);
         return 0;
     }
-    u64 *pml4 = (u64 *)cur_task->cr3_;
-    if (!pml4 || !is_user_mem_ok(pml4, (u64)user_dst, len, true))
+    u64 addr = (u64)user_dst;
+    if (addr < 0x400000000ULL || addr + len < addr || addr + len > 0x8000000000ULL)
         return -err_fault;
     return uaccess_copy_safe(user_dst, kern_src, len);
 }
@@ -128,9 +128,6 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
         out_kdst[i] = '\0';
         return (isize)i;
     }
-    u64 *pml4 = (u64 *)cur_task->cr3_;
-    if (!pml4)
-        return -err_fault;
     u64 addr = (u64)user_src;
     if (addr < 0x400000000ULL || addr >= 0x8000000000ULL)
     {
@@ -146,19 +143,11 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
             out_kdst[0] = '\0';
             return -err_fault;
         }
-        if (i == 0 || (curr_addr & 0xFFFULL) == 0)
-        {
-            if (!is_user_mem_ok(pml4, curr_addr, 1, false))
-            {
-                out_kdst[0] = '\0';
-                return -err_fault;
-            }
-        }
         u64 rem = max_len - i;
         u64 page_rem = 4096ULL - (curr_addr & 0xFFFULL);
         u64 chunk = (rem < page_rem) ? rem : page_rem;
-        if (chunk > 128ULL)
-            chunk = 128ULL;
+        if (chunk > 256ULL)
+            chunk = 256ULL;
         if (curr_addr + chunk > 0x8000000000ULL)
             chunk = 0x8000000000ULL - curr_addr;
         if (uaccess_copy_safe(out_kdst + i, user_src + i, chunk) != 0)
