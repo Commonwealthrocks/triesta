@@ -159,6 +159,7 @@ mk_all() {
         krnl/fs/ext4/ext4.c krnl/fs/ext4/ext4_block.c \
         krnl/fs/ext4/ext4_dir.c krnl/fs/ext4/ext4_extent.c \
         krnl/fs/ext4/ext4_jbd2.c krnl/fs/ext4/ext4_crc32c.c \
+        krnl/fs/ext4/ext4_pcache.c \
         -o "$BIN_DIR/fuzz_ext4"
     "$CC_FUZZ" $COMMON_FLAGS \
         fuzz/fuzz_gpt.c fuzz/fuzz_stubs.c krnl/drivers/blkdev.c \
