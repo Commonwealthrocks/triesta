@@ -1,5 +1,5 @@
 // rm.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,7 +67,7 @@ static int rm_target(const char *path, bool is_recursive, bool is_force, bool is
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
                     continue;
                 attempted++;
-                char subpath[512];
+                char subpath[PATH_MAX];
                 cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
                 if (rm_target(subpath, is_recursive, is_force, is_verbose) != 0)
                     pass_err = 1;
@@ -131,7 +131,12 @@ int main(int argc, char **argv)
     bool is_force = false;
     bool is_verbose = false;
     bool end_opts = false;
-    const char *targets[256];
+    const char **targets = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!targets)
+    {
+        cmd__err_errno("rm", ENOMEM, "out of memory");
+        return 1;
+    }
     int targets_cnt = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -173,11 +178,11 @@ int main(int argc, char **argv)
             if (is_rm_short_cluster(a, &is_recursive, &is_force, &is_verbose))
                 continue;
         }
-        if (targets_cnt < 256)
-            targets[targets_cnt++] = a;
+        targets[targets_cnt++] = a;
     }
     if (targets_cnt == 0)
     {
+        free(targets);
         if (is_force)
             return 0;
         cmd__usage_err("rm", "missing operand");
@@ -186,7 +191,7 @@ int main(int argc, char **argv)
     int ret = 0;
     for (int i = 0; i < targets_cnt; i++)
     {
-        char arg_buf[512];
+        char arg_buf[PATH_MAX];
         int ai = 0;
         const char *p = targets[i];
         while (*p)
