@@ -1,5 +1,5 @@
 // find.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <fnmatch.h>
@@ -63,13 +63,55 @@ static bool match_ci(const char *pat, const char *str)
     ls[i] = '\0';
     return fnmatch(lp, ls, 0) == 0;
 }
+static char *expand_exec_arg(const char *tmpl, const char *path, bool *out_owned)
+{
+    *out_owned = false;
+    const char *hit = strstr(tmpl, "{}");
+    if (!hit)
+        return (char *)tmpl;
+    if (strcmp(tmpl, "{}") == 0)
+        return (char *)path;
+    usize plen = strlen(path);
+    usize count = 0;
+    const char *p = tmpl;
+    while ((p = strstr(p, "{}")) != NULL)
+    {
+        count++;
+        p += 2;
+    }
+    usize out_len = strlen(tmpl) - (count * 2U) + (count * plen);
+    char *buf = (char *)malloc(out_len + 1U);
+    if (!buf)
+        return (char *)tmpl;
+    char *dst = buf;
+    p = tmpl;
+    while (*p)
+    {
+        if (p[0] == '{' && p[1] == '}')
+        {
+            memcpy(dst, path, plen);
+            dst += plen;
+            p += 2;
+        }
+        else
+            *dst++ = *p++;
+    }
+    *dst = '\0';
+    *out_owned = true;
+    return buf;
+}
 static int run_exec(char **tmpl, int targc, const char *path)
 {
     char **argv = (char **)malloc((usize)(targc + 1) * sizeof(char *));
-    if (!argv)
+    bool *owned = (bool *)calloc((usize)(targc > 0 ? targc : 1), sizeof(bool));
+    if (!argv || !owned)
+    {
+        free(argv);
+        free(owned);
         return 1;
+    }
     for (int i = 0; i < targc; i++)
-        argv[i] = (strcmp(tmpl[i], "{}") == 0) ? (char *)path : tmpl[i];
+        argv[i] = expand_exec_arg(tmpl[i], path, &owned[i]);
     argv[targc] = NULL;
     int pid = fork();
     if (pid == 0)
@@ -77,6 +119,12 @@ static int run_exec(char **tmpl, int targc, const char *path)
         execvp(argv[0], argv);
         _exit(127);
     }
+    for (int i = 0; i < targc; i++)
+    {
+        if (owned[i])
+            free(argv[i]);
+    }
+    free(owned);
     free(argv);
     if (pid < 0)
         return 1;
@@ -250,9 +298,7 @@ static void walk_find(const char *path, int depth)
         if (matched && !has_action__)
             printf("%s\n", path);
     }
-    if (!pruned_cur__ && depth < max_depth__ &&
-        (st.is_dir || S_ISDIR(st.st_mode)) && !S_ISLNK(st.st_mode) &&
-        !cmd__is_drives_root_dir(path) && cmd__walk_enter(&find_guard__, path, depth == 0))
+    if (!pruned_cur__ && depth < max_depth__ && (st.is_dir || S_ISDIR(st.st_mode)) && !S_ISLNK(st.st_mode) && !cmd__is_drives_root_dir(path) && cmd__walk_enter(&find_guard__, path, depth == 0))
     {
         int count = 0;
         struct tin_dirent *entries = cmd__alloc_readdir("find", path, 1024, &count, &find_err__);
