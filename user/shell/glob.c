@@ -1,5 +1,5 @@
 // glob.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "shell.h"
 static char glob_lower(char c)
 {
@@ -7,9 +7,29 @@ static char glob_lower(char c)
 }
 static char glob_norm(char c)
 {
-    if (shell_posix_mode__)
-        return c;
-    return glob_lower(c);
+    return c;
+}
+static bool is_glob_drive_prefix(const char *s, usize *out_len)
+{
+    if (!s || !s[0])
+        return false;
+    if (((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':')
+    {
+        *out_len = 2;
+        return true;
+    }
+    if (s[0] == '_' && s[1] >= '2' && s[1] <= '9')
+    {
+        usize i = 1;
+        while (s[i] >= '0' && s[i] <= '9' && i < 8)
+            i++;
+        if (((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')) && s[i + 1] == ':')
+        {
+            *out_len = i + 2;
+            return true;
+        }
+    }
+    return false;
 }
 static bool glob__match_class(const char **pat_io, char ch)
 {
@@ -171,11 +191,6 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
             break;
         }
     }
-    if (!shell_posix_mode__ && shell_path_div__ != CMD_DIV_SLASH && strcmp(token, "/?") == 0)
-    {
-        glob__append_str(out_buf, out_pos, max_out, token);
-        return;
-    }
     if (!has_wildcard)
     {
         glob__append_str(out_buf, out_pos, max_out, token);
@@ -192,16 +207,15 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
     char prefix[256];
     if (last_slash == -1)
     {
-        const char *colon = (!shell_posix_mode__ && shell_path_div__ != CMD_DIV_SLASH) ? strchr(token, ':') : NULL;
-        if (colon && colon > token && (colon - token) <= 6)
+        usize dlen = 0;
+        if (is_glob_drive_prefix(token, &dlen))
         {
-            usize dlen = (usize)(colon - token + 1);
             memcpy(dir_path, token, dlen);
-            dir_path[dlen] = '\\';
+            dir_path[dlen] = '/';
             dir_path[dlen + 1] = '\0';
             memcpy(prefix, token, dlen);
             prefix[dlen] = '\0';
-            strcpy(pattern, colon + 1);
+            strcpy(pattern, token + dlen);
         }
         else
         {
