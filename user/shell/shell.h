@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -7,7 +7,8 @@
 #include "../cmds/cmd_common.h"
 #define HISTORY_MAX 256
 #define SHELL_MAX_ALIASES 64
-#define SHELL_LINE_MAX 32768
+#define SHELL_LINE_MAX 131072
+#define SHELL_MAX_ARGS 4096
 #define SHELL_VARNAME_MAX 512
 #define SHELL_CTL_ESC '\x01'
 #define SHELL_CTL_DELIM '\x02'
@@ -17,7 +18,17 @@ extern int shell_last_exit__;
 extern bool has_shell_exit__;
 extern int shell_exit_code__;
 extern bool shell_posix_mode__;
+extern bool is_shell_interactive__;
 extern bool shell_errexit__;
+extern bool is_shell_nounset__;
+extern bool is_shell_xtrace__;
+extern bool is_shell_noglob__;
+extern bool is_shell_pipefail__;
+extern bool has_shell_nounset_err__;
+void shell__fmt_opt_flags(char *out_buf, usize cap);
+bool shell__set_opt_by_name(const char *name, bool is_on);
+void shell__print_opts(bool is_reusable);
+void shell__reset_getopts(void);
 extern int shell_loop_ctrl__;
 extern bool shell_func_returning__;
 extern int shell_func_retcode__;
