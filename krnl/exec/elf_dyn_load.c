@@ -1,5 +1,5 @@
 // elf_dyn_load.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -889,6 +889,12 @@ int elf__load_dyn_deps(u64 *pml4, struct vfs_node *exec_node, const char *exec_p
             continue;
         u64 r_start = r_va & ~0xFFFULL;
         u64 r_end = (r_va + loaded_libs[l].relro_memsz_) & ~0xFFFULL;
+        u64 obj_lo = loaded_libs[l].base_vaddr_ & ~0xFFFULL;
+        u64 obj_hi = loaded_libs[l].end_vaddr_;
+        if (r_start < obj_lo)
+            r_start = obj_lo;
+        if (obj_hi > obj_lo && r_end > obj_hi)
+            r_end = obj_hi;
         if (r_end > r_start && is_elf_user_range_valid(r_start, r_end - r_start))
             vmm__mprotect_pages(pml4, r_start, (r_end - r_start) / 4096ULL, false, false);
     }
