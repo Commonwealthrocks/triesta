@@ -1,5 +1,5 @@
 // elf_dyn_load.c
-// last updated: 05/12/2026
+// last updated: 13/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -551,7 +551,8 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
         struct elf_dl_obj_info *dobj =
             &out_initfini->dl_objs_[out_initfini->num_dl_objs_++];
         memset(dobj, 0, sizeof(*dobj));
-        strncpy(dobj->name_, lib_name, sizeof(dobj->name_) - 1);
+        const char *dname = found_path[0] ? found_path : lib_name;
+        strncpy(dobj->name_, dname, sizeof(dobj->name_) - 1);
         dobj->base_vaddr_ = lib_base;
         u16 cnt = (ehdr.e_phnum_ > MAX_DL_OBJ_PHDRS) ? MAX_DL_OBJ_PHDRS : ehdr.e_phnum_;
         dobj->phnum_ = cnt;
