@@ -1,5 +1,5 @@
 // passwd.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -29,14 +29,14 @@ int main(int argc, char **argv)
     bool is_delete = false;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
+        if (is_help_flag(argv[i]))
         {
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "/d") == 0)
+        if (strcmp(argv[i], "-d") == 0 || cmd__match_slash_ci(argv[i], "d"))
             is_delete = true;
-        else if (argv[i][0] != '-' && argv[i][0] != '/')
+        else if (!is_switch_or_flag(argv[i]))
             target_user = argv[i];
     }
     if (strcmp(target_user, cur_user) != 0 && ruid != 0)
