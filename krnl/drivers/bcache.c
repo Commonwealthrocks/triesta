@@ -1,5 +1,5 @@
 // bcache.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "bcache.h"
 #include "blkdev.h"
 #include "dlib/string.h"
@@ -215,7 +215,7 @@ static int bcache__flush_blk__(struct bcache_block *blk)
         bcache__dirty_rm__(blk);
     return 0;
 }
-// locked: may drop bcache_lock__ around PMM/heap alloc and reacquire ->
+// locked: may drop bcache_lock__ around PMM / heap alloc and reacquire ->
 static struct bcache_block *bcache__fetch_blk__(int drive, u64 base_lba, irq_flags_t *flags, bool *out_alloc_fail)
 {
     struct bcache_block *blk = bcache__grp_blk__(drive, base_lba);
@@ -528,9 +528,7 @@ int bcache__read_sects(int drive, u64 lba, u8 cnt, u8 *buf)
         if (!blk)
         {
             int demand_blks = (int)((sec_off + rem_sects + 7U) / 8U);
-            if (demand_blks < 2 && seq_hits__ >= 1 &&
-                blk_cnt__ + BCACHE_READAHEAD_BLOCKS <= bcache__fetch_cap() &&
-                bcache__fetch_free_mem() >= 16ULL * 1024ULL * 1024ULL)
+            if (demand_blks < 2 && seq_hits__ >= 1 && blk_cnt__ + BCACHE_READAHEAD_BLOCKS <= bcache__fetch_cap() && bcache__fetch_free_mem() >= 16ULL * 1024ULL * 1024ULL)
                 demand_blks = BCACHE_READAHEAD_BLOCKS;
             if (demand_blks >= 2)
                 bcache__fill_run__(drive, base, demand_blks, &flags, &alloc_fail);
@@ -849,7 +847,7 @@ static void bcache__sort_batch__(int cnt)
     }
 }
 // locked ->
-static void bcache__flush_dirty_locked__(int filter_drive, u64 rstart, u64 rend, u32 *out_drive_mask)
+static void bcache__flush_dirty_locked__(int filter_drive, u64 rstart, u64 rend, u64 *out_drive_mask)
 {
     for (;;)
     {
@@ -864,10 +862,7 @@ static void bcache__flush_dirty_locked__(int filter_drive, u64 rstart, u64 rend,
                 cur = nxt;
                 continue;
             }
-            bool is_match = (filter_drive < 0) ||
-                            (cur->drive_ == filter_drive &&
-                             cur->base_lba_ + BLOCK_SECTORS > rstart &&
-                             cur->base_lba_ < rend);
+            bool is_match = (filter_drive < 0) || (cur->drive_ == filter_drive && cur->base_lba_ + BLOCK_SECTORS > rstart && cur->base_lba_ < rend);
             if (is_match)
                 bcache_flush_batch__[cnt++] = cur;
             cur = nxt;
@@ -905,18 +900,17 @@ static void bcache__flush_dirty_locked__(int filter_drive, u64 rstart, u64 rend,
                             bcache__dirty_rm__(bcache_flush_batch__[i + k]);
                         }
                         if (drv >= 0 && drv < BLKDEV_MAX)
-                            *out_drive_mask |= (1U << drv);
+                            *out_drive_mask |= (1ULL << drv);
                         flushed_cnt += run;
                         i += run;
                         continue;
                     }
-                    // coalesced write failed: retry per block so good blocks still land
                     for (int k = 0; k < run; k++)
                     {
                         if (bcache__flush_blk__(bcache_flush_batch__[i + k]) == 0)
                         {
                             if (drv >= 0 && drv < BLKDEV_MAX)
-                                *out_drive_mask |= (1U << drv);
+                                *out_drive_mask |= (1ULL << drv);
                             flushed_cnt++;
                         }
                     }
@@ -927,7 +921,7 @@ static void bcache__flush_dirty_locked__(int filter_drive, u64 rstart, u64 rend,
             if (bcache__flush_blk__(b0) == 0)
             {
                 if (drv >= 0 && drv < BLKDEV_MAX)
-                    *out_drive_mask |= (1U << drv);
+                    *out_drive_mask |= (1ULL << drv);
                 flushed_cnt++;
             }
             i++;
@@ -942,11 +936,11 @@ void bcache__flush(void)
         return;
     irq_flags_t flags;
     spin_lock_irqsave(&bcache_lock__, &flags);
-    u32 drive_mask = 0;
+    u64 drive_mask = 0;
     bcache__flush_dirty_locked__(-1, 0ULL, ~0ULL, &drive_mask);
     for (int d = 0; d < BLKDEV_MAX; d++)
     {
-        if (drive_mask & (1U << d))
+        if (drive_mask & (1ULL << d))
             blk__flush(d);
     }
     spin_unlock_irqrestore(&bcache_lock__, flags);
@@ -978,9 +972,9 @@ void bcache__flush_drive(int drive)
     bcache__drive_range(drive, &phys_drv, &rstart, &rend);
     irq_flags_t flags;
     spin_lock_irqsave(&bcache_lock__, &flags);
-    u32 drive_mask = 0;
+    u64 drive_mask = 0;
     bcache__flush_dirty_locked__(phys_drv, rstart, rend, &drive_mask);
-    if (phys_drv >= 0 && phys_drv < BLKDEV_MAX && (drive_mask & (1U << phys_drv)))
+    if (phys_drv >= 0 && phys_drv < BLKDEV_MAX && (drive_mask & (1ULL << phys_drv)))
         blk__flush(phys_drv);
     spin_unlock_irqrestore(&bcache_lock__, flags);
 }
