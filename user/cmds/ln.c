@@ -1,5 +1,5 @@
 // ln.c
-// last updated: 29/11/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,7 +13,7 @@ static void print_usage(void)
     static const struct cmd_opt_doc opts[] = {
         {"-s", "create symbolic link instead of hard link"},
         {"-f", "remove existing destination before linking"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"ln", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -21,9 +21,7 @@ static const char *path_basename(const char *path)
 {
     if (!path)
         return "";
-    const char *slash = strrchr(path, '/');
-    const char *bslash = strrchr(path, '\\');
-    const char *sep = (bslash && (!slash || bslash > slash)) ? bslash : slash;
+    const char *sep = strrchr(path, '/');
     return sep ? (sep + 1) : path;
 }
 int main(int argc, char **argv)
