@@ -1,5 +1,5 @@
 // procfs.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/klog.h"
@@ -99,8 +99,10 @@ static int proc__atoi(const char *s, int *out_val)
     *out_val = (int)val;
     return 0;
 }
-char proc__state_char(int state)
+char proc__state_char(int state, bool is_stopped)
 {
+    if (is_stopped && state != _task_dead)
+        return 'T';
     switch (state)
     {
     case _task_running:
@@ -135,7 +137,10 @@ void proc__snap_task(int pid, struct proc_task_snap *out_snap)
                 out_snap->is_found_ = true;
                 out_snap->pid_ = t->pid_;
                 out_snap->ppid_ = t->ppid_;
+                out_snap->pgid_ = t->pgid_;
+                out_snap->sid_ = t->sid_;
                 out_snap->state_ = t->state_;
+                out_snap->is_stopped_ = t->is_stopped_;
                 out_snap->assigned_cpu_ = t->assigned_cpu_;
                 out_snap->uid_ = t->uid_;
                 out_snap->gid_ = t->gid_;
