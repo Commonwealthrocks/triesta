@@ -1,5 +1,5 @@
 // sock_internal.h
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #pragma once
 #include "net/socket.h"
 #include "posix/errno.h"
@@ -52,6 +52,9 @@ struct unix_listener
 {
     smp_spinlock_t lock__;
     char path_[256];
+    u32 dev_;
+    u32 ino_;
+    struct vfs_node *marker_node_;
     bool is_listening_;
     bool is_closed_;
     int refcount_;
