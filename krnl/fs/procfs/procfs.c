@@ -142,7 +142,7 @@ void proc__snap_task(int pid, struct proc_task_snap *out_snap)
                 out_snap->suid_ = t->suid_;
                 out_snap->cr3_ = t->cr3_;
                 out_snap->kern_stack_ = t->kernel_stack_;
-                out_snap->heap_end_ = t->heap_end_;
+                out_snap->heap_end_ = task__heap_end(t);
                 out_snap->is_ring3_ = t->is_ring3_ != 0;
                 strncpy(out_snap->cmdline_, t->cmdline_, 255);
                 out_snap->cmdline_[255] = '\0';
