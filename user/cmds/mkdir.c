@@ -1,5 +1,5 @@
 // mkdir.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,10 +11,10 @@
 static bool has_illegal_chars(const char *path)
 {
     const char *p = path;
-    while (*p == '/' || *p == '\\')
+    while (*p == '/')
         p++;
     if (((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' &&
-        (p[2] == '\0' || p[2] == '/' || p[2] == '\\'))
+        (p[2] == '\0' || p[2] == '/'))
         p += 2;
     else
         p = path;
@@ -38,12 +38,11 @@ static int mk_parents(const char *path, mode_t mode)
     strcpy(tmp, path);
     for (usize i = 1; i < len; i++)
     {
-        if (tmp[i] == '/' || tmp[i] == '\\')
+        if (tmp[i] == '/')
         {
-            char saved = tmp[i];
             tmp[i] = '\0';
             mkdir(tmp, 0755);
-            tmp[i] = saved;
+            tmp[i] = '/';
         }
     }
     return mkdir(tmp, mode);
@@ -68,15 +67,15 @@ int main(int argc, char **argv)
         {
             static const char *const usage[] = {"mkdir [options] <directory> [dirs...]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-p, /p, /P, --parents", "create intermediate parent directories as needed"},
+                {"-p, --parents", "create intermediate parent directories as needed"},
                 {"-m <mode>", "set file mode (octal)"},
                 {"-v", "print a message for each created directory"},
-                {"-h, --help, /?, /h", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"mkdir", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
         }
-        if (!end_opts && (cmd__match_slash_ci(a, "p") || strcmp(a, "--parents") == 0))
+        if (!end_opts && strcmp(a, "--parents") == 0)
         {
             is_parents = true;
             continue;
