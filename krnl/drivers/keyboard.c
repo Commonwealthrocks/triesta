@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 02/12/2026
+// last updated: 07/12/2026
 #include "keyboard.h"
 #include "arch/acpi.h"
 #include "arch/apic.h"
@@ -24,6 +24,7 @@ static smp_spinlock_t kbd_lock__ = SMP_SPINLOCK_INIT;
 static smp_spinlock_t serial_rx_lock__ = SMP_SPINLOCK_INIT;
 static struct wait_queue kbd_wait__ = {SMP_SPINLOCK_INIT, 0};
 static volatile int is_serial_active__ = 0;
+static volatile int is_kbd_active__ = 0;
 static bool is_shift__ = false;
 static bool is_ctrl__ = false;
 static bool is_alt__ = false;
@@ -69,12 +70,9 @@ bool is_serial_console(void)
 {
     return is_serial_active__ != 0;
 }
-static bool has_console_sig_target(int sig)
+bool is_kbd_console(void)
 {
-    int fg_pgid = console__fetch_fg_pgrp();
-    if (fg_pgid > 1 && task__pgrp_accepts_sig(fg_pgid, sig))
-        return true;
-    return fg_task__ && fg_task__->state_ != _task_dead && fg_task__->sig_handlers_[sig] != (void (*)(int))1;
+    return is_kbd_active__ != 0;
 }
 static int match_console_tty_sig(u8 uc, const char **out_echo)
 {
@@ -100,6 +98,42 @@ static int match_console_tty_sig(u8 uc, const char **out_echo)
     }
     return 0;
 }
+static char kbd__ctrl_char(char base)
+{
+    if (base >= 'a' && base <= 'z')
+        return (char)(base - 'a' + 1);
+    if (base >= 'A' && base <= 'Z')
+        return (char)(base - 'A' + 1);
+    if (base == '[')
+        return 0x1B;
+    if (base == '\\')
+        return 0x1C;
+    if (base == ']')
+        return 0x1D;
+    if (base == '6' || base == '^')
+        return 0x1E;
+    if (base == '-' || base == '_')
+        return 0x1F;
+    return base;
+}
+static bool is_kbd_flow_ctl(u8 uc)
+{
+    if (!is_console_ixon() || uc == 0)
+        return false;
+    u8 vstop = console__fetch_cc(VSTOP);
+    u8 vstart = console__fetch_cc(VSTART);
+    if (vstop && uc == vstop)
+    {
+        console__set_output_paused(true);
+        return true;
+    }
+    if (vstart && uc == vstart)
+    {
+        console__set_output_paused(false);
+        return true;
+    }
+    return false;
+}
 static bool kbd__try_console_sig(int sig, const char *echo_str, bool flush_video)
 {
     int target_pgid = console__fetch_fg_pgrp();
@@ -110,6 +144,8 @@ static bool kbd__try_console_sig(int sig, const char *echo_str, bool flush_video
     {
         target_pgid = (fg_task__->pgid_ > 1) ? fg_task__->pgid_ : fg_task__->pid_;
     }
+    if (!is_console_noflsh())
+        console__flush_input();
     if (target_pgid <= 1)
         return false;
     if (is_console_echo() && echo_str)
@@ -118,14 +154,9 @@ static bool kbd__try_console_sig(int sig, const char *echo_str, bool flush_video
         if (flush_video)
             video__flush();
     }
-    if (task__send_sig_pgrp(target_pgid, sig) < 0 &&
+    if (task__send_sig_pgrp_async(target_pgid, sig) < 0 &&
         fg_task__ && fg_task__->state_ != _task_dead)
-    {
-        if (sig == 2)
-            task__kill(fg_task__);
-        else
-            task__send_sig(fg_task__, sig);
-    }
+        task__send_sig_async(fg_task__, sig);
     return true;
 }
 // locked: caller holds kbd_lock__ ->
@@ -257,6 +288,7 @@ void kbd__handle_hid_boot(const u8 report[8])
         if (was_down)
             continue;
         is_serial_active__ = 0;
+        is_kbd_active__ = 1;
         is_shift__ = shift;
         is_ctrl__ = ctrl;
         is_alt__ = alt;
@@ -283,16 +315,21 @@ void kbd__handle_hid_boot(const u8 report[8])
         else if (code < sizeof(hid_map__))
         {
             char c = shift ? hid_shift__[code] : hid_map__[code];
-            if (ctrl && code >= 0x04 && code <= 0x1D)
-                c = (char)(code - 0x04 + 1);
+            if (ctrl)
+                c = kbd__ctrl_char(hid_map__[code]);
             bool drop = false;
             c = kbd__filter_in_char__(c, &drop);
             if (!drop && c)
             {
+                if (is_kbd_flow_ctl((u8)c))
+                    continue;
                 const char *echo_s = 0;
                 int tty_sig = match_console_tty_sig((u8)c, &echo_s);
-                if (tty_sig != 0 && kbd__try_console_sig(tty_sig, echo_s, true))
+                if (tty_sig != 0)
+                {
+                    kbd__try_console_sig(tty_sig, echo_s, true);
                     continue;
+                }
                 irq_flags_t kflags;
                 spin_lock_irqsave(&kbd_lock__, &kflags);
                 kbd__push__(c);
@@ -307,6 +344,8 @@ void kbd__handle_hid_boot(const u8 report[8])
 void kbd__irq(void)
 {
     u8 sc = inb(0x60);
+    is_serial_active__ = 0;
+    is_kbd_active__ = 1;
     csprng__add_entropy_u64((u64)sc);
     if (sc == 0xE0)
     {
@@ -381,21 +420,24 @@ void kbd__irq(void)
             if (is_letter && is_caps__)
                 use_shift = !use_shift;
             c = use_shift ? scancode_shift_map__[sc] : scancode_map__[sc];
-            if (is_ctrl__ && is_letter)
-                c = (char)(scancode_map__[sc] - 'a' + 1);
+            if (is_ctrl__)
+                c = kbd__ctrl_char(scancode_map__[sc]);
             bool drop = false;
             c = kbd__filter_in_char__(c, &drop);
             if (drop)
                 c = 0;
+            if (is_kbd_flow_ctl((u8)c))
+                c = 0;
             const char *echo_s = 0;
             int tty_sig = match_console_tty_sig((u8)c, &echo_s);
-            if (tty_sig != 0 && kbd__try_console_sig(tty_sig, echo_s, true))
+            if (tty_sig != 0)
             {
                 is_ext_key__ = false;
                 if (is_apic_enabled())
                     lapic__eoi();
                 else
                     outb(0x20, 0x20);
+                kbd__try_console_sig(tty_sig, echo_s, true);
                 return;
             }
             if (c)
@@ -428,6 +470,7 @@ void console__poll_serial(void)
     {
         char sc = serial__read_byte();
         is_serial_active__ = 1;
+        is_kbd_active__ = 0;
         if (sc == '\r')
         {
             last_ser_cr__ = true;
@@ -450,9 +493,11 @@ void console__poll_serial(void)
         sc = kbd__filter_in_char__(sc, &drop);
         if (drop)
             continue;
+        if (is_kbd_flow_ctl((u8)sc))
+            continue;
         const char *sig_echo = 0;
         int tty_sig = match_console_tty_sig((u8)sc, &sig_echo);
-        if (tty_sig != 0 && has_console_sig_target(tty_sig))
+        if (tty_sig != 0)
         {
             trig_sig = tty_sig;
             trig_echo = sig_echo;
@@ -475,11 +520,11 @@ void console__poll_serial(void)
 }
 void serial__irq4(void)
 {
-    console__poll_serial();
     if (is_apic_enabled())
         lapic__eoi();
     else
         outb(0x20, 0x20);
+    console__poll_serial();
 }
 void kbd__flush_rx(void)
 {
@@ -488,6 +533,14 @@ void kbd__flush_rx(void)
     kbd_head__ = 0;
     kbd_tail__ = 0;
     spin_unlock_irqrestore(&kbd_lock__, flags);
+}
+int kbd__avail_bytes(void)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&kbd_lock__, &flags);
+    int avail = (kbd_head__ - kbd_tail__ + KBD_BUF_SIZE) % KBD_BUF_SIZE;
+    spin_unlock_irqrestore(&kbd_lock__, flags);
+    return avail;
 }
 char kbd__fetch_char(void)
 {
