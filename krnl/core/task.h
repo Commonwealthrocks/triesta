@@ -142,6 +142,7 @@ struct task
     bool is_auto_reap_;
     bool is_being_reaped_;
     bool is_exec_killed_;
+    int epoll_poll_depth_;
     u64 last_syscall_num_;
     bool syscall_restartable_;
     struct task *next_;
