@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -167,7 +167,10 @@ int vfs__open(const char *path, int flags)
         return (res < 0) ? res : -err_noent;
     }
     if (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND))
+    {
         elf__exec_cache_inval_path(safe_path);
+        elf__dyn_cache_inval_path(safe_path);
+    }
     node->mount_ = m;
     node->refcount_ = 1;
     node->flags_ = (u32)flags;
@@ -451,7 +454,10 @@ int vfs__unlink(const char *path)
         return -err_acces;
     int res = m->ops_->unlink_(m, rel_path);
     if (res == 0)
+    {
         elf__exec_cache_inval_path(safe_path);
+        elf__dyn_cache_inval_path(safe_path);
+    }
     return res;
 }
 int vfs__rename(const char *old_path, const char *new_path)
@@ -483,6 +489,8 @@ int vfs__rename(const char *old_path, const char *new_path)
     {
         elf__exec_cache_inval_path(safe_old);
         elf__exec_cache_inval_path(safe_new);
+        elf__dyn_cache_inval_path(safe_old);
+        elf__dyn_cache_inval_path(safe_new);
     }
     return res;
 }
@@ -613,8 +621,8 @@ int vfs__fstat(int fd, struct stat *out_st)
         return -err_badf;
     }
     out_st->size_ = node->size_;
-    out_st->is_dir_ = (node->mode_ & 0040000) ? 1 : 0;
     out_st->mode_ = node->mode_ ? node->mode_ : (node->is_socket_ ? 0140600U : (node->is_pty_ ? 0020620U : 0100644U));
+    out_st->is_dir_ = ((out_st->mode_ & 0170000U) == 0040000U) ? 1 : 0;
     out_st->uid_ = node->uid_;
     out_st->gid_ = node->gid_;
     out_st->mtime_ = node->mtime_;
