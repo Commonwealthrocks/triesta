@@ -1,5 +1,5 @@
 // pwd.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +28,7 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "-L") == 0)
             is_phys = false;
     }
-    char cwd[1024];
+    char cwd[PATH_MAX];
     if (!is_phys)
     {
         const char *env_pwd = getenv("PWD");
