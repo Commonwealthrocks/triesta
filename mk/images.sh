@@ -338,6 +338,36 @@ mk_rootfs() {
         cp -alf "$stg/System/Libraries/sqlite3/lib/"* "$stg/System/POSIX/Lib/"
         [ -f "$sql_pkg/lib/pkgconfig/sqlite3.pc" ] && cp -a "$sql_pkg/lib/pkgconfig/sqlite3.pc" "$stg/System/POSIX/Lib/pkgconfig/"
     fi
+    lua_pkg="$OBJ_DIR/pkgs/lua/usr"
+    if [ -f "$lua_pkg/bin/lua" ]; then
+        cp "$lua_pkg/bin/lua" "$stg/System/Commands/lua"
+        [ -f "$lua_pkg/bin/luac" ] && cp "$lua_pkg/bin/luac" "$stg/System/Commands/luac"
+        mkdir -p "$stg/System/Libraries/lua/include" "$stg/System/Libraries/lua/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        cp -a "$lua_pkg/include/"* "$stg/System/Libraries/lua/include/"
+        [ -f "$lua_pkg/lib/liblua.a" ] && cp -a "$lua_pkg/lib/liblua.a" "$stg/System/Libraries/lua/lib/"
+        cp -alf "$stg/System/Libraries/lua/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/lua/lib/"* "$stg/System/POSIX/Lib/"
+        [ -f "$lua_pkg/lib/pkgconfig/lua.pc" ] && cp -a "$lua_pkg/lib/pkgconfig/lua.pc" "$stg/System/POSIX/Lib/pkgconfig/"
+    fi
+    py_pkg="$OBJ_DIR/pkgs/python/usr"
+    if [ -f "$py_pkg/bin/python3.13" ]; then
+        cp "$py_pkg/bin/python3.13" "$stg/System/Commands/python3.13"
+        ln -f "$stg/System/Commands/python3.13" "$stg/System/Commands/python3"
+        ln -f "$stg/System/Commands/python3.13" "$stg/System/Commands/python"
+        [ -f "$py_pkg/bin/python3.13-config" ] && cp "$py_pkg/bin/python3.13-config" "$stg/System/Commands/python3.13-config" && ln -f "$stg/System/Commands/python3.13-config" "$stg/System/Commands/python3-config"
+        mkdir -p "$stg/System/Libraries/python/include" "$stg/System/Libraries/python/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        if [ -d "$py_pkg/include/python3.13" ]; then
+            cp -a "$py_pkg/include/python3.13" "$stg/System/Libraries/python/include/"
+            cp -alf "$stg/System/Libraries/python/include/python3.13" "$stg/System/POSIX/Include/"
+        fi
+        if [ -d "$py_pkg/lib/python3.13" ]; then
+            cp -a "$py_pkg/lib/python3.13" "$stg/System/Libraries/python/lib/"
+            cp -alf "$stg/System/Libraries/python/lib/python3.13" "$stg/System/POSIX/Lib/"
+        fi
+        if [ -d "$py_pkg/lib/pkgconfig" ]; then
+            cp -a "$py_pkg/lib/pkgconfig/"*.pc "$stg/System/POSIX/Lib/pkgconfig/" 2>/dev/null || true
+        fi
+    fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
         mkdir -p "$stg/System/Libraries/cmake/bin" "$stg/System/Libraries/cmake/share" "$stg/System/POSIX/Share"
