@@ -1,5 +1,5 @@
 // bcache.h
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 void bcache__init(void);
@@ -11,5 +11,7 @@ void bcache__flush(void);
 void bcache__flush_drive(int drive);
 void bcache__invalidate_drive(int drive);
 int bcache__shrink(int max_blocks);
+int bcache__shrink_ex(int max_blocks, bool allow_dirty_io);
+int bcache__block_count(void);
 
 // end
