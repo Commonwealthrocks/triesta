@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 25/11/2026
+// last updated: 26/11/2026
 #include "shell.h"
 #include <errno.h>
 #include <poll.h>
@@ -166,37 +166,49 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
         return 128 + WSTOPSIG(status);
     return status;
 }
-static const char *exec__map_alias(const char *cmd)
+static void exec__expand_aliases(char *buf, usize cap)
 {
-    static const struct
+    char visited[8][64];
+    int nvis = 0;
+    for (int depth = 0; depth < 8; depth++)
     {
-        const char *alias_;
-        const char *target_;
-    } aliases__[] =
+        int i = 0;
+        while (buf[i] == ' ' || buf[i] == '\t')
+            i++;
+        if (buf[i] == '\0' || buf[i] == '"' || buf[i] == '\'' || buf[i] == '\\')
+            return;
+        int start = i;
+        while (buf[i] && buf[i] != ' ' && buf[i] != '\t' && i - start < 63)
         {
-            {"type", "cat"},
-            {"copy", "cp"},
-            {"del", "rm"},
-            {"erase", "rm"},
-            {"ren", "mv"},
-            {"move", "mv"},
-            {"md", "mkdir"},
-            {"clear", "cls"},
-            {"amievil?", "amievil"},
-            {"ifconfig", "ipconfig"},
-            {"nslookup", "host"},
-            {"wget", "fetch"},
-            {"taskkill", "kill"},
-            {"checkdisk", "chkdsk"},
-            {"where", "which"},
-            {"tasklist", "ps"},
-            {"man", "help"}};
-    for (usize i = 0; i < sizeof(aliases__) / sizeof(aliases__[0]); i++)
-    {
-        if (strcmp(cmd, aliases__[i].alias_) == 0)
-            return aliases__[i].target_;
+            if (buf[i] == '/' || buf[i] == '\\' || buf[i] == '=')
+                return;
+            i++;
+        }
+        int wlen = i - start;
+        if (wlen <= 0 || wlen >= 63)
+            return;
+        char word[64];
+        memcpy(word, buf + start, (usize)wlen);
+        word[wlen] = '\0';
+        bool seen = false;
+        for (int v = 0; v < nvis; v++)
+        {
+            if (strcmp(visited[v], word) == 0)
+            {
+                seen = true;
+                break;
+            }
+        }
+        if (seen)
+            return;
+        const char *rep = alias__lookup(word);
+        if (!rep)
+            return;
+        snprintf(visited[nvis++], sizeof(visited[0]), "%s", word);
+        char next_buf[2048];
+        snprintf(next_buf, sizeof(next_buf), "%s%s", rep, buf + i);
+        snprintf(buf, cap, "%s", next_buf);
     }
-    return cmd;
 }
 static void exec__print_unrecognized(const char *cmd)
 {
@@ -211,6 +223,15 @@ int shell__exec_one_ex(char *input, bool is_bg)
 {
     if (input[0] == '\0')
         return 0;
+    char aliased[2048];
+    snprintf(aliased, sizeof(aliased), "%s", input);
+    exec__expand_aliases(aliased, sizeof(aliased));
+    input = aliased;
+    char cmd_expanded[2048];
+    shell__expand_cmdsub(input, cmd_expanded, (int)sizeof(cmd_expanded));
+    input = cmd_expanded;
+    if (input[0] == '\0')
+        return 0;
     char var_expanded[2048];
     shell__expand_vars(input, var_expanded, (int)sizeof(var_expanded));
     input = var_expanded;
@@ -223,6 +244,20 @@ int shell__exec_one_ex(char *input, bool is_bg)
         input++;
     if (input[0] == '\0')
         return 0;
+    if (input[0] == '\\' && input[1] != '\0' && input[1] != '\\')
+    {
+        bool other_sep = false;
+        for (int k = 1; input[k] && input[k] != ' ' && input[k] != '\t'; k++)
+        {
+            if (input[k] == '/' || input[k] == '\\')
+            {
+                other_sep = true;
+                break;
+            }
+        }
+        if (!other_sep)
+            input++;
+    }
     int builtin_exit = 0;
     if (shell__try_builtin(input, &builtin_exit))
         return builtin_exit;
@@ -275,7 +310,7 @@ int shell__exec_one_ex(char *input, bool is_bg)
             return shell__exec_script(cmd);
         }
     }
-    const char *actual_cmd = exec__map_alias(cmd);
+    const char *actual_cmd = cmd;
     if (strcmp(cmd, "desktop") == 0 || strcmp(cmd, "gui") == 0 ||
         strcmp(cmd, "win") == 0)
     {
