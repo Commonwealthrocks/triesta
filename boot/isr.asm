@@ -1,5 +1,5 @@
 ;; isr.asm
-;; last updated: 15/12/2026
+;; last updated: 21/12/2026
 [bits 64]
 section .text
 global isr32
@@ -63,6 +63,7 @@ extern sched__finish
     pop rcx
     pop rbx
     pop rax
+    cli
     test byte [rsp + 8], 3
     jz %%skip_swapgs
     swapgs
@@ -184,15 +185,28 @@ isr36:
     push %1
     jmp isr_common_stub
 %endmacro
+%macro ISR_PARANOID_NOERRCODE 1
+  global isr%1
+  isr%1:
+    push 0
+    push %1
+    jmp isr_paranoid_stub
+%endmacro
+%macro ISR_PARANOID_ERRCODE 1
+  global isr%1
+  isr%1:
+    push %1
+    jmp isr_paranoid_stub
+%endmacro
 ISR_NOERRCODE 0
-ISR_NOERRCODE 1
-ISR_NOERRCODE 2
+ISR_PARANOID_NOERRCODE 1
+ISR_PARANOID_NOERRCODE 2
 ISR_NOERRCODE 3
 ISR_NOERRCODE 4
 ISR_NOERRCODE 5
 ISR_NOERRCODE 6
 ISR_NOERRCODE 7
-ISR_ERRCODE   8
+ISR_PARANOID_ERRCODE 8
 ISR_NOERRCODE 9
 ISR_ERRCODE   10
 ISR_ERRCODE   11
@@ -202,7 +216,7 @@ ISR_ERRCODE   14
 ISR_NOERRCODE 15
 ISR_NOERRCODE 16
 ISR_ERRCODE   17
-ISR_NOERRCODE 18
+ISR_PARANOID_NOERRCODE 18
 ISR_NOERRCODE 19
 ISR_NOERRCODE 20
 ISR_ERRCODE   21
@@ -264,10 +278,73 @@ isr_common_stub:
     pop rbx
     pop rax
     add rsp, 16
+    cli
     test byte [rsp + 8], 3
     jz .isr_common_skip_swapgs
     swapgs
 .isr_common_skip_swapgs:
+    iretq
+isr_paranoid_stub:
+    cld
+    pushfq
+    and qword [rsp], ~0x40400
+    popfq
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbp, rsp
+    xor ebx, ebx
+    mov ecx, 0xC0000101
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    test rax, rax
+    jz .paranoid_do_swapgs
+    mov rcx, 0x400000000
+    cmp rax, rcx
+    jb .paranoid_gs_ok
+.paranoid_do_swapgs:
+    swapgs
+    mov ebx, 1
+.paranoid_gs_ok:
+    mov rcx, rbp
+    mov rdi, rbp
+    and rsp, 0xFFFFFFFFFFFFFFF0
+    sub rsp, 32
+    call exception_handler
+    mov rsp, rbp
+    test ebx, ebx
+    jz .paranoid_no_exit_swapgs
+    swapgs
+.paranoid_no_exit_swapgs:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16
     iretq
 global isr254
 extern smp__tlb_ack
@@ -420,13 +497,13 @@ syscall_entry:
     mov [rsp + 32], r10
     mov r9, rbx
     call syscall__dispatch
-    cli
     mov rsp, rbx
     mov [rbx + 96], rax
     sub rsp, 48
     mov rdi, rbx
     mov rcx, rbx
     call syscall__check_sigs
+    cli
     mov rsp, rbx
     sub rsp, 64
     mov rdi, rbx
