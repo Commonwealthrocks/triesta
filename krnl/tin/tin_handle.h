@@ -1,5 +1,5 @@
 // tin_handle.h
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #pragma once
 #ifdef TIN_HOST_TEST
 #include <stdbool.h>
@@ -97,6 +97,7 @@ struct tin_handle_desc
     tin_rights rights_;
     u32 flags_;
     u32 refs_;
+    i32 obj_id_;
 };
 static inline u32 hnd__idx(tin_handle h)
 {
