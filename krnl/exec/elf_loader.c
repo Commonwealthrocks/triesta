@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -1096,7 +1096,7 @@ static bool probe_shebang(const char *safe_path, char *out_interp, usize interp_
     struct vfs_node *node = vfs__open_node_abs(safe_path, 0);
     if (!node)
         return false;
-    char hdr[256];
+    char hdr[1024];
     int n = vfs__node_pread(node, 0, (u8 *)hdr, (int)sizeof(hdr) - 1);
     vfs__rel_node(node);
     if (n < 3 || hdr[0] != '#' || hdr[1] != '!')
@@ -1142,47 +1142,124 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         return -err_perm;
     if (argc <= 0 || !argv || !argv[0])
         return -err_inval;
-    char orig_safe[256];
-    int cres = vfs__resolve_canon(path, true, orig_safe, (int)sizeof(orig_safe));
+    char *cur_safe = vfs__path_alloc();
+    char *sb_interp = vfs__path_alloc();
+    char *sb_arg = vfs__path_alloc();
+    char *next_safe = vfs__path_alloc();
+    if (!cur_safe || !sb_interp || !sb_arg || !next_safe)
+    {
+        vfs__path_free(cur_safe);
+        vfs__path_free(sb_interp);
+        vfs__path_free(sb_arg);
+        vfs__path_free(next_safe);
+        return -err_nomem;
+    }
+    int cres = vfs__resolve_canon(path, true, cur_safe, VFS_PATH_MAX);
     if (cres != 0)
+    {
+        vfs__path_free(cur_safe);
+        vfs__path_free(sb_interp);
+        vfs__path_free(sb_arg);
+        vfs__path_free(next_safe);
         return cres;
-    if (is_vfs_path_noexec(orig_safe))
+    }
+    if (is_vfs_path_noexec(cur_safe))
+    {
+        vfs__path_free(cur_safe);
+        vfs__path_free(sb_interp);
+        vfs__path_free(sb_arg);
+        vfs__path_free(next_safe);
         return -err_acces;
-    const char *canon_exec = orig_safe;
-    char sb_interp[256];
-    char sb_arg[256];
+    }
     char **sb_argv = 0;
-    const char *exec_path = canon_exec;
+    char *sb_strs[12];
+    int sb_str_cnt = 0;
     int eff_argc = argc;
     char *const *eff_argv = argv;
-    char interp_safe[256];
-    if (probe_shebang(canon_exec, sb_interp, sizeof(sb_interp), sb_arg, sizeof(sb_arg)))
+    const char *script_arg = path;
+    for (int sb_depth = 0; sb_depth < 4; sb_depth++)
     {
+        if (!probe_shebang(cur_safe, sb_interp, VFS_PATH_MAX, sb_arg, VFS_PATH_MAX))
+            break;
         int uerr = -err_acces;
         if (!is_unveil_canon_ok(cur_task, sb_interp, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
+        {
+            for (int k = 0; k < sb_str_cnt; k++)
+                mfree_kern(sb_strs[k]);
+            if (sb_argv)
+                mfree_kern(sb_argv);
+            vfs__path_free(cur_safe);
+            vfs__path_free(sb_interp);
+            vfs__path_free(sb_arg);
+            vfs__path_free(next_safe);
             return uerr;
-        int icres = vfs__resolve_canon(sb_interp, true, interp_safe, (int)sizeof(interp_safe));
-        if (icres != 0)
-            return icres;
-        if (is_vfs_path_noexec(interp_safe))
-            return -err_acces;
-        int extra = sb_arg[0] ? 2 : 1;
-        int new_argc = extra + argc;
-        sb_argv = (char **)malloc_kern((usize)(new_argc + 1) * sizeof(char *));
-        if (!sb_argv)
-            return -err_nomem;
-        int idx = 0;
-        sb_argv[idx++] = sb_interp;
+        }
+        int icres = vfs__resolve_canon(sb_interp, true, next_safe, VFS_PATH_MAX);
+        if (icres != 0 || is_vfs_path_noexec(next_safe))
+        {
+            for (int k = 0; k < sb_str_cnt; k++)
+                mfree_kern(sb_strs[k]);
+            if (sb_argv)
+                mfree_kern(sb_argv);
+            vfs__path_free(cur_safe);
+            vfs__path_free(sb_interp);
+            vfs__path_free(sb_arg);
+            vfs__path_free(next_safe);
+            return (icres != 0) ? icres : -err_acces;
+        }
+        usize ilen = strlen(sb_interp) + 1;
+        char *idup = (char *)malloc_kern(ilen);
+        char *adup = 0;
         if (sb_arg[0])
-            sb_argv[idx++] = sb_arg;
-        sb_argv[idx++] = (char *)path;
-        for (int i = 1; i < argc; i++)
-            sb_argv[idx++] = argv[i];
-        sb_argv[idx] = 0;
-        exec_path = interp_safe;
+            adup = (char *)malloc_kern(strlen(sb_arg) + 1);
+        int extra = sb_arg[0] ? 2 : 1;
+        int new_argc = extra + eff_argc;
+        char **new_argv = (char **)malloc_kern((usize)(new_argc + 1) * sizeof(char *));
+        if (!idup || (sb_arg[0] && !adup) || !new_argv)
+        {
+            if (idup)
+                mfree_kern(idup);
+            if (adup)
+                mfree_kern(adup);
+            if (new_argv)
+                mfree_kern(new_argv);
+            for (int k = 0; k < sb_str_cnt; k++)
+                mfree_kern(sb_strs[k]);
+            if (sb_argv)
+                mfree_kern(sb_argv);
+            vfs__path_free(cur_safe);
+            vfs__path_free(sb_interp);
+            vfs__path_free(sb_arg);
+            vfs__path_free(next_safe);
+            return -err_nomem;
+        }
+        memcpy(idup, sb_interp, ilen);
+        sb_strs[sb_str_cnt++] = idup;
+        if (adup)
+        {
+            memcpy(adup, sb_arg, strlen(sb_arg) + 1);
+            sb_strs[sb_str_cnt++] = adup;
+        }
+        int idx = 0;
+        new_argv[idx++] = idup;
+        if (adup)
+            new_argv[idx++] = adup;
+        new_argv[idx++] = (char *)script_arg;
+        for (int i = 1; i < eff_argc; i++)
+            new_argv[idx++] = eff_argv[i];
+        new_argv[idx] = 0;
+        if (sb_argv)
+            mfree_kern(sb_argv);
+        sb_argv = new_argv;
         eff_argc = new_argc;
         eff_argv = sb_argv;
+        strcpy(cur_safe, next_safe);
+        script_arg = idup;
     }
+    vfs__path_free(sb_interp);
+    vfs__path_free(sb_arg);
+    vfs__path_free(next_safe);
+    const char *exec_path = cur_safe;
     u64 *new_pml4 = 0;
     u64 entry = 0;
     u64 fs_base = 0;
@@ -1191,8 +1268,11 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         (struct elf_init_fini_info *)malloc_kern(sizeof(struct elf_init_fini_info));
     if (!initfini)
     {
+        for (int k = 0; k < sb_str_cnt; k++)
+            mfree_kern(sb_strs[k]);
         if (sb_argv)
             mfree_kern(sb_argv);
+        vfs__path_free(cur_safe);
         return -err_nomem;
     }
     struct stat exec_st;
@@ -1201,8 +1281,11 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     int lres = load_elf_image(exec_path, envc, envp, &new_pml4, &entry, &fs_base, initfini, &stack_top, &exec_st, &has_stat, &exec_node);
     if (lres != 0)
     {
+        for (int k = 0; k < sb_str_cnt; k++)
+            mfree_kern(sb_strs[k]);
         if (sb_argv)
             mfree_kern(sb_argv);
+        vfs__path_free(cur_safe);
         mfree_kern(initfini);
         return lres;
     }
@@ -1217,8 +1300,11 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     {
         if (exec_node)
             vfs__rel_node(exec_node);
+        for (int k = 0; k < sb_str_cnt; k++)
+            mfree_kern(sb_strs[k]);
         if (sb_argv)
             mfree_kern(sb_argv);
+        vfs__path_free(cur_safe);
         mfree_kern(initfini);
         rm_pml4(new_pml4);
         return -err_nomem;
@@ -1229,6 +1315,8 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         cur_task->uid_, new_euid, cur_task->gid_, cur_task->egid_, is_secure, &initial_rsp);
     if (clean_envp)
         mfree_kern(clean_envp);
+    for (int k = 0; k < sb_str_cnt; k++)
+        mfree_kern(sb_strs[k]);
     if (sb_argv)
         mfree_kern(sb_argv);
     bool has_note = initfini->has_note_profile_;
@@ -1238,6 +1326,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     {
         if (exec_node)
             vfs__rel_node(exec_node);
+        vfs__path_free(cur_safe);
         rm_pml4(new_pml4);
         return sres;
     }
@@ -1248,6 +1337,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         {
             if (exec_node)
                 vfs__rel_node(exec_node);
+            vfs__path_free(cur_safe);
             rm_pml4(new_pml4);
             return qrc;
         }
@@ -1291,13 +1381,13 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         cur_task->vm_->is_exec_in_progress_ = false;
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vmf);
     }
-    // run VFS and SHA-256 policy evaluation with interrupts enabled
     const char *cmd = (flat_cmdline && flat_cmdline[0]) ? flat_cmdline : path;
     strncpy(cur_task->cmdline_, cmd, sizeof(cur_task->cmdline_) - 1);
     cur_task->cmdline_[sizeof(cur_task->cmdline_) - 1] = '\0';
     strncpy(cur_task->exe_path_, exec_path, sizeof(cur_task->exe_path_) - 1);
     cur_task->exe_path_[sizeof(cur_task->exe_path_) - 1] = '\0';
     elf__apply_setuid_and_posix_stat(cur_task, cur_task, exec_path, exec_node, &exec_st, has_stat);
+    vfs__path_free(cur_safe);
     if (exec_node)
         vfs__rel_node(exec_node);
     if (has_note)
