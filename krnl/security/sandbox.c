@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -9,7 +9,7 @@
 #include "mm/heap.h"
 #include "posix/errno.h"
 #include "posix/termios.h"
-extern void path__norm_full(const char *in_path, const char *cwd, char *out_path, int out_sz);
+extern int path__norm_full(const char *in_path, const char *cwd, char *out_path, int out_sz);
 static bool is_tok_case_eq(const char *a, const char *b)
 {
     while (*a && *b)
@@ -98,11 +98,11 @@ int sandbox__parse_pledge_tokens(const char *promises, bool is_ini_mode, u32 *ou
     *out_flags = flags;
     return 0;
 }
-static void sandbox__norm_path(const char *src, const char *cwd, char *out_dst, int max_len)
+static int sandbox__norm_path(const char *src, const char *cwd, char *out_dst, int max_len)
 {
     if (!cwd || !cwd[0])
         cwd = "/";
-    vfs__norm_task_path(src, cwd, out_dst, max_len);
+    return vfs__norm_task_path(src, cwd, out_dst, max_len);
 }
 static void sandbox__abort_pledge(struct task *task, u64 sys_num)
 {
@@ -200,7 +200,7 @@ u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
         if (!cur_task->has_exec_pledge_)
         {
             cur_task->has_exec_pledge_ = true;
-            cur_task->exec_pledge_flags_ = new_exec;
+            cur_task->exec_pledge_flags_ = cur_task->is_pledge_active_ ? (new_exec & cur_task->pledge_flags_) : new_exec;
         }
         else
         {
@@ -227,9 +227,12 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_perm;
     char kpath[256];
     char kperms[16];
-    if (uaccess__str_from_user(kpath, path, sizeof(kpath)) < 0 ||
-        uaccess__str_from_user(kperms, perms_str, sizeof(kperms)) < 0)
-        return (u64)-err_fault;
+    isize r_path = uaccess__str_from_user(kpath, path, sizeof(kpath));
+    if (r_path < 0)
+        return (u64)r_path;
+    isize r_perms = uaccess__str_from_user(kperms, perms_str, sizeof(kperms));
+    if (r_perms < 0)
+        return (u64)r_perms;
     u32 perms = 0;
     for (int i = 0; kperms[i]; i++)
     {
@@ -243,7 +246,9 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
             perms |= UNVEIL_CREATE;
     }
     char norm[256];
-    sandbox__norm_path(kpath, cur_task->cwd_, norm, sizeof(norm));
+    int nrc = sandbox__norm_path(kpath, cur_task->cwd_, norm, sizeof(norm));
+    if (nrc < 0)
+        return (u64)nrc;
     if (!cur_task->unveil_paths_)
     {
         cur_task->unveil_paths_ = (char (*)[256])malloc_kern(MAX_UNVEIL_PATHS * 256);
@@ -291,21 +296,24 @@ bool is_ioctl_pledge_ok(struct task *task, u64 req)
     switch (req)
     {
     case TCGETS:
-    case TCSETS:
-    case TCSETSW:
-    case TCSETSF:
-    case TCXONC:
-    case TCFLSH:
     case TIOCGWINSZ:
     case TIOCGPGRP:
-    case TIOCSPGRP:
-    case TIOCGPTN:
-    case TIOCSPTLCK:
     case FBIOGET_VSCREENINFO:
     case FBIOGET_FSCREENINFO:
     case FIONREAD:
     case FIONBIO:
         if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_UNIX))
+            return true;
+        break;
+    case TCSETS:
+    case TCSETSW:
+    case TCSETSF:
+    case TCXONC:
+    case TCFLSH:
+    case TIOCSPGRP:
+    case TIOCGPTN:
+    case TIOCSPTLCK:
+        if (task->pledge_flags_ & (PLEDGE_TTY | PLEDGE_UNIX))
             return true;
         break;
     case BLKGETSIZE64:
@@ -319,7 +327,7 @@ bool is_ioctl_pledge_ok(struct task *task, u64 req)
     case LOOP_SET_FD:
     case LOOP_CLR_FD:
     case LOOP_SET_FILE:
-        if (task->pledge_flags_ & (PLEDGE_CONFIG | PLEDGE_UNIX))
+        if (task->pledge_flags_ & PLEDGE_CONFIG)
             return true;
         break;
     default:
