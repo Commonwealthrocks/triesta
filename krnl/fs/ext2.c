@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -246,7 +246,8 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
     }
     if (resolve_res != 0)
     {
-        if (resolve_res == -err_notdir || resolve_res == -err_io || resolve_res == -err_loop)
+        if (resolve_res == -err_notdir || resolve_res == -err_io ||
+            resolve_res == -err_loop || resolve_res == -err_acces)
             return resolve_res;
         if (!(flags & O_CREAT))
             return (resolve_res < 0) ? resolve_res : -err_noent;
