@@ -1,5 +1,5 @@
 // efi_boot.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "../krnl/types.h"
 #include "../krnl/mm/e820.h"
 #define EFIAPI __attribute__((ms_abi))
@@ -185,14 +185,20 @@ static u32 build_e820_into(const u8 *map_buf, u64 map_sz, u64 desc_sz, struct e8
     for (u64 off = 0; off + desc_sz <= map_sz; off += desc_sz)
     {
         const struct efi_mem_desc *d = (const struct efi_mem_desc *)(map_buf + off);
+        if (d->num_pages_ == 0 || d->num_pages_ > (~0ULL >> 12))
+            continue;
         u64 base = d->phys_start_;
         u64 len = d->num_pages_ * 4096ULL;
         u32 etype = efi_type_to_e820(d->type_);
+        if (base > ~0ULL - len)
+            len = ~0ULL - base;
         if (len == 0)
             continue;
         if (cnt > 0 &&
             out[cnt - 1].type_ == etype &&
-            out[cnt - 1].base_addr_ + out[cnt - 1].len_ == base)
+            out[cnt - 1].base_addr_ <= ~0ULL - out[cnt - 1].len_ &&
+            out[cnt - 1].base_addr_ + out[cnt - 1].len_ == base &&
+            out[cnt - 1].len_ <= ~0ULL - len)
         {
             out[cnt - 1].len_ += len;
             continue;
@@ -256,6 +262,32 @@ static void efi_map_window(volatile u64 *pml4, u64 addr, u64 *pt_cur, u64 pt_end
     if (addr + 0x200000ULL > addr)
         efi_map_2m(pml4, addr + 0x200000ULL, pt_cur, pt_end);
 }
+static bool efi_alloc_safe_low4g(struct efi_boot_services *bs, u64 pages, u64 *out_addr)
+{
+    if (!bs || pages == 0 || !out_addr)
+        return false;
+    u64 rej[16];
+    int n_rej = 0;
+    u64 got = 0;
+    for (int tries = 0; tries < 16; tries++)
+    {
+        u64 addr = 0xFFFFFFFFULL;
+        if (bs->alloc_pages_(1, 2, pages, &addr) != EFI_SUCCESS || !addr)
+            break;
+        if (addr >= 0x800000ULL && addr <= 0x100000000ULL - pages * 4096ULL)
+        {
+            got = addr;
+            break;
+        }
+        rej[n_rej++] = addr;
+    }
+    for (int i = 0; i < n_rej; i++)
+        bs->free_pages_(rej[i], pages);
+    if (!got)
+        return false;
+    *out_addr = got;
+    return true;
+}
 EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
 {
     static const struct efi_guid loaded_img_guid = {0x5B1B31A1U, 0x9562U, 0x11D2U, {0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
@@ -287,17 +319,19 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     if (kfile->get_info_(kfile, &file_info_guid, &info_sz, &finfo) != EFI_SUCCESS)
         return 1;
     u64 k_sz = finfo.file_size_;
+    if (k_sz == 0 || k_sz > 0x600000ULL)
+        return 1;
     u64 k_pages = (k_sz + 4095ULL) / 4096ULL;
-    u64 k_buf = 0xFFFFFFFFULL;
-    if (bs->alloc_pages_(1, 2, k_pages, &k_buf) != EFI_SUCCESS || !k_buf)
+    u64 k_buf = 0;
+    if (!efi_alloc_safe_low4g(bs, k_pages, &k_buf))
         return 1;
-    u64 ext_e820_buf = 0xFFFFFFFFULL;
+    u64 ext_e820_buf = 0;
     u64 ext_e820_pages = ((u64)BOOT_E820_EXT_MAX * sizeof(struct e820_entry) + 4095ULL) / 4096ULL;
-    if (bs->alloc_pages_(1, 2, ext_e820_pages, &ext_e820_buf) != EFI_SUCCESS || !ext_e820_buf)
+    if (!efi_alloc_safe_low4g(bs, ext_e820_pages, &ext_e820_buf))
         return 1;
-    u64 extra_pt_buf = 0xFFFFFFFFULL;
+    u64 extra_pt_buf = 0;
     u64 extra_pt_pages = 16ULL;
-    if (bs->alloc_pages_(1, 2, extra_pt_pages, &extra_pt_buf) != EFI_SUCCESS || !extra_pt_buf)
+    if (!efi_alloc_safe_low4g(bs, extra_pt_pages, &extra_pt_buf))
         return 1;
     u64 read_sz = k_sz;
     if (kfile->read_(kfile, &read_sz, (void *)k_buf) != EFI_SUCCESS || read_sz != k_sz)
