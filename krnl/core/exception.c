@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -65,6 +65,12 @@ void exception_handler(struct exc_regs *regs)
         return;
     }
     extern struct task *cur_task;
+    u64 saved_uaccess_rip = 0;
+    if (regs->exc_num_ == 14 && (regs->cs_ & 3) == 0 && cur_task && cur_task->uaccess_recover_rip_)
+    {
+        saved_uaccess_rip = cur_task->uaccess_recover_rip_;
+        cur_task->uaccess_recover_rip_ = 0;
+    }
     if (regs->exc_num_ == 14 && cur_task && cur_task->cr3_)
     {
         u64 cr2;
@@ -112,12 +118,15 @@ void exception_handler(struct exc_regs *regs)
         if (should_sti)
             __asm__ __volatile__("cli" ::: "memory");
         if (is_handled)
+        {
+            if (saved_uaccess_rip)
+                cur_task->uaccess_recover_rip_ = saved_uaccess_rip;
             return;
+        }
     }
-    if (regs->exc_num_ == 14 && (regs->cs_ & 3) == 0 && cur_task && cur_task->uaccess_recover_rip_)
+    if (saved_uaccess_rip)
     {
-        regs->rip_ = cur_task->uaccess_recover_rip_;
-        cur_task->uaccess_recover_rip_ = 0;
+        regs->rip_ = saved_uaccess_rip;
         return;
     }
     // in a ring3 fault; you'd want to kill the process running while
