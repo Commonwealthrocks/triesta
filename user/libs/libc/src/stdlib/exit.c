@@ -1,5 +1,5 @@
 // exit.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "../stdio/stdio_internal.h"
 #include "../tcb.h"
 #include <errno.h>
@@ -123,6 +123,41 @@ void __cxa_finalize(void *dso_handle)
             if (!atexit_entries__[i].fn_)
                 continue;
             if (dso_handle != 0 && atexit_entries__[i].dso_handle_ != dso_handle)
+                continue;
+            fn = atexit_entries__[i].fn_;
+            arg = atexit_entries__[i].arg_;
+            is_cxa = atexit_entries__[i].is_cxa_;
+            atexit_entries__[i].fn_ = 0;
+            break;
+        }
+        unlock_atexit();
+        if (!fn)
+            break;
+        if (is_cxa)
+            fn(arg);
+        else
+            ((void (*)(void))fn)();
+    }
+}
+void __libc_cxa_finalize_range(uintptr_t start, uintptr_t end)
+{
+    if (start >= end)
+        return;
+    for (;;)
+    {
+        void (*fn)(void *) = 0;
+        void *arg = 0;
+        bool is_cxa = false;
+        lock_atexit();
+        for (int i = atexit_cnt__ - 1; i >= 0; i--)
+        {
+            if (!atexit_entries__[i].fn_)
+                continue;
+            uintptr_t fp = (uintptr_t)atexit_entries__[i].fn_;
+            uintptr_t dh = (uintptr_t)atexit_entries__[i].dso_handle_;
+            bool is_in_fn = (fp >= start && fp < end);
+            bool is_in_dh = (dh >= start && dh < end);
+            if (!is_in_fn && !is_in_dh)
                 continue;
             fn = atexit_entries__[i].fn_;
             arg = atexit_entries__[i].arg_;
