@@ -1,6 +1,7 @@
 ## Makefile
 ## last updated: 28/11/2026
 .PHONY: all kernel user pkgs images uefi tests sysroot \
+	fuzz fuzz-start fuzz-status fuzz-stop fuzz-repro \
 	run run-only run-uefi boot qemu qemu-accel qemu-noaccel run-vga debug \
 	clean clean-os clean-pkgs rebuild rebuild-os rebuild-pkgs help
 
@@ -225,6 +226,20 @@ $(OBJ_DIR)/tests/test_tin_m5_pie.elf: user/tests/m5_pie/test_tin_m5_pie.c $(OBJ_
 	@mkdir -p $(dir $@)
 	chmod +x mk/tin_gcc.sh
 	CC="$(CC)" LD="$(LD)" OBJ_DIR="$(OBJ_DIR)" sh mk/tin_gcc.sh $< -o $@
+	$(LIBDLTEST_SO)
+fuzz:
+	chmod +x fuzz/fuzz_run.sh
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh fuzz/fuzz_run.sh run
+fuzz-start:
+	chmod +x fuzz/fuzz_run.sh
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh fuzz/fuzz_run.sh start
+fuzz-status:
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh fuzz/fuzz_run.sh status
+fuzz-stop:
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh fuzz/fuzz_run.sh stop
+fuzz-repro:
+	chmod +x fuzz/fuzz_run.sh
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh fuzz/fuzz_run.sh repro "$(TARGET)" "$(FILE)"
 $(LIBDLTEST_SO): $(OBJ_DIR)/tests/libdltest.o $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -shared -soname libdltest.so -o $@ $< $(LIBC_SO)
@@ -298,6 +313,11 @@ help:
 	@echo "  pkgs         incremental 3rd-party ports"
 	@echo "  images       rebuild rootfs.ext2 and fat32.img"
 	@echo "  tests        build user/tests/*.elf"
+	@echo "  fuzz         run bounded host fuzzer suite (libFuzzer+ASan+UBSan)"
+	@echo "  fuzz-start   start unbounded background fuzzers for all targets"
+	@echo "  fuzz-status  show live table of background fuzzer progress"
+	@echo "  fuzz-stop    stop background fuzzers cleanly and print summaries"
+	@echo "  fuzz-repro   replay crash file (TARGET=<name> FILE=<path>)"
 	@echo "  run          update if needed, then boot QEMU (alias: qemu)"
 	@echo "  run-only     boot QEMU immediately without rebuilding (alias: boot)"
 	@echo "  qemu-noaccel update if needed, boot QEMU with TCG"
