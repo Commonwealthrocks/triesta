@@ -1,8 +1,8 @@
 ## pkgs.mk
-## last updated: 27/11/2026
+## last updated: 28/11/2026
 PKG_LIBC_ISYSTEM = -isystem user/libs/libc/include -isystem user/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
-PKG_CFLAGS = $(COMMON_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(PKG_LIBC_ISYSTEM)
-PKG_PIC_CFLAGS = $(COMMON_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(PKG_LIBC_ISYSTEM)
+PKG_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(PKG_LIBC_ISYSTEM)
+PKG_PIC_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(PKG_LIBC_ISYSTEM)
 PKG_POSIX_CFLAGS = -U__linux__ -Ulinux -U__gnu_linux__ -D__unix__ -D__triesta__ -nostdinc -isystem $(GCC_INC)
 PKG_TRIPLET_FLAGS = -U__linux__ -Ulinux -U__gnu_linux__ -D__triesta__ -nostdinc -isystem $(GCC_INC)
 ZLIB_DIR = pkgs/zlib
@@ -21,7 +21,7 @@ $(LIBZ_A): $(ZLIB_OBJS)
 	$(AR) rcs $@ $^
 $(LIBZ_SO): $(ZLIB_PIC_OBJS)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libz.so -o $@ $^
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libz.so -o $@ $^
 BLAKE2B_DIR = pkgs/blake2b/ref
 BLAKE2B_SRCS = $(addprefix $(BLAKE2B_DIR)/,blake2b-ref.c blake2s-ref.c blake2bp-ref.c blake2sp-ref.c blake2xb-ref.c blake2xs-ref.c)
 BLAKE2B_OBJS = $(patsubst $(BLAKE2B_DIR)/%.c,$(OBJ_DIR)/pkgs/blake2b/%.o,$(BLAKE2B_SRCS))
@@ -38,7 +38,7 @@ $(LIBBLAKE2B_A): $(BLAKE2B_OBJS)
 	$(AR) rcs $@ $^
 $(LIBBLAKE2B_SO): $(BLAKE2B_PIC_OBJS) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libblake2b.so -o $@ $(BLAKE2B_PIC_OBJS) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libblake2b.so -o $@ $(BLAKE2B_PIC_OBJS) $(LIBC_SO)
 ARGON2ID_DIR = pkgs/argon2id
 ARGON2ID_SRCS = $(addprefix $(ARGON2ID_DIR)/src/,argon2.c core.c encoding.c ref.c blake2/blake2b.c)
 ARGON2ID_OBJS = $(patsubst $(ARGON2ID_DIR)/src/%.c,$(OBJ_DIR)/pkgs/argon2id/%.o,$(ARGON2ID_SRCS))
@@ -55,7 +55,7 @@ $(LIBARGON2ID_A): $(ARGON2ID_OBJS)
 	$(AR) rcs $@ $^
 $(LIBARGON2ID_SO): $(ARGON2ID_PIC_OBJS) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libargon2id.so -o $@ $(ARGON2ID_PIC_OBJS) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libargon2id.so -o $@ $(ARGON2ID_PIC_OBJS) $(LIBC_SO)
 include pkgs/mbedtls/sources.mk
 MBEDTLS_CFLAGS = $(PKG_POSIX_CFLAGS) -I$(MBEDTLS_DIR) -I$(MBEDTLS_DIR)/include -I$(MBEDTLS_DIR)/library -I$(MBEDTLS_DIR)/3rdparty/everest/include -I$(MBEDTLS_DIR)/3rdparty/everest/include/everest -I$(MBEDTLS_DIR)/3rdparty/everest/include/everest/kremlib -I$(MBEDTLS_DIR)/3rdparty/p256-m/p256-m/include -I$(MBEDTLS_DIR)/3rdparty/p256-m/p256-m/include/p256-m -I$(MBEDTLS_DIR)/3rdparty/p256-m/p256-m_driver_interface
 MBEDCRYPTO_OBJS = $(patsubst $(MBEDTLS_DIR)/library/%.c,$(OBJ_DIR)/pkgs/mbedcrypto/lib/%.o,$(filter $(MBEDTLS_DIR)/library/%.c,$(MBEDCRYPTO_SRCS))) \
@@ -103,19 +103,19 @@ $(LIBMBEDCRYPTO_A): $(MBEDCRYPTO_OBJS)
 	$(AR) rcs $@ $^
 $(LIBMBEDCRYPTO_SO): $(MBEDCRYPTO_PIC_OBJS) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libmbedcrypto.so -o $@ $(MBEDCRYPTO_PIC_OBJS) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libmbedcrypto.so -o $@ $(MBEDCRYPTO_PIC_OBJS) $(LIBC_SO)
 $(LIBMBEDX509_A): $(MBEDX509_OBJS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 $(LIBMBEDX509_SO): $(MBEDX509_PIC_OBJS) $(LIBMBEDCRYPTO_SO) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libmbedx509.so -o $@ $(MBEDX509_PIC_OBJS) $(LIBMBEDCRYPTO_SO) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libmbedx509.so -o $@ $(MBEDX509_PIC_OBJS) $(LIBMBEDCRYPTO_SO) $(LIBC_SO)
 $(LIBMBEDTLS_A): $(MBEDTLS_OBJS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 $(LIBMBEDTLS_SO): $(MBEDTLS_PIC_OBJS) $(LIBMBEDX509_SO) $(LIBMBEDCRYPTO_SO) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libmbedtls.so -o $@ $(MBEDTLS_PIC_OBJS) $(LIBMBEDX509_SO) $(LIBMBEDCRYPTO_SO) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libmbedtls.so -o $@ $(MBEDTLS_PIC_OBJS) $(LIBMBEDX509_SO) $(LIBMBEDCRYPTO_SO) $(LIBC_SO)
 include pkgs/ncurses/sources.mk
 NCURSES_DIR = pkgs/ncurses
 NCURSES_PUB_HDRS = $(addprefix $(NCURSES_DIR)/include/,curses.h ncurses.h term.h termcap.h unctrl.h ncurses_dll.h panel.h menu.h form.h eti.h)
@@ -157,25 +157,25 @@ $(LIBNCURSES_A): $(NCURSES_OBJS)
 	$(AR) rcs $@ $^
 $(LIBNCURSES_SO): $(NCURSES_PIC_OBJS) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libncursesw.so -o $@ $(NCURSES_PIC_OBJS) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libncursesw.so -o $@ $(NCURSES_PIC_OBJS) $(LIBC_SO)
 $(LIBPANEL_A): $(PANEL_OBJS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 $(LIBPANEL_SO): $(PANEL_PIC_OBJS) $(LIBNCURSES_SO) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libpanelw.so -o $@ $(PANEL_PIC_OBJS) $(LIBNCURSES_SO) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libpanelw.so -o $@ $(PANEL_PIC_OBJS) $(LIBNCURSES_SO) $(LIBC_SO)
 $(LIBMENU_A): $(MENU_OBJS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 $(LIBMENU_SO): $(MENU_PIC_OBJS) $(LIBNCURSES_SO) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libmenuw.so -o $@ $(MENU_PIC_OBJS) $(LIBNCURSES_SO) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libmenuw.so -o $@ $(MENU_PIC_OBJS) $(LIBNCURSES_SO) $(LIBC_SO)
 $(LIBFORM_A): $(FORM_OBJS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 $(LIBFORM_SO): $(FORM_PIC_OBJS) $(LIBNCURSES_SO) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libformw.so -o $@ $(FORM_PIC_OBJS) $(LIBNCURSES_SO) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libformw.so -o $@ $(FORM_PIC_OBJS) $(LIBNCURSES_SO) $(LIBC_SO)
 include pkgs/nano/sources.mk
 NANO_DIR = pkgs/nano
 NANO_ELF = $(OBJ_DIR)/cmds/nano.elf
@@ -189,7 +189,7 @@ $(OBJ_DIR)/pkgs/nano/%.o: $(NANO_DIR)/%.c
 	$(CC) $(NANO_PRE_CFLAGS) $(PKG_PIC_CFLAGS) $(NANO_CFLAGS) -c $< -o $@
 $(NANO_ELF): $(NANO_OBJS) $(NANO_LIB_OBJS) $(OBJ_DIR)/libc/crt0.o $(LIBNCURSES_SO) $(LIBC_SO) user/linker_dyn.ld
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 --no-relax -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(NANO_OBJS) $(NANO_LIB_OBJS) $(LIBNCURSES_SO) $(LIBC_SO) -o $@
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) --no-relax -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(NANO_OBJS) $(NANO_LIB_OBJS) $(LIBNCURSES_SO) $(LIBC_SO) -o $@
 include pkgs/curl/sources.mk
 CURL_DIR = pkgs/curl
 LIBCURL_A = $(OBJ_DIR)/libcurl.a
@@ -215,10 +215,10 @@ $(LIBCURL_A): $(CURL_LIB_OBJS)
 	$(AR) rcs $@ $^
 $(LIBCURL_SO): $(CURL_LIB_PIC_OBJS) $(LIBMBEDTLS_SO) $(LIBMBEDX509_SO) $(LIBMBEDCRYPTO_SO) $(LIBZ_SO) $(LIBC_SO)
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -shared -soname libcurl.so -o $@ $(CURL_LIB_PIC_OBJS) $(LIBMBEDTLS_SO) $(LIBMBEDX509_SO) $(LIBMBEDCRYPTO_SO) $(LIBZ_SO) $(LIBC_SO)
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) -shared -soname libcurl.so -o $@ $(CURL_LIB_PIC_OBJS) $(LIBMBEDTLS_SO) $(LIBMBEDX509_SO) $(LIBMBEDCRYPTO_SO) $(LIBZ_SO) $(LIBC_SO)
 $(CURL_ELF): $(CURL_TOOL_OBJS) $(OBJ_DIR)/libc/crt0.o $(LIBCURL_SO) $(LIBMBEDTLS_SO) $(LIBMBEDX509_SO) $(LIBMBEDCRYPTO_SO) $(LIBZ_SO) $(LIBC_SO) user/linker_dyn.ld
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 --no-relax -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(CURL_TOOL_OBJS) $(LIBCURL_SO) $(LIBMBEDTLS_SO) $(LIBMBEDX509_SO) $(LIBMBEDCRYPTO_SO) $(LIBZ_SO) $(LIBC_SO) -o $@
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) --no-relax -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(CURL_TOOL_OBJS) $(LIBCURL_SO) $(LIBMBEDTLS_SO) $(LIBMBEDX509_SO) $(LIBMBEDCRYPTO_SO) $(LIBZ_SO) $(LIBC_SO) -o $@
 include pkgs/openssh/sources.mk
 OPENSSH_DIR = pkgs/openssh
 LIBOPENBSD_COMPAT_A = $(OBJ_DIR)/libopenbsd-compat.a
@@ -274,7 +274,7 @@ OPENSSH_LINK_LIBS = $(LIBSSH_A) $(LIBOPENBSD_COMPAT_A) $(LIBM_A) --as-needed $(L
 define openssh_link_rule
 $(1): $(2) $(OPENSSH_DEPS)
 	@mkdir -p $$(dir $$@)
-	$(LD) -m elf_x86_64 --no-relax -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(2) $(OPENSSH_LINK_LIBS) -o $$@
+	$(LD) -m elf_x86_64 $(USER_LDFLAGS) --no-relax -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(2) $(OPENSSH_LINK_LIBS) -o $$@
 endef
 $(eval $(call openssh_link_rule,$(SSH_ELF),$(OPENSSH_SSH_OBJS)))
 $(eval $(call openssh_link_rule,$(SCP_ELF),$(OPENSSH_SCP_OBJS)))
