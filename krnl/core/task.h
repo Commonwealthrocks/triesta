@@ -1,5 +1,5 @@
 // task.h
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -140,6 +140,7 @@ struct task
     bool stop_reported_;
     bool is_cont_pending_;
     bool is_auto_reap_;
+    bool is_being_reaped_;
     u64 last_syscall_num_;
     bool syscall_restartable_;
     struct task *next_;
@@ -202,6 +203,7 @@ void task__kill_thread_group(int tgid, struct task *except);
 extern u64 cur_kern_stack__;
 #define cur_task (*smp__fetch_cur_task_ptr())
 extern struct task *fg_task__;
+extern smp_spinlock_t global_task_lock__;
 extern struct task *task_queue__;
 extern struct task *kbd_wait_task__;
 struct task *mk_task(void (*entry_point)(), int is_ring3, u64 custom_stack, u64 cr3);
@@ -225,6 +227,7 @@ int task__send_sig_async(struct task *task, int signum);
 int task__send_sig_pid(int pid, int signum);
 int task__send_sig_pgrp(int pgid, int signum);
 int task__send_sig_pgrp_async(int pgid, int signum);
+int task__send_sig_fg_async(int signum);
 bool task__pgrp_accepts_sig(int pgid, int signum);
 bool is_task_pgrp_settable(const struct task *caller, int pgid);
 bool is_task_pid_alive_unstopped(int pid);
