@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "fs/ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -7,13 +7,13 @@
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
-#define RAMFS_MAX_NODES 4096
-#define RAMFS_MAX_DENTRIES 8192
-#define RAMFS_DENTRY_BUCKETS 4096U
+#define RAMFS_MAX_NODES 16384
+#define RAMFS_MAX_DENTRIES 32768
+#define RAMFS_DENTRY_BUCKETS 16384U
 #define RAMFS_CHUNK_PAGES 256U
-#define RAMFS_MAX_CHUNKS 128U
-#define RAMFS_MAX_BYTES (128ULL * 1024ULL * 1024ULL)
-#define RAMFS_MAX_SYMLINK_DEPTH 8
+#define RAMFS_MAX_CHUNKS 256U
+#define RAMFS_MAX_BYTES (256ULL * 1024ULL * 1024ULL)
+#define RAMFS_MAX_SYMLINK_DEPTH 40
 struct ramfs_inode
 {
     bool is_used_;
@@ -32,7 +32,7 @@ struct ramfs_inode
     u32 mtime_;
     u32 nlink_;
     int open_refs_;
-    i16 child_head_;
+    i32 child_head_;
 };
 struct ramfs_dentry
 {
@@ -40,13 +40,14 @@ struct ramfs_dentry
     char name_[256];
     int parent_ino_;
     int ino_idx_;
-    i16 hash_next_;
-    i16 sib_next_;
+    i32 hash_next_;
+    i32 sib_next_;
 };
 static struct ramfs_inode *ramfs_inodes__ = 0;
 static struct ramfs_dentry *ramfs_dentries__ = 0;
-static i16 ramfs_dentry_buckets__[RAMFS_DENTRY_BUCKETS];
-static i16 ramfs_dentry_free__ = -1;
+static i32 ramfs_dentry_buckets__[RAMFS_DENTRY_BUCKETS];
+static i32 ramfs_dentry_free__ = -1;
+static char *ramfs_path_scratch__ = 0;
 static bool is_ramfs_init__ = false;
 static u64 ramfs_total_bytes__ = 0;
 static smp_spinlock_t ramfs_lock__ = SMP_SPINLOCK_INIT;
@@ -68,8 +69,8 @@ static bool is_ramfs_in_group__(u32 gid)
     if ((u32)cur_task->egid_ == gid)
         return true;
     int ng = cur_task->ngroups_;
-    if (ng > 16)
-        ng = 16;
+    if (ng > TASK_MAX_GROUPS)
+        ng = TASK_MAX_GROUPS;
     for (int i = 0; i < ng; i++)
     {
         if (cur_task->groups_[i] == gid)
@@ -280,14 +281,18 @@ static void ramfs__init__(void)
         return;
     ramfs_inodes__ = (struct ramfs_inode *)malloc_kern(sizeof(struct ramfs_inode) * RAMFS_MAX_NODES);
     ramfs_dentries__ = (struct ramfs_dentry *)malloc_kern(sizeof(struct ramfs_dentry) * RAMFS_MAX_DENTRIES);
-    if (!ramfs_inodes__ || !ramfs_dentries__)
+    ramfs_path_scratch__ = (char *)malloc_kern((usize)VFS_PATH_MAX * 3U);
+    if (!ramfs_inodes__ || !ramfs_dentries__ || !ramfs_path_scratch__)
     {
         if (ramfs_inodes__)
             mfree_kern(ramfs_inodes__);
         if (ramfs_dentries__)
             mfree_kern(ramfs_dentries__);
+        if (ramfs_path_scratch__)
+            mfree_kern(ramfs_path_scratch__);
         ramfs_inodes__ = 0;
         ramfs_dentries__ = 0;
+        ramfs_path_scratch__ = 0;
         return;
     }
     memset(ramfs_inodes__, 0, sizeof(struct ramfs_inode) * RAMFS_MAX_NODES);
@@ -301,7 +306,7 @@ static void ramfs__init__(void)
         ramfs_dentries__[i].name_[0] = '\0';
         ramfs_dentries__[i].parent_ino_ = -1;
         ramfs_dentries__[i].ino_idx_ = -1;
-        ramfs_dentries__[i].hash_next_ = (i + 1 < RAMFS_MAX_DENTRIES) ? (i16)(i + 1) : -1;
+        ramfs_dentries__[i].hash_next_ = (i + 1 < RAMFS_MAX_DENTRIES) ? (i32)(i + 1) : -1;
         ramfs_dentries__[i].sib_next_ = -1;
     }
     ramfs_dentry_free__ = 0;
@@ -325,7 +330,7 @@ static int ramfs__find_child_dentry__(int parent_ino, const char *name)
     if (!ramfs_dentries__ || !name)
         return -1;
     u32 b = ramfs_hash_dentry(parent_ino, name);
-    i16 idx = ramfs_dentry_buckets__[b];
+    i32 idx = ramfs_dentry_buckets__[b];
     while (idx >= 0)
     {
         if (ramfs_dentries__[idx].is_used_ && ramfs_dentries__[idx].parent_ino_ == parent_ino && strcmp(ramfs_dentries__[idx].name_, name) == 0)
@@ -339,21 +344,21 @@ static void ramfs__dentry_link__(int den)
     struct ramfs_dentry *d = &ramfs_dentries__[den];
     u32 b = ramfs_hash_dentry(d->parent_ino_, d->name_);
     d->hash_next_ = ramfs_dentry_buckets__[b];
-    ramfs_dentry_buckets__[b] = (i16)den;
+    ramfs_dentry_buckets__[b] = (i32)den;
     if (d->parent_ino_ >= 0 && d->parent_ino_ < RAMFS_MAX_NODES)
     {
         d->sib_next_ = ramfs_inodes__[d->parent_ino_].child_head_;
-        ramfs_inodes__[d->parent_ino_].child_head_ = (i16)den;
+        ramfs_inodes__[d->parent_ino_].child_head_ = (i32)den;
     }
 }
 static void ramfs__dentry_unlink__(int den)
 {
     struct ramfs_dentry *d = &ramfs_dentries__[den];
     u32 b = ramfs_hash_dentry(d->parent_ino_, d->name_);
-    i16 *pp = &ramfs_dentry_buckets__[b];
+    i32 *pp = &ramfs_dentry_buckets__[b];
     while (*pp >= 0)
     {
-        if (*pp == (i16)den)
+        if (*pp == (i32)den)
         {
             *pp = d->hash_next_;
             break;
@@ -362,10 +367,10 @@ static void ramfs__dentry_unlink__(int den)
     }
     if (d->parent_ino_ >= 0 && d->parent_ino_ < RAMFS_MAX_NODES)
     {
-        i16 *sp = &ramfs_inodes__[d->parent_ino_].child_head_;
+        i32 *sp = &ramfs_inodes__[d->parent_ino_].child_head_;
         while (*sp >= 0)
         {
-            if (*sp == (i16)den)
+            if (*sp == (i32)den)
             {
                 *sp = d->sib_next_;
                 break;
@@ -386,13 +391,13 @@ static void ramfs__free_dentry__(int den)
     ramfs_dentries__[den].parent_ino_ = -1;
     ramfs_dentries__[den].ino_idx_ = -1;
     ramfs_dentries__[den].hash_next_ = ramfs_dentry_free__;
-    ramfs_dentry_free__ = (i16)den;
+    ramfs_dentry_free__ = (i32)den;
 }
 static int ramfs__alloc_dentry__(int parent_ino, const char *name, int ino_idx)
 {
     if (!ramfs_dentries__ || ramfs_dentry_free__ < 0)
         return -1;
-    i16 den = ramfs_dentry_free__;
+    i32 den = ramfs_dentry_free__;
     ramfs_dentry_free__ = ramfs_dentries__[den].hash_next_;
     ramfs_dentries__[den].is_used_ = true;
     strncpy(ramfs_dentries__[den].name_, name, 255);
@@ -472,7 +477,11 @@ static const char *strip_mount_prefix(const char *path, const char *mp)
 }
 static int ramfs__resolve_path_ex__(struct vfs_mount *mount, const char *path, int *out_ino, int *out_dentry, int *out_parent_ino, char *out_leaf, bool follow_last)
 {
-    char cur_buf[256];
+    if (!ramfs_path_scratch__)
+        return -err_nomem;
+    char *cur_buf = ramfs_path_scratch__;
+    char *target = ramfs_path_scratch__ + VFS_PATH_MAX;
+    char *combined = ramfs_path_scratch__ + (VFS_PATH_MAX * 2);
     const char *mp = mount ? mount->mount_point_ : "/tmp";
     const char *norm_in = strip_mount_prefix(path, mp);
     if (!norm_in || norm_in[0] == '\0' || (norm_in[0] == '/' && norm_in[1] == '\0'))
@@ -487,8 +496,8 @@ static int ramfs__resolve_path_ex__(struct vfs_mount *mount, const char *path, i
             out_leaf[0] = '\0';
         return 0;
     }
-    strncpy(cur_buf, norm_in, sizeof(cur_buf) - 1);
-    cur_buf[sizeof(cur_buf) - 1] = '\0';
+    strncpy(cur_buf, norm_in, (usize)(VFS_PATH_MAX - 1));
+    cur_buf[VFS_PATH_MAX - 1] = '\0';
     int cur_ino = 0;
     for (int depth = 0; depth <= RAMFS_MAX_SYMLINK_DEPTH; depth++)
     {
@@ -568,19 +577,17 @@ static int ramfs__resolve_path_ex__(struct vfs_mount *mount, const char *path, i
                     return -err_loop;
                 if (!ramfs_inodes__[child].data_ || ramfs_inodes__[child].size_ == 0)
                     return -err_noent;
-                char target[256];
                 u32 tsz = ramfs_inodes__[child].size_;
-                if (tsz >= sizeof(target))
-                    tsz = (u32)(sizeof(target) - 1);
+                if (tsz >= (u32)VFS_PATH_MAX)
+                    tsz = (u32)(VFS_PATH_MAX - 1);
                 memcpy(target, ramfs_inodes__[child].data_, tsz);
                 target[tsz] = '\0';
                 const char *stripped = strip_mount_prefix(target, mp);
-                char combined[256];
                 if (!is_last)
                 {
                     usize sl = strlen(stripped);
                     usize rl = strlen(p);
-                    if (sl + 1 + rl >= sizeof(combined))
+                    if (sl + 1 + rl >= (usize)VFS_PATH_MAX)
                         return -err_nametoolong;
                     strcpy(combined, stripped);
                     strcat(combined, "/");
@@ -588,11 +595,11 @@ static int ramfs__resolve_path_ex__(struct vfs_mount *mount, const char *path, i
                 }
                 else
                 {
-                    strncpy(combined, stripped, sizeof(combined) - 1);
-                    combined[sizeof(combined) - 1] = '\0';
+                    strncpy(combined, stripped, (usize)(VFS_PATH_MAX - 1));
+                    combined[VFS_PATH_MAX - 1] = '\0';
                 }
-                strncpy(cur_buf, combined, sizeof(cur_buf) - 1);
-                cur_buf[sizeof(cur_buf) - 1] = '\0';
+                strncpy(cur_buf, combined, (usize)(VFS_PATH_MAX - 1));
+                cur_buf[VFS_PATH_MAX - 1] = '\0';
                 if (cur_buf[0] == '/')
                     cur_ino = 0;
                 restarted = true;
@@ -1031,7 +1038,7 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
     *out_node = node;
     return 0;
 }
-static int ramfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+static int ramfs__readdir_off(struct vfs_mount *mount, const char *path, u64 offset, struct vfs_dirent *entries, int max_entries)
 {
     if (!entries || max_entries <= 0)
         return -err_inval;
@@ -1056,27 +1063,42 @@ static int ramfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_
         return -err_acces;
     }
     int count = 0;
+    u64 seen = 0;
     if (count < max_entries)
     {
-        strcpy(entries[count].name_, ".");
-        entries[count].is_dir_ = true;
-        entries[count].size_ = 0;
-        count++;
+        if (seen >= offset)
+        {
+            strcpy(entries[count].name_, ".");
+            entries[count].is_dir_ = true;
+            entries[count].size_ = 0;
+            count++;
+        }
+        seen++;
     }
     if (count < max_entries)
     {
-        strcpy(entries[count].name_, "..");
-        entries[count].is_dir_ = true;
-        entries[count].size_ = 0;
-        count++;
+        if (seen >= offset)
+        {
+            strcpy(entries[count].name_, "..");
+            entries[count].is_dir_ = true;
+            entries[count].size_ = 0;
+            count++;
+        }
+        seen++;
     }
-    for (i16 i = ramfs_inodes__[dir_idx].child_head_; i >= 0 && count < max_entries; i = ramfs_dentries__[i].sib_next_)
+    for (i32 i = ramfs_inodes__[dir_idx].child_head_; i >= 0 && count < max_entries; i = ramfs_dentries__[i].sib_next_)
     {
         if (ramfs_dentries__[i].is_used_)
         {
             int ino = ramfs_dentries__[i].ino_idx_;
             if (ino >= 0 && ino < RAMFS_MAX_NODES && ramfs_inodes__[ino].is_used_)
             {
+                if (seen < offset)
+                {
+                    seen++;
+                    continue;
+                }
+                seen++;
                 strncpy(entries[count].name_, ramfs_dentries__[i].name_, 255);
                 entries[count].name_[255] = '\0';
                 entries[count].is_dir_ = ramfs_inodes__[ino].is_dir_;
@@ -1087,6 +1109,10 @@ static int ramfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_
     }
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return count;
+}
+static int ramfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
+{
+    return ramfs__readdir_off(mount, path, 0, entries, max_entries);
 }
 static int ramfs__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode)
 {
@@ -1682,6 +1708,7 @@ struct vfs_fs_ops ramfs_fs_ops__ =
         .mount_ = ramfs__mount,
         .open_node_ = ramfs__open_node,
         .readdir_ = ramfs__readdir,
+        .readdir_off_ = ramfs__readdir_off,
         .mkdir_ = ramfs__mkdir,
         .mkdir_mode_ = ramfs__mkdir_mode,
         .unlink_ = ramfs__unlink,
