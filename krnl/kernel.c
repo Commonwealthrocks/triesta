@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 19/11/2026
+// last updated: 21/11/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "fs/fat32.h"
@@ -120,6 +120,8 @@ __attribute__((section(".text.entry"))) void kernel_main(void)
         else
             serial__puts("kernel: headless\n");
         kernel__init_os_info();
+        extern void posix__init_policy(void);
+        posix__init_policy();
         net__init();
         serial__puts("kernel: loading init system (/System/asi.elf)...\n");
         term__print(_OS_NAME " [v" _TVER_STR "] (" EDITION_ ")\n");
