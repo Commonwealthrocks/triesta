@@ -1,0 +1,84 @@
+// stdlib.h
+// last updated: 17/11/2026
+#pragma once
+#include <stddef.h>
+#ifndef NULL
+#define NULL ((void *)0)
+#endif
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
+#define RAND_MAX 32767
+#define MB_CUR_MAX 4
+typedef struct
+{
+    int quot;
+    int rem;
+} div_t;
+typedef struct
+{
+    long quot;
+    long rem;
+} ldiv_t;
+typedef struct
+{
+    long long quot;
+    long long rem;
+} lldiv_t;
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+    void exit(int status);
+    void _Exit(int status);
+    void abort(void);
+    int atexit(void (*function)(void));
+    void *malloc(unsigned long size);
+    void free(void *ptr);
+    void *calloc(unsigned long nmemb, unsigned long size);
+    void *realloc(void *ptr, unsigned long size);
+    void *aligned_alloc(size_t alignment, size_t size);
+    int posix_memalign(void **memptr, size_t alignment, size_t size);
+    void qsort(void *base, unsigned long nmemb, unsigned long size, int (*compar)(const void *, const void *));
+    void *bsearch(const void *key, const void *base, unsigned long nmemb, unsigned long size, int (*compar)(const void *, const void *));
+    int atoi(const char *str);
+    long atol(const char *str);
+    long long atoll(const char *str);
+    double atof(const char *str);
+    long strtol(const char *nptr, char **endptr, int base);
+    unsigned long strtoul(const char *nptr, char **endptr, int base);
+    long long strtoll(const char *nptr, char **endptr, int base);
+    unsigned long long strtoull(const char *nptr, char **endptr, int base);
+    double strtod(const char *nptr, char **endptr);
+    float strtof(const char *nptr, char **endptr);
+    long double strtold(const char *nptr, char **endptr);
+    int abs(int j);
+    long labs(long j);
+    long long llabs(long long j);
+    div_t div(int numer, int denom);
+    ldiv_t ldiv(long numer, long denom);
+    lldiv_t lldiv(long long numer, long long denom);
+    int rand(void);
+    void srand(unsigned int seed);
+    int mblen(const char *s, size_t n);
+    int mbtowc(wchar_t *pwc, const char *s, size_t n);
+    int wctomb(char *s, wchar_t wc);
+    size_t mbstowcs(wchar_t *pwcs, const char *s, size_t n);
+    size_t wcstombs(char *s, const wchar_t *pwcs, size_t n);
+    char *getenv(const char *name);
+    int putenv(char *string);
+    int setenv(const char *name, const char *value, int overwrite);
+    int unsetenv(const char *name);
+    extern char **environ;
+    int system(const char *command);
+    int mkstemp(char *tmpl);
+    char *mktemp(char *tmpl);
+    char *realpath(const char *path, char *resolved_path);
+    const char *getprogname(void);
+    void setprogname(const char *progname);
+    int __cxa_atexit(void (*func)(void *), void *arg, void *dso_handle);
+    void __cxa_finalize(void *dso_handle);
+#ifdef __cplusplus
+}
+#endif
+
+// end
