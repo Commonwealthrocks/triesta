@@ -1,5 +1,5 @@
 // sock_inet.c
-// last updated: 15/12/2026
+// last updated: 20/12/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -12,9 +12,10 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
     int fd = (int)arg1;
     u32 addrlen = (u32)arg3;
     struct vfs_node *node = 0;
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node, &serr);
     if (!ks || !node)
-        return (u64)-err_notsock;
+        return (u64)serr;
     u64 rc = (u64)-err_opnotsupp;
     if (ks->domain_ == KRNL_AF_UNIX)
     {
@@ -68,13 +69,36 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     if (ks->type_ == KRNL_SOCK_STREAM)
     {
-        if (port > 0 && is_tcp_port_busy(port))
+        irq_flags_t kflags;
+        spin_lock_irqsave(&ks->lock__, &kflags);
+        if (ks->is_bound_ || ks->net_idx_ >= 0)
+        {
+            spin_unlock_irqrestore(&ks->lock__, kflags);
+            rc = (u64)-err_inval;
+            goto cleanup;
+        }
+        spin_unlock_irqrestore(&ks->lock__, kflags);
+        if (port == 0)
+        {
+            port = tcp__reserve_ephem_port();
+            if (port == 0)
+            {
+                rc = (u64)-err_addrnotavail;
+                goto cleanup;
+            }
+        }
+        else if (is_tcp_port_busy(port))
         {
             rc = (u64)-err_addrinuse;
             goto cleanup;
         }
-        irq_flags_t kflags;
         spin_lock_irqsave(&ks->lock__, &kflags);
+        if (ks->is_bound_ || ks->net_idx_ >= 0)
+        {
+            spin_unlock_irqrestore(&ks->lock__, kflags);
+            rc = (u64)-err_inval;
+            goto cleanup;
+        }
         ks->local_ip_ = sin.sin_addr_ ? sin.sin_addr_ : net__fetch_ip();
         ks->local_port_ = port;
         ks->is_bound_ = true;
@@ -121,9 +145,10 @@ u64 sys_listen_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     int fd = (int)arg1;
     struct vfs_node *node = 0;
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node, &serr);
     if (!ks || !node)
-        return (u64)-err_notsock;
+        return (u64)serr;
     u64 rc = 0;
     if (ks->domain_ == KRNL_AF_UNIX)
     {
@@ -144,9 +169,10 @@ u64 sys_listen_handler(u64 arg1, u64 arg2, u64 arg3)
         goto cleanup;
     }
     u16 listen_port = ks->local_port_;
+    u32 listen_ip = ks->is_bound_ ? ks->local_ip_ : 0;
     spin_unlock_irqrestore(&ks->lock__, kflags);
     u32 gen = 0;
-    int idx = tcp__sock_listen(listen_port, &gen);
+    int idx = tcp__sock_listen_ip(listen_ip, listen_port, &gen);
     if (idx < 0)
     {
         rc = (u64)idx;
@@ -163,21 +189,28 @@ u64 sys_listen_handler(u64 arg1, u64 arg2, u64 arg3)
     ks->net_idx_ = idx;
     ks->net_gen_ = gen;
     ks->is_bound_ = true;
+    u32 bound_ip = 0;
+    u16 bound_port = 0;
     spin_unlock_irqrestore(&ks->lock__, kflags);
-    tcp__sock_fetch_addr(idx, gen, false, &ks->local_ip_, &ks->local_port_);
+    tcp__sock_fetch_addr(idx, gen, false, &bound_ip, &bound_port);
+    spin_lock_irqsave(&ks->lock__, &kflags);
+    if (ks->local_ip_ == 0)
+        ks->local_ip_ = bound_ip;
+    ks->local_port_ = bound_port;
+    spin_unlock_irqrestore(&ks->lock__, kflags);
 cleanup:
     vfs__rel_node(node);
     return rc;
 }
-u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
+static u64 accept_core(int fd, void *user_addr, u32 *user_len, int accept_flags)
 {
-    int fd = (int)arg1;
-    void *user_addr = (void *)arg2;
-    u32 *user_len = (u32 *)arg3;
+    if ((accept_flags & ~(KRNL_SOCK_NONBLOCK | KRNL_SOCK_CLOEXEC)) != 0)
+        return (u64)-err_inval;
     struct vfs_node *lnode = 0;
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, &lnode);
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &lnode, &serr);
     if (!ks || !lnode)
-        return (u64)-err_notsock;
+        return (u64)serr;
     if (ks->domain_ == KRNL_AF_UNIX)
     {
         bool is_nonblock = (lnode->flags_ & O_NONBLOCK) != 0;
@@ -187,7 +220,7 @@ u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
         if (arc < 0)
             return (u64)arc;
         int new_fd = -1;
-        int frc = sock__alloc_fd(cks, 0, &new_fd);
+        int frc = sock__alloc_fd(cks, accept_flags, &new_fd);
         if (frc < 0)
         {
             unix__close(cks);
@@ -263,7 +296,7 @@ u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
     cks->remote_port_ = cport;
     tcp__sock_fetch_addr(child_tcp, child_gen, false, &cks->local_ip_, &cks->local_port_);
     int new_fd = -1;
-    int rc = sock__alloc_fd(cks, 0, &new_fd);
+    int rc = sock__alloc_fd(cks, accept_flags, &new_fd);
     if (rc < 0)
     {
         tcp__sock_close(child_tcp, child_gen);
@@ -294,14 +327,28 @@ u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     return (u64)new_fd;
 }
+u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    return accept_core((int)arg1, (void *)arg2, (u32 *)arg3, 0);
+}
+u64 sys_accept4_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    struct sys_accept4_args kargs;
+    if (!arg1 || uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
+        return (u64)-err_fault;
+    return accept_core(kargs.fd_, kargs.addr_, kargs.addrlen_, kargs.flags_);
+}
 u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     int fd = (int)arg1;
     u32 addrlen = (u32)arg3;
     struct vfs_node *node = 0;
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node, &serr);
     if (!ks || !node)
-        return (u64)-err_notsock;
+        return (u64)serr;
     u64 rc = 0;
     if (ks->domain_ == KRNL_AF_UNIX)
     {
@@ -523,14 +570,8 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
         {
             spin_lock_irqsave(&ks->lock__, &kflags);
             if (ks->net_idx_ == idx && ks->net_gen_ == gen)
-            {
-                ks->net_idx_ = -1;
-                ks->net_gen_ = 0;
-                ks->is_connected_ = false;
-                ks->has_conn_in_prog_ = false;
-            }
+                ks->has_conn_in_prog_ = true;
             spin_unlock_irqrestore(&ks->lock__, kflags);
-            tcp__sock_close(idx, gen);
             rc = (u64)-err_intr;
             goto cleanup;
         }
@@ -559,8 +600,9 @@ u64 sys_sendto_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
     struct vfs_node *snode = 0;
-    if (!sock__fetch_by_fd(kargs.fd_, &snode) || !snode)
-        return (u64)-err_notsock;
+    int serr = -err_badf;
+    if (!sock__fetch_by_fd(kargs.fd_, &snode, &serr) || !snode)
+        return (u64)serr;
     if (kargs.len_ > 65535ULL)
         kargs.len_ = 65535ULL;
     if (kargs.len_ > 0 && !is_user_ptr_valid(kargs.buf_, kargs.len_))
@@ -619,8 +661,9 @@ u64 sys_recvfrom_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
     struct vfs_node *snode = 0;
-    if (!sock__fetch_by_fd(kargs.fd_, &snode) || !snode)
-        return (u64)-err_notsock;
+    int serr = -err_badf;
+    if (!sock__fetch_by_fd(kargs.fd_, &snode, &serr) || !snode)
+        return (u64)serr;
     if (kargs.len_ == 0)
     {
         vfs__rel_node(snode);
