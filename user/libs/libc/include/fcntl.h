@@ -1,7 +1,12 @@
 // fcntl.h
-// last updated: 20/11/2026
+// last updated: 27/11/2026
 #pragma once
 #include <sys/types.h>
+#define AT_FDCWD (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_REMOVEDIR 0x200
+#define AT_SYMLINK_FOLLOW 0x400
+#define AT_EMPTY_PATH 0x1000
 #define O_RDONLY 0x0000
 #define O_WRONLY 0x0001
 #define O_RDWR 0x0002
@@ -40,6 +45,7 @@ extern "C"
 {
 #endif
     int open(const char *path, int flags, ...);
+    int openat(int dirfd, const char *pathname, int flags, ...);
     int fcntl(int fd, int cmd, ...);
 #ifdef __cplusplus
 }
