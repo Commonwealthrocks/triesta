@@ -1,5 +1,5 @@
 // tcp_internal.h
-// last updated: 17/12/2026
+// last updated: 22/12/2026
 #pragma once
 #include "net/tcp.h"
 #include "net/net.h"
@@ -20,7 +20,8 @@ enum tcp_state
     _tcp_close_wait = 6,
     _tcp_last_ack = 7,
     _tcp_listen = 8,
-    _tcp_syn_received = 9
+    _tcp_syn_received = 9,
+    _tcp_closing = 10
 };
 struct tcp_socket
 {
@@ -45,6 +46,8 @@ struct tcp_socket
     u64 last_tx_time_;
     int retransmits_;
     u16 remote_window_;
+    u8 persist_probes_;
+    u64 last_persist_time_;
     int parent_listener_;
     bool is_accepted_;
     bool is_shut_rd_;
