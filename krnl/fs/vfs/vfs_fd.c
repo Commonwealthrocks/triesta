@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -40,6 +40,39 @@ void vfs__init(void)
     }
     vfs__reset_mounts();
 }
+char *vfs__path_alloc(void)
+{
+    char *p = (char *)malloc_kern((usize)VFS_PATH_MAX);
+    if (p)
+        p[0] = '\0';
+    return p;
+}
+void vfs__path_free(char *buf)
+{
+    if (buf)
+        mfree_kern(buf);
+}
+void vfs__node_set_path(struct vfs_node *node, const char *path)
+{
+    if (!node)
+        return;
+    if (node->vfs_path_)
+    {
+        mfree_kern(node->vfs_path_);
+        node->vfs_path_ = 0;
+    }
+    if (!path || !path[0])
+        return;
+    usize len = strlen(path);
+    if (len >= (usize)VFS_PATH_MAX)
+        len = (usize)VFS_PATH_MAX - 1;
+    char *copy = (char *)malloc_kern(len + 1);
+    if (!copy)
+        return;
+    memcpy(copy, path, len);
+    copy[len] = '\0';
+    node->vfs_path_ = copy;
+}
 struct vfs_node *vfs__open_node_abs(const char *safe_path, int flags)
 {
     if (!safe_path || safe_path[0] != '/')
@@ -71,8 +104,7 @@ struct vfs_node *vfs__open_node_abs(const char *safe_path, int flags)
     node->mount_ = m;
     node->refcount_ = 1;
     node->flags_ = (u32)(flags & (3 | O_APPEND | O_NONBLOCK));
-    strncpy(node->vfs_path_, safe_path, sizeof(node->vfs_path_) - 1);
-    node->vfs_path_[sizeof(node->vfs_path_) - 1] = '\0';
+    vfs__node_set_path(node, safe_path);
     node->dev_ = m->mount_id_ ? m->mount_id_ : 1U;
     if (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND))
     {
@@ -93,11 +125,18 @@ struct vfs_node *vfs__open_node_detached(const char *path, int flags)
 {
     if (!path)
         return 0;
-    char safe_path[256];
-    bool follow_last = !(flags & O_NOFOLLOW) && ((flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL));
-    if (vfs__resolve_canon(path, follow_last, safe_path, 256) < 0)
+    char *safe_path = vfs__path_alloc();
+    if (!safe_path)
         return 0;
-    return vfs__open_node_abs(safe_path, flags);
+    bool follow_last = !(flags & O_NOFOLLOW) && ((flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL));
+    if (vfs__resolve_canon(path, follow_last, safe_path, VFS_PATH_MAX) < 0)
+    {
+        vfs__path_free(safe_path);
+        return 0;
+    }
+    struct vfs_node *node = vfs__open_node_abs(safe_path, flags);
+    vfs__path_free(safe_path);
+    return node;
 }
 int vfs__snapshot_task_fds(struct task *t, int *out_fds, char (*out_names)[64], u64 *out_pos, u64 *out_sz, int cap)
 {
@@ -141,6 +180,11 @@ void vfs__rel_node(struct vfs_node *node)
         }
         if (mnt)
             vfs__mount_dec_ref(mnt);
+        if (node->vfs_path_)
+        {
+            mfree_kern(node->vfs_path_);
+            node->vfs_path_ = 0;
+        }
         mfree_kern(node);
     }
 }
@@ -236,35 +280,42 @@ void vfs__clone_fds_cloexec(struct vfs_node **dst_fds, u8 *dst_flags, struct vfs
 }
 void vfs__close_cloexec_cur(void)
 {
-    struct vfs_node *to_rel[MAX_FD];
-    int rel_cnt = 0;
-    smp_spinlock_t *fl = fetch_fd_lock(cur_task);
-    irq_flags_t flags;
-    spin_lock_irqsave(fl, &flags);
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    u8 *fd_flags = vfs__fetch_cur_fd_flags();
-    for (int i = 0; fds && i < MAX_FD; i++)
-    {
-        if (!fd_flags || !(fd_flags[i] & FD_CLOEXEC))
-            continue;
-        if (fds[i])
-        {
-            to_rel[rel_cnt++] = fds[i];
-            fds[i] = 0;
-            fd_flags[i] = (i <= 2) ? (u8)FD_STD_CLOSED : 0;
-        }
-        else if (i <= 2 && !(fd_flags[i] & FD_STD_CLOSED))
-        {
-            fd_flags[i] = (u8)FD_STD_CLOSED;
-        }
-    }
-    spin_unlock_irqrestore(fl, flags);
     int owner_pid = cur_task ? (cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_) : 0;
-    for (int i = 0; i < rel_cnt; i++)
+    struct vfs_node *batch[64];
+    for (;;)
     {
-        if (owner_pid)
-            flock__on_fd_close(to_rel[i], owner_pid);
-        vfs__rel_node(to_rel[i]);
+        int rel_cnt = 0;
+        smp_spinlock_t *fl = fetch_fd_lock(cur_task);
+        irq_flags_t flags;
+        spin_lock_irqsave(fl, &flags);
+        struct vfs_node **fds = vfs__fetch_cur_fds();
+        u8 *fd_flags = vfs__fetch_cur_fd_flags();
+        for (int i = 0; fds && i < MAX_FD; i++)
+        {
+            if (!fd_flags || !(fd_flags[i] & FD_CLOEXEC))
+                continue;
+            if (fds[i])
+            {
+                if (rel_cnt >= 64)
+                    break;
+                batch[rel_cnt++] = fds[i];
+                fds[i] = 0;
+                fd_flags[i] = (i <= 2) ? (u8)FD_STD_CLOSED : 0;
+            }
+            else if (i <= 2 && !(fd_flags[i] & FD_STD_CLOSED))
+            {
+                fd_flags[i] = (u8)FD_STD_CLOSED;
+            }
+        }
+        spin_unlock_irqrestore(fl, flags);
+        if (rel_cnt == 0)
+            break;
+        for (int i = 0; i < rel_cnt; i++)
+        {
+            if (owner_pid)
+                flock__on_fd_close(batch[i], owner_pid);
+            vfs__rel_node(batch[i]);
+        }
     }
 }
 int vfs__close(int fd)
