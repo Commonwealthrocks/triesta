@@ -1,9 +1,9 @@
 // tcb.h
-// last updated: 09/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <netdb.h>
 #include <triesta_types.h>
-#define TRIESTA_MAX_PTHREAD_KEYS 64
+#define TRIESTA_MAX_PTHREAD_KEYS 256
 struct __pthread_cleanup_node;
 struct __triesta_tcb
 {
