@@ -1,5 +1,5 @@
 // procfs_pid.c
-// last updated: 13/12/2026
+// last updated: 21/12/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -48,14 +48,15 @@ char *proc__gen_pid_status(int pid, u32 *out_len)
     proc__buf_append_num(&pb, s.euid_, 10);
     proc__buf_append(&pb, "\nGid:\t");
     proc__buf_append_num(&pb, s.gid_, 10);
+    bool is_redacted = (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 && (u32)cur_task->euid_ != s.euid_);
     proc__buf_append(&pb, "\nUser:\t");
     proc__buf_append(&pb, uname);
     proc__buf_append(&pb, "\nCwd:\t");
-    proc__buf_append(&pb, s.cwd_[0] ? s.cwd_ : "/");
+    proc__buf_append(&pb, is_redacted ? "(redacted)" : (s.cwd_[0] ? s.cwd_ : "/"));
     proc__buf_append(&pb, "\nCpu:\t");
     proc__buf_append_num(&pb, (u64)s.assigned_cpu_, 10);
     proc__buf_append(&pb, "\nHeapEnd:\t0x");
-    proc__buf_append_num(&pb, s.heap_end_, 16);
+    proc__buf_append_num(&pb, is_redacted ? 0ULL : s.heap_end_, 16);
     proc__buf_append(&pb, "\n");
     if (out_len)
         *out_len = pb.len_;
@@ -92,10 +93,11 @@ char *proc__gen_pid_stat(int pid, u32 *out_len)
     proc__buf_append_num(&pb, (u64)s.ppid_, 10);
     proc__buf_append(&pb, " ");
     proc__buf_append_num(&pb, (u64)s.uid_, 10);
+    bool is_redacted = (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 && (u32)cur_task->euid_ != s.euid_);
     proc__buf_append(&pb, " ");
     proc__buf_append_num(&pb, (u64)s.assigned_cpu_, 10);
     proc__buf_append(&pb, " ");
-    proc__buf_append_num(&pb, s.heap_end_, 10);
+    proc__buf_append_num(&pb, is_redacted ? 0ULL : s.heap_end_, 10);
     proc__buf_append(&pb, "\n");
     if (out_len)
         *out_len = pb.len_;
@@ -113,6 +115,7 @@ char *proc__gen_pid_maps(int pid, u32 *out_len, int *out_err)
     bool is_allowed = false;
     bool is_found = false;
     u32 caller_euid = cur_task ? (u32)cur_task->euid_ : 0;
+    struct task_vm *target_vm = 0;
     extern struct task *task_queue__;
     extern int kern_pdpt_cnt__;
     irq_flags_t flags;
@@ -125,68 +128,13 @@ char *proc__gen_pid_maps(int pid, u32 *out_len, int *out_err)
             if (t->pid_ == pid)
             {
                 is_found = true;
-                if (caller_euid == 0 ||
-                    (caller_euid == (u32)t->euid_ &&
-                     (u32)t->euid_ == (u32)t->uid_ &&
-                     (u32)t->euid_ == (u32)t->suid_ &&
-                     (u32)t->egid_ == (u32)t->gid_ &&
-                     (u32)t->egid_ == (u32)t->sgid_))
+                if (caller_euid == 0 || (caller_euid == (u32)t->euid_ && (u32)t->euid_ == (u32)t->uid_ && (u32)t->euid_ == (u32)t->suid_ && (u32)t->egid_ == (u32)t->gid_ && (u32)t->egid_ == (u32)t->sgid_))
                 {
                     is_allowed = true;
-                    if (t->state_ != _task_dead && t->is_ring3_ && t->cr3_)
+                    if (t->state_ != _task_dead && t->is_ring3_ && t->vm_)
                     {
-                        irq_flags_t vmf = 0;
-                        struct task_vm *vm = t->vm_;
-                        if (vm)
-                            spin_lock_irqsave(&vm->vm_lock__, &vmf);
-                        u64 *pml4 = (u64 *)(t->cr3_ & ~0xFFFULL);
-                        for (int i = 0; i < 256; i++)
-                        {
-                            if (!(pml4[i] & PAGE_PRESENT))
-                                continue;
-                            u64 *pdpt = (u64 *)(pml4[i] & PTE_ADDR_MASK);
-                            int start_j = (i == 0) ? kern_pdpt_cnt__ : 0;
-                            for (int j = start_j; j < 512; j++)
-                            {
-                                if (!(pdpt[j] & PAGE_PRESENT))
-                                    continue;
-                                if (pdpt[j] & (1ULL << 7))
-                                    continue;
-                                u64 *pd = (u64 *)(pdpt[j] & PTE_ADDR_MASK);
-                                for (int k = 0; k < 512; k++)
-                                {
-                                    if (!(pd[k] & PAGE_PRESENT))
-                                        continue;
-                                    if (pd[k] & (1ULL << 7))
-                                        continue;
-                                    u64 *pt = (u64 *)(pd[k] & PTE_ADDR_MASK);
-                                    for (int l = 0; l < 512; l++)
-                                    {
-                                        u64 pte = pt[l];
-                                        if (!(pte & PAGE_PRESENT) || !(pte & PAGE_USER))
-                                            continue;
-                                        u64 vaddr = ((u64)i << 39) | ((u64)j << 30) |
-                                                    ((u64)k << 21) | ((u64)l << 12);
-                                        u64 pflags = pte & (PAGE_WRITE | PAGE_NX | PAGE_SHARED | PAGE_COW);
-                                        if (range_count > 0 &&
-                                            ranges[range_count - 1].end_ == vaddr &&
-                                            ranges[range_count - 1].flags_ == pflags)
-                                        {
-                                            ranges[range_count - 1].end_ = vaddr + 4096ULL;
-                                        }
-                                        else if (range_count < PROC_MAX_MAP_RANGES)
-                                        {
-                                            ranges[range_count].start_ = vaddr;
-                                            ranges[range_count].end_ = vaddr + 4096ULL;
-                                            ranges[range_count].flags_ = pflags;
-                                            range_count++;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (vm)
-                            spin_unlock_irqrestore(&vm->vm_lock__, vmf);
+                        target_vm = t->vm_;
+                        __sync_add_and_fetch(&target_vm->refcount_, 1);
                     }
                 }
                 break;
@@ -195,6 +143,62 @@ char *proc__gen_pid_maps(int pid, u32 *out_len, int *out_err)
         } while (t && t != task_queue__);
     }
     spin_unlock_irqrestore(&global_task_lock__, flags);
+    if (target_vm)
+    {
+        irq_flags_t vmf = 0;
+        spin_lock_irqsave(&target_vm->vm_lock__, &vmf);
+        u64 cr3 = target_vm->cr3_;
+        if (cr3 && cr3 != (u64)kern_pml4__)
+        {
+            u64 *pml4 = (u64 *)(cr3 & ~0xFFFULL);
+            for (int i = 0; i < 256; i++)
+            {
+                if (!(pml4[i] & PAGE_PRESENT))
+                    continue;
+                u64 *pdpt = (u64 *)(pml4[i] & PTE_ADDR_MASK);
+                int start_j = (i == 0) ? kern_pdpt_cnt__ : 0;
+                for (int j = start_j; j < 512; j++)
+                {
+                    if (!(pdpt[j] & PAGE_PRESENT))
+                        continue;
+                    if (pdpt[j] & (1ULL << 7))
+                        continue;
+                    u64 *pd = (u64 *)(pdpt[j] & PTE_ADDR_MASK);
+                    for (int k = 0; k < 512; k++)
+                    {
+                        if (!(pd[k] & PAGE_PRESENT))
+                            continue;
+                        if (pd[k] & (1ULL << 7))
+                            continue;
+                        u64 *pt = (u64 *)(pd[k] & PTE_ADDR_MASK);
+                        for (int l = 0; l < 512; l++)
+                        {
+                            u64 pte = pt[l];
+                            if (!(pte & PAGE_PRESENT) || !(pte & PAGE_USER))
+                                continue;
+                            u64 vaddr = ((u64)i << 39) | ((u64)j << 30) | ((u64)k << 21) | ((u64)l << 12);
+                            u64 pflags = pte & (PAGE_WRITE | PAGE_NX | PAGE_SHARED | PAGE_COW);
+                            if (range_count > 0 &&
+                                ranges[range_count - 1].end_ == vaddr &&
+                                ranges[range_count - 1].flags_ == pflags)
+                            {
+                                ranges[range_count - 1].end_ = vaddr + 4096ULL;
+                            }
+                            else if (range_count < PROC_MAX_MAP_RANGES)
+                            {
+                                ranges[range_count].start_ = vaddr;
+                                ranges[range_count].end_ = vaddr + 4096ULL;
+                                ranges[range_count].flags_ = pflags;
+                                range_count++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        spin_unlock_irqrestore(&target_vm->vm_lock__, vmf);
+        task_vm__put(target_vm);
+    }
     if (!is_found)
     {
         mfree_kern(ranges);
@@ -277,12 +281,7 @@ char *proc__gen_pid_fd(int pid, u32 *out_len, int *out_err)
             if (t->pid_ == pid)
             {
                 is_found = true;
-                if (caller_euid == 0 ||
-                    (caller_euid == (u32)t->euid_ &&
-                     (u32)t->euid_ == (u32)t->uid_ &&
-                     (u32)t->euid_ == (u32)t->suid_ &&
-                     (u32)t->egid_ == (u32)t->gid_ &&
-                     (u32)t->egid_ == (u32)t->sgid_))
+                if (caller_euid == 0 || (caller_euid == (u32)t->euid_ && (u32)t->euid_ == (u32)t->uid_ && (u32)t->euid_ == (u32)t->suid_ && (u32)t->egid_ == (u32)t->gid_ && (u32)t->egid_ == (u32)t->sgid_))
                 {
                     is_allowed = true;
                     if (t->state_ != _task_dead)
