@@ -1,8 +1,9 @@
 // jobs.c
-// last updated: 25/11/2026
+// last updated: 01/12/2026
 #include "jobs.h"
 #include "shell.h"
 #include <errno.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 static struct shell_job jobs_table__[MAX_JOBS];
@@ -20,7 +21,7 @@ void jobs__init(void)
     }
     next_job_id__ = 1;
 }
-int jobs__add(int pid, const char *cmd)
+static int jobs__insert(int pid, const char *cmd, int init_state)
 {
     if (pid <= 0)
         return -err_inval;
@@ -43,10 +44,23 @@ int jobs__add(int pid, const char *cmd)
     jobs_table__[slot].pid_ = pid;
     strncpy(jobs_table__[slot].cmd_, cmd ? cmd : "", sizeof(jobs_table__[slot].cmd_) - 1);
     jobs_table__[slot].cmd_[sizeof(jobs_table__[slot].cmd_) - 1] = '\0';
-    jobs_table__[slot].state_ = _job_running;
+    jobs_table__[slot].state_ = init_state;
     jobs_table__[slot].exit_code_ = 0;
     jobs_table__[slot].is_notified_ = false;
-    printf("[%d] %d\n", jid, pid);
+    return jid;
+}
+int jobs__add(int pid, const char *cmd)
+{
+    int jid = jobs__insert(pid, cmd, _job_running);
+    if (jid > 0)
+        printf("[%d] %d\n", jid, pid);
+    return jid;
+}
+int jobs__add_stopped(int pid, const char *cmd)
+{
+    int jid = jobs__insert(pid, cmd, _job_stopped);
+    if (jid > 0)
+        printf("\n[%d]+ stopped               %s\n", jid, cmd ? cmd : "");
     return jid;
 }
 static int jobs__decode_status(int status)
@@ -61,25 +75,39 @@ void jobs__poll(void)
 {
     int status = 0;
     int pid = 0;
-    while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
+    while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)) > 0)
     {
         for (int i = 0; i < MAX_JOBS; i++)
         {
-            if (jobs_table__[i].state_ == _job_running &&
+            if ((jobs_table__[i].state_ == _job_running ||
+                 jobs_table__[i].state_ == _job_stopped) &&
                 jobs_table__[i].pid_ == pid)
             {
-                int code = jobs__decode_status(status);
-                jobs_table__[i].state_ = _job_done;
-                jobs_table__[i].exit_code_ = code;
-                printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
-                jobs_table__[i].state_ = _job_empty;
+                if (WIFSTOPPED(status))
+                {
+                    jobs_table__[i].state_ = _job_stopped;
+                    printf("[%d]+ stopped (%d)            %s\n", jobs_table__[i].id_, WSTOPSIG(status), jobs_table__[i].cmd_);
+                }
+                else if (WIFCONTINUED(status))
+                {
+                    jobs_table__[i].state_ = _job_running;
+                }
+                else
+                {
+                    int code = jobs__decode_status(status);
+                    jobs_table__[i].state_ = _job_done;
+                    jobs_table__[i].exit_code_ = code;
+                    printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
+                    jobs_table__[i].state_ = _job_empty;
+                }
                 break;
             }
         }
     }
     for (int i = 0; i < MAX_JOBS; i++)
     {
-        if (jobs_table__[i].state_ == _job_running)
+        if (jobs_table__[i].state_ == _job_running ||
+            jobs_table__[i].state_ == _job_stopped)
         {
             int err = kill(jobs_table__[i].pid_, 0);
             if (err == -3 || (err < 0 && errno == ESRCH))
@@ -102,6 +130,11 @@ int jobs__list(void)
         if (jobs_table__[i].state_ == _job_running)
         {
             printf("[%d]+ running                 %s &\n", jobs_table__[i].id_, jobs_table__[i].cmd_);
+            count++;
+        }
+        else if (jobs_table__[i].state_ == _job_stopped)
+        {
+            printf("[%d]+ stopped                 %s\n", jobs_table__[i].id_, jobs_table__[i].cmd_);
             count++;
         }
         else if (jobs_table__[i].state_ == _job_done)
@@ -150,32 +183,37 @@ int jobs__wait(int job_id)
     }
     return wait_count;
 }
-int jobs__fg(int job_id)
+static int jobs__find_slot(int id_or_pid, int want_state_a, int want_state_b)
 {
-    int slot = -1;
-    if (job_id > 0)
+    if (id_or_pid > 0)
     {
         for (int i = 0; i < MAX_JOBS; i++)
         {
-            if (jobs_table__[i].id_ == job_id &&
-                jobs_table__[i].state_ == _job_running)
-            {
-                slot = i;
-                break;
-            }
+            int st = jobs_table__[i].state_;
+            if ((st == want_state_a || st == want_state_b) &&
+                (jobs_table__[i].id_ == id_or_pid || jobs_table__[i].pid_ == id_or_pid))
+                return i;
         }
+        return -1;
     }
-    else
+    for (int i = MAX_JOBS - 1; i >= 0; i--)
+    {
+        if (jobs_table__[i].state_ == want_state_a)
+            return i;
+    }
+    if (want_state_b != want_state_a)
     {
         for (int i = MAX_JOBS - 1; i >= 0; i--)
         {
-            if (jobs_table__[i].state_ == _job_running)
-            {
-                slot = i;
-                break;
-            }
+            if (jobs_table__[i].state_ == want_state_b)
+                return i;
         }
     }
+    return -1;
+}
+int jobs__fg(int job_id)
+{
+    int slot = jobs__find_slot(job_id, _job_stopped, _job_running);
     if (slot == -1)
     {
         fprintf(stderr, "fg: %s.\n\n", job_id > 0 ? "no such job" : "no current job");
@@ -183,13 +221,47 @@ int jobs__fg(int job_id)
     }
     printf("%s\n", jobs_table__[slot].cmd_);
     int target_pid = jobs_table__[slot].pid_;
-    ioctl(0, TIOCSPGRP, &target_pid);
-    int status = 0;
-    waitpid(target_pid, &status, 0);
     int self_pgrp = getpgrp();
-    ioctl(0, TIOCSPGRP, &self_pgrp);
+    if (isatty(0))
+        tcsetpgrp(0, target_pid);
+    if (jobs_table__[slot].state_ == _job_stopped)
+    {
+        jobs_table__[slot].state_ = _job_running;
+        if (kill(-target_pid, SIGCONT) < 0)
+            kill(target_pid, SIGCONT);
+    }
+    int status = 0;
+    waitpid(target_pid, &status, WUNTRACED);
+    if (isatty(0) && self_pgrp > 0)
+        tcsetpgrp(0, self_pgrp);
+    if (WIFSTOPPED(status))
+    {
+        jobs_table__[slot].state_ = _job_stopped;
+        printf("\n[%d]+ stopped               %s\n", jobs_table__[slot].id_, jobs_table__[slot].cmd_);
+        return 128 + WSTOPSIG(status);
+    }
     jobs_table__[slot].state_ = _job_empty;
     return jobs__decode_status(status);
+}
+int jobs__bg(int job_id)
+{
+    int slot = jobs__find_slot(job_id, _job_stopped, _job_running);
+    if (slot == -1)
+    {
+        fprintf(stderr, "bg: %s.\n\n", job_id > 0 ? "no such job" : "no current job");
+        return -err_srch;
+    }
+    if (jobs_table__[slot].state_ == _job_running)
+    {
+        printf("[%d]+ %s &\n", jobs_table__[slot].id_, jobs_table__[slot].cmd_);
+        return 0;
+    }
+    int target_pid = jobs_table__[slot].pid_;
+    jobs_table__[slot].state_ = _job_running;
+    if (kill(-target_pid, SIGCONT) < 0)
+        kill(target_pid, SIGCONT);
+    printf("[%d]+ %s &\n", jobs_table__[slot].id_, jobs_table__[slot].cmd_);
+    return 0;
 }
 int jobs__resolve_pid(const char *spec)
 {
