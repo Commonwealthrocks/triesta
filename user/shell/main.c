@@ -1,5 +1,5 @@
 // main.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
@@ -199,6 +199,7 @@ int main(int argc, char **argv)
     if (isatty(0))
     {
         signal(SIGINT, SIG_IGN);
+        signal(SIGQUIT, SIG_IGN);
         signal(SIGTSTP, SIG_IGN);
         signal(SIGTTIN, SIG_IGN);
         signal(SIGTTOU, SIG_IGN);
