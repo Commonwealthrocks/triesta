@@ -1,5 +1,5 @@
 // udp.c
-// last updated: 19/11/2026
+// last updated: 21/12/2026
 #include "udp.h"
 #include "net.h"
 #include "net/dhcp.h"
@@ -22,11 +22,21 @@ struct udp_socket
     bool is_in_use_;
     u16 bound_port_;
     u32 owner_uid_;
+    u32 gen_;
     struct udp_packet queue_[UDP_QUEUE_SIZE];
     int head_;
     int tail_;
 };
 static struct udp_socket *udp_sockets__ = 0;
+static u32 udp_next_gen__ = 1U;
+// locked: caller must hold net_raw_lock__ ->
+static u32 next_udp_gen__(void)
+{
+    u32 g = udp_next_gen__++;
+    if (g == 0)
+        g = udp_next_gen__++;
+    return g;
+}
 static bool is_udp_owner(const struct udp_socket *sock)
 {
     struct task *t = cur_task;
@@ -256,7 +266,7 @@ void udp__send(u32 dest_ip, u16 dest_port, u16 src_port, const void *data, u16 l
     ipv4__send(dest_ip, IPV4_PROTO_UDP, packet, total_len);
     mfree_kern(packet);
 }
-int udp__sock_bind(int existing_idx, u16 port)
+int udp__sock_bind(int existing_idx, u32 existing_gen, u16 port, u32 *out_gen)
 {
     if (!udp_sockets__)
         return -err_inval;
@@ -266,10 +276,17 @@ int udp__sock_bind(int existing_idx, u16 port)
         return -err_acces;
     irq_flags_t flags;
     net__lock(&flags);
-    if (existing_idx >= 0 && existing_idx < MAX_UDP_SOCKETS && udp_sockets__[existing_idx].is_in_use_)
+    if (existing_idx >= 0 && existing_idx < MAX_UDP_SOCKETS && udp_sockets__[existing_idx].is_in_use_ && udp_sockets__[existing_idx].gen_ == existing_gen)
     {
+        if (!is_udp_owner(&udp_sockets__[existing_idx]))
+        {
+            net__unlock(flags);
+            return -err_acces;
+        }
         if (port == 0 || udp_sockets__[existing_idx].bound_port_ == port)
         {
+            if (out_gen)
+                *out_gen = udp_sockets__[existing_idx].gen_;
             net__unlock(flags);
             return existing_idx;
         }
@@ -279,6 +296,8 @@ int udp__sock_bind(int existing_idx, u16 port)
             return -err_addrinuse;
         }
         udp_sockets__[existing_idx].bound_port_ = port;
+        if (out_gen)
+            *out_gen = udp_sockets__[existing_idx].gen_;
         net__unlock(flags);
         return existing_idx;
     }
@@ -320,15 +339,19 @@ int udp__sock_bind(int existing_idx, u16 port)
         net__unlock(flags);
         return -err_mfile;
     }
+    u32 gen = next_udp_gen__();
     udp_sockets__[sock_idx].is_in_use_ = true;
     udp_sockets__[sock_idx].bound_port_ = port;
     udp_sockets__[sock_idx].owner_uid_ = caller_uid;
+    udp_sockets__[sock_idx].gen_ = gen;
     udp_sockets__[sock_idx].head_ = 0;
     udp_sockets__[sock_idx].tail_ = 0;
+    if (out_gen)
+        *out_gen = gen;
     net__unlock(flags);
     return sock_idx;
 }
-int udp__sock_recv_nb(int idx, void *out_buf, u16 max_len, u32 *out_src_ip, u16 *out_src_port, bool is_peek)
+int udp__sock_recv_nb(int idx, u32 gen, void *out_buf, u16 max_len, u32 *out_src_ip, u16 *out_src_port, bool is_peek)
 {
     if (!udp_sockets__ || idx < 0 || idx >= MAX_UDP_SOCKETS)
         return -err_badf;
@@ -336,7 +359,7 @@ int udp__sock_recv_nb(int idx, void *out_buf, u16 max_len, u32 *out_src_ip, u16 
     irq_flags_t flags;
     net__lock(&flags);
     struct udp_socket *sock = &udp_sockets__[idx];
-    if (!sock->is_in_use_)
+    if (!sock->is_in_use_ || sock->gen_ != gen)
     {
         net__unlock(flags);
         return -err_badf;
@@ -361,7 +384,7 @@ int udp__sock_recv_nb(int idx, void *out_buf, u16 max_len, u32 *out_src_ip, u16 
     net__unlock(flags);
     return len;
 }
-int udp__sock_poll_state(int idx)
+int udp__sock_poll_state(int idx, u32 gen)
 {
     if (!udp_sockets__ || idx < 0 || idx >= MAX_UDP_SOCKETS)
         return 0x008;
@@ -369,38 +392,42 @@ int udp__sock_poll_state(int idx)
     irq_flags_t flags;
     net__lock(&flags);
     int ev = 0x004;
-    if (udp_sockets__[idx].is_in_use_ && udp_sockets__[idx].head_ != udp_sockets__[idx].tail_)
+    if (udp_sockets__[idx].is_in_use_ && udp_sockets__[idx].gen_ == gen && udp_sockets__[idx].head_ != udp_sockets__[idx].tail_)
         ev |= 0x001;
     net__unlock(flags);
     return ev;
 }
-void udp__sock_close(int idx)
+void udp__sock_close(int idx, u32 gen)
 {
     if (!udp_sockets__ || idx < 0 || idx >= MAX_UDP_SOCKETS)
         return;
     irq_flags_t flags;
     net__lock(&flags);
-    udp_sockets__[idx].is_in_use_ = false;
+    if (udp_sockets__[idx].is_in_use_ && udp_sockets__[idx].gen_ == gen)
+    {
+        udp_sockets__[idx].is_in_use_ = false;
+        udp_sockets__[idx].gen_ = 0;
+    }
     net__unlock(flags);
 }
-u16 udp__sock_fetch_port(int idx)
+u16 udp__sock_fetch_port(int idx, u32 gen)
 {
     if (!udp_sockets__ || idx < 0 || idx >= MAX_UDP_SOCKETS)
         return 0;
     irq_flags_t flags;
     net__lock(&flags);
-    u16 p = udp_sockets__[idx].is_in_use_ ? udp_sockets__[idx].bound_port_ : 0;
+    u16 p = (udp_sockets__[idx].is_in_use_ && udp_sockets__[idx].gen_ == gen) ? udp_sockets__[idx].bound_port_ : 0;
     net__unlock(flags);
     return p;
 }
-int udp__sock_rx_avail(int idx)
+int udp__sock_rx_avail(int idx, u32 gen)
 {
     if (!udp_sockets__ || idx < 0 || idx >= MAX_UDP_SOCKETS)
         return 0;
     irq_flags_t flags;
     net__lock(&flags);
     int bytes = 0;
-    if (udp_sockets__[idx].is_in_use_ && udp_sockets__[idx].head_ != udp_sockets__[idx].tail_)
+    if (udp_sockets__[idx].is_in_use_ && udp_sockets__[idx].gen_ == gen && udp_sockets__[idx].head_ != udp_sockets__[idx].tail_)
         bytes = udp_sockets__[idx].queue_[udp_sockets__[idx].head_].len_;
     net__unlock(flags);
     return bytes;
