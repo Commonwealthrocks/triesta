@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 01/12/2026
+## last updated: 02/12/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -151,15 +151,16 @@ mk_ext2() {
     fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
+        mkdir -p "$stg/System/Libraries/cmake/bin" "$stg/System/Libraries/cmake/share" "$stg/System/POSIX/Share"
         for bin in cmake ctest cpack; do
             if [ -f "$cmake_pkg/bin/$bin" ]; then
-                cp "$cmake_pkg/bin/$bin" "$stg/System/Commands/$bin"
+                cp "$cmake_pkg/bin/$bin" "$stg/System/Libraries/cmake/bin/$bin"
+                ln -f "$stg/System/Libraries/cmake/bin/$bin" "$stg/System/Commands/$bin"
             fi
         done
         if [ -d "$cmake_pkg/share" ]; then
-            mkdir -p "$stg/System/POSIX/Share" "$stg/System/share"
-            cp -a "$cmake_pkg/share/"* "$stg/System/POSIX/Share/"
-            cp -alf "$stg/System/POSIX/Share/"* "$stg/System/share/"
+            cp -a "$cmake_pkg/share/"* "$stg/System/Libraries/cmake/share/"
+            cp -alf "$stg/System/Libraries/cmake/share/"* "$stg/System/POSIX/Share/"
         fi
     fi
     binutils_pkg="$OBJ_DIR/pkgs/gnu_binutils/usr"
