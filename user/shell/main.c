@@ -1,5 +1,5 @@
 // main.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
@@ -10,16 +10,15 @@ int main(int argc, char **argv)
     const char *switch_user = NULL;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-h") == 0 ||
-            strcmp(argv[i], "--help") == 0 ||
-            strcmp(argv[i], "/?") == 0)
+        if (is_help_flag(argv[i]))
         {
-            printf("Usage: shell [options] [script.sh | script.bat]\n");
-            printf("TriestaOS usr space shell.\n\n");
-            printf("Options:\n");
-            printf("  -u, /u <user>      Run session under account\n");
-            printf("  -c, /c <command>   Execute command and exit\n");
-            printf("  -h, /?             Show this help message\n\n");
+            static const char *const usage[] = {"shell [options] [script.sh | script.bat]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-u, /u <user>", "run session under account"},
+                {"-c, /c <command>", "execute command and exit"},
+                {"-h, --help, /?, /h", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"shell", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             return 0;
         }
         else if ((strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "/u") == 0) && i + 1 < argc)
@@ -66,8 +65,8 @@ int main(int argc, char **argv)
         return shell__exec_script(script_file);
     shell__restore_termios();
     shell__probe_winsize();
-    printf("TriestaOS usr space shell\n");
-    printf("Type 'help' for commands.\n\n");
+    printf("TriestaOS user space shell\n");
+    printf("Type 'help' for commands\n\n");
     jobs__init();
     char input[2048];
     char cwd_buf[256];
