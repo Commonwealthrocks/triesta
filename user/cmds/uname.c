@@ -1,5 +1,5 @@
 // uname.c
-// last updated: 12/12/2026
+// last updated: 20/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +18,8 @@ static void print_help(void)
         {"-r, --release", "print kernel release"},
         {"-v, --version", "print kernel build version"},
         {"-m, --machine", "print machine hardware architecture"},
+        {"-p, --processor", "print processor architecture"},
+        {"-i, --hardware-platform", "print hardware platform"},
         {"-o, --os", "print operating system"},
         {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"uname", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
@@ -30,6 +32,8 @@ int main(int argc, char **argv)
     bool is_r = false;
     bool is_v = false;
     bool is_m = false;
+    bool is_p = false;
+    bool is_i = false;
     bool is_o = false;
     for (int i = 1; i < argc; i++)
     {
@@ -39,22 +43,50 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(arg, "-a") == 0 || strcmp(arg, "--all") == 0)
-            is_s = is_n = is_r = is_v = is_m = is_o = true;
-        else if (strcmp(arg, "-s") == 0 || strcmp(arg, "--sysname") == 0)
+        if (strcmp(arg, "--all") == 0)
+            is_s = is_n = is_r = is_v = is_m = is_p = is_i = is_o = true;
+        else if (strcmp(arg, "--sysname") == 0 || strcmp(arg, "--kernel-name") == 0)
             is_s = true;
-        else if (strcmp(arg, "-n") == 0 || strcmp(arg, "--nodename") == 0)
+        else if (strcmp(arg, "--nodename") == 0)
             is_n = true;
-        else if (strcmp(arg, "-r") == 0 || strcmp(arg, "--release") == 0)
+        else if (strcmp(arg, "--release") == 0 || strcmp(arg, "--kernel-release") == 0)
             is_r = true;
-        else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--version") == 0)
+        else if (strcmp(arg, "--version") == 0 || strcmp(arg, "--kernel-version") == 0)
             is_v = true;
-        else if (strcmp(arg, "-m") == 0 || strcmp(arg, "--machine") == 0)
+        else if (strcmp(arg, "--machine") == 0)
             is_m = true;
-        else if (strcmp(arg, "-o") == 0 || strcmp(arg, "--os") == 0)
+        else if (strcmp(arg, "--processor") == 0)
+            is_p = true;
+        else if (strcmp(arg, "--hardware-platform") == 0)
+            is_i = true;
+        else if (strcmp(arg, "--os") == 0 || strcmp(arg, "--operating-system") == 0)
             is_o = true;
+        else if (arg[0] == '-' && arg[1] != '-' && arg[1] != '\0')
+        {
+            for (const char *c = arg + 1; *c; c++)
+            {
+                if (*c == 'a')
+                    is_s = is_n = is_r = is_v = is_m = is_p = is_i = is_o = true;
+                else if (*c == 's')
+                    is_s = true;
+                else if (*c == 'n')
+                    is_n = true;
+                else if (*c == 'r')
+                    is_r = true;
+                else if (*c == 'v')
+                    is_v = true;
+                else if (*c == 'm')
+                    is_m = true;
+                else if (*c == 'p')
+                    is_p = true;
+                else if (*c == 'i')
+                    is_i = true;
+                else if (*c == 'o')
+                    is_o = true;
+            }
+        }
     }
-    if (!is_s && !is_n && !is_r && !is_v && !is_m && !is_o)
+    if (!is_s && !is_n && !is_r && !is_v && !is_m && !is_p && !is_i && !is_o)
         is_s = true;
     struct utsname u;
     memset(&u, 0, sizeof(u));
@@ -72,6 +104,8 @@ int main(int argc, char **argv)
         is_r ? u.release : NULL,
         is_v ? u.version : NULL,
         is_m ? u.machine : NULL,
+        is_p ? u.machine : NULL,
+        is_i ? u.machine : NULL,
         is_o ? u.sysname : NULL};
     bool has_space = false;
     for (usize i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
