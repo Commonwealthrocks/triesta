@@ -1,5 +1,5 @@
 // io.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -593,7 +593,7 @@ u64 sys_dup_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
-    return (u64)vfs__dup_min((int)arg1, 3, 0);
+    return (u64)vfs__dup_min((int)arg1, 0, 0);
 }
 u64 sys_fcntl_handler(u64 arg1, u64 arg2, u64 arg3)
 {
