@@ -1,5 +1,5 @@
 // ps.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,9 +13,9 @@ static void print_help(void)
         "ps [options]",
         "tasklist [options]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-a, /a", "display all processes including kernel threads"},
-        {"-u, /u <user>", "filter processes by specified username"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-a", "display all processes including kernel threads"},
+        {"-u <user>", "filter processes by specified username"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"ps", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -30,9 +30,9 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-a") == 0 || cmd__match_slash_ci(argv[i], "a"))
+        if (strcmp(argv[i], "-a") == 0)
             is_show_all = true;
-        else if ((strcmp(argv[i], "-u") == 0 || cmd__match_slash_ci(argv[i], "u")) && i + 1 < argc)
+        else if (strcmp(argv[i], "-u") == 0 && i + 1 < argc)
             filter_user = argv[++i];
     }
     int fd = open("/System/Process/tasks", O_RDONLY);
