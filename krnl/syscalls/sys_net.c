@@ -1,5 +1,5 @@
 // sys_net.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -30,22 +30,26 @@ u64 sys_netinfo_handler(u64 mac_ptr, u64 arg2, u64 arg3)
     u8 *mac = (u8 *)mac_ptr;
     if (!mac)
         return (u64)-err_fault;
-    u8 kmac[6];
+    u8 kmac[6] = {0};
     int res = e1000__fetch_mac(kmac);
-    if (res == 0 && uaccess__to_user(mac, kmac, 6) != 0)
+    if (res == 1 && uaccess__to_user(mac, kmac, 6) != 0)
         return (u64)-err_fault;
-    return (u64)res;
+    return res == 1 ? 0ULL : (u64)-err_nodev;
 }
 u64 sys_tcp_connect_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
+    if (arg2 > 0xFFFFULL)
+        return (u64)-err_inval;
     return (u64)tcp__sys_connect((u32)arg1, (u16)arg2);
 }
 u64 sys_tcp_send_handler(u64 arg1, u64 arg2, u64 arg3)
 {
-    u16 len = (u16)arg3;
-    if (len == 0)
+    if (arg3 == 0)
         return (u64)tcp__sys_send((i64)arg1, 0, 0);
+    if (arg3 > 65535ULL)
+        arg3 = 65535ULL;
+    u16 len = (u16)arg3;
     u8 kbuf[2048];
     u16 chunk = len < sizeof(kbuf) ? len : (u16)sizeof(kbuf);
     if (!arg2 || uaccess__from_user(kbuf, (const void *)arg2, chunk) != 0)
@@ -54,9 +58,11 @@ u64 sys_tcp_send_handler(u64 arg1, u64 arg2, u64 arg3)
 }
 u64 sys_tcp_recv_handler(u64 arg1, u64 arg2, u64 arg3)
 {
-    u16 max_len = (u16)arg3;
-    if (max_len == 0)
+    if (arg3 == 0)
         return 0;
+    if (arg3 > 65535ULL)
+        arg3 = 65535ULL;
+    u16 max_len = (u16)arg3;
     if (!arg2)
         return (u64)-err_fault;
     u8 kbuf[2048];
