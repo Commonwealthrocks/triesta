@@ -1,5 +1,5 @@
 // sock_core.c
-// last updated: 15/12/2026
+// last updated: 20/12/2026
 #include "sock_internal.h"
 #include "fs/devfs.h"
 #include "net/tcp.h"
@@ -275,22 +275,34 @@ int sock__alloc_fd(struct krnl_socket *ks, int sock_type_flags, int *out_fd)
     *out_fd = fd;
     return 0;
 }
-struct krnl_socket *sock__fetch_by_fd(int fd, struct vfs_node **out_node)
+struct krnl_socket *sock__fetch_by_fd(int fd, struct vfs_node **out_node, int *out_err)
 {
+    if (out_err)
+        *out_err = -err_badf;
     struct vfs_node *node = vfs__get_fd(fd);
     if (!node)
+    {
+        if (fd >= 0 && fd <= 2 && !is_vfs_redirected(fd) && out_err)
+            *out_err = -err_notsock;
         return 0;
+    }
     if (!node->is_socket_ || !node->ptr_)
     {
         vfs__rel_node(node);
+        if (out_err)
+            *out_err = -err_notsock;
         return 0;
     }
     if (!out_node)
     {
         vfs__rel_node(node);
+        if (out_err)
+            *out_err = -err_inval;
         return 0;
     }
     *out_node = node;
+    if (out_err)
+        *out_err = 0;
     return (struct krnl_socket *)node->ptr_;
 }
 int sock__poll_events(struct vfs_node *node, i16 requested_events)
@@ -308,10 +320,12 @@ int sock__poll_events(struct vfs_node *node, i16 requested_events)
         if (net_idx < 0)
             return (requested_events & POLLOUT_BIT) ? POLLOUT_BIT : 0;
         int st = tcp__sock_poll_state(net_idx, net_gen);
-        if (st & (POLLIN_BIT | POLLERR_BIT | POLLHUP_BIT))
+        if (st & (POLLIN_BIT | POLLERR_BIT | POLLHUP_BIT | POLLRDHUP_BIT))
         {
             if ((st & POLLIN_BIT) && (requested_events & POLLIN_BIT))
                 rev |= POLLIN_BIT;
+            if ((st & POLLRDHUP_BIT) && (requested_events & POLLRDHUP_BIT))
+                rev |= POLLRDHUP_BIT;
             rev |= (st & (POLLERR_BIT | POLLHUP_BIT));
         }
         if ((st & POLLOUT_BIT) && (requested_events & POLLOUT_BIT))
@@ -365,19 +379,11 @@ u64 sys_sendmsg_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_sendmsg_args kargs;
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    struct vfs_node *sock_node = vfs__get_fd(kargs.fd_);
-    if (!sock_node || !sock_node->is_socket_)
-    {
-        if (sock_node)
-            vfs__rel_node(sock_node);
-        return (u64)-err_notsock;
-    }
-    struct krnl_socket *ks = (struct krnl_socket *)sock_node->ptr_;
-    if (!ks)
-    {
-        vfs__rel_node(sock_node);
-        return (u64)-err_notsock;
-    }
+    struct vfs_node *sock_node = 0;
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &sock_node, &serr);
+    if (!ks || !sock_node)
+        return (u64)serr;
     if (kargs.num_fds_ < 0 || kargs.num_fds_ > UNIX_MAX_PASS_FDS)
     {
         vfs__rel_node(sock_node);
@@ -472,9 +478,10 @@ u64 sys_recvmsg_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
     struct vfs_node *snode = 0;
-    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &snode);
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &snode, &serr);
     if (!ks || !snode)
-        return (u64)-err_notsock;
+        return (u64)serr;
     int max_fds = kargs.max_fds_;
     if (max_fds < 0)
     {
@@ -575,9 +582,10 @@ u64 sys_shutdown_handler(u64 arg1, u64 arg2, u64 arg3)
     if (how < 0 || how > 2)
         return (u64)-err_inval;
     struct vfs_node *node = 0;
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node, &serr);
     if (!ks || !node)
-        return (u64)-err_notsock;
+        return (u64)serr;
     u64 rc = 0;
     if (ks->domain_ == KRNL_AF_UNIX && ks->unix_pair_)
         rc = (u64)unix__shutdown(ks, how);
@@ -599,9 +607,10 @@ u64 sys_setsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
     struct vfs_node *node = 0;
-    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &node);
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &node, &serr);
     if (!ks || !node)
-        return (u64)-err_notsock;
+        return (u64)serr;
     int val = 0;
     if (kargs.optval_ && kargs.optlen_ >= sizeof(int))
     {
@@ -633,9 +642,10 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
     struct vfs_node *node = 0;
-    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &node);
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &node, &serr);
     if (!ks || !node)
-        return (u64)-err_notsock;
+        return (u64)serr;
     if (!kargs.optval_ || !kargs.optlen_ptr_)
     {
         vfs__rel_node(node);
@@ -697,7 +707,38 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
                 if (net_idx >= 0)
                 {
                     net__poll();
+                    int st = tcp__sock_poll_state(net_idx, net_gen);
                     val = tcp__sock_fetch_so_error(net_idx, net_gen, true);
+                    if (ks->has_conn_in_prog_)
+                    {
+                        if (st & POLLERR_BIT)
+                        {
+                            if (val == 0)
+                                val = err_connrefused;
+                            irq_flags_t kf;
+                            spin_lock_irqsave(&ks->lock__, &kf);
+                            if (ks->net_idx_ == net_idx && ks->net_gen_ == net_gen)
+                            {
+                                ks->net_idx_ = -1;
+                                ks->net_gen_ = 0;
+                                ks->has_conn_in_prog_ = false;
+                                ks->is_connected_ = false;
+                            }
+                            spin_unlock_irqrestore(&ks->lock__, kf);
+                            tcp__sock_close(net_idx, net_gen);
+                        }
+                        else if (st & POLLOUT_BIT)
+                        {
+                            irq_flags_t kf;
+                            spin_lock_irqsave(&ks->lock__, &kf);
+                            if (ks->net_idx_ == net_idx && ks->net_gen_ == net_gen)
+                            {
+                                ks->has_conn_in_prog_ = false;
+                                ks->is_connected_ = true;
+                            }
+                            spin_unlock_irqrestore(&ks->lock__, kf);
+                        }
+                    }
                 }
                 else
                 {
@@ -731,9 +772,10 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
 static u64 sock_addr_query(int fd, void *user_addr, u32 *user_len, bool is_peer)
 {
     struct vfs_node *node = 0;
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
+    int serr = -err_badf;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node, &serr);
     if (!ks || !node)
-        return (u64)-err_notsock;
+        return (u64)serr;
     if (!user_addr || !user_len)
     {
         vfs__rel_node(node);
