@@ -1,5 +1,5 @@
 // sys_cred.c
-// last updated: 04/12/2026
+// last updated: 13/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -288,6 +288,8 @@ u64 sys_getgroups_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     if (!cur_task)
         return (u64)-err_perm;
+    if (arg1 > 0x7FFFFFFFULL)
+        return (u64)-err_inval;
     int size = (int)arg1;
     u32 *list = (u32 *)arg2;
     if (size < 0)
@@ -337,11 +339,33 @@ u64 sys_setsid_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     if (!cur_task)
         return (u64)-err_perm;
-    if (cur_task->pgid_ == cur_task->pid_)
+    int cur_tgid = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    bool is_pgid_used = (cur_task->pgid_ == cur_tgid);
+    if (!is_pgid_used && task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr->state_ != _task_dead && curr->pgid_ == cur_tgid)
+            {
+                is_pgid_used = true;
+                break;
+            }
+            curr = curr->global_next_;
+        } while (curr != task_queue__);
+    }
+    if (is_pgid_used)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
         return (u64)-err_perm;
-    cur_task->sid_ = cur_task->pid_;
-    cur_task->pgid_ = cur_task->pid_;
-    return (u64)cur_task->sid_;
+    }
+    cur_task->sid_ = cur_tgid;
+    cur_task->pgid_ = cur_tgid;
+    cur_task->ctty_pty_id_ = -1;
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    return (u64)cur_tgid;
 }
 u64 sys_getpgrp_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -355,10 +379,13 @@ u64 sys_setpgid_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     if (!cur_task)
         return (u64)-err_perm;
+    if (arg1 > 0x7FFFFFFFULL || arg2 > 0x7FFFFFFFULL)
+        return (u64)-err_inval;
     int pid = (int)arg1;
     int pgid = (int)arg2;
+    int cur_tgid = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
     if (pid == 0)
-        pid = cur_task->pid_;
+        pid = cur_tgid;
     if (pgid < 0)
         return (u64)-err_inval;
     irq_flags_t flags;
@@ -382,7 +409,7 @@ u64 sys_setpgid_handler(u64 arg1, u64 arg2, u64 arg3)
         spin_unlock_irqrestore(&global_task_lock__, flags);
         return (u64)-err_srch;
     }
-    if (target != cur_task && target->ppid_ != cur_task->pid_)
+    if (target != cur_task && target->ppid_ != cur_tgid)
     {
         spin_unlock_irqrestore(&global_task_lock__, flags);
         return (u64)-err_perm;
@@ -461,14 +488,16 @@ u64 sys_chroot_handler(u64 arg1, u64 arg2, u64 arg3)
     int uerr = -err_acces;
     if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ, &uerr))
         return (u64)uerr;
+    char new_root[256];
+    int cres = vfs__resolve_canon(kpath, true, new_root, (int)sizeof(new_root));
+    if (cres != 0)
+        return (u64)cres;
     struct stat st;
-    int sres = vfs__stat(kpath, &st);
+    int sres = vfs__stat_abs(new_root, &st);
     if (sres != 0)
         return (u64)sres;
     if (!st.is_dir_)
         return (u64)-err_notdir;
-    char new_root[256];
-    vfs__norm_task_path(kpath, vfs__fetch_cur_cwd(), new_root, (int)sizeof(new_root));
     strncpy(cur_task->root_dir_, new_root, 255);
     cur_task->root_dir_[255] = '\0';
     strcpy(cur_task->cwd_, "/");
