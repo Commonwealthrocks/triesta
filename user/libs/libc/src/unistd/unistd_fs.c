@@ -224,5 +224,28 @@ int truncate(const char *path, off_t length)
     errno = saved;
     return rc;
 }
+int mkfifo(const char *path, mode_t mode)
+{
+    (void)mode;
+    if (!path)
+    {
+        errno = EFAULT;
+        return -1;
+    }
+    errno = ENOSYS;
+    return -1;
+}
+int mknod(const char *path, mode_t mode, dev_t dev)
+{
+    (void)mode;
+    (void)dev;
+    if (!path)
+    {
+        errno = EFAULT;
+        return -1;
+    }
+    errno = ENOSYS;
+    return -1;
+}
 
 // end
