@@ -1,10 +1,10 @@
 // vfs_internal.h
-// last updated: 09/12/2026
+// last updated: 13/12/2026
 #pragma once
 #include "fs/vfs.h"
 #include "core/task.h"
 #include "dlib/string.h"
-void vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int sz);
+int vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int sz);
 struct vfs_mount *vfs__resolve_mount(const char *path, const char **out_rel_path);
 bool vfs__mount_try_ref(struct vfs_mount *m);
 void vfs__mount_dec_ref(struct vfs_mount *m);
