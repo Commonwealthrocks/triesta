@@ -1,5 +1,5 @@
 // losetup.c
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -21,7 +21,7 @@ static void print_help(void)
         {"-a, --all", "list all active loop devices"},
         {"-f, --find", "find first unused loop device (and attach file if given)"},
         {"-d, --detach <dev>", "detach backing file from loop device"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"losetup", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
