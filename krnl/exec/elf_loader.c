@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 29/11/2026
+// last updated: 03/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -295,17 +295,10 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
         }
         if (is_et_dyn)
         {
-            if (has_interp)
-            {
-                mfree_kern(phdrs);
-                vfs__close(fd);
-                rm_pml4(new_pml4);
-                return -err_noexec;
-            }
             u64 rpage = 0;
             csprng__fetch_bytes(&rpage, sizeof(rpage));
             pie_bias = ELF_USER_VADDR_MIN + ((rpage & 0x3FFFULL) << 12);
-            is_static_pie = true;
+            is_static_pie = !has_interp;
             u64 biased_entry = pie_bias + header.e_entry_;
             if (biased_entry < pie_bias ||
                 !is_elf_user_range_valid(biased_entry, 1) ||
@@ -431,7 +424,7 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
                 }
             }
         }
-        if (has_stat && !is_static_pie)
+        if (has_stat && !is_et_dyn)
             elf__add_exec_cache(path, &st, &header, phdrs, new_pml4);
     }
     if (out_initfini)
@@ -469,7 +462,7 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
         int tmp_suid = cur_task ? cur_task->suid_ : 0;
         bool dyn_secure = false;
         elf__check_setuid_stat(path, &st, has_stat, cur_task, &tmp_euid, &tmp_suid, &dyn_secure);
-        int dres = elf__load_dyn_deps(new_pml4, fd, path, envc, envp, dyn_secure, &header, phdrs, out_initfini);
+        int dres = elf__load_dyn_deps(new_pml4, fd, path, pie_bias, envc, envp, dyn_secure, &header, phdrs, out_initfini);
         if (dres != 0)
         {
             if (cached)
