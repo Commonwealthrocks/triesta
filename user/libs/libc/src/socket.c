@@ -1,5 +1,5 @@
 // socket.c
-// last updated: 30/11/2026
+// last updated: 12/12/2026
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ifaddrs.h>
@@ -183,7 +183,7 @@ i64 sendmsg(int sockfd, const struct msghdr *msg, int flags)
         errno = EINVAL;
         return -1;
     }
-    int pass_fds[8];
+    int pass_fds[16];
     int num_fds = 0;
     if (msg->msg_controllen > 0)
     {
@@ -203,7 +203,7 @@ i64 sendmsg(int sockfd, const struct msghdr *msg, int flags)
                 }
                 usize data_bytes = (usize)(cmsg->cmsg_len - CMSG_LEN(0));
                 int n = (int)(data_bytes / sizeof(int));
-                if (num_fds + n > 8)
+                if (num_fds + n > 16)
                 {
                     errno = EINVAL;
                     return -1;
@@ -307,11 +307,11 @@ i64 recvmsg(int sockfd, struct msghdr *msg, int flags)
         if (orig_ctrllen > hdr_space)
         {
             max_fds = (int)((orig_ctrllen - hdr_space) / sizeof(int));
-            if (max_fds > 8)
-                max_fds = 8;
+            if (max_fds > 16)
+                max_fds = 16;
         }
     }
-    if (max_fds == 0)
+    if (max_fds == 0 && msg->msg_name)
     {
         if (msg->msg_iovlen == 0)
         {
@@ -364,33 +364,39 @@ i64 recvmsg(int sockfd, struct msghdr *msg, int flags)
         rx_buf = tmp;
     }
     i64 ret;
-    if (max_fds > 0)
+    if (max_fds > 0 || !msg->msg_name)
     {
-        int recv_fds[8];
+        int recv_fds[16];
         int num_fds_out = 0;
+        int msg_flags_out = 0;
         struct sys_recvmsg_args rargs;
         rargs.fd = sockfd;
         rargs.flags = flags;
         rargs.buf = rx_buf;
         rargs.len = (u64)total;
-        rargs.recv_fds = recv_fds;
+        rargs.recv_fds = max_fds > 0 ? recv_fds : NULL;
         rargs.max_fds = max_fds;
-        rargs.num_fds_out = &num_fds_out;
+        rargs.num_fds_out = max_fds > 0 ? &num_fds_out : NULL;
+        rargs.msg_flags_out = &msg_flags_out;
         ret = __syscall_ret(syscall1(SYS_RECVMSG, (i64)&rargs));
-        if (ret >= 0 && num_fds_out > 0)
+        if (ret >= 0)
         {
-            if (num_fds_out > max_fds)
-                num_fds_out = max_fds;
-            msg->msg_controllen = orig_ctrllen;
-            struct cmsghdr *cmsg = CMSG_FIRSTHDR(msg);
-            if (cmsg)
+            msg->msg_flags |= msg_flags_out;
+            if (num_fds_out > 0)
             {
-                usize payload_sz = (usize)num_fds_out * sizeof(int);
-                cmsg->cmsg_level = SOL_SOCKET;
-                cmsg->cmsg_type = SCM_RIGHTS;
-                cmsg->cmsg_len = CMSG_LEN(payload_sz);
-                memcpy(CMSG_DATA(cmsg), recv_fds, payload_sz);
-                msg->msg_controllen = CMSG_SPACE(payload_sz);
+                if (num_fds_out > max_fds)
+                    num_fds_out = max_fds;
+                msg->msg_controllen = orig_ctrllen;
+                struct cmsghdr *cmsg = CMSG_FIRSTHDR(msg);
+                if (cmsg)
+                {
+                    usize payload_sz = (usize)num_fds_out * sizeof(int);
+                    cmsg->cmsg_level = SOL_SOCKET;
+                    cmsg->cmsg_type = SCM_RIGHTS;
+                    cmsg->cmsg_len = CMSG_LEN(payload_sz);
+                    memcpy(CMSG_DATA(cmsg), recv_fds, payload_sz);
+                    msg->msg_controllen = CMSG_SPACE(payload_sz);
+                }
             }
         }
     }
@@ -529,27 +535,27 @@ const char *gai_strerror(int errcode)
     switch (errcode)
     {
     case 0:
-        return "Success";
+        return "success";
     case EAI_BADFLAGS:
-        return "Bad value for ai_flags";
+        return "bad value for ai_flags";
     case EAI_NONAME:
-        return "Name or service not known";
+        return "name or service not known";
     case EAI_AGAIN:
-        return "Temporary failure in name resolution";
+        return "temporary failure in name resolution";
     case EAI_FAIL:
-        return "Non-recoverable failure in name resolution";
+        return "non-recoverable failure in name resolution";
     case EAI_FAMILY:
         return "ai_family not supported";
     case EAI_SOCKTYPE:
         return "ai_socktype not supported";
     case EAI_SERVICE:
-        return "Servname not supported";
+        return "servname not supported";
     case EAI_MEMORY:
-        return "Memory allocation failure";
+        return "memory allocation failure";
     case EAI_SYSTEM:
-        return "System error";
+        return "system error";
     default:
-        return "Unknown error";
+        return "unknown error";
     }
 }
 void freeaddrinfo(struct addrinfo *res)
