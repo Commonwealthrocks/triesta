@@ -1,7 +1,7 @@
 // asi_ctrl.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "asi.h"
-static char ctrl_rx_buf__[1024];
+static char ctrl_rx_buf__[4096];
 static usize ctrl_rx_len__ = 0;
 struct service *asi__find_service(const char *name)
 {
@@ -37,11 +37,12 @@ void asi__remove_service_at(int idx)
 }
 void asi__write_status(void)
 {
-    char *out = (char *)malloc(8192U);
+    usize out_cap = 65536U;
+    char *out = (char *)malloc(out_cap);
     if (!out)
         return;
     char *p = out;
-    char *end = out + 8191;
+    char *end = out + out_cap - 1U;
     for (int i = 0; i < asi_num_svcs__; i++)
     {
         struct service *s = &asi_svcs__[i];
@@ -424,9 +425,9 @@ void asi__complete_power_transition(bool is_reboot)
     asi__print("asi: syncing and unmounting filesystems...\n");
     if (asi_root_h__ != TIN_HANDLE_INVALID)
         tin_fs_sync(asi_root_h__);
-    char storage_buf[4096];
+    char *storage_buf = (char *)malloc(65536U);
     usize slen = 0;
-    if (asi__read_rel_file("System/Drivers/storage", storage_buf, sizeof(storage_buf), &slen) == 0)
+    if (storage_buf && asi__read_rel_file("System/Drivers/storage", storage_buf, 65536U, &slen) == 0)
     {
         const char *p = storage_buf;
         while (*p)
@@ -435,7 +436,7 @@ void asi__complete_power_transition(bool is_reboot)
             usize llen = nl ? (usize)(nl - p) : strlen(p);
             if (llen > 6 && strncmp(p, "mount:", 6) == 0)
             {
-                char mp[128];
+                char mp[256];
                 usize off = 6;
                 while (off < llen && (p[off] == ' ' || p[off] == '\t'))
                     off++;
@@ -454,6 +455,7 @@ void asi__complete_power_transition(bool is_reboot)
             p = nl + 1;
         }
     }
+    free(storage_buf);
     if (asi_root_h__ != TIN_HANDLE_INVALID)
         tin_fs_sync(asi_root_h__);
     const char *act = is_reboot ? "reboot\n" : "poweroff\n";
@@ -486,7 +488,7 @@ void asi__poll_ctrl(u64 now_ns)
             if (!nl)
                 break;
             *nl = '\0';
-            char line[256];
+            char line[1024];
             strncpy(line, ctrl_rx_buf__, sizeof(line) - 1);
             line[sizeof(line) - 1] = '\0';
             usize rem = ctrl_rx_len__ - (usize)(nl + 1 - ctrl_rx_buf__);
