@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -188,7 +188,7 @@ int ext2__read_inode(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *out_in
     u32 off = (u32)(byte_off % (u64)fs->blk_sz_);
     if (off + sizeof(struct ext2_inode) > fs->blk_sz_)
         return -err_inval;
-    u32 lba = table_blk * fs->sects_per_blk_;
+    u64 lba = (u64)table_blk * (u64)fs->sects_per_blk_;
     if (bcache__read_bytes(fs->drive_, lba, off, sizeof(struct ext2_inode), (u8 *)out_inode) != 0)
         return -err_io;
     return 0;
@@ -209,7 +209,7 @@ int ext2__write_inode(struct ext2_fs_info *fs, u32 ino, const struct ext2_inode 
     u32 off = (u32)(byte_off % (u64)fs->blk_sz_);
     if (off + sizeof(struct ext2_inode) > fs->blk_sz_)
         return -err_inval;
-    u32 lba = table_blk * fs->sects_per_blk_;
+    u64 lba = (u64)table_blk * (u64)fs->sects_per_blk_;
     if (bcache__write_bytes(fs->drive_, lba, off, sizeof(struct ext2_inode), (const u8 *)in_inode) != 0)
         return -err_io;
     return 0;
@@ -458,6 +458,38 @@ void ext2__free_inode(struct ext2_fs_info *fs, u32 ino, bool is_dir)
     }
     mfree_kern(bitmap);
 }
+static void ext2__free_indir_tree(struct ext2_fs_info *fs, u32 blk, int level, u32 *io_freed)
+{
+    if (blk == 0 || level <= 0)
+        return;
+    u32 *buf = (u32 *)malloc_kern(fs->blk_sz_);
+    if (buf)
+    {
+        if (ext2__read_blk(fs, blk, (u8 *)buf) == 0)
+        {
+            u32 ppb = fs->blk_sz_ / 4U;
+            for (u32 i = 0; i < ppb; i++)
+            {
+                if (buf[i] == 0)
+                    continue;
+                if (level == 1)
+                {
+                    ext2__free_blk(fs, buf[i]);
+                    if (io_freed)
+                        (*io_freed)++;
+                }
+                else
+                {
+                    ext2__free_indir_tree(fs, buf[i], level - 1, io_freed);
+                }
+            }
+        }
+        mfree_kern(buf);
+    }
+    ext2__free_blk(fs, blk);
+    if (io_freed)
+        (*io_freed)++;
+}
 void ext2__inode_trunc(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode)
 {
     if (inode->i_blocks_ == 0 ||
@@ -527,6 +559,11 @@ void ext2__inode_trunc(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inod
             mfree_kern(ind2);
         ext2__free_blk(fs, inode->i_block_[13]);
         inode->i_block_[13] = 0;
+    }
+    if (inode->i_block_[14] != 0)
+    {
+        ext2__free_indir_tree(fs, inode->i_block_[14], 3, 0);
+        inode->i_block_[14] = 0;
     }
     inode->i_size_ = 0;
     inode->i_blocks_ = 0;
@@ -653,6 +690,15 @@ void ext2__inode_trunc_to(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *i
             ext2__free_blk(fs, inode->i_block_[13]);
             inode->i_block_[13] = 0;
             freed_blks++;
+        }
+    }
+    if (inode->i_block_[14] != 0)
+    {
+        u64 tind_base = 12ULL + (u64)ptrs_per_blk + ((u64)ptrs_per_blk * (u64)ptrs_per_blk);
+        if ((u64)keep_blks <= tind_base)
+        {
+            ext2__free_indir_tree(fs, inode->i_block_[14], 3, &freed_blks);
+            inode->i_block_[14] = 0;
         }
     }
     u32 freed_sects = freed_blks * sects_per_blk;
@@ -897,7 +943,7 @@ int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64
                 run_blks++;
             }
             u32 total_sects = run_blks * fs->sects_per_blk_;
-            u32 start_lba = phys_blk * fs->sects_per_blk_;
+            u64 start_lba = (u64)phys_blk * (u64)fs->sects_per_blk_;
             if (bcache__read_sects(fs->drive_, start_lba, (u8)total_sects, out_buf + bytes_read) != 0)
             {
                 if (l1_buf)
@@ -915,7 +961,7 @@ int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64
             chunk = rem;
         if (phys_blk != 0)
         {
-            u32 lba = phys_blk * fs->sects_per_blk_;
+            u64 lba = (u64)phys_blk * (u64)fs->sects_per_blk_;
             if (bcache__read_bytes(fs->drive_, lba, block_off, chunk, out_buf + bytes_read) != 0)
             {
                 if (l1_buf)
@@ -1006,9 +1052,11 @@ static bool ext2__try_wr_load_l2(struct ext2_fs_info *fs, struct ext2_wr_cache *
     wc->l2_blk_ = blk;
     return true;
 }
-static u32 ext2__wr_map_run(struct ext2_fs_info *fs, struct ext2_inode *inode, struct ext2_wr_cache *wc, u32 blk_idx, u32 max_run, bool should_zero_data, u32 *out_run)
+static u32 ext2__wr_map_run(struct ext2_fs_info *fs, struct ext2_inode *inode, struct ext2_wr_cache *wc, u32 blk_idx, u32 max_run, bool should_zero_data, const u8 *prewrite_buf, u32 *out_run, bool *out_prewritten)
 {
     *out_run = 0;
+    if (out_prewritten)
+        *out_prewritten = false;
     u32 *ptrs = 0;
     u32 slot = 0;
     u32 slot_cap = 0;
@@ -1087,6 +1135,20 @@ static u32 ext2__wr_map_run(struct ext2_fs_info *fs, struct ext2_inode *inode, s
     u32 first_blk = ext2__alloc_blk_run(fs, holes, should_zero_data, &got);
     if (first_blk == 0 || got == 0)
         return 0;
+    if (prewrite_buf)
+    {
+        // write data before publishing pointers to prevent stale block exposure
+        u32 total_sects = got * fs->sects_per_blk_;
+        u64 start_lba = (u64)first_blk * (u64)fs->sects_per_blk_;
+        if (bcache__write_sects(fs->drive_, start_lba, (u8)total_sects, prewrite_buf) != 0)
+        {
+            for (u32 k = 0; k < got; k++)
+                ext2__free_blk(fs, first_blk + k);
+            return 0;
+        }
+        if (out_prewritten)
+            *out_prewritten = true;
+    }
     for (u32 k = 0; k < got; k++)
     {
         if (ptrs)
@@ -1123,20 +1185,24 @@ int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *
             if (max_run > max_contig)
                 max_run = max_contig;
             u32 run_blks = 0;
-            u32 phys_blk = ext2__wr_map_run(fs, inode, &wc, block_idx, max_run, false, &run_blks);
+            bool was_prewritten = false;
+            u32 phys_blk = ext2__wr_map_run(fs, inode, &wc, block_idx, max_run, false, buf + bytes_written, &run_blks, &was_prewritten);
             if (phys_blk == 0 || run_blks == 0)
                 break;
-            u32 total_sects = run_blks * fs->sects_per_blk_;
-            u32 start_lba = phys_blk * fs->sects_per_blk_;
-            if (bcache__write_sects(fs->drive_, start_lba, (u8)total_sects, buf + bytes_written) != 0)
+            if (!was_prewritten)
             {
-                ext2__wr_flush_l2(fs, &wc);
-                ext2__wr_flush_l1(fs, &wc);
-                if (wc.l1_buf_)
-                    mfree_kern(wc.l1_buf_);
-                if (wc.l2_buf_)
-                    mfree_kern(wc.l2_buf_);
-                return bytes_written > 0 ? (int)bytes_written : -err_io;
+                u32 total_sects = run_blks * fs->sects_per_blk_;
+                u64 start_lba = (u64)phys_blk * (u64)fs->sects_per_blk_;
+                if (bcache__write_sects(fs->drive_, start_lba, (u8)total_sects, buf + bytes_written) != 0)
+                {
+                    ext2__wr_flush_l2(fs, &wc);
+                    ext2__wr_flush_l1(fs, &wc);
+                    if (wc.l1_buf_)
+                        mfree_kern(wc.l1_buf_);
+                    if (wc.l2_buf_)
+                        mfree_kern(wc.l2_buf_);
+                    return bytes_written > 0 ? (int)bytes_written : -err_io;
+                }
             }
             bytes_written += run_blks * fs->blk_sz_;
             block_idx += run_blks;
@@ -1146,10 +1212,10 @@ int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *
         if (chunk > rem)
             chunk = rem;
         u32 run_blks = 0;
-        u32 phys_blk = ext2__wr_map_run(fs, inode, &wc, block_idx, 1U, true, &run_blks);
+        u32 phys_blk = ext2__wr_map_run(fs, inode, &wc, block_idx, 1U, true, 0, &run_blks, 0);
         if (phys_blk == 0)
             break;
-        u32 lba = phys_blk * fs->sects_per_blk_;
+        u64 lba = (u64)phys_blk * (u64)fs->sects_per_blk_;
         if (bcache__write_bytes(fs->drive_, lba, block_off, chunk, buf + bytes_written) != 0)
         {
             ext2__wr_flush_l2(fs, &wc);
