@@ -1,5 +1,5 @@
 // shm.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "shm.h"
 #include "pmm.h"
 #include "vmm.h"
@@ -102,6 +102,12 @@ void *shm__map(int shm_id)
     if (first_pte && (*first_pte & PAGE_PRESENT))
     {
         bool is_same = ((*first_pte & PTE_ADDR_MASK) == (u64)phys);
+        for (int i = 1; is_same && i < pages; i++)
+        {
+            u64 *p = vmm__fetch_pte(pml4, vaddr + (u64)i * 4096);
+            if (!p || !(*p & PAGE_PRESENT) || (*p & PTE_ADDR_MASK) != (u64)phys + (u64)i * 4096)
+                is_same = false;
+        }
         if (cur_task->vm_)
             spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vflags);
         for (int i = 0; i < pages; i++)
