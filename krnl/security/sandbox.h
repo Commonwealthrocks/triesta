@@ -1,0 +1,30 @@
+// sandbox.h
+// last updated: 17/11/2026
+#pragma once
+#include "types.h"
+#include "core/task.h"
+#define PLEDGE_STDIO (1U << 0)
+#define PLEDGE_RPATH (1U << 1)
+#define PLEDGE_WPATH (1U << 2)
+#define PLEDGE_CPATH (1U << 3)
+#define PLEDGE_INET (1U << 4)
+#define PLEDGE_UNIX (1U << 5)
+#define PLEDGE_PROC (1U << 6)
+#define PLEDGE_CONFIG (1U << 7)
+#define UNVEIL_READ (1U << 0)
+#define UNVEIL_WRITE (1U << 1)
+#define UNVEIL_EXEC (1U << 2)
+#define UNVEIL_CREATE (1U << 3)
+#define MAX_UNVEIL_PATHS 16
+struct unveil_entry
+{
+    char path_[128];
+    u32 perms_;
+};
+u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3);
+u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3);
+bool is_pledge_ok(struct task *task, u64 sys_num);
+bool is_open_pledge_ok(struct task *task, int flags);
+bool is_unveil_ok(struct task *task, const char *path, u32 req_perms);
+
+// end
