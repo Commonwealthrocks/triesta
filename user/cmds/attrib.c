@@ -1,5 +1,5 @@
 // attrib.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,10 +91,10 @@ static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_
     if (is_recursive && st.is_dir && !cmd__is_drives_root_dir(path) &&
         cmd__walk_enter(&attrib_guard__, path, false))
     {
-        struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
+        int count = 0;
+        struct tin_dirent *entries = cmd__alloc_readdir("attrib", path, 1024, &count, &err);
         if (entries)
         {
-            int count = triesta_readdir(path, entries, 1024);
             for (int i = 0; i < count; i++)
             {
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
@@ -126,7 +126,6 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        // bare attrib -h prints help; attrib -h file clears hidden
         if (argc == 2 && strcmp(a, "-h") == 0)
         {
             print_help();
