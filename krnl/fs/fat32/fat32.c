@@ -1,5 +1,5 @@
 // fat32.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "fs/fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -433,7 +433,7 @@ static u32 fat32__resolve_path__(struct fat32_fs_info *fs, const char *path, u32
     return cl;
 }
 // locked fat32_lock__ ->
-static int fat32__list_dir__(struct fat32_fs_info *fs, const char *path, struct fat32_dirent_info *out_entries, int max_entries)
+static int fat32__list_dir_off__(struct fat32_fs_info *fs, const char *path, u64 offset, struct fat32_dirent_info *out_entries, int max_entries)
 {
     if (!fs || fs->drive_ < 0)
         return -err_nodev;
@@ -456,6 +456,7 @@ static int fat32__list_dir__(struct fat32_fs_info *fs, const char *path, struct 
         return -err_nomem;
     char current_lfn[256] = {0};
     int entry_count = 0;
+    u64 seen = 0;
     u32 current_cluster = dir_cluster;
     u32 hops = 0;
     u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
@@ -496,6 +497,13 @@ static int fat32__list_dir__(struct fat32_fs_info *fs, const char *path, struct 
                     current_lfn[0] = '\0';
                     continue;
                 }
+                if (seen < offset)
+                {
+                    seen++;
+                    current_lfn[0] = '\0';
+                    continue;
+                }
+                seen++;
                 char short_name[13];
                 fat32__parse_short_name(entry->name_, short_name, entry->nt_reserved_);
                 const char *src_name = (current_lfn[0] != 0) ? current_lfn : short_name;
