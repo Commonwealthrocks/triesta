@@ -1,5 +1,5 @@
 // cpu.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include "arch/cpu.h"
 #include "core/serial.h"
 #include "dlib/string.h"
@@ -106,27 +106,10 @@ void fpu__init_task(void *fpu_state)
     if (!fpu_state)
         return;
     memset(fpu_state, 0, 1024);
-    if (cpu_info__.feat_.has_xsave_)
-    {
-        u32 mask_lo = cpu_info__.feat_.has_avx_ ? 7U : 3U;
-        __asm__ __volatile__(
-            "fninit\n\t"
-            "xsave64 (%0)\n\t"
-            :
-            : "r"(fpu_state), "a"(mask_lo), "d"(0U)
-            : "memory");
-    }
-    else
-    {
-        __asm__ __volatile__(
-            "fninit\n\t"
-            "fxsave64 (%0)\n\t"
-            :
-            : "r"(fpu_state)
-            : "memory");
-    }
+    u16 *fcw = (u16 *)fpu_state;
+    *fcw = 0x037FU;
     u32 *mxcsr = (u32 *)((char *)fpu_state + 24);
-    *mxcsr = 0x1F80;
+    *mxcsr = 0x1F80U;
 }
 void fpu__save(void *fpu_state)
 {
