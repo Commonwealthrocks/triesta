@@ -1,5 +1,5 @@
 // net.c
-// last updated: 25/11/2026
+// last updated: 01/12/2026
 #include "net.h"
 #include "arp.h"
 #include "dhcp.h"
@@ -226,26 +226,36 @@ static void net__ip_to_str(u32 ip, char *out)
     }
     out[p] = '\0';
 }
-void net__init(void)
+void net__init_stack(void)
 {
     arp__init();
     udp__init();
     tcp__init();
+}
+bool net__dhcp_acquire(void)
+{
     if (dhcp__acquire())
     {
         char ip_s[20];
         net__ip_to_str(net__fetch_ip(), ip_s);
-        term__print("[ OK ] network stack initialized (dhcp: ");
+        term__print("ntwrk: network stack initialized (dhcp: ");
         term__print(ip_s);
         term__print(")\n");
-        return;
+        return true;
     }
+    return false;
+}
+void net__init(void)
+{
+    net__init_stack();
+    if (net__dhcp_acquire())
+        return;
     // fallback to qemu slirp default network config
     net__set_ip(IP4(10, 0, 2, 15));
     net__set_subnet(IP4(255, 255, 255, 0));
     net__set_gw(IP4(10, 0, 2, 2));
     net__set_dns(IP4(10, 0, 2, 3));
-    term__print("[ OK ] network stack initialized (static: 10.0.2.15)\n");
+    term__print("ntwrk: network stack initialized (static: 10.0.2.15)\n");
 }
 
 // end
