@@ -1,0 +1,27 @@
+NAME
+    cpuinfo - Display CPU architecture and microarchitecture tier
+
+SYNOPSIS
+    cpuinfo [-s] [-r] [-h]
+
+DESCRIPTION
+    Displays detailed processor information including brand name,
+    vendor ID, stepping, family, logical/physical core counts,
+    and classifies the processor into its formal x86-64
+    microarchitecture tier (e.g. x86-64-v1 through x86-64-v4).
+
+OPTIONS
+    -s, --short
+        Display concise single-line summary.
+
+    -r, --raw
+        Output unformatted raw /proc/cpuinfo content.
+
+    -h, /?, --help
+        Display this help information.
+
+EXAMPLES
+    cpuinfo
+    cpuinfo --short
+    cpuinfo --raw
+
