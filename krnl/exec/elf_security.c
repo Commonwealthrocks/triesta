@@ -1,12 +1,16 @@
 // elf_security.c
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #include "elf_internal.h"
 #include "core/serial.h"
 #include "crypto/random.h"
 #include "security/sandbox.h"
+#include "dlib/ini.h"
+#include "dlib/string.h"
 #include "fs/path_handler.h"
 #include "mm/heap.h"
-#include "dlib/string.h"
+#include "posix/errno.h"
+#include "syscalls/syscall.h"
+#include "syscalls/uaccess.h"
 static bool is_elf_prefix(const char *s, const char *prefix)
 {
     while (*prefix)
@@ -163,6 +167,7 @@ static bool is_elf_trusted_sys_bin(const char *safe_exec_path, struct stat *out_
         is_elf_case_prefix(safe_exec_path, "/system/server/") ||
         is_elf_case_prefix(safe_exec_path, "/system/posix/") ||
         is_elf_case_prefix(safe_exec_path, "/system/libraries/gcc/") ||
+        is_elf_case_prefix(safe_exec_path, "/system/libraries/gnu_binutils/") ||
         is_elf_case_eq(safe_exec_path, "/system/shell.elf") ||
         is_elf_case_eq(safe_exec_path, "/system/init.elf") ||
         is_elf_case_eq(safe_exec_path, "/system/asi.elf");
@@ -176,6 +181,7 @@ static bool is_elf_trusted_sys_bin(const char *safe_exec_path, struct stat *out_
     return is_elf_root_safe_node(safe_exec_path, false, out_st);
 }
 #define OZ_MAX_RULES 256
+#define OZ_MAX_PATHS 24
 #define OZ_HASH_CACHE_CAP 128
 #define OZ_INI_MAX_BYTES 65536U
 struct oz_rule
@@ -187,6 +193,17 @@ struct oz_rule
     u32 pledge_mask_;
     u8 sha256_[32];
 };
+struct oz_policy_state
+{
+    bool enabled_;
+    bool allow_unpriv_;
+    bool req_hash_;
+    int rule_cnt_;
+    struct oz_rule rules_[OZ_MAX_RULES];
+    int path_cnt_;
+    char path_pfx_[OZ_MAX_PATHS][64];
+    char path_tgt_[OZ_MAX_PATHS][128];
+};
 struct oz_hash_entry
 {
     bool valid_;
@@ -196,14 +213,8 @@ struct oz_hash_entry
     u32 mtime_;
     u8 sha256_[32];
 };
-static struct oz_rule oz_rules__[OZ_MAX_RULES];
-static int oz_rule_cnt__ = 0;
+static struct oz_policy_state oz_active__;
 static bool oz_loaded__ = false;
-static bool oz_subsys_enabled__ = true;
-static bool oz_allow_unpriv__ = false;
-static bool oz_require_hash__ = true;
-static u32 oz_ini_mtime__ = 0;
-static u32 oz_ini_size__ = 0;
 static smp_spinlock_t posix_cache_lock__ = SMP_SPINLOCK_INIT;
 static struct oz_hash_entry oz_hash_cache__[OZ_HASH_CACHE_CAP];
 static int oz_hash_next__ = 0;
@@ -254,13 +265,18 @@ static char *oz_trim_span(char *s)
         s[--len] = '\0';
     return s;
 }
-static void oz_parse_pledge_list(char *spec, bool *out_apply, u32 *out_mask)
+static int oz_parse_pledge_list(char *spec, bool *out_apply, u32 *out_mask, struct ini_diag *diag, int line)
 {
     *out_apply = false;
     *out_mask = 0;
     spec = oz_trim_span(spec);
-    if (!spec[0] || is_elf_case_eq(spec, "unrestricted") || is_elf_case_eq(spec, "all"))
-        return;
+    if (!spec[0])
+    {
+        ini__set_diag(diag, line, "empty omission_zone pledge list", 0);
+        return -err_inval;
+    }
+    if (is_elf_case_eq(spec, "unrestricted") || is_elf_case_eq(spec, "all"))
+        return 0;
     u32 mask = 0;
     char *p = spec;
     while (*p)
@@ -290,130 +306,175 @@ static void oz_parse_pledge_list(char *spec, bool *out_apply, u32 *out_mask)
             mask |= PLEDGE_PROC;
         else if (is_elf_case_eq(tok, "config"))
             mask |= PLEDGE_CONFIG;
+        else
+        {
+            ini__set_diag(diag, line, "unknown pledge promise: ", tok);
+            *p = save;
+            return -err_inval;
+        }
         *p = save;
     }
-    if (mask != 0)
+    if (mask == 0)
     {
-        *out_apply = true;
-        *out_mask = mask;
+        ini__set_diag(diag, line, "omission_zone rule missing pledge tokens", 0);
+        return -err_inval;
     }
+    *out_apply = true;
+    *out_mask = mask;
+    return 0;
 }
-static void oz_parse_ini_locked(char *buf)
+static int oz_ini_cb(void *vctx, int line, const char *sec, const char *key, const char *val, struct ini_diag *diag)
 {
-    oz_subsys_enabled__ = true;
-    oz_allow_unpriv__ = false;
-    oz_require_hash__ = true;
-    oz_rule_cnt__ = 0;
-    int sec = 0;
-    char *cur = buf;
-    while (cur && *cur)
+    struct oz_policy_state *st = (struct oz_policy_state *)vctx;
+    if (ini__case_eq(sec, "subsystem"))
     {
-        char *nl = oz_find_ch(cur, '\n');
-        if (nl)
-            *nl = '\0';
-        char *semi = oz_find_ch(cur, ';');
-        if (semi)
-            *semi = '\0';
-        char *hash = oz_find_ch(cur, '#');
-        if (hash)
-            *hash = '\0';
-        char *line = oz_trim_span(cur);
-        cur = nl ? (nl + 1) : 0;
-        if (!line[0])
-            continue;
-        int llen = (int)strlen(line);
-        if (line[0] == '[' && line[llen - 1] == ']')
+        bool bval = false;
+        if (ini__case_eq(key, "enabled"))
         {
-            line[llen - 1] = '\0';
-            char *sname = oz_trim_span(line + 1);
-            if (is_elf_case_eq(sname, "subsystem"))
-                sec = 1;
-            else if (is_elf_case_eq(sname, "omission_zone"))
-                sec = 2;
-            else
-                sec = 0;
-            continue;
-        }
-        char *eq = oz_find_ch(line, '=');
-        if (!eq)
-            continue;
-        *eq = '\0';
-        char *key = oz_trim_span(line);
-        char *val = oz_trim_span(eq + 1);
-        if (sec == 1)
-        {
-            if (is_elf_case_eq(key, "enabled"))
-                oz_subsys_enabled__ = (val[0] != '0');
-            else if (is_elf_case_eq(key, "allow_unprivileged"))
-                oz_allow_unpriv__ = (val[0] == '1');
-            else if (is_elf_case_eq(key, "require_hash"))
-                oz_require_hash__ = (val[0] != '0');
-        }
-        else if (sec == 2 && key[0] == '/' && oz_rule_cnt__ < OZ_MAX_RULES)
-        {
-            usize klen = strlen(key);
-            if (klen >= sizeof(oz_rules__[0].path_))
-                continue;
-            struct oz_rule *r = &oz_rules__[oz_rule_cnt__];
-            memset(r, 0, sizeof(*r));
-            memcpy(r->path_, key, klen + 1U);
-            r->is_prefix_ = (klen > 1 && key[klen - 1] == '/');
-            char *pipe = oz_find_ch(val, '|');
-            if (pipe)
+            if (!ini__parse_bool(val, &bval))
             {
-                *pipe = '\0';
-                char *meta = oz_trim_span(pipe + 1);
-                if (is_elf_case_prefix(meta, "sha256:"))
-                    r->has_hash_ = oz_parse_sha256_hex(oz_trim_span(meta + 7), r->sha256_);
+                ini__set_diag(diag, line, "invalid boolean for 'enabled': ", val);
+                return -err_inval;
             }
-            oz_parse_pledge_list(val, &r->apply_pledge_, &r->pledge_mask_);
-            oz_rule_cnt__++;
+            st->enabled_ = bval;
+            return 0;
         }
-    }
-}
-static bool oz_refresh_policy(bool *out_enabled, bool *out_allow_unpriv, bool *out_req_hash)
-{
-    if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
-    {
-        irq_flags_t cflags;
-        spin_lock_irqsave(&posix_cache_lock__, &cflags);
-        bool loaded = oz_loaded__;
-        if (loaded)
+        if (ini__case_eq(key, "allow_unprivileged"))
         {
-            *out_enabled = oz_subsys_enabled__;
-            *out_allow_unpriv = oz_allow_unpriv__;
-            *out_req_hash = oz_require_hash__;
+            if (!ini__parse_bool(val, &bval))
+            {
+                ini__set_diag(diag, line, "invalid boolean for 'allow_unprivileged': ", val);
+                return -err_inval;
+            }
+            st->allow_unpriv_ = bval;
+            return 0;
         }
-        spin_unlock_irqrestore(&posix_cache_lock__, cflags);
-        return loaded;
+        if (ini__case_eq(key, "require_hash"))
+        {
+            if (!ini__parse_bool(val, &bval))
+            {
+                ini__set_diag(diag, line, "invalid boolean for 'require_hash': ", val);
+                return -err_inval;
+            }
+            st->req_hash_ = bval;
+            return 0;
+        }
+        if (ini__case_eq(key, "virtual_root") || ini__case_eq(key, "path_translation"))
+        {
+            if (!val[0])
+            {
+                ini__set_diag(diag, line, "empty value for key: ", key);
+                return -err_inval;
+            }
+            return 0;
+        }
+        ini__set_diag(diag, line, "unknown [subsystem] key: ", key);
+        return -err_inval;
     }
+    if (ini__case_eq(sec, "omission_zone"))
+    {
+        if (key[0] != '/')
+        {
+            ini__set_diag(diag, line, "omission_zone path must start with '/': ", key);
+            return -err_inval;
+        }
+        usize klen = strlen(key);
+        if (klen >= sizeof(st->rules_[0].path_))
+        {
+            ini__set_diag(diag, line, "omission_zone path too long: ", key);
+            return -err_inval;
+        }
+        if (st->rule_cnt_ >= OZ_MAX_RULES)
+        {
+            ini__set_diag(diag, line, "omission_zone rule count exceeds limit", 0);
+            return -err_inval;
+        }
+        char vbuf[256];
+        if (strlen(val) >= sizeof(vbuf))
+        {
+            ini__set_diag(diag, line, "omission_zone rule value too long", 0);
+            return -err_inval;
+        }
+        strncpy(vbuf, val, sizeof(vbuf) - 1);
+        vbuf[sizeof(vbuf) - 1] = '\0';
+        struct oz_rule r;
+        memset(&r, 0, sizeof(r));
+        memcpy(r.path_, key, klen + 1U);
+        r.is_prefix_ = (klen > 1 && key[klen - 1] == '/');
+        char *pipe = oz_find_ch(vbuf, '|');
+        if (pipe)
+        {
+            *pipe = '\0';
+            char *meta = oz_trim_span(pipe + 1);
+            if (!is_elf_case_prefix(meta, "sha256:") || !oz_parse_sha256_hex(oz_trim_span(meta + 7), r.sha256_))
+            {
+                ini__set_diag(diag, line, "invalid omission_zone sha256 pin", 0);
+                return -err_inval;
+            }
+            r.has_hash_ = true;
+        }
+        int prc = oz_parse_pledge_list(vbuf, &r.apply_pledge_, &r.pledge_mask_, diag, line);
+        if (prc != 0)
+            return prc;
+        st->rules_[st->rule_cnt_++] = r;
+        return 0;
+    }
+    if (ini__case_eq(sec, "paths"))
+    {
+        if (key[0] != '/' || val[0] != '/')
+        {
+            ini__set_diag(diag, line, "[paths] entries must map '/src=/dst'", 0);
+            return -err_inval;
+        }
+        if (strlen(key) >= 64 || strlen(val) >= 128)
+        {
+            ini__set_diag(diag, line, "[paths] mapping exceeds max length", 0);
+            return -err_inval;
+        }
+        if (st->path_cnt_ < OZ_MAX_PATHS)
+        {
+            int idx = st->path_cnt_++;
+            strncpy(st->path_pfx_[idx], key, 63);
+            st->path_pfx_[idx][63] = '\0';
+            strncpy(st->path_tgt_[idx], val, 127);
+            st->path_tgt_[idx][127] = '\0';
+        }
+        return 0;
+    }
+    ini__set_diag(diag, line, "unknown section in posix.ini: ", sec);
+    return -err_inval;
+}
+static int oz_load_from_disk(struct oz_policy_state *out_st, struct ini_diag *out_diag)
+{
+    memset(out_st, 0, sizeof(*out_st));
+    out_st->enabled_ = true;
+    out_st->allow_unpriv_ = false;
+    out_st->req_hash_ = true;
     const char *ini_path = "/System/Configuration/posix.ini";
     struct stat ini_st;
-    if (!is_elf_ancestors_trusted(ini_path) ||
-        !is_elf_root_safe_node(ini_path, false, &ini_st) ||
-        ini_st.size_ == 0 || ini_st.size_ >= OZ_INI_MAX_BYTES)
-        return false;
-    irq_flags_t flags;
-    spin_lock_irqsave(&posix_cache_lock__, &flags);
-    bool hit = (oz_loaded__ && oz_ini_mtime__ == ini_st.mtime_ && oz_ini_size__ == ini_st.size_);
-    if (hit)
+    if (!is_elf_ancestors_trusted(ini_path) || !is_elf_root_safe_node(ini_path, false, &ini_st))
     {
-        *out_enabled = oz_subsys_enabled__;
-        *out_allow_unpriv = oz_allow_unpriv__;
-        *out_req_hash = oz_require_hash__;
-        spin_unlock_irqrestore(&posix_cache_lock__, flags);
-        return true;
+        ini__set_diag(out_diag, 0, "posix.ini missing or unsafe ownership/permissions", 0);
+        return -err_acces;
     }
-    spin_unlock_irqrestore(&posix_cache_lock__, flags);
+    if (ini_st.size_ == 0 || ini_st.size_ >= OZ_INI_MAX_BYTES)
+    {
+        ini__set_diag(out_diag, 0, "posix.ini empty or oversized", 0);
+        return -err_inval;
+    }
     usize cap = (usize)ini_st.size_ + 1U;
     char *raw = (char *)malloc_kern(cap);
     if (!raw)
-        return false;
+    {
+        ini__set_diag(out_diag, 0, "out of kernel memory reading posix.ini", 0);
+        return -err_nomem;
+    }
     int fd = vfs__open(ini_path, 0);
     if (fd < 0)
     {
         mfree_kern(raw);
-        return false;
+        ini__set_diag(out_diag, 0, "failed opening posix.ini", 0);
+        return -err_io;
     }
     u32 total = 0;
     while (total < ini_st.size_)
@@ -425,20 +486,57 @@ static bool oz_refresh_policy(bool *out_enabled, bool *out_allow_unpriv, bool *o
     }
     vfs__close(fd);
     raw[total] = '\0';
-    spin_lock_irqsave(&posix_cache_lock__, &flags);
-    if (!oz_loaded__ || oz_ini_mtime__ != ini_st.mtime_ || oz_ini_size__ != ini_st.size_)
-    {
-        oz_parse_ini_locked(raw);
-        oz_ini_mtime__ = ini_st.mtime_;
-        oz_ini_size__ = ini_st.size_;
-        oz_loaded__ = true;
-    }
-    *out_enabled = oz_subsys_enabled__;
-    *out_allow_unpriv = oz_allow_unpriv__;
-    *out_req_hash = oz_require_hash__;
-    spin_unlock_irqrestore(&posix_cache_lock__, flags);
+    int rc = ini__parse(raw, true, oz_ini_cb, out_st, out_diag);
     mfree_kern(raw);
-    return true;
+    return rc;
+}
+void posix__init_policy(void)
+{
+    struct oz_policy_state *tmp = (struct oz_policy_state *)malloc_kern(sizeof(*tmp));
+    if (!tmp)
+        return;
+    struct ini_diag diag;
+    int rc = oz_load_from_disk(tmp, &diag);
+    irq_flags_t flags;
+    spin_lock_irqsave(&posix_cache_lock__, &flags);
+    if (rc == 0)
+    {
+        oz_active__ = *tmp;
+    }
+    else
+    {
+        memset(&oz_active__, 0, sizeof(oz_active__));
+        oz_active__.enabled_ = true;
+        oz_active__.allow_unpriv_ = false;
+        oz_active__.req_hash_ = true;
+        serial__puts("\nkernel: posix.ini:");
+        serial__put_dec((u64)diag.line_);
+        serial__puts(": error: ");
+        serial__puts(diag.msg_);
+        serial__puts(" (strict fail-closed defaults active)\n");
+    }
+    oz_loaded__ = true;
+    int pcnt = oz_active__.path_cnt_;
+    spin_unlock_irqrestore(&posix_cache_lock__, flags);
+    if (rc == 0 && pcnt > 0)
+        path__set_posix_aliases(tmp->path_pfx_, tmp->path_tgt_, pcnt);
+    mfree_kern(tmp);
+}
+static bool oz_refresh_policy(bool *out_enabled, bool *out_allow_unpriv, bool *out_req_hash)
+{
+    if (!__atomic_load_n(&oz_loaded__, __ATOMIC_ACQUIRE))
+        posix__init_policy();
+    irq_flags_t flags;
+    spin_lock_irqsave(&posix_cache_lock__, &flags);
+    bool loaded = oz_loaded__;
+    if (loaded)
+    {
+        *out_enabled = oz_active__.enabled_;
+        *out_allow_unpriv = oz_active__.allow_unpriv_;
+        *out_req_hash = oz_active__.req_hash_;
+    }
+    spin_unlock_irqrestore(&posix_cache_lock__, flags);
+    return loaded;
 }
 static bool oz_hash_eq(const u8 a[32], const u8 b[32])
 {
@@ -612,20 +710,20 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
         bool found_rule = false;
         irq_flags_t flags;
         spin_lock_irqsave(&posix_cache_lock__, &flags);
-        for (int i = 0; i < oz_rule_cnt__; i++)
+        for (int i = 0; i < oz_active__.rule_cnt_; i++)
         {
-            if (oz_rules__[i].is_prefix_)
+            if (oz_active__.rules_[i].is_prefix_)
             {
-                if (!req_hash && is_elf_case_prefix(safe_exec_path, oz_rules__[i].path_))
+                if (!req_hash && is_elf_case_prefix(safe_exec_path, oz_active__.rules_[i].path_))
                 {
-                    match = oz_rules__[i];
+                    match = oz_active__.rules_[i];
                     found_rule = true;
                     break;
                 }
             }
-            else if (is_elf_case_eq(safe_exec_path, oz_rules__[i].path_))
+            else if (is_elf_case_eq(safe_exec_path, oz_active__.rules_[i].path_))
             {
-                match = oz_rules__[i];
+                match = oz_active__.rules_[i];
                 found_rule = true;
                 break;
             }
@@ -692,6 +790,93 @@ void elf__refresh_posix_perm(struct task *t)
         return;
     }
     t->is_posix_allowed_ = (allow_unpriv || t->is_posix_oz_) ? 1 : 0;
+}
+u64 sys_posix_ctrl_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg3;
+    int op = (int)arg1;
+    void *user_out = (void *)arg2;
+    if (!cur_task || !cur_task->is_ring3_)
+        return (u64)-err_perm;
+    if (op != POSIX_CTRL_STATUS && cur_task->euid_ != 0)
+        return (u64)-err_perm;
+    if (!user_out)
+        return (u64)-err_fault;
+    u32 user_sz = 0;
+    if (uaccess__from_user(&user_sz, user_out, sizeof(user_sz)) != 0)
+        return (u64)-err_fault;
+    if (user_sz == 0)
+        user_sz = (u32)sizeof(struct sys_posix_ctrl_res);
+    if (user_sz < sizeof(u32) || user_sz > 4096U)
+        return (u64)-err_inval;
+    extern int sys_tz_offset__;
+    extern int sys_time__reload_tz(struct ini_diag * out_diag, i32 * out_off);
+    struct sys_posix_ctrl_res res;
+    memset(&res, 0, sizeof(res));
+    usize to_copy = (user_sz < sizeof(res)) ? user_sz : sizeof(res);
+    res.size_ = (u32)to_copy;
+    if (op == POSIX_CTRL_STATUS)
+    {
+        if (!__atomic_load_n(&oz_loaded__, __ATOMIC_ACQUIRE))
+            posix__init_policy();
+        irq_flags_t f;
+        spin_lock_irqsave(&posix_cache_lock__, &f);
+        res.ok_ = 1U;
+        res.rule_cnt_ = (u32)oz_active__.rule_cnt_;
+        res.enabled_ = oz_active__.enabled_ ? 1U : 0U;
+        res.allow_unpriv_ = oz_active__.allow_unpriv_ ? 1U : 0U;
+        res.req_hash_ = oz_active__.req_hash_ ? 1U : 0U;
+        res.tz_offset_ = sys_tz_offset__;
+        spin_unlock_irqrestore(&posix_cache_lock__, f);
+        return (uaccess__to_user(user_out, &res, to_copy) != 0) ? (u64)-err_fault : 0ULL;
+    }
+    if (op == POSIX_CTRL_TZ_RELOAD)
+    {
+        struct ini_diag diag;
+        i32 new_off = sys_tz_offset__;
+        int rc = sys_time__reload_tz(&diag, &new_off);
+        res.ok_ = (rc == 0) ? 1U : 0U;
+        res.err_line_ = diag.line_;
+        res.tz_offset_ = new_off;
+        strncpy(res.err_msg_, diag.msg_, sizeof(res.err_msg_) - 1);
+        return (uaccess__to_user(user_out, &res, to_copy) != 0) ? (u64)-err_fault : 0ULL;
+    }
+    if (op != POSIX_CTRL_CHECK && op != POSIX_CTRL_RELOAD)
+        return (u64)-err_inval;
+    struct oz_policy_state *tmp = (struct oz_policy_state *)malloc_kern(sizeof(*tmp));
+    if (!tmp)
+        return (u64)-err_nomem;
+    struct ini_diag diag;
+    int rc = oz_load_from_disk(tmp, &diag);
+    if (rc == 0)
+    {
+        res.ok_ = 1U;
+        res.rule_cnt_ = (u32)tmp->rule_cnt_;
+        res.enabled_ = tmp->enabled_ ? 1U : 0U;
+        res.allow_unpriv_ = tmp->allow_unpriv_ ? 1U : 0U;
+        res.req_hash_ = tmp->req_hash_ ? 1U : 0U;
+        res.tz_offset_ = sys_tz_offset__;
+        if (op == POSIX_CTRL_RELOAD)
+        {
+            irq_flags_t f;
+            spin_lock_irqsave(&posix_cache_lock__, &f);
+            oz_active__ = *tmp;
+            oz_loaded__ = true;
+            int pcnt = oz_active__.path_cnt_;
+            spin_unlock_irqrestore(&posix_cache_lock__, f);
+            if (pcnt > 0)
+                path__set_posix_aliases(tmp->path_pfx_, tmp->path_tgt_, pcnt);
+        }
+    }
+    else
+    {
+        res.ok_ = 0U;
+        res.err_line_ = diag.line_;
+        res.tz_offset_ = sys_tz_offset__;
+        strncpy(res.err_msg_, diag.msg_, sizeof(res.err_msg_) - 1);
+    }
+    mfree_kern(tmp);
+    return (uaccess__to_user(user_out, &res, to_copy) != 0) ? (u64)-err_fault : 0ULL;
 }
 
 // end
