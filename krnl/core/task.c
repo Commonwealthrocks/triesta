@@ -1,10 +1,12 @@
 // task.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "core/task_internal.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
 #include "core/io.h"
 #include "core/lock.h"
+#include "core/wait.h"
+#include "drivers/loop.h"
 #include "core/gdt.h"
 #include "dlib/string.h"
 #include "fs/vfs.h"
@@ -191,6 +193,7 @@ struct task *mk_task(void (*entry_point)(), int is_ring3, u64 custom_stack, u64 
         new_task->sgid_ = 1000;
         new_task->sid_ = cur_task ? cur_task->sid_ : new_task->pid_;
         new_task->pgid_ = cur_task ? cur_task->pgid_ : new_task->pid_;
+        new_task->ctty_pty_id_ = cur_task ? cur_task->ctty_pty_id_ : -1;
         strncpy(new_task->username_, "user", 31);
         new_task->username_[31] = '\0';
     }
@@ -204,6 +207,7 @@ struct task *mk_task(void (*entry_point)(), int is_ring3, u64 custom_stack, u64 
         new_task->sgid_ = 0;
         new_task->sid_ = 0;
         new_task->pgid_ = 0;
+        new_task->ctty_pty_id_ = cur_task ? cur_task->ctty_pty_id_ : -1;
         strncpy(new_task->username_, "root", 31);
         new_task->username_[31] = '\0';
     }
@@ -368,7 +372,7 @@ void rm_task(struct task *t)
     }
     mfree_kern(t);
 }
-// locked; caller holds irq/global_task_lock ->
+// locked: caller holds irq/global_task_lock ->
 static struct task *reparent_find_parent__(struct task *exiting_task)
 {
     struct task *parent = 0;
@@ -386,6 +390,59 @@ static struct task *reparent_find_parent__(struct task *exiting_task)
     }
     return parent;
 }
+void task__terminate_cur(int exit_code, int exit_signal)
+{
+    if (!cur_task)
+    {
+        vmm__set_pml4(kern_pml4__);
+        extern struct wait_queue waitpid_wq;
+        wq__wake_all(&waitpid_wq);
+        task__unblock_all();
+        smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
+        while (1)
+            __asm__ __volatile__("sti\n\thlt\n\tcli");
+    }
+    for (int i = 0; i < MAX_FD; i++)
+    {
+        if (cur_task->fds_[i])
+        {
+            struct vfs_node *node = cur_task->fds_[i];
+            cur_task->fds_[i] = 0;
+            if (__sync_sub_and_fetch(&node->refcount_, 1) <= 0)
+            {
+                if (node->close_)
+                {
+                    vfs_close_fn cl = node->close_;
+                    node->close_ = 0;
+                    cl(node);
+                }
+                mfree_kern(node);
+            }
+        }
+    }
+    vmm__set_pml4(kern_pml4__);
+    if (fg_task__ == cur_task)
+        fg_task__ = 0;
+    if (kbd_wait_task__ == cur_task)
+        kbd_wait_task__ = 0;
+    loop__cleanup_task(cur_task->pid_);
+    struct task *parent = 0;
+    irq_flags_t pflags;
+    spin_lock_irqsave(&global_task_lock__, &pflags);
+    cur_task->exit_code_ = exit_code;
+    cur_task->exit_signal_ = exit_signal;
+    cur_task->state_ = _task_dead;
+    parent = reparent_find_parent__(cur_task);
+    spin_unlock_irqrestore(&global_task_lock__, pflags);
+    if (parent && parent != cur_task)
+        task__send_sig(parent, 17);
+    extern struct wait_queue waitpid_wq;
+    wq__wake_all(&waitpid_wq);
+    task__unblock_all();
+    smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
+    while (1)
+        __asm__ __volatile__("sti\n\thlt\n\tcli");
+}
 int task__send_sig(struct task *task, int signum)
 {
     if (!task || signum <= 0 || signum >= 32)
@@ -396,50 +453,29 @@ int task__send_sig(struct task *task, int signum)
         irq_restore(flags);
         return 0;
     }
-    if (signum == 9)
-    {
-        task->exit_code_ = 128 + 9;
-        task->state_ = _task_dead;
-        struct task *parent = reparent_find_parent__(task);
-        if (task->assigned_cpu_ != smp__fetch_cpu_id())
-            smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
-        task__unblock_all();
-        irq_restore(flags);
-        if (parent && parent != task)
-            task__send_sig(parent, 17);
-        return 0;
-    }
     void (*h)(int) = task->sig_handlers_[signum];
-    if (h == (void (*)(int))1)
+    if (signum != 9 && (h == (void (*)(int))1 || (h == 0 && !is_sig_fatal_default(signum))))
     {
         irq_restore(flags);
         return 0;
     }
-    if (h == 0)
+    bool is_fatal_dfl = (signum == 9) || (h == 0 && is_sig_fatal_default(signum));
+    if (task == cur_task && is_fatal_dfl)
     {
-        if (signum == 2 || signum == 15 || signum == 11 || signum == 9)
-        {
-            task->exit_code_ = 128 + signum;
-            task->state_ = _task_dead;
-            struct task *parent = reparent_find_parent__(task);
-            if (task->assigned_cpu_ != smp__fetch_cpu_id())
-                smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
-            task__unblock_all();
-            irq_restore(flags);
-            if (parent && parent != task)
-                task__send_sig(parent, 17);
-            return 0;
-        }
         irq_restore(flags);
+        task__terminate_cur(128 + signum, signum);
         return 0;
     }
     task->pending_signals_ |= (1U << signum);
+    if (signum == 9)
+        task->blocked_signals_ &= ~(1U << 9);
     __asm__ __volatile__("mfence" ::: "memory");
-    if (task->state_ == _task_blocked || task->state_ == _task_sleeping || task->state_ == _task_waiting)
+    if (task->state_ == _task_blocked ||
+        task->state_ == _task_sleeping ||
+        task->state_ == _task_waiting)
         task->state_ = _task_running;
     if (task->assigned_cpu_ != smp__fetch_cpu_id())
         smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
-    task__unblock_all();
     irq_restore(flags);
     return 0;
 }
@@ -460,7 +496,9 @@ int task__send_sig_pid(int pid, int signum)
         if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
             return -err_acces;
     }
-    irq_flags_t flags = irq_save();
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    struct task *target = 0;
     if (task_queue__)
     {
         struct task *curr = task_queue__;
@@ -471,17 +509,22 @@ int task__send_sig_pid(int pid, int signum)
                 if (cur_task && cur_task->is_ring3_ &&
                     cur_task->euid_ != 0 && cur_task->uid_ != curr->uid_)
                 {
-                    irq_restore(flags);
+                    spin_unlock_irqrestore(&global_task_lock__, flags);
                     return -err_acces;
                 }
-                irq_restore(flags);
-                return task__send_sig(curr, signum);
+                target = curr;
+                break;
             }
             curr = curr->global_next_;
         } while (curr != task_queue__);
     }
-    irq_restore(flags);
-    return -err_srch;
+    if (!target)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        return -err_srch;
+    }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    return task__send_sig(target, signum);
 }
 int task__kill_pid(int pid)
 {
