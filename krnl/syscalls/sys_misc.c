@@ -137,10 +137,14 @@ u64 sys_poweroff_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_acces;
     if (arg1 == 1)
     {
-        serial__puts("\nkernel: rebooting via 8042 reset...\n");
+        serial__puts("\nkernel: rebooting via ACPI/8042 reset...\n");
+        extern bool acpi__reboot(void);
+        acpi__reboot();
         kern__reboot();
     }
     serial__puts("\nkernel: powering off via ACPI...\n");
+    extern bool acpi__shutdown(void);
+    acpi__shutdown();
     outw(0x604, 0x2000);
     outw(0xB004, 0x2000);
     outw(0x4004, 0x3400);
@@ -206,6 +210,40 @@ u64 sys_uname_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__to_user(dst, &kbuf, sizeof(kbuf)) != 0)
         return (u64)-err_fault;
     return 0;
+}
+u64 sys_mount_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        return (u64)-err_perm;
+    char dev[64];
+    char target[256];
+    char fstype[32];
+    isize dlen = uaccess__str_from_user(dev, (const char *)arg1, sizeof(dev));
+    if (dlen < 0)
+        return (u64)dlen;
+    isize tlen = uaccess__str_from_user(target, (const char *)arg2, sizeof(target));
+    if (tlen < 0)
+        return (u64)tlen;
+    fstype[0] = '\0';
+    if (arg3 != 0)
+    {
+        isize flen = uaccess__str_from_user(fstype, (const char *)arg3, sizeof(fstype));
+        if (flen < 0)
+            return (u64)flen;
+    }
+    return (u64)vfs__mount_blkdev(dev, target, fstype);
+}
+u64 sys_umount_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        return (u64)-err_perm;
+    char target[256];
+    isize tlen = uaccess__str_from_user(target, (const char *)arg1, sizeof(target));
+    if (tlen < 0)
+        return (u64)tlen;
+    return (u64)vfs__unmount(target);
 }
 
 // end
