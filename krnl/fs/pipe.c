@@ -1,5 +1,5 @@
 // pipe.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "pipe.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -7,7 +7,7 @@
 #include "core/wait.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
-#define PIPE_BUF_SIZE 16384
+#define PIPE_BUF_SIZE 65536
 struct pipe_buf
 {
     smp_spinlock_t lock__;
