@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 18/11/2026
+// last updated: 20/11/2026
 #include "devfs.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -365,11 +365,12 @@ static int dev__open_node(struct vfs_mount *mount, const char *path, int flags, 
         int pty_id = cur_task->ctty_pty_id_;
         if (pty_id < 0)
         {
-            for (int fi = 0; fi < 3; fi++)
+            struct vfs_node **cfds = task__fds(cur_task);
+            for (int fi = 0; cfds && fi < 3; fi++)
             {
-                if (cur_task->fds_[fi] && cur_task->fds_[fi]->is_pty_ == 2 && cur_task->fds_[fi]->ptr_)
+                if (cfds[fi] && cfds[fi]->is_pty_ == 2 && cfds[fi]->ptr_)
                 {
-                    struct pty_pair *p = (struct pty_pair *)cur_task->fds_[fi]->ptr_;
+                    struct pty_pair *p = (struct pty_pair *)cfds[fi]->ptr_;
                     pty_id = p->id_;
                     break;
                 }
