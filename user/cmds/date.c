@@ -1,9 +1,10 @@
 // date.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <triesta_types.h>
+#include "cmd_common.h"
 int main(int argc, char **argv)
 {
     bool is_short = false;
@@ -11,22 +12,23 @@ int main(int argc, char **argv)
     {
         if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "/t") == 0 || strcmp(argv[i], "/T") == 0)
             is_short = true;
-        else if (strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "/h") == 0)
+        else if (is_help_flag(argv[i]))
         {
-            printf("usage: date [options]\n\n");
-            printf("Options:\n");
-            printf("  -t, /t          Display date in short format\n");
-            printf("  -h, /?, --help  Show this help message\n\n");
+            static const char *const usage[] = {"date [options]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-t, /t, /T", "display date in short format"},
+                {"-h, --help, /?, /h", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"date", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             return 0;
         }
     }
     struct rtc_time t;
     if (!getdate(&t))
     {
-        printf("\033[31mdate:\033[0m Could not read real time clock.\n\n");
+        cmd__err("date", "could not read RTC");
         return 1;
     }
-    // Zeller's congruence for day of week
     int m = t.month;
     int y = t.year;
     if (m < 3)
@@ -44,11 +46,11 @@ int main(int argc, char **argv)
     if (is_short)
     {
         printf("%s %02d/%02d/%04d\n", day_str, t.month, t.day, t.year);
+        cmd__tty_gap();
         return 0;
     }
-    printf("\n");
-    printf(" \033[36mDate:\033[0m %s %s %02d %04d\n", day_str, month_str, t.day, t.year);
-    printf(" \033[32mTime:\033[0m %02d:%02d:%02d\n\n", t.hour, t.minute, t.second);
+    printf("date: %s %s %02d %04d\n", day_str, month_str, t.day, t.year);
+    printf("time: %02d:%02d:%02d\n\n", t.hour, t.minute, t.second);
     return 0;
 }
 
