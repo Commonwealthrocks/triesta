@@ -1,5 +1,5 @@
 // unistd_fd.c
-// last updated: 27/11/2026
+// last updated: 29/11/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -421,9 +421,13 @@ int fcntl(int fd, int cmd, ...)
         track_fd_dup(fd, rc);
     return rc;
 }
-int ioctl(int fd, unsigned long request, void *arg)
+int ioctl(int fd, unsigned long request, ...)
 {
-    return (int)syscall3(SYS_IOCTL, (i64)fd, (i64)request, (i64)arg);
+    va_list ap;
+    va_start(ap, request);
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+    return (int)__syscall_ret(syscall3(SYS_IOCTL, (i64)fd, (i64)request, (i64)arg));
 }
 int isatty(int fd)
 {
@@ -459,6 +463,25 @@ int fsync(int fd)
         return -1;
     }
     syscall0(SYS_SYNC);
+    return 0;
+}
+int fdatasync(int fd)
+{
+    return fsync(fd);
+}
+int flock(int fd, int operation)
+{
+    if (fd < 0)
+    {
+        errno = EBADF;
+        return -1;
+    }
+    int base = operation & ~4;
+    if (base != 1 && base != 2 && base != 8)
+    {
+        errno = EINVAL;
+        return -1;
+    }
     return 0;
 }
 ssize_t pread(int fd, void *buf, size_t count, off_t offset)
