@@ -121,7 +121,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++)
     {
         const char *a = argv[i];
-        if (strcmp(a, "/?") == 0 || strcmp(a, "--help") == 0 || strcmp(a, "/h") == 0 || strcmp(a, "/help") == 0)
+        if (strcmp(a, "--help") == 0 || cmd__match_slash(a, "?") || cmd__match_slash_ci(a, "h") || cmd__match_slash_ci(a, "help"))
         {
             print_help();
             return 0;
@@ -131,7 +131,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(a, "/s") == 0 || strcmp(a, "/S") == 0 || strcmp(a, "-r") == 0 || strcmp(a, "--recursive") == 0)
+        if (cmd__match_slash_ci(a, "s") || strcmp(a, "-r") == 0 || strcmp(a, "--recursive") == 0)
         {
             is_recursive = true;
             continue;
