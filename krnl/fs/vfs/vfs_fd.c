@@ -1,11 +1,13 @@
 // vfs_fd.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
 #include "drivers/terminal.h"
 #include "exec/elf.h"
 #include "fs/devfs.h"
+#include "fs/epoll.h"
+#include "fs/flock.h"
 #include "mm/heap.h"
 #include "core/lock.h"
 #define FD_STD_CLOSED 0x80U
@@ -82,6 +84,8 @@ void vfs__rel_node(struct vfs_node *node)
         return;
     if (__sync_sub_and_fetch(&node->refcount_, 1) <= 0)
     {
+        epoll__on_node_release(node);
+        flock__on_node_release(node);
         struct vfs_mount *mnt = node->mount_;
         node->mount_ = 0;
         if (node->close_)
@@ -170,6 +174,8 @@ void vfs__close(int fd)
     fds[fd] = 0;
     fd_flags[fd] = (fd <= 2) ? (u8)FD_STD_CLOSED : 0;
     spin_unlock_irqrestore(&fd_lock__, flags);
+    if (cur_task)
+        flock__on_fd_close(node, cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_);
     vfs__rel_node(node);
 }
 int vfs__dup2(int oldfd, int newfd)
@@ -228,7 +234,11 @@ int vfs__dup2(int oldfd, int newfd)
     if (con_fallback)
         vfs__rel_node(con_fallback);
     if (replaced)
+    {
+        if (cur_task)
+            flock__on_fd_close(replaced, cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_);
         vfs__rel_node(replaced);
+    }
     return newfd;
 }
 int vfs__dup_min(int oldfd, int minfd, int cloexec)
