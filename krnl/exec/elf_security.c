@@ -1,5 +1,5 @@
 // elf_security.c
-// last updated: 13/12/2026
+// last updated: 21/12/2026
 #include "elf_internal.h"
 #include "dlib/string.h"
 static bool is_elf_prefix(const char *s, const char *prefix)
@@ -115,7 +115,7 @@ void elf__check_setuid_stat(const char *path, const struct stat *st_opt, bool ha
         suid = euid;
     }
     int cur_euid = cred ? cred->euid_ : 0;
-    bool is_sec = (euid != uid || euid != cur_euid);
+    bool is_sec = (euid != uid || euid != cur_euid || (cred && cred->egid_ != cred->gid_));
     if (out_euid)
         *out_euid = euid;
     if (out_suid)
@@ -165,15 +165,7 @@ bool is_elf_trusted_sys_bin(const char *safe_exec_path, struct stat *out_st)
         return false;
     if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
         return false;
-    bool is_in_trusted_dir =
-        is_elf_case_prefix(safe_exec_path, "/system/commands/") ||
-        is_elf_case_prefix(safe_exec_path, "/system/server/") ||
-        is_elf_case_prefix(safe_exec_path, "/system/posix/") ||
-        is_elf_case_prefix(safe_exec_path, "/system/libraries/gcc/") ||
-        is_elf_case_prefix(safe_exec_path, "/system/libraries/gnu_binutils/") ||
-        is_elf_case_eq(safe_exec_path, "/system/shell.elf") ||
-        is_elf_case_eq(safe_exec_path, "/system/init.elf") ||
-        is_elf_case_eq(safe_exec_path, "/system/asi.elf");
+    bool is_in_trusted_dir = is_elf_case_prefix(safe_exec_path, "/system/commands/") || is_elf_case_prefix(safe_exec_path, "/system/server/") || is_elf_case_prefix(safe_exec_path, "/system/posix/") || is_elf_case_prefix(safe_exec_path, "/system/libraries/gcc/") || is_elf_case_prefix(safe_exec_path, "/system/libraries/gnu_binutils/") || is_elf_case_eq(safe_exec_path, "/system/shell.elf") || is_elf_case_eq(safe_exec_path, "/system/init.elf") || is_elf_case_eq(safe_exec_path, "/system/asi.elf");
     if (!is_in_trusted_dir)
         return false;
     if (!is_elf_ancestors_trusted(safe_exec_path))
