@@ -1,5 +1,5 @@
 // userdel.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <ini.h>
 #include <stdio.h>
@@ -96,14 +96,14 @@ int main(int argc, char **argv)
     const char *target_user = NULL;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
+        if (is_help_flag(argv[i]))
         {
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--remove") == 0 || strcmp(argv[i], "--remove-home") == 0 || strcmp(argv[i], "/r") == 0 || strcmp(argv[i], "/s") == 0)
+        if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--remove") == 0 || strcmp(argv[i], "--remove-home") == 0 || cmd__match_slash_ci(argv[i], "r") || cmd__match_slash_ci(argv[i], "s"))
             should_rm_home = true;
-        else if (argv[i][0] != '-' && argv[i][0] != '/')
+        else if (!is_switch_or_flag(argv[i]))
             target_user = argv[i];
     }
     if (!target_user)
