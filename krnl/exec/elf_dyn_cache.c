@@ -1,5 +1,5 @@
 // elf_dyn_cache.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -7,6 +7,25 @@ static struct shared_lib_cache_entry *shared_lib_cache__[MAX_CACHED_SHARED_LIBS]
 static smp_spinlock_t shared_lib_cache_lock__ = SMP_SPINLOCK_INIT;
 static u64 shared_lib_use_seq__ = 0;
 static u64 dyn_ino_bloom__ = 0;
+static u64 dyn_zero_page__ = 0;
+static u64 ensure_dyn_zero_page(void)
+{
+    u64 zp = __atomic_load_n(&dyn_zero_page__, __ATOMIC_ACQUIRE);
+    if (zp)
+        return zp;
+    void *pg = pmm__malloc_page();
+    if (!pg)
+        return 0;
+    pmm__inc_ref((u64)pg);
+    u64 expected = 0;
+    if (!__atomic_compare_exchange_n(&dyn_zero_page__, &expected, (u64)pg, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    {
+        pmm__mfree_page(pg);
+        pmm__mfree_page(pg);
+        return expected;
+    }
+    return (u64)pg;
+}
 static inline u64 dyn_ino_bloom_bit(u32 dev, u64 ino)
 {
     u32 h = ((u32)ino * 2654435761U) ^ (dev * 2246822519U);
@@ -86,8 +105,8 @@ void mfree_shared_cache_entry(struct shared_lib_cache_entry *entry)
         {
             if (entry->pages_[i].ro_phys_)
                 pmm__mfree_page((void *)entry->pages_[i].ro_phys_);
-            if (entry->pages_[i].rw_template_)
-                mfree_kern(entry->pages_[i].rw_template_);
+            if (entry->pages_[i].rw_phys_)
+                pmm__mfree_page((void *)entry->pages_[i].rw_phys_);
         }
         mfree_kern(entry->pages_);
     }
@@ -175,7 +194,7 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(struct vfs_node *node, cons
                 pages[pos].rel_vaddr_ = pv;
                 pages[pos].flags_ = seg_flags;
                 pages[pos].ro_phys_ = 0;
-                pages[pos].rw_template_ = 0;
+                pages[pos].rw_phys_ = 0;
                 num_pages++;
             }
         }
@@ -265,7 +284,6 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(struct vfs_node *node, cons
         mfree_kern(temp_phys);
         return 0;
     }
-    bool has_rw_err = false;
     for (int p = 0; p < num_pages; p++)
     {
         if (!(pages[p].flags_ & PAGE_WRITE))
@@ -286,26 +304,25 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(struct vfs_node *node, cons
             }
             if (is_nonzero)
             {
-                pages[p].rw_template_ = (u8 *)malloc_kern(4096);
-                if (!pages[p].rw_template_)
-                    has_rw_err = true;
-                else
-                    memcpy(pages[p].rw_template_, (const void *)temp_phys[p], 4096);
+                pages[p].rw_phys_ = temp_phys[p];
             }
-            pmm__mfree_page((void *)temp_phys[p]);
+            else
+            {
+                pmm__mfree_page((void *)temp_phys[p]);
+            }
         }
     }
     mfree_kern(temp_phys);
     struct shared_lib_cache_entry *entry =
         (struct shared_lib_cache_entry *)malloc_kern(sizeof(struct shared_lib_cache_entry));
-    if (!entry || has_rw_err)
+    if (!entry)
     {
         for (int p = 0; p < num_pages; p++)
         {
             if (pages[p].ro_phys_)
                 pmm__mfree_page((void *)pages[p].ro_phys_);
-            if (pages[p].rw_template_)
-                mfree_kern(pages[p].rw_template_);
+            if (pages[p].rw_phys_)
+                pmm__mfree_page((void *)pages[p].rw_phys_);
         }
         mfree_kern(pages);
         if (entry)
@@ -414,6 +431,7 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(struct vfs_node *node, cons
 }
 int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *entry, const char *lib_name, int slot_idx, u64 lib_base, struct loaded_shared_lib *out_lib, struct needed_req *needed_queue, int *queue_len, int queue_cap, struct elf_init_fini_info *out_initfini)
 {
+    u64 zero_pg = ensure_dyn_zero_page();
     for (int p = 0; p < entry->num_pages_; p++)
     {
         const struct cached_lib_page *cp = &entry->pages_[p];
@@ -434,7 +452,7 @@ int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *e
             }
             else
             {
-                u64 phys = (u64)pmm__malloc_page();
+                u64 phys = (u64)pmm__malloc_page_raw();
                 if (!phys)
                     return -err_nomem;
                 memcpy((void *)phys, (const void *)cp->ro_phys_, 4096);
@@ -447,17 +465,29 @@ int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *e
         }
         else
         {
-            u64 phys = (u64)pmm__malloc_page();
-            if (!phys)
-                return -err_nomem;
-            if (cp->rw_template_)
-                memcpy((void *)phys, cp->rw_template_, 4096);
-            else
-                memset((void *)phys, 0, 4096);
-            if (!vmm__map_page(pml4, curr_vaddr, phys, cp->flags_))
+            u64 cow_src = cp->rw_phys_ ? cp->rw_phys_ : zero_pg;
+            if (cow_src && pmm__fetch_ref(cow_src) < 60000U)
             {
-                pmm__mfree_page((void *)phys);
-                return -err_nomem;
+                pmm__inc_ref(cow_src);
+                u64 cow_flags = (cp->flags_ & ~PAGE_WRITE) | PAGE_COW;
+                if (!vmm__map_page(pml4, curr_vaddr, cow_src, cow_flags))
+                {
+                    pmm__mfree_page((void *)cow_src);
+                    return -err_nomem;
+                }
+            }
+            else
+            {
+                u64 phys = cp->rw_phys_ ? (u64)pmm__malloc_page_raw() : (u64)pmm__malloc_page();
+                if (!phys)
+                    return -err_nomem;
+                if (cp->rw_phys_)
+                    memcpy((void *)phys, (const void *)cp->rw_phys_, 4096);
+                if (!vmm__map_page(pml4, curr_vaddr, phys, cp->flags_))
+                {
+                    pmm__mfree_page((void *)phys);
+                    return -err_nomem;
+                }
             }
         }
     }
