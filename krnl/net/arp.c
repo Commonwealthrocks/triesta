@@ -11,16 +11,22 @@ struct arp_entry
     u32 ip_;
     u8 mac_[6];
     bool is_valid_;
+    bool is_static_;
 };
 static struct arp_entry arp_cache__[ARP_CACHE_SIZE];
+static u32 arp_pending_ip__ = 0;
 // locked: caller must hold net_raw_lock__ ->
-static void add_arp_cache__(u32 ip, const u8 *mac)
+static void add_arp_cache__(u32 ip, const u8 *mac, bool is_static)
 {
     for (int i = 0; i < ARP_CACHE_SIZE; i++)
     {
         if (arp_cache__[i].is_valid_ && arp_cache__[i].ip_ == ip)
         {
+            if (arp_cache__[i].is_static_ && !is_static)
+                return;
             memcpy(arp_cache__[i].mac_, mac, 6);
+            if (is_static)
+                arp_cache__[i].is_static_ = true;
             return;
         }
     }
@@ -31,12 +37,21 @@ static void add_arp_cache__(u32 ip, const u8 *mac)
             arp_cache__[i].ip_ = ip;
             memcpy(arp_cache__[i].mac_, mac, 6);
             arp_cache__[i].is_valid_ = true;
+            arp_cache__[i].is_static_ = is_static;
             return;
         }
     }
-    arp_cache__[0].ip_ = ip;
-    memcpy(arp_cache__[0].mac_, mac, 6);
-    arp_cache__[0].is_valid_ = true;
+    for (int i = 0; i < ARP_CACHE_SIZE; i++)
+    {
+        if (!arp_cache__[i].is_static_)
+        {
+            arp_cache__[i].ip_ = ip;
+            memcpy(arp_cache__[i].mac_, mac, 6);
+            arp_cache__[i].is_valid_ = true;
+            arp_cache__[i].is_static_ = is_static;
+            return;
+        }
+    }
 }
 // locked: caller must hold net_raw_lock__ ->
 static bool grp_arp_cache__(u32 ip, u8 *out_mac)
@@ -54,11 +69,14 @@ static bool grp_arp_cache__(u32 ip, u8 *out_mac)
 void arp__init(void)
 {
     for (int i = 0; i < ARP_CACHE_SIZE; i++)
+    {
         arp_cache__[i].is_valid_ = false;
+        arp_cache__[i].is_static_ = false;
+    }
     u8 gw_mac[6] = {0x52, 0x55, 0x0A, 0x00, 0x02, 0x02};
-    add_arp_cache__(IP4(10, 0, 2, 2), gw_mac);
+    add_arp_cache__(IP4(10, 0, 2, 2), gw_mac, true);
     u8 dns_mac[6] = {0x52, 0x55, 0x0A, 0x00, 0x02, 0x03};
-    add_arp_cache__(IP4(10, 0, 2, 3), dns_mac);
+    add_arp_cache__(IP4(10, 0, 2, 3), dns_mac, true);
 }
 void arp__recv(const void *payload, u16 len)
 {
@@ -74,8 +92,9 @@ void arp__recv(const void *payload, u16 len)
     u16 op = net__ntohs(hdr->opcode_);
     if (op == 2)
     {
-        if (hdr->sender_ip_ != 0 && hdr->sender_ip_ != 0xFFFFFFFFU)
-            add_arp_cache__(hdr->sender_ip_, hdr->sender_mac_);
+        if (hdr->sender_ip_ != 0 && hdr->sender_ip_ != 0xFFFFFFFFU &&
+            hdr->sender_ip_ == arp_pending_ip__)
+            add_arp_cache__(hdr->sender_ip_, hdr->sender_mac_, false);
     }
     else if (op == 1 && hdr->target_ip_ == net__fetch_ip())
     {
@@ -113,18 +132,21 @@ int arp__resolve(u32 target_ip, u8 *out_mac)
     memset(req.target_mac_, 0, 6);
     req.target_ip_ = target_ip;
     u8 bcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    arp_pending_ip__ = target_ip;
     net__send_eth(bcast_mac, ETH_TYPE_ARP, &req, sizeof(req));
     for (int tries = 0; tries < 5000; tries++)
     {
         net__poll();
         if (grp_arp_cache__(target_ip, out_mac))
         {
+            arp_pending_ip__ = 0;
             net__unlock(flags);
             return 0;
         }
         for (volatile int d = 0; d < 100; d++)
             __asm__ volatile("pause");
     }
+    arp_pending_ip__ = 0;
     net__unlock(flags);
     return -err_timedout;
 }
