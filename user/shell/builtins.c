@@ -551,31 +551,58 @@ static int expand__find_arith_end(const char *s, int start)
     }
     return -1;
 }
+static void expand__append_val_n(char *out_buf, int *out_o, int max_out, const char *s, int slen, bool is_in_double)
+{
+    if (!s || slen <= 0)
+        return;
+    bool is_posix = (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH);
+    const char *raw_ifs = getenv("IFS");
+    const char *eff_ifs = raw_ifs ? raw_ifs : " \t\n";
+    for (int k = 0; k < slen && *out_o < max_out - 1; k++)
+    {
+        char c = s[k];
+        if (c == SHELL_CTL_ESC || c == SHELL_CTL_DELIM)
+        {
+            if (*out_o < max_out - 2)
+            {
+                out_buf[(*out_o)++] = SHELL_CTL_ESC;
+                out_buf[(*out_o)++] = c;
+            }
+            continue;
+        }
+        if (is_in_double)
+        {
+            if ((c == '"' || c == '\\' || c == '\'' || c == '$' || c == '`' ||
+                 (!shell_posix_mode__ && c == '%')) &&
+                *out_o < max_out - 2)
+                out_buf[(*out_o)++] = SHELL_CTL_ESC;
+            if (*out_o < max_out - 1)
+                out_buf[(*out_o)++] = c;
+            continue;
+        }
+        if (eff_ifs[0] && strchr(eff_ifs, c) != NULL)
+        {
+            if (c == ' ' || c == '\t' || c == '\n')
+                out_buf[(*out_o)++] = c;
+            else
+                out_buf[(*out_o)++] = SHELL_CTL_DELIM;
+            continue;
+        }
+        bool should_esc = (c == '\\' || c == '"' || c == '\'' || c == '$' || c == '`' ||
+                           (!shell_posix_mode__ && c == '%'));
+        if (!should_esc && (is_posix || raw_ifs) && (c == ' ' || c == '\t' || c == '\n'))
+            should_esc = true;
+        if (should_esc && *out_o < max_out - 2)
+            out_buf[(*out_o)++] = SHELL_CTL_ESC;
+        if (*out_o < max_out - 1)
+            out_buf[(*out_o)++] = c;
+    }
+}
 static void expand__append_val(char *out_buf, int *out_o, int max_out, const char *s, bool is_in_double)
 {
     if (!s)
         return;
-    bool is_esc_unquoted = (!is_in_double && (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH));
-    const char *ifs = is_esc_unquoted ? getenv("IFS") : NULL;
-    for (int k = 0; s[k] && *out_o < max_out - 1; k++)
-    {
-        char c = s[k];
-        if (is_in_double && (c == '"' || c == '\\' || c == '$' || c == '`'))
-        {
-            if (*out_o < max_out - 2)
-                out_buf[(*out_o)++] = '\\';
-        }
-        else if (is_esc_unquoted)
-        {
-            bool should_esc = (c == '\\' || c == '"' || c == '\'');
-            if (!should_esc && ifs && (c == ' ' || c == '\t' || c == '\n') && strchr(ifs, c) == NULL)
-                should_esc = true;
-            if (should_esc && *out_o < max_out - 2)
-                out_buf[(*out_o)++] = '\\';
-        }
-        if (*out_o < max_out - 1)
-            out_buf[(*out_o)++] = c;
-    }
+    expand__append_val_n(out_buf, out_o, max_out, s, (int)strlen(s), is_in_double);
 }
 static void expand__append_quoted_argv(char *out_buf, int *out_o, int max_out)
 {
@@ -586,18 +613,34 @@ static void expand__append_quoted_argv(char *out_buf, int *out_o, int max_out)
         if (*out_o < max_out - 1)
             out_buf[(*out_o)++] = '"';
         const char *s = shell_pos_argv__[p] ? shell_pos_argv__[p] : "";
-        for (int k = 0; s[k] && *out_o < max_out - 2; k++)
-        {
-            if (s[k] == '"' || s[k] == '\\' || s[k] == '$' || s[k] == '`')
-                out_buf[(*out_o)++] = '\\';
-            if (*out_o < max_out - 1)
-                out_buf[(*out_o)++] = s[k];
-        }
+        expand__append_val(out_buf, out_o, max_out, s, true);
         if (*out_o < max_out - 1)
             out_buf[(*out_o)++] = '"';
     }
 }
-static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int max_out)
+static void expand__append_in_double_argv(char *out_buf, int *out_o, int max_out)
+{
+    for (int p = 0; p < shell_pos_argc__; p++)
+    {
+        if (p > 0 && *out_o < max_out - 3)
+        {
+            out_buf[(*out_o)++] = '"';
+            out_buf[(*out_o)++] = ' ';
+            out_buf[(*out_o)++] = '"';
+        }
+        expand__append_val(out_buf, out_o, max_out, shell_pos_argv__[p], true);
+    }
+}
+static void expand__append_joined_argv(char *out_buf, int *out_o, int max_out)
+{
+    for (int p = 0; p < shell_pos_argc__; p++)
+    {
+        if (p > 0 && *out_o < max_out - 1)
+            out_buf[(*out_o)++] = ' ';
+        expand__append_str(out_buf, out_o, max_out, shell_pos_argv__[p]);
+    }
+}
+static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int max_out, bool is_quote_argv)
 {
     if (expr[0] == '#' && expr[1] != '\0')
     {
@@ -623,8 +666,8 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
         while (is_ident_char(expr[k]))
             k++;
     }
-    char varname[64];
-    int vlen = (k < 63) ? k : 63;
+    char varname[SHELL_VARNAME_MAX];
+    int vlen = (k < SHELL_VARNAME_MAX - 1) ? k : (SHELL_VARNAME_MAX - 1);
     memcpy(varname, expr, (usize)vlen);
     varname[vlen] = '\0';
     const char *val = NULL;
@@ -662,11 +705,16 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
     {
         if (*op == '+' && !is_unset && strcmp(op + 1, "\"$@\"") == 0)
         {
-            expand__append_quoted_argv(out_buf, out_o, max_out);
+            if (is_quote_argv)
+                expand__append_quoted_argv(out_buf, out_o, max_out);
+            else
+                expand__append_joined_argv(out_buf, out_o, max_out);
             return;
         }
-        char word_exp[1024];
-        shell__expand_word(op + 1, word_exp, (int)sizeof(word_exp));
+        char *word_exp = (char *)malloc(SHELL_LINE_MAX);
+        if (!word_exp)
+            return;
+        shell__expand_word(op + 1, word_exp, SHELL_LINE_MAX);
         if (*op == '-')
             expand__append_str(out_buf, out_o, max_out, is_unset ? word_exp : val);
         else if (*op == '=')
@@ -698,6 +746,7 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
             if (!is_unset)
                 expand__append_str(out_buf, out_o, max_out, word_exp);
         }
+        free(word_exp);
         return;
     }
     if (!check_empty && (*op == '%' || *op == '#'))
@@ -741,34 +790,38 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
         else
         {
             int start_keep = 0;
-            char tmp[1024];
-            if (is_longest)
+            char *tmp = (char *)malloc(SHELL_LINE_MAX);
+            if (tmp)
             {
-                for (int p = len; p >= 0; p--)
+                if (is_longest)
                 {
-                    int cl = (p < (int)sizeof(tmp) - 1) ? p : (int)sizeof(tmp) - 1;
-                    memcpy(tmp, val, (usize)cl);
-                    tmp[cl] = '\0';
-                    if (is_glob_match(pat, tmp))
+                    for (int p = len; p >= 0; p--)
                     {
-                        start_keep = p;
-                        break;
+                        int cl = (p < SHELL_LINE_MAX - 1) ? p : (SHELL_LINE_MAX - 1);
+                        memcpy(tmp, val, (usize)cl);
+                        tmp[cl] = '\0';
+                        if (is_glob_match(pat, tmp))
+                        {
+                            start_keep = p;
+                            break;
+                        }
                     }
                 }
-            }
-            else
-            {
-                for (int p = 0; p <= len; p++)
+                else
                 {
-                    int cl = (p < (int)sizeof(tmp) - 1) ? p : (int)sizeof(tmp) - 1;
-                    memcpy(tmp, val, (usize)cl);
-                    tmp[cl] = '\0';
-                    if (is_glob_match(pat, tmp))
+                    for (int p = 0; p <= len; p++)
                     {
-                        start_keep = p;
-                        break;
+                        int cl = (p < SHELL_LINE_MAX - 1) ? p : (SHELL_LINE_MAX - 1);
+                        memcpy(tmp, val, (usize)cl);
+                        tmp[cl] = '\0';
+                        if (is_glob_match(pat, tmp))
+                        {
+                            start_keep = p;
+                            break;
+                        }
                     }
                 }
+                free(tmp);
             }
             expand__append_str(out_buf, out_o, max_out, val + start_keep);
         }
@@ -827,6 +880,20 @@ static void cmdsub__run(const char *subcmd, char *out_buf, int *out_o, int max_o
     while (*out_o > start_o && (out_buf[*out_o - 1] == '\n' || out_buf[*out_o - 1] == '\r'))
         (*out_o)--;
 }
+static void cmdsub__run_escaped(const char *subcmd, char *out_buf, int *out_o, int max_out, bool is_in_double)
+{
+    char *raw = (char *)malloc((usize)max_out);
+    if (!raw)
+    {
+        cmdsub__run(subcmd, out_buf, out_o, max_out);
+        return;
+    }
+    int raw_len = 0;
+    cmdsub__run(subcmd, raw, &raw_len, max_out);
+    raw[raw_len] = '\0';
+    expand__append_val_n(out_buf, out_o, max_out, raw, raw_len, is_in_double);
+    free(raw);
+}
 void shell__expand_cmdsub(const char *in, char *out_buf, int max_out)
 {
     if (!out_buf || max_out <= 0)
@@ -838,32 +905,56 @@ void shell__expand_cmdsub(const char *in, char *out_buf, int max_out)
     }
     int i = 0;
     int o = 0;
-    bool in_single = false;
-    bool in_double = false;
+    bool is_in_single = false;
+    bool is_in_double = false;
     while (in[i] && o < max_out - 1)
     {
-        if (!in_double && in[i] == '\'')
+        if (in[i] == SHELL_CTL_ESC && in[i + 1])
         {
-            in_single = !in_single;
+            if (o < max_out - 2)
+            {
+                out_buf[o++] = in[i++];
+                out_buf[o++] = in[i++];
+            }
+            else
+                break;
+            continue;
+        }
+        if (in[i] == SHELL_CTL_DELIM)
+        {
             out_buf[o++] = in[i++];
             continue;
         }
-        if (!in_single && in[i] == '"')
-        {
-            in_double = !in_double;
-            out_buf[o++] = in[i++];
-            continue;
-        }
-        if (in_single)
-        {
-            out_buf[o++] = in[i++];
-            continue;
-        }
-        if (in[i] == '\\' && (in[i + 1] == '$' || in[i + 1] == '`'))
+        if (!is_in_single && !is_in_double && in[i] == '\\' && in[i + 1] && is_shell_escape_char(in[i + 1]))
         {
             out_buf[o++] = in[i++];
             if (o < max_out - 1)
                 out_buf[o++] = in[i++];
+            continue;
+        }
+        if (is_in_double && in[i] == '\\' &&
+            (in[i + 1] == '"' || in[i + 1] == '\\' || in[i + 1] == '$' || in[i + 1] == '`'))
+        {
+            out_buf[o++] = in[i++];
+            if (o < max_out - 1)
+                out_buf[o++] = in[i++];
+            continue;
+        }
+        if (!is_in_double && in[i] == '\'')
+        {
+            is_in_single = !is_in_single;
+            out_buf[o++] = in[i++];
+            continue;
+        }
+        if (!is_in_single && in[i] == '"')
+        {
+            is_in_double = !is_in_double;
+            out_buf[o++] = in[i++];
+            continue;
+        }
+        if (is_in_single)
+        {
+            out_buf[o++] = in[i++];
             continue;
         }
         if (in[i] == '$' && in[i + 1] == '(' && in[i + 2] == '(')
@@ -888,7 +979,7 @@ void shell__expand_cmdsub(const char *in, char *out_buf, int max_out)
                 {
                     memcpy(subcmd, in + i + 2, (usize)slen);
                     subcmd[slen] = '\0';
-                    cmdsub__run(subcmd, out_buf, &o, max_out);
+                    cmdsub__run_escaped(subcmd, out_buf, &o, max_out, is_in_double);
                     free(subcmd);
                 }
                 i = end + 1;
@@ -914,12 +1005,13 @@ void shell__expand_cmdsub(const char *in, char *out_buf, int max_out)
                     int p = 0;
                     for (int k = i + 1; k < end; k++)
                     {
-                        if (in[k] == '\\' && (in[k + 1] == '`' || in[k + 1] == '\\' || in[k + 1] == '$'))
+                        if (in[k] == '\\' && (in[k + 1] == '`' || in[k + 1] == '\\' || in[k + 1] == '$' ||
+                                              (is_in_double && in[k + 1] == '"')))
                             k++;
                         subcmd[p++] = in[k];
                     }
                     subcmd[p] = '\0';
-                    cmdsub__run(subcmd, out_buf, &o, max_out);
+                    cmdsub__run_escaped(subcmd, out_buf, &o, max_out, is_in_double);
                     free(subcmd);
                 }
                 i = end + 1;
@@ -941,37 +1033,75 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
     }
     int i = 0;
     int o = 0;
-    bool in_single = false;
-    bool in_double = false;
+    bool is_in_single = false;
+    bool is_in_double = false;
     while (in[i] && o < max_out - 1)
     {
-        if (!in_double && in[i] == '\'')
+        if (in[i] == SHELL_CTL_ESC && in[i + 1])
         {
-            in_single = !in_single;
+            if (o < max_out - 2)
+            {
+                out_buf[o++] = in[i++];
+                out_buf[o++] = in[i++];
+            }
+            else
+                break;
+            continue;
+        }
+        if (in[i] == SHELL_CTL_DELIM)
+        {
             out_buf[o++] = in[i++];
             continue;
         }
-        if (!in_single && !in_double && in[i] == '"' && in[i + 1] == '$' && in[i + 2] == '@' && in[i + 3] == '"')
+        if (!is_in_single && !is_in_double && in[i] == '\\' && in[i + 1] && is_shell_escape_char(in[i + 1]))
+        {
+            if (in[i + 1] == '$' || (!shell_posix_mode__ && in[i + 1] == '%'))
+            {
+                out_buf[o++] = in[i + 1];
+                i += 2;
+                continue;
+            }
+            out_buf[o++] = in[i++];
+            if (o < max_out - 1)
+                out_buf[o++] = in[i++];
+            continue;
+        }
+        if (is_in_double && in[i] == '\\' &&
+            (in[i + 1] == '"' || in[i + 1] == '\\' || in[i + 1] == '$' || in[i + 1] == '`' ||
+             (!shell_posix_mode__ && in[i + 1] == '%')))
+        {
+            if (in[i + 1] == '$' || (!shell_posix_mode__ && in[i + 1] == '%'))
+            {
+                out_buf[o++] = in[i + 1];
+                i += 2;
+                continue;
+            }
+            out_buf[o++] = in[i++];
+            if (o < max_out - 1)
+                out_buf[o++] = in[i++];
+            continue;
+        }
+        if (!is_in_double && in[i] == '\'')
+        {
+            is_in_single = !is_in_single;
+            out_buf[o++] = in[i++];
+            continue;
+        }
+        if (!is_in_single && !is_in_double && in[i] == '"' && in[i + 1] == '$' && in[i + 2] == '@' && in[i + 3] == '"')
         {
             expand__append_quoted_argv(out_buf, &o, max_out);
             i += 4;
             continue;
         }
-        if (!in_single && in[i] == '"')
+        if (!is_in_single && in[i] == '"')
         {
-            in_double = !in_double;
+            is_in_double = !is_in_double;
             out_buf[o++] = in[i++];
             continue;
         }
-        if (in_single)
+        if (is_in_single)
         {
             out_buf[o++] = in[i++];
-            continue;
-        }
-        if (in[i] == '\\' && (in[i + 1] == '$' || in[i + 1] == '%'))
-        {
-            out_buf[o++] = in[i + 1];
-            i += 2;
             continue;
         }
         if (in[i] == '$' && in[i + 1] == '(' && in[i + 2] == '(')
@@ -997,7 +1127,7 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             expand__append_int(out_buf, &o, max_out, shell_last_exit__);
             i += 2;
         }
-        else if (in[i] == '%' && strncmp(&in[i], "%ERRORLEVEL%", 12) == 0)
+        else if (!shell_posix_mode__ && in[i] == '%' && strncmp(&in[i], "%ERRORLEVEL%", 12) == 0)
         {
             expand__append_int(out_buf, &o, max_out, shell_last_exit__);
             i += 12;
@@ -1012,21 +1142,9 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             expand__append_int(out_buf, &o, max_out, shell_pos_argc__);
             i += 2;
         }
-        else if (in[i] == '$' && in[i + 1] == '@' && in_double)
+        else if (in[i] == '$' && in[i + 1] == '@' && is_in_double)
         {
-            for (int p = 0; p < shell_pos_argc__; p++)
-            {
-                if (p > 0)
-                {
-                    if (o < max_out - 3)
-                    {
-                        out_buf[o++] = '"';
-                        out_buf[o++] = ' ';
-                        out_buf[o++] = '"';
-                    }
-                }
-                expand__append_val(out_buf, &o, max_out, shell_pos_argv__[p], true);
-            }
+            expand__append_in_double_argv(out_buf, &o, max_out);
             i += 2;
         }
         else if (in[i] == '$' && (in[i + 1] == '@' || in[i + 1] == '*'))
@@ -1035,14 +1153,14 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             {
                 if (p > 0 && o < max_out - 1)
                     out_buf[o++] = ' ';
-                expand__append_val(out_buf, &o, max_out, shell_pos_argv__[p], in_double);
+                expand__append_val(out_buf, &o, max_out, shell_pos_argv__[p], is_in_double);
             }
             i += 2;
         }
         else if (in[i] == '$' && in[i + 1] >= '0' && in[i + 1] <= '9')
         {
             char nm[2] = {in[i + 1], '\0'};
-            expand__append_val(out_buf, &o, max_out, expand__lookup_param(nm), in_double);
+            expand__append_val(out_buf, &o, max_out, expand__lookup_param(nm), is_in_double);
             i += 2;
         }
         else if (in[i] == '$' && in[i + 1] == '{')
@@ -1056,9 +1174,12 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
                     elen = (int)sizeof(expr) - 1;
                 memcpy(expr, in + i + 2, (usize)elen);
                 expr[elen] = '\0';
-                if (!in_double && strstr(expr, "+\"$@\"") != NULL)
+                if (strstr(expr, "+\"$@\"") != NULL)
                 {
-                    expand__brace_expr(expr, out_buf, &o, max_out);
+                    if (!is_in_double)
+                        expand__brace_expr(expr, out_buf, &o, max_out, true);
+                    else if (expand__lookup_param("1"))
+                        expand__append_in_double_argv(out_buf, &o, max_out);
                 }
                 else
                 {
@@ -1066,9 +1187,9 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
                     if (tmp)
                     {
                         int to = 0;
-                        expand__brace_expr(expr, tmp, &to, SHELL_LINE_MAX);
+                        expand__brace_expr(expr, tmp, &to, SHELL_LINE_MAX, false);
                         tmp[to] = '\0';
-                        expand__append_val(out_buf, &o, max_out, tmp, in_double);
+                        expand__append_val(out_buf, &o, max_out, tmp, is_in_double);
                         free(tmp);
                     }
                 }
@@ -1085,17 +1206,17 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             int end = start;
             while (is_ident_char(in[end]))
                 end++;
-            char varname[64];
+            char varname[SHELL_VARNAME_MAX];
             int vlen = end - start;
-            if (vlen > 63)
-                vlen = 63;
+            if (vlen >= SHELL_VARNAME_MAX)
+                vlen = SHELL_VARNAME_MAX - 1;
             strncpy(varname, &in[start], (usize)vlen);
             varname[vlen] = '\0';
             char lnbuf[32];
-            expand__append_val(out_buf, &o, max_out, expand__lookup_var(varname, lnbuf), in_double);
+            expand__append_val(out_buf, &o, max_out, expand__lookup_var(varname, lnbuf), is_in_double);
             i = end;
         }
-        else if (in[i] == '%' && is_ident_start(in[i + 1]))
+        else if (!shell_posix_mode__ && in[i] == '%' && is_ident_start(in[i + 1]))
         {
             int start = i + 1;
             int end = start;
@@ -1103,10 +1224,10 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
                 end++;
             if (in[end] == '%')
             {
-                char varname[64];
+                char varname[SHELL_VARNAME_MAX];
                 int vlen = end - start;
-                if (vlen > 63)
-                    vlen = 63;
+                if (vlen >= SHELL_VARNAME_MAX)
+                    vlen = SHELL_VARNAME_MAX - 1;
                 strncpy(varname, &in[start], (usize)vlen);
                 varname[vlen] = '\0';
                 char lnbuf[32];
@@ -1253,7 +1374,7 @@ void shell__expand_heredoc(const char *in, char *out_buf, int max_out)
                     elen = (int)sizeof(expr) - 1;
                 memcpy(expr, in + i + 2, (usize)elen);
                 expr[elen] = '\0';
-                expand__brace_expr(expr, out_buf, &o, max_out);
+                expand__brace_expr(expr, out_buf, &o, max_out, false);
                 i = end + 1;
             }
             else
@@ -1267,10 +1388,10 @@ void shell__expand_heredoc(const char *in, char *out_buf, int max_out)
             int end = start;
             while (is_ident_char(in[end]))
                 end++;
-            char varname[64];
+            char varname[SHELL_VARNAME_MAX];
             int vlen = end - start;
-            if (vlen > 63)
-                vlen = 63;
+            if (vlen >= SHELL_VARNAME_MAX)
+                vlen = SHELL_VARNAME_MAX - 1;
             strncpy(varname, &in[start], (usize)vlen);
             varname[vlen] = '\0';
             char lnbuf[32];
@@ -1447,7 +1568,7 @@ void shell__expand_word(const char *in, char *out_buf, int max_out)
                     elen = (int)sizeof(expr) - 1;
                 memcpy(expr, in + i + 2, (usize)elen);
                 expr[elen] = '\0';
-                expand__brace_expr(expr, out_buf, &o, max_out);
+                expand__brace_expr(expr, out_buf, &o, max_out, false);
                 i = end + 1;
             }
             else
@@ -1461,10 +1582,10 @@ void shell__expand_word(const char *in, char *out_buf, int max_out)
             int end = start;
             while (is_ident_char(in[end]))
                 end++;
-            char varname[64];
+            char varname[SHELL_VARNAME_MAX];
             int vlen = end - start;
-            if (vlen > 63)
-                vlen = 63;
+            if (vlen >= SHELL_VARNAME_MAX)
+                vlen = SHELL_VARNAME_MAX - 1;
             strncpy(varname, &in[start], (usize)vlen);
             varname[vlen] = '\0';
             char lnbuf[32];
