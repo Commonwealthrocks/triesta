@@ -1,5 +1,5 @@
 // wc.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -13,11 +13,11 @@ static void print_help(void)
 {
     static const char *const usage[] = {"wc [options] [file...]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-l, /l, /lines", "print newline counts"},
-        {"-w, /w, /words", "print word counts"},
-        {"-c, /c, /bytes", "print byte counts"},
-        {"-m, /m, /chars", "print character counts"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-l, --lines", "print newline counts"},
+        {"-w, --words", "print word counts"},
+        {"-c, --bytes", "print byte counts"},
+        {"-m, --chars", "print character counts"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"wc", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -87,14 +87,12 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (!end_opts && (cmd__match_slash_ci(arg, "l") || cmd__match_slash_ci(arg, "lines") || strcmp(arg, "--lines") == 0))
+        if (!end_opts && strcmp(arg, "--lines") == 0)
             show_l = true;
-        else if (!end_opts && (cmd__match_slash_ci(arg, "w") || cmd__match_slash_ci(arg, "words") || strcmp(arg, "--words") == 0))
+        else if (!end_opts && strcmp(arg, "--words") == 0)
             show_w = true;
-        else if (!end_opts && (cmd__match_slash_ci(arg, "c") || cmd__match_slash_ci(arg, "bytes") || strcmp(arg, "--bytes") == 0 || cmd__match_slash_ci(arg, "m") || cmd__match_slash_ci(arg, "chars") || strcmp(arg, "--chars") == 0))
+        else if (!end_opts && (strcmp(arg, "--bytes") == 0 || strcmp(arg, "--chars") == 0))
             show_c = true;
-        else if (!end_opts && cmd__match_slash_ci(arg, "lwc"))
-            show_l = show_w = show_c = true;
         else if (!end_opts && arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
         {
             bool ok = true;
