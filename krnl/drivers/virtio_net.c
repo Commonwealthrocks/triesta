@@ -1,5 +1,5 @@
 // virtio_net.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "virtio_net.h"
 #include "netdev.h"
 #include "pci.h"
@@ -79,6 +79,7 @@ struct vnet_ctx
     struct vnet_queue rxq_;
     struct vnet_queue txq_;
     u16 tx_cur_;
+    bool tx_in_flight_[VNET_MAX_Q];
     bool is_msix_;
     smp_spinlock_t lock_;
 };
@@ -162,6 +163,18 @@ static bool vnet__setup_queue(u16 io_base, u16 q_idx, struct vnet_queue *q, bool
     outl(io_base + VIO_REG_Q_ADDR, (u32)((u64)mem >> 12));
     return true;
 }
+static void vnet__reclaim_tx_locked(struct vnet_ctx *c)
+{
+    __asm__ __volatile__("lfence" ::: "memory");
+    while (c->txq_.last_used_ != c->txq_.used_->idx_)
+    {
+        u16 u_slot = (u16)(c->txq_.last_used_ % c->txq_.hw_size_);
+        u32 done_id = c->txq_.used_->ring_[u_slot].id_;
+        if (done_id < (u32)c->txq_.size_)
+            c->tx_in_flight_[done_id] = false;
+        c->txq_.last_used_++;
+    }
+}
 static int vnet__send(void *ctx, const void *data, u16 len)
 {
     struct vnet_ctx *c = (struct vnet_ctx *)ctx;
@@ -169,8 +182,25 @@ static int vnet__send(void *ctx, const void *data, u16 len)
         return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&c->lock_, &flags);
-    u16 idx = c->tx_cur_;
-    c->tx_cur_ = (u16)((idx + 1U) % c->txq_.size_);
+    vnet__reclaim_tx_locked(c);
+    int chosen = -1;
+    for (u16 step = 0; step < c->txq_.size_; step++)
+    {
+        u16 cand = (u16)((c->tx_cur_ + step) % c->txq_.size_);
+        if (!c->tx_in_flight_[cand])
+        {
+            chosen = (int)cand;
+            c->tx_cur_ = (u16)((cand + 1U) % c->txq_.size_);
+            break;
+        }
+    }
+    if (chosen < 0)
+    {
+        spin_unlock_irqrestore(&c->lock_, flags);
+        return -err_again;
+    }
+    u16 idx = (u16)chosen;
+    c->tx_in_flight_[idx] = true;
     u8 *buf = c->txq_.bufs_[idx];
     memset(buf, 0, sizeof(struct vnet_hdr));
     memcpy(buf + sizeof(struct vnet_hdr), data, len);
@@ -187,11 +217,9 @@ static int vnet__send(void *ctx, const void *data, u16 len)
     u64 start = tsc__fetch_us();
     while (tsc__fetch_us() - start < 500000ULL)
     {
-        __asm__ __volatile__("lfence" ::: "memory");
-        u16 cur_used = c->txq_.used_->idx_;
-        if ((u16)(cur_used - c->txq_.last_used_) != 0)
+        vnet__reclaim_tx_locked(c);
+        if (!c->tx_in_flight_[idx])
         {
-            c->txq_.last_used_ = cur_used;
             completed = true;
             break;
         }
