@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 05/12/2026
+// last updated: 06/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -53,6 +53,9 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
     int uerr = -err_acces;
     if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
         return (u64)uerr;
+    char safe_exec[256];
+    if (vfs__resolve_canon(kpath, true, safe_exec, (int)sizeof(safe_exec)) == 0 && is_vfs_path_noexec(safe_exec))
+        return (u64)-err_acces;
     struct task *child = elf__load_exec(kpath, kargs);
     if (!child)
         return (u64)-err_noexec;
