@@ -1,5 +1,5 @@
 // fat32.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "fs/fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -301,7 +301,7 @@ static bool is_fat32_resolve_path_ex__(struct fat32_fs_info *fs, const char *pat
             token[token_idx] = '\0';
             if (!is_fat32_grp_dir_ex__(fs, current_cluster, token, &current_cluster, &file_size, &file_attr, &file_ino, 0, 0))
                 return false;
-            if (current_cluster == 0)
+            if (current_cluster == 0 || !(file_attr & FAT_ATTR_DIRECTORY))
                 return false;
             token_idx = 0;
         }
