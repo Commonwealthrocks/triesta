@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 05/12/2026
+// last updated: 09/12/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -70,10 +70,24 @@ void exception_handler(struct exc_regs *regs)
         u64 cur_heap = task__heap_end(cur_task);
         bool is_stack = (cr2 >= (0x8000000000ULL - 0x800000ULL) && cr2 < 0x8000000000ULL);
         bool is_heap = (cur_heap > 0x800000000ULL && cr2 >= 0x800000000ULL && cr2 < cur_heap);
-        if ((is_stack || is_heap) && (regs->err_code_ & 1) == 0)
+        if ((regs->err_code_ & 1) == 0 && cr2 >= 0x400000000ULL && cr2 < 0x8000000000ULL)
         {
-            if (vmm__alloc_demand_page((u64 *)cur_task->cr3_, cr2))
-                return;
+            bool is_exec_fault = (regs->err_code_ & 16) != 0;
+            if ((is_stack || is_heap) && !is_exec_fault)
+            {
+                if (vmm__alloc_demand_page((u64 *)cur_task->cr3_, cr2))
+                    return;
+            }
+            else if (cur_task->vm_)
+            {
+                u64 lazy_flags = 0;
+                bool is_wr_fault = (regs->err_code_ & 2) != 0;
+                if (has_mmap_lazy_vma(cur_task->vm_, cr2 & ~0xFFFULL, &lazy_flags, is_wr_fault, is_exec_fault))
+                {
+                    if (vmm__try_alloc_demand_page((u64 *)cur_task->cr3_, cr2, lazy_flags))
+                        return;
+                }
+            }
         }
     }
     if (regs->exc_num_ == 14 && (regs->cs_ & 3) == 0 && cur_task && cur_task->uaccess_recover_rip_)
