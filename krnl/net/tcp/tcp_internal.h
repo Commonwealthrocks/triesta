@@ -1,14 +1,14 @@
 // tcp_internal.h
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "net/tcp.h"
 #include "net/net.h"
 #include "posix/errno.h"
 #include "crypto/random.h"
 #include "core/task.h"
-#define MAX_TCP_SOCKETS 32
-#define TCP_RX_BUF_SIZE 16384
-#define TCP_TX_BUF_SIZE 16384
+#define MAX_TCP_SOCKETS 256
+#define TCP_RX_BUF_SIZE 32768
+#define TCP_TX_BUF_SIZE 32768
 enum tcp_state
 {
     _tcp_closed = 0,
