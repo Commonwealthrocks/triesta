@@ -1,5 +1,5 @@
 // ini.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -279,6 +279,20 @@ static bool is_valid_ini_token(const char *s, bool is_key, bool is_section)
     }
     return true;
 }
+static int ini__read_all_fd(int fd, char *buf, int cap)
+{
+    int total = 0;
+    while (total < cap)
+    {
+        int n = read(fd, (u8 *)(buf + total), (u32)(cap - total));
+        if (n < 0)
+            return -err_io;
+        if (n == 0)
+            break;
+        total += n;
+    }
+    return total;
+}
 int ini_set_string(const char *path, const char *section, const char *key, const char *value)
 {
     if (!path || !section || !key || !value || section[0] == '\0' || key[0] == '\0')
@@ -292,7 +306,7 @@ int ini_set_string(const char *path, const char *section, const char *key, const
     int len = 0;
     if (fd >= 0)
     {
-        len = read(fd, (u8 *)content__, sizeof(content__) - 1024);
+        len = ini__read_all_fd(fd, content__, (int)sizeof(content__) - 1024);
         close(fd);
         if (len < 0)
         {
@@ -395,7 +409,7 @@ int ini_delete_section(const char *path, const char *section)
         ini__unlock();
         return -err_noent;
     }
-    int len = read(fd, (u8 *)content__, sizeof(content__) - 1024);
+    int len = ini__read_all_fd(fd, content__, (int)sizeof(content__) - 1024);
     close(fd);
     if (len < 0)
     {
