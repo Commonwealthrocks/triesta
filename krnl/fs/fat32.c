@@ -1,11 +1,11 @@
 // fat32.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
 #include "core/lock.h"
 #include "dlib/string.h"
-#include "drivers/ata.h"
+#include "drivers/blkdev.h"
 #include "mm/heap.h"
 #include "path_handler.h"
 #include "vfs.h"
@@ -49,7 +49,7 @@ static u32 fat32__fetch_next_cluster(u32 cluster)
     u32 fat_off = (cluster * 4) % bpb__.bytes_per_sector_;
     if (cached_fat_sec__ != fat_sec)
     {
-        ata__read_sects(cur_drive__, fat_sec, 1, fat_sec_buf__);
+        blk__read_sects(cur_drive__, fat_sec, 1, fat_sec_buf__, false);
         cached_fat_sec__ = fat_sec;
     }
     u32 next_cluster = *((u32 *)(fat_sec_buf__ + fat_off));
@@ -59,7 +59,7 @@ int fat32__init(int drive)
 {
     cur_drive__ = drive;
     u8 boot_sector[512];
-    if (ata__read_sects(cur_drive__, 0, 1, boot_sector) != 0)
+    if (blk__read_sects(cur_drive__, 0, 1, boot_sector, false) != 0)
         return -err_io;
     for (usize i = 0; i < sizeof(struct fat32_bpb); i++)
         ((u8 *)&bpb__)[i] = boot_sector[i];
@@ -134,7 +134,7 @@ static u32 fat32__grp_dir(u32 dir_cluster, const char *target_name, u32 *out_siz
         u32 lba = fat32__cluster_to_lba(current_cluster);
         for (int s = 0; s < bpb__.sectors_per_cluster_; s++)
         {
-            ata__read_sects(cur_drive__, lba + (u32)s, 1, sector_buf);
+            blk__read_sects(cur_drive__, lba + (u32)s, 1, sector_buf, false);
             for (int i = 0; i < bpb__.bytes_per_sector_; i += 32)
             {
                 struct fat32_dir_entry *entry = (struct fat32_dir_entry *)(sector_buf + i);
@@ -253,7 +253,7 @@ int fat32__read_file(const char *path, u8 *out_buf)
     while (current_cluster < 0x0FFFFFF8U && bytes_read < file_size)
     {
         u32 lba = fat32__cluster_to_lba(current_cluster);
-        ata__read_sects(cur_drive__, lba, bpb__.sectors_per_cluster_, cluster_buf);
+        blk__read_sects(cur_drive__, lba, bpb__.sectors_per_cluster_, cluster_buf, false);
         u32 rem = file_size - bytes_read;
         u32 to_copy = (rem < cluster_size) ? rem : cluster_size;
         memcpy(out_buf + bytes_read, cluster_buf, to_copy);
@@ -276,7 +276,7 @@ int fat32__list_root(struct fat32_dir_entry **out_entries)
     while (current_cluster < 0x0FFFFFF8U)
     {
         u32 lba = fat32__cluster_to_lba(current_cluster);
-        ata__read_sects(cur_drive__, lba, bpb__.sectors_per_cluster_, cluster_buf);
+        blk__read_sects(cur_drive__, lba, bpb__.sectors_per_cluster_, cluster_buf, false);
         for (int i = 0; i < bpb__.sectors_per_cluster_ * bpb__.bytes_per_sector_; i += 32)
         {
             struct fat32_dir_entry *entry = (struct fat32_dir_entry *)(cluster_buf + i);
@@ -403,7 +403,7 @@ int fat32__list_dir(const char *path, struct fat32_dirent_info *out_entries, int
         u32 lba = fat32__cluster_to_lba(current_cluster);
         for (int s = 0; s < bpb__.sectors_per_cluster_; s++)
         {
-            ata__read_sects(cur_drive__, lba + (u32)s, 1, sector_buf);
+            blk__read_sects(cur_drive__, lba + (u32)s, 1, sector_buf, false);
             for (int i = 0; i < bpb__.bytes_per_sector_; i += 32)
             {
                 struct fat32_dir_entry *entry = (struct fat32_dir_entry *)(sector_buf + i);
