@@ -1,0 +1,21 @@
+NAME
+    attrib - display or change TriestaOS / Ext2 file attribute flags
+
+SYNOPSIS
+    attrib [+/-R] [+/-I] [+/-A] [+/-H] [+/-S] [+/-D] <file...>
+
+DESCRIPTION
+    Displays or modifies per-inode file flags stored on Ext2 and RamFS:
+      R   Read-Only (blocks opening for write or truncation)
+      I   Immutable (root-only: blocks write, truncate, unlink, rename, chmod)
+      A   Append-Only (root-only: writes append only, blocks truncate/unlink)
+      H   Hidden
+      S   System
+      D   No-Dump
+
+EXAMPLES
+    attrib notes.txt
+    attrib +R secret.txt
+    attrib -R secret.txt
+    krnl attrib +I /System/Configuration/users.ini
+
