@@ -1,5 +1,5 @@
 // in.h
-// last updated: 28/11/2026
+// last updated: 27/12/2026
 #pragma once
 #include <sys/socket.h>
 #define IPPROTO_IP 0
@@ -14,7 +14,9 @@
 #define IPPORT_RESERVED 1024
 #define INET_ADDRSTRLEN 16
 #define INET6_ADDRSTRLEN 46
+#define IP_TOS 1
 #define IP_TTL 2
+#define IP_OPTIONS 4
 #define IP_MULTICAST_IF 32
 #define IP_MULTICAST_TTL 33
 #define IP_MULTICAST_LOOP 34
@@ -30,11 +32,13 @@
 #define IPV6_MULTICAST_LOOP 19
 #define IPV6_ADD_MEMBERSHIP 20
 #define IPV6_DROP_MEMBERSHIP 21
+#define IPV6_V6ONLY 26
 struct in6_addr
 {
     uint8_t s6_addr[16];
 };
 extern const struct in6_addr in6addr_any;
+extern const struct in6_addr in6addr_loopback;
 struct sockaddr_in6
 {
     sa_family_t sin6_family;
@@ -71,5 +75,29 @@ struct group_source_req
 #define IN6ADDR_LOOPBACK_INIT \
     {                         \
         {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}
+#define IN6_IS_ADDR_UNSPECIFIED(a) \
+    (((const uint8_t *)(a))[0] == 0 && ((const uint8_t *)(a))[1] == 0 && ((const uint8_t *)(a))[2] == 0 && ((const uint8_t *)(a))[3] == 0 && \
+     ((const uint8_t *)(a))[4] == 0 && ((const uint8_t *)(a))[5] == 0 && ((const uint8_t *)(a))[6] == 0 && ((const uint8_t *)(a))[7] == 0 && \
+     ((const uint8_t *)(a))[8] == 0 && ((const uint8_t *)(a))[9] == 0 && ((const uint8_t *)(a))[10] == 0 && ((const uint8_t *)(a))[11] == 0 && \
+     ((const uint8_t *)(a))[12] == 0 && ((const uint8_t *)(a))[13] == 0 && ((const uint8_t *)(a))[14] == 0 && ((const uint8_t *)(a))[15] == 0)
+#define IN6_IS_ADDR_LOOPBACK(a) \
+    (((const uint8_t *)(a))[0] == 0 && ((const uint8_t *)(a))[1] == 0 && ((const uint8_t *)(a))[2] == 0 && ((const uint8_t *)(a))[3] == 0 && \
+     ((const uint8_t *)(a))[4] == 0 && ((const uint8_t *)(a))[5] == 0 && ((const uint8_t *)(a))[6] == 0 && ((const uint8_t *)(a))[7] == 0 && \
+     ((const uint8_t *)(a))[8] == 0 && ((const uint8_t *)(a))[9] == 0 && ((const uint8_t *)(a))[10] == 0 && ((const uint8_t *)(a))[11] == 0 && \
+     ((const uint8_t *)(a))[12] == 0 && ((const uint8_t *)(a))[13] == 0 && ((const uint8_t *)(a))[14] == 0 && ((const uint8_t *)(a))[15] == 1)
+#define IN6_IS_ADDR_MULTICAST(a) (((const uint8_t *)(a))[0] == 0xFF)
+#define IN6_IS_ADDR_LINKLOCAL(a) \
+    (((const uint8_t *)(a))[0] == 0xFE && (((const uint8_t *)(a))[1] & 0xC0) == 0x80)
+#define IN6_IS_ADDR_SITELOCAL(a) \
+    (((const uint8_t *)(a))[0] == 0xFE && (((const uint8_t *)(a))[1] & 0xC0) == 0xC0)
+#define IN6_IS_ADDR_V4MAPPED(a) \
+    (((const uint8_t *)(a))[0] == 0 && ((const uint8_t *)(a))[1] == 0 && ((const uint8_t *)(a))[2] == 0 && ((const uint8_t *)(a))[3] == 0 && \
+     ((const uint8_t *)(a))[4] == 0 && ((const uint8_t *)(a))[5] == 0 && ((const uint8_t *)(a))[6] == 0 && ((const uint8_t *)(a))[7] == 0 && \
+     ((const uint8_t *)(a))[8] == 0 && ((const uint8_t *)(a))[9] == 0 && ((const uint8_t *)(a))[10] == 0xFF && ((const uint8_t *)(a))[11] == 0xFF)
+#define IN6_IS_ADDR_V4COMPAT(a) \
+    (((const uint8_t *)(a))[0] == 0 && ((const uint8_t *)(a))[1] == 0 && ((const uint8_t *)(a))[2] == 0 && ((const uint8_t *)(a))[3] == 0 && \
+     ((const uint8_t *)(a))[4] == 0 && ((const uint8_t *)(a))[5] == 0 && ((const uint8_t *)(a))[6] == 0 && ((const uint8_t *)(a))[7] == 0 && \
+     ((const uint8_t *)(a))[8] == 0 && ((const uint8_t *)(a))[9] == 0 && ((const uint8_t *)(a))[10] == 0 && ((const uint8_t *)(a))[11] == 0 && \
+     !(((const uint8_t *)(a))[12] == 0 && ((const uint8_t *)(a))[13] == 0 && ((const uint8_t *)(a))[14] == 0 && ((const uint8_t *)(a))[15] <= 1))
 
 // end
