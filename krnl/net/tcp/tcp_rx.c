@@ -1,7 +1,38 @@
 // tcp_rx.c
-// last updated: 15/12/2026
+// last updated: 17/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
+// locked: caller must hold net_raw_lock__ ->
+static void tcp__accept_rx_data(struct tcp_socket *sock, const u8 *data, u16 data_len, u32 seq)
+{
+    if (data_len == 0)
+        return;
+    if (seq == sock->ack_num_)
+    {
+        if (sock->is_shut_rd_)
+        {
+            sock->ack_num_ += (u32)data_len;
+            tcp__send_seg(sock, TCP_ACK, 0, 0);
+            return;
+        }
+        int accepted = 0;
+        for (int i = 0; i < data_len; i++)
+        {
+            int next_tail = (sock->rx_tail_ + 1) % TCP_RX_BUF_SIZE;
+            if (next_tail == sock->rx_head_)
+                break;
+            sock->rx_buf_[sock->rx_tail_] = data[i];
+            sock->rx_tail_ = next_tail;
+            accepted++;
+        }
+        sock->ack_num_ += (u32)accepted;
+        tcp__send_seg(sock, TCP_ACK, 0, 0);
+    }
+    else
+    {
+        tcp__send_seg(sock, TCP_ACK, 0, 0);
+    }
+}
 void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
 {
     if (!tcp_sockets__)
@@ -122,7 +153,7 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         sock->so_error_ = (sock->state_ == _tcp_syn_sent) ? err_connrefused : err_connreset;
         sock->has_reset_rx_ = true;
         sock->state_ = _tcp_closed;
-        if (sock->parent_listener_ >= 0 && !sock->is_accepted_)
+        if ((sock->parent_listener_ >= 0 && !sock->is_accepted_) || sock->is_orphaned_)
         {
             sock->is_in_use_ = false;
             sock->parent_listener_ = -1;
@@ -185,29 +216,7 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         break;
     case _tcp_established:
     rx_established:
-        if (data_len > 0)
-        {
-            if (seq == sock->ack_num_)
-            {
-                int accepted = 0;
-                for (int i = 0; i < data_len; i++)
-                {
-                    int next_tail = (sock->rx_tail_ + 1) % TCP_RX_BUF_SIZE;
-                    if (next_tail != sock->rx_head_)
-                    {
-                        sock->rx_buf_[sock->rx_tail_] = data[i];
-                        sock->rx_tail_ = next_tail;
-                        accepted++;
-                    }
-                }
-                sock->ack_num_ += (u32)accepted;
-                tcp__send_seg(sock, TCP_ACK, 0, 0);
-            }
-            else
-            {
-                tcp__send_seg(sock, TCP_ACK, 0, 0);
-            }
-        }
+        tcp__accept_rx_data(sock, data, data_len, seq);
         if ((tcp->flags_ & TCP_FIN) && seq + data_len == sock->ack_num_)
         {
             sock->ack_num_++;
@@ -218,7 +227,8 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
     case _tcp_fin_wait_1:
         if ((tcp->flags_ & TCP_ACK) && ack == sock->seq_num_)
             sock->state_ = _tcp_fin_wait_2;
-        if ((tcp->flags_ & TCP_FIN) && seq == sock->ack_num_)
+        tcp__accept_rx_data(sock, data, data_len, seq);
+        if ((tcp->flags_ & TCP_FIN) && seq + data_len == sock->ack_num_)
         {
             sock->ack_num_++;
             tcp__send_seg(sock, TCP_ACK, 0, 0);
@@ -227,7 +237,8 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         }
         break;
     case _tcp_fin_wait_2:
-        if ((tcp->flags_ & TCP_FIN) && seq == sock->ack_num_)
+        tcp__accept_rx_data(sock, data, data_len, seq);
+        if ((tcp->flags_ & TCP_FIN) && seq + data_len == sock->ack_num_)
         {
             sock->ack_num_++;
             tcp__send_seg(sock, TCP_ACK, 0, 0);
@@ -237,7 +248,11 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         break;
     case _tcp_last_ack:
         if ((tcp->flags_ & TCP_ACK) && ack == sock->seq_num_)
+        {
             sock->state_ = _tcp_closed;
+            if (sock->is_orphaned_)
+                sock->is_in_use_ = false;
+        }
         break;
     default:
         break;
