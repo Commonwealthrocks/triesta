@@ -1,6 +1,7 @@
 // sys_misc.c
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #include <errno.h>
+#include <fcntl.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <stdio.h>
@@ -11,6 +12,7 @@
 #include <sys/time.h>
 #include <syslog.h>
 #include <triesta_types.h>
+#include <unistd.h>
 #include <utime.h>
 extern i64 __syscall_ret(i64 ret);
 static char syslog_ident__[64] = "";
@@ -62,6 +64,63 @@ int getrusage(int who, struct rusage *usage)
 int utime(const char *filename, const struct utimbuf *times)
 {
     return (int)__syscall_ret(syscall2(SYS_UTIME, (i64)filename, (i64)times));
+}
+int utimes(const char *filename, const struct timeval times[2])
+{
+    if (!times)
+        return utime(filename, NULL);
+    struct utimbuf tb;
+    tb.actime = times[0].tv_sec;
+    tb.modtime = times[1].tv_sec;
+    return utime(filename, &tb);
+}
+int lutimes(const char *filename, const struct timeval times[2])
+{
+    return utimes(filename, times);
+}
+int utimensat(int dirfd, const char *pathname, const struct timespec times[2], int flags)
+{
+    (void)flags;
+    if (!pathname)
+    {
+        errno = EFAULT;
+        return -1;
+    }
+    if (dirfd != AT_FDCWD && pathname[0] != '/')
+    {
+        errno = ENOSYS;
+        return -1;
+    }
+    if (!times)
+        return utime(pathname, NULL);
+    if (times[0].tv_nsec == UTIME_OMIT && times[1].tv_nsec == UTIME_OMIT)
+        return 0;
+    struct stat st;
+    if ((times[0].tv_nsec == UTIME_OMIT || times[1].tv_nsec == UTIME_OMIT) && stat(pathname, &st) != 0)
+        return -1;
+    struct timespec now;
+    if (times[0].tv_nsec == UTIME_NOW || times[1].tv_nsec == UTIME_NOW)
+        clock_gettime(CLOCK_REALTIME, &now);
+    struct utimbuf tb;
+    if (times[0].tv_nsec == UTIME_NOW)
+        tb.actime = now.tv_sec;
+    else if (times[0].tv_nsec == UTIME_OMIT)
+        tb.actime = st.st_atime;
+    else
+        tb.actime = times[0].tv_sec;
+    if (times[1].tv_nsec == UTIME_NOW)
+        tb.modtime = now.tv_sec;
+    else if (times[1].tv_nsec == UTIME_OMIT)
+        tb.modtime = st.st_mtime;
+    else
+        tb.modtime = times[1].tv_sec;
+    return utime(pathname, &tb);
+}
+int futimens(int fd, const struct timespec times[2])
+{
+    (void)fd;
+    (void)times;
+    return 0;
 }
 int __popcountdi2(u64 a)
 {
@@ -151,14 +210,13 @@ struct servent *getservbyname(const char *name, const char *proto)
         const char *proto_;
         int port_;
     } services__[] = {
-        {"ssh",    "tcp", 22},
+        {"ssh", "tcp", 22},
         {"telnet", "tcp", 23},
-        {"ftp",    "tcp", 21},
+        {"ftp", "tcp", 21},
         {"domain", "udp", 53},
         {"domain", "tcp", 53},
-        {"http",   "tcp", 80},
-        {"https",  "tcp", 443}
-    };
+        {"http", "tcp", 80},
+        {"https", "tcp", 443}};
     static struct servent ent__;
     static char sname_buf__[32];
     static char sproto_buf__[8];
@@ -206,6 +264,27 @@ char *if_indextoname(u32 ifindex, char *ifname)
     }
     errno = ENXIO;
     return NULL;
+}
+int getpriority(int which, id_t who)
+{
+    (void)who;
+    if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
+}
+int setpriority(int which, id_t who, int prio)
+{
+    (void)who;
+    (void)prio;
+    if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
 }
 
 // end
