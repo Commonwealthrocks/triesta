@@ -1,5 +1,5 @@
 // tcp_core.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "tcp_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -82,41 +82,31 @@ static u16 calc_tcp_cksum(u32 local_ip, u32 remote_ip, struct tcp_hdr *tcp, cons
     if (data_len > 1460)
         return 0;
     u16 tcp_total_len = (u16)(sizeof(struct tcp_hdr) + data_len);
-    u32 total_buf_len = (u32)sizeof(struct tcp_pseudo_hdr) + tcp_total_len;
-    u8 *buf = (u8 *)malloc_kern(total_buf_len);
-    if (!buf)
-        return 0;
-    struct tcp_pseudo_hdr *ph = (struct tcp_pseudo_hdr *)buf;
-    ph->src_ip_ = local_ip;
-    ph->dest_ip_ = remote_ip;
-    ph->zeros_ = 0;
-    ph->proto_ = IPV4_PROTO_TCP;
-    ph->tcp_len_ = net__htons(tcp_total_len);
-    memcpy(buf + sizeof(struct tcp_pseudo_hdr), tcp, sizeof(struct tcp_hdr));
+    struct tcp_pseudo_hdr ph;
+    ph.src_ip_ = local_ip;
+    ph.dest_ip_ = remote_ip;
+    ph.zeros_ = 0;
+    ph.proto_ = IPV4_PROTO_TCP;
+    ph.tcp_len_ = net__htons(tcp_total_len);
+    u32 sum = net__cksum_part(0U, &ph, (int)sizeof(ph));
+    sum = net__cksum_part(sum, tcp, (int)sizeof(struct tcp_hdr));
     if (data && data_len > 0)
-        memcpy(buf + sizeof(struct tcp_pseudo_hdr) + sizeof(struct tcp_hdr), data, data_len);
-    u16 csum = net__cksum(buf, (int)total_buf_len);
-    mfree_kern(buf);
-    return csum;
+        sum = net__cksum_part(sum, data, (int)data_len);
+    return net__cksum_fold(sum);
 }
 bool is_tcp_cksum_valid(u32 src_ip, u32 dest_ip, const void *tcp_pkt, u16 tcp_len)
 {
     if (tcp_len < sizeof(struct tcp_hdr) || tcp_len > 1480)
         return false;
-    u32 total_buf_len = (u32)sizeof(struct tcp_pseudo_hdr) + tcp_len;
-    u8 *buf = (u8 *)malloc_kern(total_buf_len);
-    if (!buf)
-        return false;
-    struct tcp_pseudo_hdr *ph = (struct tcp_pseudo_hdr *)buf;
-    ph->src_ip_ = src_ip;
-    ph->dest_ip_ = dest_ip;
-    ph->zeros_ = 0;
-    ph->proto_ = IPV4_PROTO_TCP;
-    ph->tcp_len_ = net__htons(tcp_len);
-    memcpy(buf + sizeof(struct tcp_pseudo_hdr), tcp_pkt, tcp_len);
-    u16 csum = net__cksum(buf, (int)total_buf_len);
-    mfree_kern(buf);
-    return csum == 0;
+    struct tcp_pseudo_hdr ph;
+    ph.src_ip_ = src_ip;
+    ph.dest_ip_ = dest_ip;
+    ph.zeros_ = 0;
+    ph.proto_ = IPV4_PROTO_TCP;
+    ph.tcp_len_ = net__htons(tcp_len);
+    u32 sum = net__cksum_part(0U, &ph, (int)sizeof(ph));
+    sum = net__cksum_part(sum, tcp_pkt, (int)tcp_len);
+    return net__cksum_fold(sum) == 0;
 }
 bool tcp__send_raw(u32 local_ip, u32 remote_ip, u16 local_port, u16 remote_port, u32 seq_num, u32 ack_num, u16 window_size, u8 flags, const void *data, u16 data_len)
 {
@@ -133,9 +123,7 @@ bool tcp__send_raw(u32 local_ip, u32 remote_ip, u16 local_port, u16 remote_port,
     if ((u32)sizeof(struct tcp_hdr) + options_len + data_len > 1480)
         return false;
     u16 tcp_total_len = (u16)(sizeof(struct tcp_hdr) + options_len + data_len);
-    u8 *packet = (u8 *)malloc_kern(tcp_total_len);
-    if (!packet)
-        return false;
+    u8 packet[1480];
     struct tcp_hdr *tcp = (struct tcp_hdr *)packet;
     tcp->src_port_ = net__htons(local_port);
     tcp->dest_port_ = net__htons(remote_port);
@@ -152,7 +140,6 @@ bool tcp__send_raw(u32 local_ip, u32 remote_ip, u16 local_port, u16 remote_port,
         memcpy(packet + sizeof(struct tcp_hdr) + options_len, data, data_len);
     tcp->checksum_ = calc_tcp_cksum(local_ip, remote_ip, tcp, (const u8 *)packet + sizeof(struct tcp_hdr), (u16)(options_len + data_len));
     ipv4__send(remote_ip, IPV4_PROTO_TCP, packet, tcp_total_len);
-    mfree_kern(packet);
     return true;
 }
 bool tcp__send_seg(struct tcp_socket *sock, u8 flags, const void *data, u16 data_len)
@@ -226,35 +213,33 @@ void tcp__poll_sock__(struct tcp_socket *sock)
     }
     if (available > 0 && unacked < sock->remote_window_)
     {
-        u8 *chunk = (u8 *)malloc_kern(1460);
-        if (chunk)
+        u8 chunk[1460];
+        int burst = 0;
+        while (available > 0 && unacked < sock->remote_window_ && burst < 8)
         {
-            int burst = 0;
-            while (available > 0 && unacked < sock->remote_window_ && burst < 8)
-            {
-                int to_send = available;
-                int window_space = sock->remote_window_ - unacked;
-                if (to_send > window_space)
-                    to_send = window_space;
-                if (to_send > 1460)
-                    to_send = 1460;
-                if (to_send <= 0)
-                    break;
-                int cur = sock->tx_nxt_;
-                for (int i = 0; i < to_send; i++)
-                {
-                    chunk[i] = sock->tx_buf_[cur];
-                    cur = (cur + 1) % TCP_TX_BUF_SIZE;
-                }
-                if (!tcp__send_seg(sock, TCP_PSH | TCP_ACK, chunk, (u16)to_send))
-                    break;
-                sock->tx_nxt_ = cur;
-                sock->last_tx_time_ = timer_ticks__;
-                unacked += to_send;
-                available -= to_send;
-                burst++;
-            }
-            mfree_kern(chunk);
+            int to_send = available;
+            int window_space = sock->remote_window_ - unacked;
+            if (to_send > window_space)
+                to_send = window_space;
+            if (to_send > 1460)
+                to_send = 1460;
+            if (to_send <= 0)
+                break;
+            int cur = sock->tx_nxt_;
+            int first = TCP_TX_BUF_SIZE - cur;
+            if (first > to_send)
+                first = to_send;
+            memcpy(chunk, sock->tx_buf_ + cur, (usize)first);
+            int second = to_send - first;
+            if (second > 0)
+                memcpy(chunk + first, sock->tx_buf_, (usize)second);
+            if (!tcp__send_seg(sock, TCP_PSH | TCP_ACK, chunk, (u16)to_send))
+                break;
+            sock->tx_nxt_ = (cur + to_send) % TCP_TX_BUF_SIZE;
+            sock->last_tx_time_ = timer_ticks__;
+            unacked += to_send;
+            available -= to_send;
+            burst++;
         }
     }
     if (sock->has_fin_pending_ && sock->tx_head_ == sock->tx_tail_)
