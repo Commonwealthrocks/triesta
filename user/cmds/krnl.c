@@ -1,10 +1,12 @@
 // krnl.c
-// last updated: 02/12/2026
+// last updated: 04/12/2026
 #include <crypto/argon2id.h>
+#include <errno.h>
 #include <ini.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
@@ -43,54 +45,50 @@ static const char *resolve_cmd_alias(const char *cmd_name)
     }
     return cmd_name;
 }
-static void scrub_env_allowlist(void)
+static void build_clean_envp(char *out_envp[16], bool is_interactive)
 {
-    if (!environ)
-        return;
-    char *kept[12] = {0};
-    int nkept = 0;
-    static const char *const allow[] = {"TERM=", "PWD=", "LANG=", "TZ=", "TRIESTA_PATH_DIVISOR=", "TRIESTA_PATH_DISPLAY="};
-    for (int i = 0; environ[i] && nkept < 11; i++)
+    int n = 0;
+    static const char *const allow[] = {
+        "TERM=", "PWD=", "LANG=", "TZ=",
+        "TRIESTA_PATH_DIVISOR=", "TRIESTA_PATH_DISPLAY="};
+    if (environ)
     {
-        for (usize j = 0; j < sizeof(allow) / sizeof(allow[0]); j++)
+        for (int i = 0; environ[i] && n < 10; i++)
         {
-            usize alen = strlen(allow[j]);
-            if (strncmp(environ[i], allow[j], alen) == 0)
+            for (usize j = 0; j < sizeof(allow) / sizeof(allow[0]); j++)
             {
-                kept[nkept++] = strdup(environ[i]);
-                break;
+                usize alen = strlen(allow[j]);
+                if (strncmp(environ[i], allow[j], alen) == 0)
+                {
+                    out_envp[n++] = environ[i];
+                    break;
+                }
             }
         }
     }
-    for (int i = 0; environ[i];)
+    out_envp[n++] = "PATH=/System/Commands";
+    out_envp[n++] = "USER=root";
+    out_envp[n++] = "HOME=/Users/root";
+    if (is_interactive)
+        out_envp[n++] = "KRNL_ELEVATED=1";
+    out_envp[n] = NULL;
+}
+static int try_exec_with_script_fallback(const char *path, char *const argv[], char *const envp[])
+{
+    execve(path, argv, envp);
+    int saved_err = errno;
+    if (saved_err == ENOEXEC)
     {
-        char *eq = strchr(environ[i], '=');
-        if (!eq)
-        {
-            i++;
-            continue;
-        }
-        usize klen = (usize)(eq - environ[i]);
-        char key[128];
-        if (klen >= sizeof(key))
-            klen = sizeof(key) - 1;
-        memcpy(key, environ[i], klen);
-        key[klen] = '\0';
-        unsetenv(key);
+        char *sh_argv[66];
+        int si = 0;
+        sh_argv[si++] = "shell";
+        sh_argv[si++] = (char *)path;
+        for (int i = 1; argv[i] && si < 65; i++)
+            sh_argv[si++] = argv[i];
+        sh_argv[si] = NULL;
+        execve("/System/shell.elf", sh_argv, envp);
     }
-    for (int i = 0; i < nkept; i++)
-    {
-        if (kept[i])
-        {
-            char *eq = strchr(kept[i], '=');
-            if (eq)
-            {
-                *eq = '\0';
-                setenv(kept[i], eq + 1, 1);
-            }
-            free(kept[i]);
-        }
-    }
+    return saved_err;
 }
 int main(int argc, char **argv)
 {
@@ -161,15 +159,14 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (setuid(0) != 0)
+    gid_t root_gid = 0;
+    if (setgroups(1, &root_gid) != 0 || setgid(0) != 0 || setuid(0) != 0)
     {
-        cmd__err("krnl", "failed to elevate UID to 0");
+        cmd__err("krnl", "failed to elevate credentials to root");
         return 1;
     }
-    scrub_env_allowlist();
-    setenv("PATH", "/System/Commands", 1);
-    setenv("USER", "root", 1);
-    setenv("HOME", "/Users/root", 1);
+    char *clean_envp[16];
+    build_clean_envp(clean_envp, is_interactive);
     if (strcmp(argv[1], "-c") == 0 || cmd__match_slash_ci(argv[1], "c"))
     {
         char shell_line[512] = {0};
@@ -180,7 +177,7 @@ int main(int argc, char **argv)
             strncat(shell_line, argv[i], sizeof(shell_line) - strlen(shell_line) - 1);
         }
         char *sh_argv[] = {"shell", "-c", shell_line, NULL};
-        execve("/System/shell.elf", sh_argv, environ);
+        execve("/System/shell.elf", sh_argv, clean_envp);
         cmd__err("krnl", "failed to execute elevated shell");
         return 1;
     }
@@ -188,51 +185,75 @@ int main(int argc, char **argv)
     {
         if (chdir("/Users/root") != 0)
             chdir("/");
-        setenv("KRNL_ELEVATED", "1", 1);
         char *sh_argv[] = {"shell", NULL};
-        execve("/System/shell.elf", sh_argv, environ);
+        execve("/System/shell.elf", sh_argv, clean_envp);
         cmd__err("krnl", "failed to launch interactive root shell");
         return 1;
     }
-    const char *cmd_name = resolve_cmd_alias(argv[1]);
-    int start_idx = 2;
-    char cmd_path[256];
-    cmd_path[0] = '\0';
-    if (strchr(cmd_name, '/') || strchr(cmd_name, '\\') || (cmd_name[0] && cmd_name[1] == ':'))
+    int cmd_idx = 1;
+    if (strcmp(argv[1], "--") == 0)
     {
-        strncpy(cmd_path, cmd_name, sizeof(cmd_path) - 1);
-        cmd_path[sizeof(cmd_path) - 1] = '\0';
+        if (argc < 3)
+        {
+            cmd__usage_err("krnl", "missing command");
+            return 1;
+        }
+        cmd_idx = 2;
     }
-    else
-    {
-        snprintf(cmd_path, sizeof(cmd_path), "/System/Commands/%s.elf", cmd_name);
-        int fd = open(cmd_path, 0);
-        if (fd < 0)
-        {
-            snprintf(cmd_path, sizeof(cmd_path), "/System/Commands/%s", cmd_name);
-            fd = open(cmd_path, 0);
-        }
-        if (fd < 0)
-        {
-            snprintf(cmd_path, sizeof(cmd_path), "/System/%s.elf", cmd_name);
-            fd = open(cmd_path, 0);
-        }
-        if (fd >= 0)
-        {
-            close(fd);
-        }
-    }
+    const char *raw_cmd = argv[cmd_idx];
+    bool has_path_sep = (strchr(raw_cmd, '/') != NULL || strchr(raw_cmd, '\\') != NULL || (raw_cmd[0] && raw_cmd[1] == ':'));
+    const char *cmd_name = has_path_sep ? raw_cmd : resolve_cmd_alias(raw_cmd);
     char *exec_argv[64];
     int narg = 0;
-    exec_argv[narg++] = argv[1];
-    for (int i = start_idx; i < argc && narg < 63; i++)
-    {
+    exec_argv[narg++] = (char *)cmd_name;
+    for (int i = cmd_idx + 1; i < argc && narg < 63; i++)
         exec_argv[narg++] = argv[i];
-    }
     exec_argv[narg] = NULL;
-    execve(cmd_path, exec_argv, environ);
-    cmd__err("krnl", "command '%s' not found", cmd_name);
-    return 1;
+    char cmd_path[256];
+    cmd_path[0] = '\0';
+    if (has_path_sep)
+    {
+        snprintf(cmd_path, sizeof(cmd_path), "%s", cmd_name);
+        int err = try_exec_with_script_fallback(cmd_path, exec_argv, clean_envp);
+        if (err == ENOENT)
+        {
+            snprintf(cmd_path, sizeof(cmd_path), "%s.elf", cmd_name);
+            int err2 = try_exec_with_script_fallback(cmd_path, exec_argv, clean_envp);
+            if (err2 != ENOENT)
+                err = err2;
+        }
+        cmd__err_errno("krnl", err, "cannot execute '%s'", cmd_name);
+        return (err == ENOENT) ? 127 : 126;
+    }
+    static const char *const search_fmts[] = {
+        "/System/Commands/%s",
+        "/System/Commands/%s.elf",
+        "/System/%s.elf"};
+    int last_err = ENOENT;
+    for (usize i = 0; i < sizeof(search_fmts) / sizeof(search_fmts[0]); i++)
+    {
+        snprintf(cmd_path, sizeof(cmd_path), search_fmts[i], cmd_name);
+        struct stat st;
+        if (stat(cmd_path, &st) == 0 && !st.is_dir && !S_ISDIR(st.st_mode))
+        {
+            last_err = try_exec_with_script_fallback(cmd_path, exec_argv, clean_envp);
+            cmd__err_errno("krnl", last_err, "cannot execute '%s'", cmd_path);
+            return 126;
+        }
+    }
+    struct stat cwd_st;
+    char local_elf[256];
+    snprintf(local_elf, sizeof(local_elf), "%s.elf", cmd_name);
+    const char *local_hint = NULL;
+    if (stat(cmd_name, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
+        local_hint = cmd_name;
+    else if (stat(local_elf, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
+        local_hint = local_elf;
+    if (local_hint)
+        cmd__err("krnl", "command '%s' not found in system path (use 'krnl ./%s' to run from current directory)", cmd_name, local_hint);
+    else
+        cmd__err("krnl", "command '%s' not found", cmd_name);
+    return 127;
 }
 
 // end
