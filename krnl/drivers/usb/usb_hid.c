@@ -20,8 +20,9 @@ static bool is_hid_repeatable(u8 code)
 }
 void usb_hid__rearm(struct xhci_usb_dev *d)
 {
-    if (!d || !d->is_kbd_ || !d->kbd_buf_)
+    if (!d || !d->is_kbd_ || !d->kbd_buf_ || !d->kbd_ring_.trbs_)
         return;
+    memset(d->kbd_buf_, 0, 8U);
     xhci__ring_push(&d->kbd_ring_, (u64)d->kbd_buf_, 8U, (XHCI_TRB_NORMAL << 10) | (1U << 5));
     xhci__ring_db(d->ctrl_, d->slot_id_, d->kbd_dci_);
 }
@@ -107,10 +108,22 @@ void usb_hid__on_xfer(struct xhci_usb_dev *d, u8 cc)
     if (!d || !d->is_kbd_)
         return;
     if (cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT)
+    {
+        d->kbd_err_cnt_ = 0;
         usb_hid__process_report(d, d->kbd_buf_);
-    else if (cc == XHCI_CC_STALL)
-        xhci__reset_ep(d->ctrl_, d->slot_id_, d->kbd_dci_, &d->kbd_ring_);
-    usb_hid__rearm(d);
+        usb_hid__rearm(d);
+        return;
+    }
+    if (cc == XHCI_CC_STALL)
+    {
+        d->kbd_needs_reset_ = true;
+        return;
+    }
+    if (d->kbd_err_cnt_ < 3U)
+    {
+        d->kbd_err_cnt_++;
+        usb_hid__rearm(d);
+    }
 }
 void usb_hid__poll_housekeeping(struct xhci_ctrl *c)
 {
@@ -119,38 +132,59 @@ void usb_hid__poll_housekeeping(struct xhci_ctrl *c)
     u64 now = tsc__fetch_us();
     for (int i = 0; i < XHCI_MAX_DEVS; i++)
     {
+        u8 emit_key = 0;
+        u8 emit_mod = 0;
+        bool is_caps = false;
+        bool is_num = false;
+        irq_flags_t flags;
+        spin_lock_irqsave(&c->lock_, &flags);
         struct xhci_usb_dev *d = &c->devs_[i];
         if (!d->is_used_ || !d->is_kbd_)
+        {
+            spin_unlock_irqrestore(&c->lock_, flags);
             continue;
+        }
+        if (d->kbd_needs_reset_)
+        {
+            d->kbd_needs_reset_ = false;
+            if (xhci__reset_ep(c, d->slot_id_, d->kbd_dci_, &d->kbd_ring_))
+                usb_hid__rearm(d);
+        }
         if (d->kbd_rep_key_ != 0 && now >= d->kbd_rep_next_us_)
         {
-            kbd__hid_emit_key(d->kbd_rep_key_, d->kbd_rep_mod_, d->is_caps_, d->is_numlock_);
+            emit_key = d->kbd_rep_key_;
+            emit_mod = d->kbd_rep_mod_;
+            is_caps = d->is_caps_;
+            is_num = d->is_numlock_;
             d->kbd_rep_next_us_ = now + HID_REPEAT_RATE_US;
         }
         if (d->has_led_dirty_)
         {
-            irq_flags_t flags;
-            spin_lock_irqsave(&c->lock_, &flags);
-            if (d->is_used_ && d->is_kbd_ && d->has_led_dirty_)
-            {
-                d->has_led_dirty_ = false;
-                u8 *led_dma = d->ctrl_dma_ + 512U;
-                led_dma[0] = d->kbd_leds_;
-                xhci__ctrl_xfer(d, 0x21U, 0x09U, 0x0200U, (u16)d->kbd_if_, 1U, led_dma, false);
-            }
-            spin_unlock_irqrestore(&c->lock_, flags);
+            d->has_led_dirty_ = false;
+            u8 *led_dma = d->ctrl_dma_ + 512U;
+            led_dma[0] = d->kbd_leds_;
+            xhci__ctrl_xfer(d, 0x21U, 0x09U, 0x0200U, (u16)d->kbd_if_, 1U, led_dma, false);
         }
+        spin_unlock_irqrestore(&c->lock_, flags);
+        if (emit_key != 0)
+            kbd__hid_emit_key(emit_key, emit_mod, is_caps, is_num);
     }
 }
 // locked: caller holds d->ctrl_->lock_ ->
 bool usb_hid__attach(struct xhci_usb_dev *d, u8 if_num, u8 dci, u16 mps, u8 interval)
 {
     struct xhci_ctrl *c = d->ctrl_;
+    if (dci < 2U || dci > 31U || mps < 8U || mps > 1024U)
+        return false;
     if (!xhci__ring_init(c, &d->kbd_ring_))
         return false;
     u8 *kbd_buf = (u8 *)xhci__alloc_dma(c, 1);
     if (!kbd_buf)
+    {
+        xhci__free_dma(d->kbd_ring_.trbs_, 1);
+        d->kbd_ring_.trbs_ = 0;
         return false;
+    }
     memset(d->in_ctx_, 0, 4096U);
     memcpy(d->in_ctx_ + c->csz_, d->out_ctx_, (usize)c->csz_);
     volatile u32 *icc = xhci__ctx_ptr(d->in_ctx_, 0, c->csz_);
@@ -164,16 +198,21 @@ bool usb_hid__attach(struct xhci_usb_dev *d, u8 if_num, u8 dci, u16 mps, u8 inte
     if (iv_exp > 10U)
         iv_exp = 10U;
     xhci__setup_ep_ctx(xhci__ctx_ptr(d->in_ctx_, dci + 1, c->csz_), 7U, mps, iv_exp, (u64)d->kbd_ring_.trbs_, 8U);
-    xhci__ring_push(&c->cmd_ring_, (u64)d->in_ctx_, 0, (XHCI_TRB_CFG_EP << 10) | ((u32)d->slot_id_ << 24));
+    u64 trb = xhci__ring_push(&c->cmd_ring_, (u64)d->in_ctx_, 0, (XHCI_TRB_CFG_EP << 10) | ((u32)d->slot_id_ << 24));
     xhci__ring_db(c, 0, 0);
-    if (!xhci__wait_evt(c, XHCI_TRB_CMD_EVT, d->slot_id_, 0, 500000ULL, 0, 0))
+    if (!xhci__wait_evt(c, XHCI_TRB_CMD_EVT, d->slot_id_, 0, trb, 500000ULL, 0, 0))
+    {
+        xhci__free_dma(kbd_buf, 1);
+        xhci__free_dma(d->kbd_ring_.trbs_, 1);
+        d->kbd_ring_.trbs_ = 0;
         return false;
+    }
     xhci__ctrl_xfer(d, 0x21U, 0x0BU, 0U, (u16)if_num, 0U, 0, false);
     xhci__ctrl_xfer(d, 0x21U, 0x0AU, 0U, (u16)if_num, 0U, 0, false);
     d->is_kbd_ = true;
     d->kbd_if_ = if_num;
     d->kbd_dci_ = dci;
-    d->kbd_mps_ = (u8)mps;
+    d->kbd_mps_ = mps;
     d->kbd_buf_ = kbd_buf;
     d->is_numlock_ = true;
     d->kbd_leds_ = 0x01U;
