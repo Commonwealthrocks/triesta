@@ -1,5 +1,5 @@
 // smp.h
-// last updated: 24/11/2026
+// last updated: 12/12/2026
 #pragma once
 #include "types.h"
 #include "acpi.h"
@@ -30,6 +30,8 @@ struct per_cpu
     u64 pend_qlock_flags__;
     volatile i32 has_pend_qlock__;
     struct task *prev_leaving_;
+    u64 pmm_mag_[64];
+    int pmm_mag_cnt_;
 };
 struct ap_mailbox
 {
