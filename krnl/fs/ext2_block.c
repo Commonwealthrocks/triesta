@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 25/11/2026
+// last updated: 03/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -8,12 +8,16 @@
 #include "mm/heap.h"
 extern volatile u64 timer_ticks__;
 struct ext2_incore_inode ext2_icache__[EXT2_INCORE_MAX];
+static smp_spinlock_t cmos_time_lock__ = SMP_SPINLOCK_INIT;
+static bool has_cached_time__ = false;
+static u32 cached_unix_base__ = 0;
+static u64 cached_tick_base__ = 0;
 static u32 ext2__cmos_read(u8 reg)
 {
     outb(0x70, reg);
     return inb(0x71);
 }
-u32 ext2__fetch_unix_time(void)
+static u32 ext2__read_cmos_unix_time(void)
 {
     while (ext2__cmos_read(0x0A) & 0x80)
         ;
@@ -44,6 +48,21 @@ u32 ext2__fetch_unix_time(void)
     u32 is_leap = (((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)) && (mon > 2)) ? 1U : 0U;
     u32 days = (y - 1970) * 365 + leap_days + mdays[mon - 1] + (day - 1) + is_leap;
     return days * 86400U + hr * 3600U + min * 60U + sec;
+}
+u32 ext2__fetch_unix_time(void)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&cmos_time_lock__, &flags);
+    u64 now_ticks = timer_ticks__;
+    if (!has_cached_time__ || (now_ticks - cached_tick_base__) >= (250ULL * 60ULL))
+    {
+        cached_unix_base__ = ext2__read_cmos_unix_time();
+        cached_tick_base__ = now_ticks;
+        has_cached_time__ = true;
+    }
+    u32 res = cached_unix_base__ + (u32)((now_ticks - cached_tick_base__) / 250ULL);
+    spin_unlock_irqrestore(&cmos_time_lock__, flags);
+    return res;
 }
 // locked ->
 struct ext2_incore_inode *ext2__find_incore__(struct ext2_fs_info *fs, u32 ino)
@@ -223,7 +242,18 @@ u32 ext2__alloc_blk(struct ext2_fs_info *fs)
         if (ext2__read_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap) != 0)
             continue;
         u32 blocks_in_grp = fs->sb_.s_blocks_per_group_;
-        for (u32 i = 0; i < blocks_in_grp; i++)
+        u32 words = blocks_in_grp / 64U;
+        const u64 *wmap = (const u64 *)bitmap;
+        u32 start_i = words * 64U;
+        for (u32 w = 0; w < words; w++)
+        {
+            if (wmap[w] != ~0ULL)
+            {
+                start_i = w * 64U;
+                break;
+            }
+        }
+        for (u32 i = start_i; i < blocks_in_grp; i++)
         {
             u32 byte_idx = i / 8;
             u32 bit_idx = i % 8;
