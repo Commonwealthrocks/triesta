@@ -1,0 +1,199 @@
+diff -ruN a/Modules/CMakeGenericSystem.cmake b/Modules/CMakeGenericSystem.cmake
+--- a/Modules/CMakeGenericSystem.cmake	2026-11-27 21:38:07.911682596 +0100
++++ b/Modules/CMakeGenericSystem.cmake	2026-11-27 21:38:07.913899097 +0100
+@@ -71,7 +71,7 @@
+   endif()
+ endif()
+ 
+-if(NOT DEFINED CMAKE_EXPORT_COMPILE_COMMANDS AND CMAKE_GENERATOR MATCHES "Ninja|Unix Makefiles")
++if(NOT DEFINED CMAKE_EXPORT_COMPILE_COMMANDS AND CMAKE_GENERATOR MATCHES "Ninja|Unix Makefiles|Triesta Makefiles")
+   set(CMAKE_EXPORT_COMPILE_COMMANDS "$ENV{CMAKE_EXPORT_COMPILE_COMMANDS}"
+     CACHE BOOL "Enable/Disable output of compile commands during generation."
+     )
+diff -ruN a/Source/cmake.cxx b/Source/cmake.cxx
+--- a/Source/cmake.cxx	2026-11-27 21:38:07.911464096 +0100
++++ b/Source/cmake.cxx	2026-11-27 21:38:07.913743097 +0100
+@@ -2971,6 +2971,9 @@
+ #elif defined(CMAKE_BOOTSTRAP_NINJA)
+   return std::unique_ptr<cmGlobalGenerator>(
+     cm::make_unique<cmGlobalNinjaGenerator>(this));
++#elif defined(__triesta__)
++  return std::unique_ptr<cmGlobalGenerator>(
++    cm::make_unique<cmGlobalTriestaMakefileGenerator>(this));
+ #else
+   return std::unique_ptr<cmGlobalGenerator>(
+     cm::make_unique<cmGlobalUnixMakefileGenerator3>(this));
+@@ -3485,6 +3488,7 @@
+ #  if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+   this->Generators.push_back(cmGlobalGhsMultiGenerator::NewFactory());
+ #  endif
++  this->Generators.push_back(cmGlobalTriestaMakefileGenerator::NewFactory());
+   this->Generators.push_back(cmGlobalUnixMakefileGenerator3::NewFactory());
+   this->Generators.push_back(cmGlobalNinjaGenerator::NewFactory());
+   this->Generators.push_back(cmGlobalNinjaMultiGenerator::NewFactory());
+diff -ruN a/Source/cmGlobalUnixMakefileGenerator3.cxx b/Source/cmGlobalUnixMakefileGenerator3.cxx
+--- a/Source/cmGlobalUnixMakefileGenerator3.cxx	2026-11-27 21:38:07.911296196 +0100
++++ b/Source/cmGlobalUnixMakefileGenerator3.cxx	2026-11-27 21:38:07.912270597 +0100
+@@ -82,6 +82,12 @@
+            "Generates standard UNIX makefiles." };
+ }
+ 
++cmDocumentationEntry cmGlobalTriestaMakefileGenerator::GetDocumentation()
++{
++  return { cmGlobalTriestaMakefileGenerator::GetActualName(),
++           "Generates TriestaOS makefiles." };
++}
++
+ bool cmGlobalUnixMakefileGenerator3::SupportsShortObjectNames() const
+ {
+   return true;
+diff -ruN a/Source/cmGlobalUnixMakefileGenerator3.h b/Source/cmGlobalUnixMakefileGenerator3.h
+--- a/Source/cmGlobalUnixMakefileGenerator3.h	2026-11-27 21:38:07.911183696 +0100
++++ b/Source/cmGlobalUnixMakefileGenerator3.h	2026-11-27 21:38:07.912192297 +0100
+@@ -375,3 +375,20 @@
+ 
+   bool InstallPrepEnabled = false;
+ };
++
++class cmGlobalTriestaMakefileGenerator : public cmGlobalUnixMakefileGenerator3
++{
++public:
++  using cmGlobalUnixMakefileGenerator3::cmGlobalUnixMakefileGenerator3;
++  static std::unique_ptr<cmGlobalGeneratorFactory> NewFactory()
++  {
++    return std::unique_ptr<cmGlobalGeneratorFactory>(
++      new cmGlobalGeneratorSimpleFactory<cmGlobalTriestaMakefileGenerator>());
++  }
++  std::string GetName() const override
++  {
++    return cmGlobalTriestaMakefileGenerator::GetActualName();
++  }
++  static std::string GetActualName() { return "Triesta Makefiles"; }
++  static cmDocumentationEntry GetDocumentation();
++};
+diff -ruN a/Utilities/cmlibuv/CMakeLists.txt b/Utilities/cmlibuv/CMakeLists.txt
+--- a/Utilities/cmlibuv/CMakeLists.txt	2026-11-27 21:38:07.910626996 +0100
++++ b/Utilities/cmlibuv/CMakeLists.txt	2026-11-27 21:38:07.911843296 +0100
+@@ -319,6 +319,22 @@
+     )
+ endif()
+ 
++if(CMAKE_SYSTEM_NAME STREQUAL "TriestaOS")
++  list(APPEND uv_headers
++    include/uv/posix.h
++    )
++  list(APPEND uv_defines
++    _POSIX_C_SOURCE=200809L
++    )
++  list(APPEND uv_sources
++    src/unix/triesta.c
++    src/unix/posix-hrtime.c
++    src/unix/posix-poll.c
++    src/unix/no-fsevents.c
++    src/unix/no-proctitle.c
++    )
++endif()
++
+ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
+   list(APPEND uv_headers
+     include/uv/posix.h
+diff -ruN a/Utilities/cmlibuv/include/uv/unix.h b/Utilities/cmlibuv/include/uv/unix.h
+--- a/Utilities/cmlibuv/include/uv/unix.h	2026-11-27 21:38:07.910773996 +0100
++++ b/Utilities/cmlibuv/include/uv/unix.h	2026-11-27 21:38:07.911920297 +0100
+@@ -73,7 +73,8 @@
+       defined(__MSYS__)   || \
+       defined(__HAIKU__)  || \
+       defined(__QNX__)    || \
+-      defined(__GNU__)
++      defined(__GNU__)    || \
++      defined(__triesta__)
+ # include "posix.h"
+ #endif
+ 
+diff -ruN a/Utilities/cmlibuv/src/unix/fs.c b/Utilities/cmlibuv/src/unix/fs.c
+--- a/Utilities/cmlibuv/src/unix/fs.c	2026-11-27 21:38:07.910903796 +0100
++++ b/Utilities/cmlibuv/src/unix/fs.c	2026-11-27 21:38:07.912068397 +0100
+@@ -76,7 +76,7 @@
+ #elif defined(__sun)      || \
+       defined(__MVS__)    || \
+       defined(__NetBSD__) || \
+-      defined(__HAIKU__)  || \
++      (defined(__HAIKU__) || defined(__triesta__))  || \
+       defined(__QNX__)
+ # include <sys/statvfs.h>
+ #else
+@@ -207,7 +207,7 @@
+     || defined(_AIX71)                                                        \
+     || defined(__DragonFly__)                                                 \
+     || defined(__FreeBSD__)                                                   \
+-    || defined(__HAIKU__)                                                     \
++    || (defined(__HAIKU__) || defined(__triesta__))                                                     \
+     || defined(__NetBSD__)                                                    \
+     || defined(__OpenBSD__)                                                   \
+     || defined(__linux__)                                                     \
+@@ -238,7 +238,7 @@
+     || defined(_AIX71)                                                        \
+     || defined(__DragonFly__)                                                 \
+     || defined(__FreeBSD__)                                                   \
+-    || defined(__HAIKU__)                                                     \
++    || (defined(__HAIKU__) || defined(__triesta__))                                                     \
+     || defined(__NetBSD__)                                                    \
+     || defined(__OpenBSD__)                                                   \
+     || defined(__linux__)                                                     \
+@@ -723,7 +723,7 @@
+ #if defined(__sun)      || \
+     defined(__MVS__)    || \
+     defined(__NetBSD__) || \
+-    defined(__HAIKU__)  || \
++    (defined(__HAIKU__) || defined(__triesta__))  || \
+     defined(__QNX__)
+   struct statvfs buf;
+ 
+@@ -745,7 +745,7 @@
+     defined(__MVS__)      || \
+     defined(__OpenBSD__)  || \
+     defined(__NetBSD__)   || \
+-    defined(__HAIKU__)    || \
++    (defined(__HAIKU__) || defined(__triesta__))    || \
+     defined(__QNX__)
+   stat_fs->f_type = 0;  /* f_type is not supported. */
+ #else
+@@ -1190,7 +1190,7 @@
+     || defined(_AIX71)                                                        \
+     || defined(__DragonFly__)                                                 \
+     || defined(__FreeBSD__)                                                   \
+-    || defined(__HAIKU__)                                                     \
++    || (defined(__HAIKU__) || defined(__triesta__))                                                     \
+     || defined(__NetBSD__)                                                    \
+     || defined(__OpenBSD__)                                                   \
+     || defined(__linux__)                                                     \
+@@ -1225,7 +1225,7 @@
+     || defined(_AIX71)                                                        \
+     || defined(__DragonFly__)                                                 \
+     || defined(__FreeBSD__)                                                   \
+-    || defined(__HAIKU__)                                                     \
++    || (defined(__HAIKU__) || defined(__triesta__))                                                     \
+     || defined(__NetBSD__)                                                    \
+     || defined(__OpenBSD__)                                                   \
+     || defined(__linux__)                                                     \
+diff -ruN a/Utilities/cmlibuv/src/unix/thread.c b/Utilities/cmlibuv/src/unix/thread.c
+--- a/Utilities/cmlibuv/src/unix/thread.c	2026-11-27 21:38:07.911071796 +0100
++++ b/Utilities/cmlibuv/src/unix/thread.c	2026-11-27 21:38:07.912140197 +0100
+@@ -898,7 +898,7 @@
+ }
+ 
+ #if defined(_AIX) || defined(__MVS__) || defined(__PASE__) || \
+-    defined(SUNOS_NO_PTHREAD_NAME)
++    (defined(SUNOS_NO_PTHREAD_NAME) || defined(__triesta__))
+ int uv__thread_setname(const char* name) {
+   return UV_ENOSYS;
+ }
+@@ -940,7 +940,7 @@
+     defined(_AIX) || \
+     defined(__MVS__) || \
+     defined(__PASE__) || \
+-    defined(SUNOS_NO_PTHREAD_NAME)
++    (defined(SUNOS_NO_PTHREAD_NAME) || defined(__triesta__))
+ int uv__thread_getname(uv_thread_t* tid, char* name, size_t size) {
+   return UV_ENOSYS;
+ }

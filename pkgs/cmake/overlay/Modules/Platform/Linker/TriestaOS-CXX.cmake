@@ -1,0 +1,1 @@
+include(Platform/Linker/TriestaOS-GNU-CXX)
