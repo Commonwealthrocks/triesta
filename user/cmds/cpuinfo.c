@@ -1,5 +1,5 @@
 // cpuinfo.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +15,7 @@ static void print_help(void)
     static const struct cmd_opt_doc opts[] = {
         {"-s, --short", "display concise single-line summary"},
         {"-r, --raw", "print unformatted /proc/cpuinfo output"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"cpuinfo", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
