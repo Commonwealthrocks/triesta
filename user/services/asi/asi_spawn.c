@@ -1,5 +1,5 @@
 // asi_spawn.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "asi.h"
 static bool tokenize_cmd(const char *cmd_line, char *exe_out, usize exe_cap, char *blob, usize blob_cap, usize *out_bi, u32 *out_argc)
 {
@@ -131,10 +131,10 @@ tin_handle asi__spawn_service(const struct service *s, const char *cmd_override,
     const char *cmd_line = cmd_override ? cmd_override : (s ? s->cmd_ : (const char *)0);
     if (!cmd_line || !cmd_line[0])
         return TIN_HANDLE_INVALID;
-    char blob[512];
+    char blob[4096];
     usize bi = 0;
     u32 argc = 0;
-    char exe_rel[128];
+    char exe_rel[1024];
     if (!tokenize_cmd(cmd_line, exe_rel, sizeof(exe_rel), blob, sizeof(blob), &bi, &argc))
         return TIN_HANDLE_INVALID;
     const char *open_rel = exe_rel[0] == '/' ? exe_rel + 1 : exe_rel;
@@ -196,7 +196,7 @@ tin_handle asi__spawn_service(const struct service *s, const char *cmd_override,
     }
     u32 uid = 0;
     u32 gid = 0;
-    char home_dir[128];
+    char home_dir[512];
     strcpy(home_dir, "/");
     if (s && s->user_[0])
     {
