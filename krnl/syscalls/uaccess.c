@@ -1,5 +1,5 @@
 // uaccess.c
-// last updated: 24/11/2026
+// last updated: 07/12/2026
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -98,7 +98,7 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
     if (addr < 0x400000000ULL || addr >= 0x8000000000ULL)
         return -err_fault;
     u64 i = 0;
-    while (i < max_len - 1)
+    while (i < max_len)
     {
         u64 curr_addr = addr + i;
         if (curr_addr >= 0x8000000000ULL)
@@ -108,29 +108,21 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
             if (!is_user_mem_ok(pml4, curr_addr, 1, false))
                 return -err_fault;
         }
-        char c = 0;
-        if (uaccess_copy_safe(&c, user_src + i, 1) != 0)
+        u64 rem = max_len - i;
+        u64 page_rem = 4096ULL - (curr_addr & 0xFFFULL);
+        u64 chunk = (rem < page_rem) ? rem : page_rem;
+        if (chunk > 128ULL)
+            chunk = 128ULL;
+        if (curr_addr + chunk > 0x8000000000ULL)
+            chunk = 0x8000000000ULL - curr_addr;
+        if (uaccess_copy_safe(out_kdst + i, user_src + i, chunk) != 0)
             return -err_fault;
-        out_kdst[i] = c;
-        if (c == '\0')
-            return (isize)i;
-        i++;
-    }
-    u64 end_addr = addr + i;
-    if (end_addr >= 0x8000000000ULL)
-        return -err_fault;
-    if ((end_addr & 0xFFFULL) == 0 || i == 0)
-    {
-        if (!is_user_mem_ok(pml4, end_addr, 1, false))
-            return -err_fault;
-    }
-    char tail = 0;
-    if (uaccess_copy_safe(&tail, user_src + i, 1) != 0)
-        return -err_fault;
-    if (tail == '\0')
-    {
-        out_kdst[i] = '\0';
-        return (isize)i;
+        for (u64 k = 0; k < chunk; k++)
+        {
+            if (out_kdst[i + k] == '\0')
+                return (isize)(i + k);
+        }
+        i += chunk;
     }
     out_kdst[0] = '\0';
     return -err_nametoolong;
