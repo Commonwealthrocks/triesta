@@ -134,6 +134,7 @@ int vfs__ftruncate(int fd, u64 length);
 bool is_vfs_redirected(int fd);
 int vfs__alloc_fd(struct vfs_node *node);
 int vfs__install_fd(struct vfs_node *node, u8 fd_flags_val);
+void vfs__clone_fds(struct vfs_node **dst_fds, u8 *dst_flags, struct vfs_node *const *src_fds, const u8 *src_flags);
 int vfs__ioctl(int fd, u64 req, void *arg);
 int vfs__readdir(const char *path, struct vfs_dirent *out_entries, int max_entries);
 int vfs__chdir(const char *path);
