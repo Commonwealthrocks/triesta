@@ -1,5 +1,5 @@
 // nvme.c
-// last updated: 19/11/2026
+// last updated: 25/11/2026
 #include "nvme.h"
 #include "blkdev.h"
 #include "pci.h"
@@ -288,6 +288,9 @@ void nvme__init_dev(u8 bus, u8 slot, u8 func)
         return;
     u64 cap = nvme_r64(mmio, 0x00);
     u32 dstrd = (u32)((cap >> 32) & 0x0FULL);
+    u64 dstrd_bytes = 4ULL << dstrd;
+    if (0x1000ULL + 4ULL * dstrd_bytes > 16384ULL)
+        return;
     nvme_w32(mmio, 0x14, nvme_r32(mmio, 0x14) & ~1U);
     for (u32 spin = 0; spin < 5000000U; spin++)
     {
@@ -390,6 +393,13 @@ void nvme__init_dev(u8 bus, u8 slot, u8 func)
     blk__register(-1, name, "nvme", ctrl->sectors_512_, 512, nvme__blk_read, nvme__blk_write, nvme__blk_flush, ctrl);
     return;
 cleanup:
+    nvme_w32(mmio, 0x14, nvme_r32(mmio, 0x14) & ~1U);
+    for (u32 spin = 0; spin < 5000000U; spin++)
+    {
+        if (!(nvme_r32(mmio, 0x1C) & 1U))
+            break;
+        __asm__ __volatile__("pause");
+    }
     pmm__mfree_page(asq);
     pmm__mfree_page(acq);
     pmm__mfree_page(iosq);
