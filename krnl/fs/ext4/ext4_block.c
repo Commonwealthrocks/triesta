@@ -1,13 +1,13 @@
 // ext4_block.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
 #include "drivers/bcache.h"
 #include "mm/heap.h"
-struct ext4_incore_inode ext4_icache__[EXT4_INCORE_MAX];
+struct ext4_incore_inode *ext4_icache__ = 0;
 smp_spinlock_t ext4_icache_lock__ = SMP_SPINLOCK_INIT;
-#define EXT4_ICACHE_BUCKETS 512
+#define EXT4_ICACHE_BUCKETS 4096
 static i16 icache_buckets__[EXT4_ICACHE_BUCKETS];
 static i16 icache_free_head__ = -1;
 static bool is_icache_init__ = false;
@@ -16,10 +16,17 @@ static inline u32 icache_hash(const struct ext4_fs_info *fs, u32 ino)
     u64 k = ((u64)fs >> 4) ^ ((u64)ino * 2654435761ULL);
     return (u32)(k & (EXT4_ICACHE_BUCKETS - 1U));
 }
-static void icache_init_locked__(void)
+static bool icache_init_locked__(void)
 {
     if (is_icache_init__)
-        return;
+        return true;
+    if (!ext4_icache__)
+    {
+        ext4_icache__ = (struct ext4_incore_inode *)malloc_kern(sizeof(struct ext4_incore_inode) * (usize)EXT4_INCORE_MAX);
+        if (!ext4_icache__)
+            return false;
+        memset(ext4_icache__, 0, sizeof(struct ext4_incore_inode) * (usize)EXT4_INCORE_MAX);
+    }
     for (int i = 0; i < EXT4_ICACHE_BUCKETS; i++)
         icache_buckets__[i] = -1;
     for (int i = 0; i < EXT4_INCORE_MAX; i++)
@@ -31,10 +38,12 @@ static void icache_init_locked__(void)
     }
     icache_free_head__ = 0;
     is_icache_init__ = true;
+    return true;
 }
 struct ext4_incore_inode *ext4__icache_lookup_locked__(struct ext4_fs_info *fs, u32 ino)
 {
-    icache_init_locked__();
+    if (!icache_init_locked__())
+        return 0;
     u32 b = icache_hash(fs, ino);
     i16 idx = icache_buckets__[b];
     while (idx >= 0)
@@ -47,7 +56,7 @@ struct ext4_incore_inode *ext4__icache_lookup_locked__(struct ext4_fs_info *fs, 
 }
 void ext4__icache_drop_locked__(struct ext4_incore_inode *ic)
 {
-    if (!ic || !ic->fs_)
+    if (!ic || !ic->fs_ || !ext4_icache__)
         return;
     i16 idx = (i16)(ic - ext4_icache__);
     u32 b = icache_hash(ic->fs_, ic->ino_);
@@ -79,6 +88,11 @@ struct ext4_incore_inode *ext4__icache_acquire(struct ext4_fs_info *fs, u32 ino,
         ic->refcount_++;
         spin_unlock_irqrestore(&ext4_icache_lock__, flags);
         return ic;
+    }
+    if (!ext4_icache__)
+    {
+        spin_unlock_irqrestore(&ext4_icache_lock__, flags);
+        return 0;
     }
     if (icache_free_head__ < 0)
     {
@@ -121,7 +135,11 @@ void ext4__icache_inval_fs(struct ext4_fs_info *fs)
         return;
     irq_flags_t flags;
     spin_lock_irqsave(&ext4_icache_lock__, &flags);
-    icache_init_locked__();
+    if (!icache_init_locked__())
+    {
+        spin_unlock_irqrestore(&ext4_icache_lock__, flags);
+        return;
+    }
     for (int i = 0; i < EXT4_INCORE_MAX; i++)
     {
         if (ext4_icache__[i].fs_ == fs)
