@@ -1,5 +1,5 @@
 // tin_obj.h
-// last updated: 21/11/2026
+// last updated: 24/11/2026
 #pragma once
 #include "tin/tin_abi.h"
 #include "core/wait.h"
@@ -55,6 +55,7 @@ u64 sys_tin__proc_spawn(u64, u64, u64);
 u64 sys_tin__proc_exit(u64, u64, u64);
 u64 sys_tin__proc_exit_code(u64, u64, u64);
 u64 sys_tin__proc_kill(u64, u64, u64);
+u64 sys_tin__proc_signal(u64, u64, u64);
 u64 sys_tin__proc_self(u64, u64, u64);
 u64 sys_tin__proc_list(u64, u64, u64);
 u64 sys_tin__thread_create(u64, u64, u64);
