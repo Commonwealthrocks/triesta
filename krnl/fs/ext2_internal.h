@@ -1,10 +1,10 @@
 // ext2_internal.h
-// last updated: 20/11/2026
+// last updated: 03/12/2026
 #pragma once
 #include "ext2.h"
 #include "core/task.h"
 #include "core/lock.h"
-#define EXT2_INCORE_MAX 128
+#define EXT2_INCORE_MAX 512
 #define EXT2_MAX_SYMLINK_DEPTH 8
 struct ext2_incore_inode
 {
@@ -21,7 +21,7 @@ struct ext2_file_handle
     struct ext2_fs_info *fs_;
     u32 ino_;
     struct ext2_incore_inode *ic_;
-    char path_[128];
+    char path_[256];
 };
 extern smp_spinlock_t ext2_lock__;
 extern struct ext2_incore_inode ext2_icache__[EXT2_INCORE_MAX];
