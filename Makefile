@@ -1,7 +1,7 @@
 ## Makefile
-## last updated: 18/11/2026
-.PHONY: all kernel user pkgs images tests sysroot \
-	run run-only boot qemu qemu-accel qemu-noaccel run-vga debug \
+## last updated: 19/11/2026
+.PHONY: all kernel user pkgs images uefi tests sysroot \
+	run run-only run-uefi boot qemu qemu-accel qemu-noaccel run-vga debug \
 	clean clean-os clean-pkgs rebuild rebuild-os rebuild-pkgs help
 
 .SECONDARY:
@@ -128,6 +128,11 @@ $(OBJ_DIR)/kernel.bin: $(OBJ_DIR)/kernel.tmp
 	objcopy -O binary $< $@
 os.bin: $(OBJ_DIR)/boot.bin $(OBJ_DIR)/kernel.bin
 	@python3 -c "import struct; b=bytearray(open('$(OBJ_DIR)/boot.bin','rb').read()); k=open('$(OBJ_DIR)/kernel.bin','rb').read(); sects=(len(k)+511)//512; pad=(512-(len(k)%512))%512; struct.pack_into('<I', b, 516, sects); open('$@','wb').write(b+k+b'\x00'*pad)"
+$(OBJ_DIR)/efi_boot.o: $(BOOT_DIR)/efi_boot.c
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu17 -m64 -O2 -ffreestanding -fno-stack-protector -mno-red-zone -mgeneral-regs-only -fshort-wchar -fPIC -I$(KRNL_DIR) -c $< -o $@
+$(OBJ_DIR)/BOOTX64.EFI: $(OBJ_DIR)/efi_boot.o $(BOOT_DIR)/efi.ld
+	$(LD) -m i386pep -T $(BOOT_DIR)/efi.ld --image-base 0 --enable-reloc-section --subsystem=10 -e efi_main $< -o $@
 $(OBJ_DIR)/libc/%.o: user/libs/libc/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
@@ -208,6 +213,12 @@ rootfs.ext2: $(IMAGE_DEPS) mk/images.sh
 	sh mk/images.sh ext2
 fat32.img: $(IMAGE_DEPS) mk/images.sh
 	sh mk/images.sh fat32
+uefi.img: $(OBJ_DIR)/BOOTX64.EFI $(OBJ_DIR)/kernel.bin rootfs.ext2 mk/images.sh
+	sh mk/images.sh uefi
+uefi: uefi.img
+OVMF_FW ?= /usr/share/ovmf/OVMF.fd
+run-uefi: uefi.img
+	qemu-system-x86_64 -accel kvm -accel tcg -nographic -m 1024M -smp 4 -bios $(OVMF_FW) -drive format=raw,file=uefi.img,if=none,id=d0 -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0 -no-reboot -serial mon:stdio -netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1
 sysroot: $(LIBC_A) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(LIBPANEL_A) $(LIBPANEL_SO) $(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
 	$(CRT_OBJS) $(LIBC_SO) $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) $(LIBCRYPTO_A) $(LIBCRYPTO_SO) \
@@ -228,7 +239,7 @@ run-vga: all
 debug: all
 	qemu-system-x86_64 -nographic -d int,cpu_reset $(QEMU_ARGS) 2>qemu_debug.log
 clean:
-	rm -rf $(OBJ_DIR)/* os.bin fat32.img rootfs.ext2 rootfs_staging offset
+	rm -rf $(OBJ_DIR)/* os.bin fat32.img rootfs.ext2 uefi.img rootfs_staging offset
 clean-os:
 	rm -rf \
 		$(OBJ_DIR)/arch $(OBJ_DIR)/core $(OBJ_DIR)/dlib $(OBJ_DIR)/drivers \
@@ -238,11 +249,11 @@ clean-os:
 		$(OBJ_DIR)/shell $(OBJ_DIR)/services $(OBJ_DIR)/tests \
 		$(OBJ_DIR)/cmds/*.o $(OBJ_DIR)/cmds/*.d $(OBJ_DIR)/cmds/edit \
 		$(CMD_ELFS) $(OBJ_DIR)/user_asi.* \
-		$(OBJ_DIR)/boot.bin $(OBJ_DIR)/isr.* $(OBJ_DIR)/trampoline.bin \
+		$(OBJ_DIR)/boot.bin $(OBJ_DIR)/efi_boot.o $(OBJ_DIR)/BOOTX64.EFI $(OBJ_DIR)/isr.* $(OBJ_DIR)/trampoline.bin \
 		$(OBJ_DIR)/kernel.* $(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf \
 		$(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
 		$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) \
-		$(LIBCRYPTO_A) $(LIBCRYPTO_SO) os.bin fat32.img rootfs.ext2 offset
+		$(LIBCRYPTO_A) $(LIBCRYPTO_SO) os.bin fat32.img rootfs.ext2 uefi.img offset
 clean-pkgs:
 	rm -rf \
 		$(OBJ_DIR)/pkgs $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) \
