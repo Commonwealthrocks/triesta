@@ -1,5 +1,5 @@
 // in.h
-// last updated: 27/11/2026
+// last updated: 28/11/2026
 #pragma once
 #include <sys/socket.h>
 #define IPPROTO_IP 0
@@ -67,11 +67,9 @@ struct group_source_req
 };
 #define IN6ADDR_ANY_INIT \
     {                    \
-        {{0}}            \
-    }
-#define IN6ADDR_LOOPBACK_INIT               \
-    {                                       \
-        {{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1}} \
-    }
+        {0}}
+#define IN6ADDR_LOOPBACK_INIT \
+    {                         \
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}
 
 // end
