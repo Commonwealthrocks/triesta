@@ -1,5 +1,5 @@
 // vfs_internal.h
-// last updated: 25/11/2026
+// last updated: 06/12/2026
 #pragma once
 #include "fs/vfs.h"
 #include "core/task.h"
@@ -17,5 +17,6 @@ int vfs__check_dac_read(const char *safe_path);
 int vfs__check_dac_write(const char *safe_path);
 int vfs__stat_abs(const char *safe_path, struct stat *out_st);
 void vfs__reset_mounts(void);
+void vfs__flush_block_mounts(void);
 
 // end
