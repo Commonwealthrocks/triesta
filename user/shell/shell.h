@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 16/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -46,6 +46,7 @@ bool has_shell_funcs(void);
 bool shell__is_func_defined(const char *name);
 bool shell__is_builtin_name(const char *name);
 bool is_shell_posix_builtin_done(int argc, char **argv, int *out_rc);
+int shell__exec_ext_test(const char *expr);
 bool shell__is_readonly(const char *name);
 void shell__mark_readonly(const char *name);
 void shell__print_readonly(void);
@@ -108,6 +109,11 @@ void shell__probe_winsize(void);
 int shell__has_cpr_terminal(void);
 void shell__redraw_line(char *buf, int len, int cursor, const char *cwd_buf);
 void shell__readline(char *out_buf, int max_len, const char *cwd_buf);
+int shell__find_arith_end(const char *s, int start);
+int shell__find_brace_end(const char *s, int start);
+int shell__find_cmdsub_end(const char *s, int start);
+int shell__skip_double_quote(const char *s, int q_pos);
+void shell__expand_braces(const char *in, char *out_buf, int max_out);
 void shell__expand_vars(const char *in, char *out_buf, int max_out);
 void shell__expand_cmdsub(const char *in, char *out_buf, int max_out);
 void shell__expand_heredoc(const char *in, char *out_buf, int max_out);
