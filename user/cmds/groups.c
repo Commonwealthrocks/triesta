@@ -1,5 +1,5 @@
 // groups.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #define CMD_NO_FS_PROBE 1
 #include "cmd_common.h"
 #include <grp.h>
@@ -55,9 +55,9 @@ int main(int argc, char **argv)
     }
     if (arg_start >= argc)
     {
-        gid_t list[64];
+        gid_t list[256];
         gid_t egid = getegid();
-        int n = getgroups(64, list);
+        int n = getgroups(255, list);
         if (n <= 0)
         {
             print_gid_name(egid);
@@ -70,7 +70,7 @@ int main(int argc, char **argv)
             if (list[i] == egid)
                 has_egid = true;
         }
-        if (!has_egid && n < 64)
+        if (!has_egid && n < 256)
         {
             memmove(&list[1], &list[0], (usize)n * sizeof(gid_t));
             list[0] = egid;
@@ -90,8 +90,8 @@ int main(int argc, char **argv)
             rc = 1;
             continue;
         }
-        gid_t list[64];
-        int ng = 64;
+        gid_t list[256];
+        int ng = 256;
         if (getgrouplist(pw->pw_name, pw->pw_gid, list, &ng) < 0)
         {
             list[0] = pw->pw_gid;
