@@ -1,5 +1,5 @@
 // help.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,7 +12,6 @@ struct topic_alias
     const char *target_;
 };
 static const struct topic_alias help_aliases__[] = {
-    {"dir", "ls"},
     {"type", "cat"},
     {"copy", "cp"},
     {"del", "rm"},
@@ -34,8 +33,7 @@ static const struct topic_alias help_aliases__[] = {
     {"reboot", "shutdown"},
     {"amievil?", "amievil"},
     {"man", "help"},
-    {NULL, NULL}
-};
+    {NULL, NULL}};
 static void normalize_topic(const char *in, char *out_buf, usize cap)
 {
     usize i = 0;
@@ -69,7 +67,7 @@ static int show_help_file(const char *topic_raw)
     int fd = open(path, O_RDONLY);
     if (fd < 0)
     {
-        printf("help: no help topic found for '%s'; run 'help' for available commands.\n\n", topic_raw);
+        cmd__err("help", "no help topic found for '%s'; run 'help' for available commands", topic_raw);
         return 1;
     }
     char buf[4096];
@@ -90,41 +88,41 @@ static int show_help_file(const char *topic_raw)
 }
 static void print_overview(void)
 {
-    printf("\033[1;36mCommands\033[0m\n");
-    printf("Type \033[32mhelp <command>\033[0m (or \033[32m<command> --help\033[0m / \033[32m/?\033[0m) for detailed usage.\n\n");
-    printf("\033[1;33mFiles n' navigation\033[0m\n");
-    printf("  ls (dir)      List directory contents       tree          Visualize directory tree\n");
-    printf("  cp (copy)     Copy files or directories     mv (ren/move) Move or rename entries\n");
-    printf("  rm (del)      Remove files or directories   mkdir (md)    Create directories\n");
-    printf("  touch         Create file / update times    which         Locate command in PATH\n");
-    printf("  df            Show disk space usage         chkdsk        Check filesystem integrity\n\n");
-    printf("\033[1;33mPermissions, flags n' identity\033[0m\n");
-    printf("  stat          Inspect file mode & flags     attrib        View/edit flags (+R +I +A +H)\n");
-    printf("  chmod         Change permissions & flags    chown         Change file owner and group\n");
-    printf("  umask         Get/set creation mode mask    id            Show UID, GID, and user info\n");
-    printf("  whoami        Show effective user name      amievil       Check privilege elevation\n");
-    printf("  su            Switch user session           krnl          Execute command as root\n");
-    printf("  passwd        Change account password       useradd       Create user account\n");
-    printf("  userdel       Delete user account\n\n");
-    printf("\033[1;33mText, viewing n' editing\033[0m\n");
-    printf("  cat (type)    Print file contents           edit          Terminal text editor\n");
-    printf("  head          Output first lines of input   tail          Output last lines of input\n");
-    printf("  grep          Search text lines by pattern  wc            Count lines, words, bytes\n");
-    printf("  tee           Split stdout to files         hexdump       Inspect file bytes in hex\n\n");
-    printf("\033[1;33mProcesses, system n' network\033[0m\n");
-    printf("  ps            List running processes        kill          Send signal / terminate PID\n");
-    printf("  service       Manage system services        uname         Print kernel and machine info\n");
-    printf("  cpuinfo       Display CPU features (lscpu)  sysinfo       System hardware & memory card\n");
-    printf("  date          Show system date & RTC time   time          Show time or benchmark command\n");
-    printf("  sleep         Delay for duration            env           Run with modified environment\n");
-    printf("  ipconfig      Network interface configuration host        DNS hostname lookup\n");
-    printf("  fetch         HTTP/HTTPS transfer           shutdown      Power off or reboot system\n\n");
-    printf("\033[1;33mShell builtins n' aliases\033[0m\n");
-    printf("  cd / pwd      Change or print working dir   export / set  Manage environment variables\n");
-    printf("  alias         Define command aliases        jobs / fg     Manage background jobs\n");
-    printf("  wait          Wait for background jobs      cls (clear)   Clear terminal screen\n");
-    printf("  echo          Print text to stdout          man           Alias for help\n");
-    printf("  exit          Exit current shell session\n\n");
+    printf("commands\n");
+    printf("type 'help <command>' or '<command> /?' for detailed usage\n\n");
+    printf("files and navigation:\n");
+    printf("  ls            list directory contents       dir           list dir contents (DOS)\n");
+    printf("  tree          visualize directory tree      cp (copy)     copy files or directories\n");
+    printf("  mv (ren/move) move or rename entries        rm (del)      remove files or directories\n");
+    printf("  mkdir (md)    create directories            touch         create file or update times\n");
+    printf("  which         locate command in PATH        df            show disk space usage\n");
+    printf("  chkdsk        check filesystem integrity    ln            create links\n\n");
+    printf("permissions, flags, and identity:\n");
+    printf("  stat          inspect file mode and flags   attrib        view/edit flags (+R +I +A +H)\n");
+    printf("  chmod         change permissions and flags  chown         change file owner and group\n");
+    printf("  umask         get/set creation mode mask    id            show UID, GID, and user info\n");
+    printf("  whoami        show effective user name      amievil       check privilege elevation\n");
+    printf("  su            switch user session           krnl          execute command as root\n");
+    printf("  passwd        change account password       useradd       create user account\n");
+    printf("  userdel       delete user account\n\n");
+    printf("text and viewing:\n");
+    printf("  cat (type)    print file contents           head          output first lines of input\n");
+    printf("  tail          output last lines of input    grep          search text lines by pattern\n");
+    printf("  wc            count lines, words, bytes     tee           split stdout to files\n\n");
+    printf("processes, system, and network:\n");
+    printf("  ps            list running processes        kill          send signal / terminate PID\n");
+    printf("  service       manage system services        uname         print kernel and machine info\n");
+    printf("  cpuinfo       display CPU features (lscpu)  sysinfo       system hardware and memory card\n");
+    printf("  date          show system date and RTC time time          show time or benchmark command\n");
+    printf("  sleep         delay for duration            env           run with modified environment\n");
+    printf("  ipconfig      network interface config      host          DNS hostname lookup\n");
+    printf("  fetch         HTTP/HTTPS transfer           shutdown      power off or reboot system\n\n");
+    printf("shell builtins and aliases:\n");
+    printf("  cd / pwd      change or print working dir   export / set  manage environment variables\n");
+    printf("  alias         define command aliases        jobs / fg     manage background jobs\n");
+    printf("  wait          wait for background jobs      cls (clear)   clear terminal screen\n");
+    printf("  echo          print text to stdout          man           alias for help\n");
+    printf("  exit          exit current shell session\n\n");
 }
 int main(int argc, char **argv)
 {
@@ -135,9 +133,13 @@ int main(int argc, char **argv)
     }
     if (is_help_flag(argv[1]))
     {
-        printf("Usage: help [command]\n");
-        printf("Display the TriestaOS command reference or detailed help for a topic.\n\n");
-        printf("Aliases: man\n\n");
+        static const char *const usage[] = {
+            "help [command]",
+            "man [command]"};
+        static const struct cmd_opt_doc opts[] = {
+            {"-h, --help, /?, /h", "display this help and exit"}};
+        static const struct cmd_help_spec spec = {"help", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+        cmd__print_help(&spec);
         return 0;
     }
     return show_help_file(argv[1]);
