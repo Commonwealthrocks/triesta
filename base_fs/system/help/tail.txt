@@ -1,0 +1,6 @@
+NAME
+    tail - output the last lines of files or stdin
+
+SYNOPSIS
+    tail [-n lines] [files...]
+
