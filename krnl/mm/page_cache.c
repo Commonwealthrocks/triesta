@@ -1,5 +1,5 @@
 // page_cache.c
-// last updated: 16/12/2026
+// last updated: 21/12/2026
 #include "page_cache.h"
 #include "heap.h"
 #include "pmm.h"
@@ -18,6 +18,7 @@ struct pc_entry
 static struct pc_entry *pc_buckets__[PC_HASH_BUCKETS];
 static smp_spinlock_t pc_lock__ = SMP_SPINLOCK_INIT;
 static u32 pc_count__ = 0;
+static u64 pc_write_gen__ = 0;
 static inline u32 pc_hash(u32 dev, u32 ino, u64 pg_idx)
 {
     u64 h = ((u64)dev * 0x9E3779B97F4A7C15ULL) ^ ((u64)ino * 0xBF58476D1CE4E5B9ULL) ^ (pg_idx * 0x94D049BB133111EBULL);
@@ -45,66 +46,79 @@ u64 page_cache__acquire(struct vfs_node *node, u64 pg_idx, u32 valid_bytes)
 {
     if (!node || !node->inode_ || !node->read_)
         return 0;
+    if (pg_idx >= (1ULL << 51))
+        return 0;
     u32 dev = node->dev_;
     u32 ino = node->inode_;
-    irq_flags_t flags;
-    spin_lock_irqsave(&pc_lock__, &flags);
-    struct pc_entry *hit = pc_grp_locked__(dev, ino, pg_idx);
-    if (hit)
+    for (int attempt = 0; attempt < 2; attempt++)
     {
-        u64 phys = hit->phys_;
-        pmm__inc_ref(phys);
+        irq_flags_t flags;
+        spin_lock_irqsave(&pc_lock__, &flags);
+        struct pc_entry *hit = pc_grp_locked__(dev, ino, pg_idx);
+        if (hit)
+        {
+            u64 phys = hit->phys_;
+            pmm__inc_ref(phys);
+            spin_unlock_irqrestore(&pc_lock__, flags);
+            return phys;
+        }
+        u64 snap_gen = pc_write_gen__;
         spin_unlock_irqrestore(&pc_lock__, flags);
-        return phys;
-    }
-    spin_unlock_irqrestore(&pc_lock__, flags);
-    void *page = pmm__malloc_page();
-    if (!page)
-        return 0;
-    u32 to_read = (valid_bytes > PAGE_SIZE) ? PAGE_SIZE : valid_bytes;
-    if (to_read > 0)
-    {
-        int r = node->read_(node, pg_idx * PAGE_SIZE, to_read, (u8 *)page);
-        if (r < 0)
+        void *page = pmm__malloc_page();
+        if (!page)
+            return 0;
+        u32 to_read = (valid_bytes > PAGE_SIZE) ? PAGE_SIZE : valid_bytes;
+        if (to_read > 0)
+        {
+            int r = node->read_(node, pg_idx * PAGE_SIZE, to_read, (u8 *)page);
+            if (r < 0)
+            {
+                pmm__mfree_page(page);
+                return 0;
+            }
+        }
+        struct pc_entry *ent = (struct pc_entry *)malloc_kern(sizeof(struct pc_entry));
+        if (!ent)
         {
             pmm__mfree_page(page);
             return 0;
         }
-    }
-    struct pc_entry *ent = (struct pc_entry *)malloc_kern(sizeof(struct pc_entry));
-    if (!ent)
-    {
-        pmm__mfree_page(page);
-        return 0;
-    }
-    ent->dev_ = dev;
-    ent->ino_ = ino;
-    ent->pg_idx_ = pg_idx;
-    ent->phys_ = (u64)page;
-    ent->hash_next_ = 0;
-    spin_lock_irqsave(&pc_lock__, &flags);
-    struct pc_entry *race = pc_grp_locked__(dev, ino, pg_idx);
-    if (race)
-    {
-        u64 phys = race->phys_;
-        pmm__inc_ref(phys);
+        ent->dev_ = dev;
+        ent->ino_ = ino;
+        ent->pg_idx_ = pg_idx;
+        ent->phys_ = (u64)page;
+        ent->hash_next_ = 0;
+        spin_lock_irqsave(&pc_lock__, &flags);
+        struct pc_entry *race = pc_grp_locked__(dev, ino, pg_idx);
+        if (race)
+        {
+            u64 phys = race->phys_;
+            pmm__inc_ref(phys);
+            spin_unlock_irqrestore(&pc_lock__, flags);
+            pmm__mfree_page(page);
+            mfree_kern(ent);
+            return phys;
+        }
+        if (pc_write_gen__ != snap_gen && attempt == 0)
+        {
+            spin_unlock_irqrestore(&pc_lock__, flags);
+            pmm__mfree_page(page);
+            mfree_kern(ent);
+            continue;
+        }
+        u32 b = pc_hash(dev, ino, pg_idx);
+        ent->hash_next_ = pc_buckets__[b];
+        pc_buckets__[b] = ent;
+        pmm__inc_ref((u64)page);
+        __atomic_add_fetch(&pc_count__, 1U, __ATOMIC_RELEASE);
         spin_unlock_irqrestore(&pc_lock__, flags);
-        pmm__mfree_page(page);
-        mfree_kern(ent);
-        return phys;
+        return (u64)page;
     }
-    u32 b = pc_hash(dev, ino, pg_idx);
-    ent->hash_next_ = pc_buckets__[b];
-    pc_buckets__[b] = ent;
-    // cache owns 1 ref, caller mapping takes 1 ref
-    pmm__inc_ref((u64)page);
-    __atomic_add_fetch(&pc_count__, 1U, __ATOMIC_RELEASE);
-    spin_unlock_irqrestore(&pc_lock__, flags);
-    return (u64)page;
+    return 0;
 }
 void page_cache__sync_read(u32 dev, u32 ino, u64 off, u32 len, u8 *dst)
 {
-    if (!ino || !len || !dst || page_cache__count() == 0)
+    if (!ino || !len || !dst || off > ~0ULL - (u64)len || page_cache__count() == 0)
         return;
     irq_flags_t flags;
     spin_lock_irqsave(&pc_lock__, &flags);
@@ -126,10 +140,16 @@ void page_cache__sync_read(u32 dev, u32 ino, u64 off, u32 len, u8 *dst)
 }
 void page_cache__sync_write(u32 dev, u32 ino, u64 off, u32 len, const u8 *src)
 {
-    if (!ino || !len || !src || page_cache__count() == 0)
+    if (!ino || !len || !src || off > ~0ULL - (u64)len)
         return;
     irq_flags_t flags;
     spin_lock_irqsave(&pc_lock__, &flags);
+    pc_write_gen__++;
+    if (page_cache__count() == 0)
+    {
+        spin_unlock_irqrestore(&pc_lock__, flags);
+        return;
+    }
     u32 done = 0;
     while (done < len)
     {
@@ -148,13 +168,19 @@ void page_cache__sync_write(u32 dev, u32 ino, u64 off, u32 len, const u8 *src)
 }
 void page_cache__truncate(u32 dev, u32 ino, u64 new_len)
 {
-    if (!ino || page_cache__count() == 0)
+    if (!ino)
         return;
     u64 boundary_pg = new_len >> 12;
     u32 boundary_off = (u32)(new_len & 0xFFFULL);
     struct pc_entry *reap_head = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&pc_lock__, &flags);
+    pc_write_gen__++;
+    if (page_cache__count() == 0)
+    {
+        spin_unlock_irqrestore(&pc_lock__, flags);
+        return;
+    }
     for (u32 b = 0; b < PC_HASH_BUCKETS; b++)
     {
         struct pc_entry **pp = &pc_buckets__[b];
