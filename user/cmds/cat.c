@@ -1,5 +1,5 @@
 // cat.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,7 +11,12 @@ int main(int argc, char **argv)
 {
     bool is_numbered = false;
     bool end_opts = false;
-    const char *filenames[256];
+    const char **filenames = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!filenames)
+    {
+        cmd__err_errno("cat", ENOMEM, "out of memory");
+        return 1;
+    }
     int num_files = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -41,8 +46,7 @@ int main(int argc, char **argv)
                 return 0;
             }
         }
-        if (num_files < 256)
-            filenames[num_files++] = argv[i];
+        filenames[num_files++] = argv[i];
     }
     if (num_files == 0)
         filenames[num_files++] = "-";
