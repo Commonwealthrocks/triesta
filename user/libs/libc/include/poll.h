@@ -1,6 +1,8 @@
 // poll.h
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #pragma once
+#include <signal.h>
+#include <time.h>
 struct pollfd
 {
     int fd;
@@ -19,6 +21,7 @@ extern "C"
 {
 #endif
     int poll(struct pollfd *fds, nfds_t nfds, int timeout);
+    int ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *tmo_p, const sigset_t *sigmask);
 #ifdef __cplusplus
 }
 #endif
