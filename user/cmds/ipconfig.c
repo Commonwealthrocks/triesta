@@ -1,5 +1,5 @@
 // ipconfig.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
@@ -23,7 +23,7 @@ int main(int argc, char **argv)
     }
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "/all") == 0 || strcmp(argv[i], "/ALL") == 0 || strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "--all") == 0)
+        if (cmd__match_slash_ci(argv[i], "all") || strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "--all") == 0)
         {
             is_show_all = true;
         }
@@ -67,10 +67,10 @@ int main(int argc, char **argv)
     printf("\nTriestaOS IP configuration\n\n");
     if (is_show_all)
     {
-        printf("   Host Name . . . . . . . . . . . . : triesta\n");
-        printf("   Primary Dns Suffix  . . . . . . . : \n");
-        printf("   Node Type . . . . . . . . . . . . : Broadcast\n");
-        printf("   IP Routing Enabled. . . . . . . . : No\n\n");
+        printf("   Host name . . . . . . . . . . . . : triesta\n");
+        printf("   Primary DNS suffix  . . . . . . . : \n");
+        printf("   Node type . . . . . . . . . . . . : Broadcast\n");
+        printf("   IP routing enabled. . . . . . . . : No\n\n");
     }
     if (!has_net)
     {
