@@ -1,5 +1,5 @@
 // triesta.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <netdb.h>
 #include <sys/socket.h>
 #include <triesta.h>
@@ -82,8 +82,39 @@ int tin_legacy_path_resolve(const char *in_path, char *out_canonical, size_t max
     char temp[256];
     usize i = 0;
     usize o = 0;
+    char drv_id[12] = {0};
     if (((in_path[0] >= 'a' && in_path[0] <= 'z') || (in_path[0] >= 'A' && in_path[0] <= 'Z')) && in_path[1] == ':')
+    {
+        char d = (in_path[0] >= 'A' && in_path[0] <= 'Z') ? (char)(in_path[0] + 32) : in_path[0];
+        if (d != 'c')
+        {
+            drv_id[0] = d;
+            drv_id[1] = '\0';
+        }
         i = 2;
+    }
+    else if (in_path[0] == '_' && in_path[1] >= '2' && in_path[1] <= '9')
+    {
+        usize k = 1;
+        while (in_path[k] >= '0' && in_path[k] <= '9' && k < 8)
+            k++;
+        if (((in_path[k] >= 'a' && in_path[k] <= 'z') || (in_path[k] >= 'A' && in_path[k] <= 'Z')) && in_path[k + 1] == ':')
+        {
+            for (usize j = 0; j < k; j++)
+                drv_id[j] = in_path[j];
+            drv_id[k] = (in_path[k] >= 'A' && in_path[k] <= 'Z') ? (char)(in_path[k] + 32) : in_path[k];
+            drv_id[k + 1] = '\0';
+            i = k + 2;
+        }
+    }
+    if (drv_id[0])
+    {
+        int n = snprintf(temp, sizeof(temp), "/System/Drives/%s", drv_id);
+        if (n > 0 && (usize)n < sizeof(temp))
+            o = (usize)n;
+        if (in_path[i] != '/' && in_path[i] != '\\' && o < sizeof(temp) - 1)
+            temp[o++] = '/';
+    }
     while (in_path[i] && o < sizeof(temp) - 1)
     {
         char c = in_path[i++];
