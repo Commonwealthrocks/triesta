@@ -1,5 +1,5 @@
 // unistd_proc.c
-// last updated: 06/12/2026
+// last updated: 20/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -171,7 +171,10 @@ void *sbrk(long long increment)
     u64 new_brk = current_brk + (u64)increment;
     u64 res = syscall3(SYS_BRK, new_brk, 0, 0);
     if (res != new_brk)
+    {
+        errno = ENOMEM;
         return (void *)-1;
+    }
     return (void *)current_brk;
 }
 int getpid(void) { return (int)syscall0(SYS_GETPID); }
