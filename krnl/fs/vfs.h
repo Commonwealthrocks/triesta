@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -87,6 +87,7 @@ struct vfs_fs_ops
 {
     const char *name_;
     int (*mount_)(int drive, struct vfs_mount *mount);
+    void (*unmount_)(struct vfs_mount *mount);
     int (*open_node_)(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node);
     int (*readdir_)(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries);
     int (*mkdir_)(struct vfs_mount *mount, const char *path);
@@ -106,7 +107,10 @@ struct vfs_fs_ops
 };
 struct vfs_mount
 {
+    bool is_used_;
+    u32 mount_id_;
     char mount_point_[64];
+    char drive_label_[12];
     int drive_;
     struct vfs_fs_ops *ops_;
     void *fs_data_;
@@ -165,5 +169,11 @@ int vfs__unmount(const char *mount_point);
 struct vfs_mount *vfs__fetch_root_mount(void);
 struct vfs_mount *vfs__fetch_mount_by_path(const char *path);
 int vfs__fetch_mounts(struct vfs_mount **out_mounts, int max_count);
+int vfs__bind_drive(struct vfs_mount *m, const char *opt_label);
+void vfs__unbind_drive(struct vfs_mount *m);
+int vfs__resolve_drive(const char *label, char *out_mp, int cap);
+int vfs__match_drive_for_path(const char *canon_path, char *out_label, int label_cap, const char **out_rel);
+struct vfs_mount *vfs__find_mount_by_drive(const char *label_or_id);
+bool is_vfs_mount_alive(const struct vfs_mount *m, u32 mount_id);
 
 // end
