@@ -1,5 +1,5 @@
 // dlfcn.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <dlfcn.h>
 #include <elf.h>
 #include <errno.h>
@@ -17,6 +17,7 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #include "tcb.h"
+extern void __libc_cxa_finalize_range(uintptr_t start, uintptr_t end);
 #define DL_MAX_OBJS 256
 #define DL_MAX_DEPS 128
 #define DL_PAGE_SIZE 4096ULL
@@ -99,6 +100,12 @@ struct dl_obj
     int num_needed_offs_;
     struct dl_obj *deps_[DL_MAX_DEPS];
     int num_deps_;
+    u64 tls_mod_id_;
+    u32 tls_gen_;
+    u64 tls_img_vaddr_;
+    usize tls_filesz_;
+    usize tls_memsz_;
+    usize tls_align_;
 };
 static const struct triesta_dl_obj_aux *boot_dl_objs__ = NULL;
 static const Elf64_Phdr *boot_exec_phdr__ = NULL;
@@ -108,6 +115,7 @@ static bool is_aux_secure__ = false;
 static struct dl_obj dl_objs__[DL_MAX_OBJS];
 static int dl_main_handle_sentinel__ = 0;
 static u32 next_load_seq__ = 1;
+static u32 next_tls_gen__ = 1;
 static unsigned long long dl_adds__ = 0;
 static unsigned long long dl_subs__ = 0;
 static pthread_mutex_t dl_lock__ = PTHREAD_MUTEX_INITIALIZER;
@@ -266,8 +274,27 @@ static void parse_object_dynamic(struct dl_obj *obj)
 {
     const Elf64_Dyn *dyn = NULL;
     u64 dyn_sz = 0;
+    obj->tls_img_vaddr_ = 0;
+    obj->tls_filesz_ = 0;
+    obj->tls_memsz_ = 0;
+    obj->tls_align_ = 16;
     for (u16 i = 0; i < obj->phnum_; i++)
     {
+        if (obj->phdrs_[i].p_type == PT_TLS && obj->phdrs_[i].p_memsz > 0 &&
+            obj->phdrs_[i].p_memsz <= 16ULL * 1024ULL * 1024ULL)
+        {
+            u64 taddr = obj->base_bias_ + obj->phdrs_[i].p_vaddr;
+            if (obj->phdrs_[i].p_filesz == 0 || is_dl_range_in_span(obj, taddr, obj->phdrs_[i].p_filesz))
+            {
+                obj->tls_img_vaddr_ = taddr;
+                obj->tls_filesz_ = (usize)obj->phdrs_[i].p_filesz;
+                obj->tls_memsz_ = (usize)obj->phdrs_[i].p_memsz;
+                usize al = (usize)obj->phdrs_[i].p_align;
+                if (al < 16 || al > 4096 || (al & (al - 1)) != 0)
+                    al = 16;
+                obj->tls_align_ = al;
+            }
+        }
         if (obj->phdrs_[i].p_type == PT_DYNAMIC && obj->phdrs_[i].p_memsz >= sizeof(Elf64_Dyn))
         {
             u64 daddr = obj->base_bias_ + obj->phdrs_[i].p_vaddr;
@@ -275,7 +302,6 @@ static void parse_object_dynamic(struct dl_obj *obj)
                 return;
             dyn = (const Elf64_Dyn *)(uintptr_t)daddr;
             dyn_sz = obj->phdrs_[i].p_memsz;
-            break;
         }
     }
     obj->dynamic_ = dyn;
@@ -409,6 +435,8 @@ static struct dl_obj *alloc_dl_slot(void)
             memset(&dl_objs__[i], 0, sizeof(dl_objs__[i]));
             dl_objs__[i].in_use_ = true;
             dl_objs__[i].load_seq_ = next_load_seq__++;
+            dl_objs__[i].tls_mod_id_ = (u64)(i + 1);
+            __atomic_store_n(&dl_objs__[i].tls_gen_, next_tls_gen__++, __ATOMIC_RELEASE);
             return &dl_objs__[i];
         }
     }
@@ -484,23 +512,27 @@ static const Elf64_Sym *sym_at(const struct dl_obj *obj, u32 idx)
     u64 syment = obj->syment_ ? obj->syment_ : sizeof(Elf64_Sym);
     return (const Elf64_Sym *)(const void *)((const u8 *)obj->symtab_ + ((u64)idx * syment));
 }
-static u64 match_sym_addr(const struct dl_obj *obj, const Elf64_Sym *sym, const char *name)
+static bool is_match_sym_info(const struct dl_obj *obj, const Elf64_Sym *sym, const char *name, u64 *out_addr, u64 *out_val)
 {
     if (!sym || sym->st_shndx == 0 || sym->st_name == 0)
-        return 0;
+        return false;
     u8 bind = ELF64_ST_BIND(sym->st_info);
     u8 vis = ELF64_ST_VISIBILITY(sym->st_other);
     if (bind == STB_LOCAL || vis >= 2)
-        return 0;
+        return false;
     const char *sname = dl_str_at(obj, sym->st_name);
     if (!sname || strcmp(sname, name) != 0)
-        return 0;
-    return (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
+        return false;
+    if (out_val)
+        *out_val = sym->st_value;
+    if (out_addr)
+        *out_addr = (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
+    return true;
 }
-static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
+static bool is_sym_in_obj(const struct dl_obj *obj, const char *name, u64 *out_addr, u64 *out_val)
 {
     if (!obj || !obj->symtab_ || !obj->strtab_ || !name || !name[0])
-        return 0;
+        return false;
     if (obj->gnu_hash_)
     {
         u32 nbuckets = obj->gnu_hash_[0];
@@ -519,10 +551,10 @@ static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
             u64 word = bloom[(h1 / 64U) % bloom_size];
             u64 mask = (1ULL << (h1 & 63U)) | (1ULL << (h2 & 63U));
             if ((word & mask) != mask)
-                return 0;
+                return false;
             u32 symidx = buckets[h1 % nbuckets];
             if (symidx < symoffset)
-                return 0;
+                return false;
             u32 h_cmp = h1 | 1U;
             while (symidx < obj->sym_count_)
             {
@@ -533,15 +565,14 @@ static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
                 if ((cval | 1U) == h_cmp)
                 {
                     const Elf64_Sym *sym = sym_at(obj, symidx);
-                    u64 addr = match_sym_addr(obj, sym, name);
-                    if (addr)
-                        return addr;
+                    if (is_match_sym_info(obj, sym, name, out_addr, out_val))
+                        return true;
                 }
                 if (cval & 1U)
                     break;
                 symidx++;
             }
-            return 0;
+            return false;
         }
     }
     if (obj->sysv_hash_)
@@ -559,25 +590,28 @@ static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
             while (idx != 0 && idx < nchain && steps < nchain)
             {
                 const Elf64_Sym *sym = sym_at(obj, idx);
-                u64 addr = match_sym_addr(obj, sym, name);
-                if (addr)
-                    return addr;
+                if (is_match_sym_info(obj, sym, name, out_addr, out_val))
+                    return true;
                 idx = chains[idx];
                 steps++;
             }
-            return 0;
+            return false;
         }
     }
     for (u64 idx = 1; idx < obj->sym_count_; idx++)
     {
         const Elf64_Sym *sym = sym_at(obj, (u32)idx);
-        u64 addr = match_sym_addr(obj, sym, name);
-        if (addr)
-            return addr;
+        if (is_match_sym_info(obj, sym, name, out_addr, out_val))
+            return true;
     }
-    return 0;
+    return false;
 }
-static u64 lookup_global_ordered(const char *name)
+static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
+{
+    u64 addr = 0;
+    return is_sym_in_obj(obj, name, &addr, NULL) ? addr : 0;
+}
+static bool is_global_sym_ordered(const char *name, u64 *out_addr, u64 *out_val, u64 *out_mod_id)
 {
     const struct dl_obj *ordered[DL_MAX_OBJS];
     int cnt = 0;
@@ -599,17 +633,24 @@ static u64 lookup_global_ordered(const char *name)
     }
     for (int i = 0; i < cnt; i++)
     {
-        u64 addr = lookup_sym_in_obj(ordered[i], name);
-        if (addr)
-            return addr;
+        if (is_sym_in_obj(ordered[i], name, out_addr, out_val))
+        {
+            if (out_mod_id)
+                *out_mod_id = ordered[i]->tls_mod_id_;
+            return true;
+        }
     }
-    return 0;
+    return false;
 }
-static u64 resolve_sym_for_reloc(const struct dl_obj *obj, const char *name)
+static u64 lookup_global_ordered(const char *name)
 {
-    u64 addr = lookup_global_ordered(name);
-    if (addr)
-        return addr;
+    u64 addr = 0;
+    return is_global_sym_ordered(name, &addr, NULL, NULL) ? addr : 0;
+}
+static bool is_reloc_sym_info(const struct dl_obj *obj, const char *name, u64 *out_addr, u64 *out_val, u64 *out_mod_id)
+{
+    if (is_global_sym_ordered(name, out_addr, out_val, out_mod_id))
+        return true;
     const struct dl_obj *bfs[DL_MAX_OBJS];
     int head = 0;
     int tail = 0;
@@ -617,9 +658,12 @@ static u64 resolve_sym_for_reloc(const struct dl_obj *obj, const char *name)
     while (head < tail)
     {
         const struct dl_obj *cur = bfs[head++];
-        addr = lookup_sym_in_obj(cur, name);
-        if (addr)
-            return addr;
+        if (is_sym_in_obj(cur, name, out_addr, out_val))
+        {
+            if (out_mod_id)
+                *out_mod_id = cur->tls_mod_id_;
+            return true;
+        }
         for (int i = 0; i < cur->num_deps_; i++)
         {
             const struct dl_obj *dep = cur->deps_[i];
@@ -638,7 +682,7 @@ static u64 resolve_sym_for_reloc(const struct dl_obj *obj, const char *name)
                 bfs[tail++] = dep;
         }
     }
-    return 0;
+    return false;
 }
 static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u64 total_sz, u64 ent_sz)
 {
@@ -673,23 +717,29 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
             *(u64 *)(uintptr_t)dest = obj->base_bias_ + (u64)r->r_addend;
             continue;
         }
-        if (type == R_X86_64_DTPMOD64)
+        if (type == R_X86_64_DTPMOD64 && sym_idx == 0)
         {
             if (check_bounds && (dest < span_start || dest > span_end - sizeof(u64)))
             {
                 dl__set_error("dlopen: relocation out of bounds", obj->name_);
                 return -1;
             }
-            *(u64 *)(uintptr_t)dest = 1ULL;
+            *(u64 *)(uintptr_t)dest = obj->tls_mod_id_ ? obj->tls_mod_id_ : 1ULL;
             continue;
         }
         const Elf64_Sym *sym = sym_idx ? sym_at(obj, sym_idx) : NULL;
         u8 bind = sym ? ELF64_ST_BIND(sym->st_info) : 0;
         u8 vis = sym ? ELF64_ST_VISIBILITY(sym->st_other) : 0;
         u64 sym_addr = 0;
+        u64 def_val = sym ? sym->st_value : 0ULL;
+        u64 def_mod_id = obj->tls_mod_id_ ? obj->tls_mod_id_ : 1ULL;
+        bool is_resolved = false;
         if (sym && type != R_X86_64_COPY && sym->st_shndx != 0 && (bind == STB_LOCAL || vis >= 2 || sym->st_name == 0))
         {
             sym_addr = (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
+            def_val = sym->st_value;
+            def_mod_id = obj->tls_mod_id_ ? obj->tls_mod_id_ : 1ULL;
+            is_resolved = true;
         }
         else if (sym && sym->st_name)
         {
@@ -699,14 +749,29 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
                 dl__set_error("dlopen: invalid symbol string", obj->name_);
                 return -1;
             }
-            sym_addr = resolve_sym_for_reloc(obj, sname);
-            if (!sym_addr && type != R_X86_64_COPY && sym->st_shndx != 0)
+            is_resolved = is_reloc_sym_info(obj, sname, &sym_addr, &def_val, &def_mod_id);
+            if (!is_resolved && type != R_X86_64_COPY && sym->st_shndx != 0)
+            {
                 sym_addr = (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
-            if (!sym_addr && sname[0] && bind != STB_WEAK)
+                def_val = sym->st_value;
+                def_mod_id = obj->tls_mod_id_ ? obj->tls_mod_id_ : 1ULL;
+                is_resolved = true;
+            }
+            if (!is_resolved && sname[0] && bind != STB_WEAK)
             {
                 dl__set_error("dlopen: unresolved symbol", sname);
                 return -1;
             }
+        }
+        if (type == R_X86_64_DTPMOD64)
+        {
+            if (check_bounds && (dest < span_start || dest > span_end - sizeof(u64)))
+            {
+                dl__set_error("dlopen: relocation out of bounds", obj->name_);
+                return -1;
+            }
+            *(u64 *)(uintptr_t)dest = def_mod_id;
+            continue;
         }
         if (type == R_X86_64_COPY)
         {
@@ -719,7 +784,7 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
             if (sym_addr)
                 memcpy((void *)(uintptr_t)dest, (const void *)(uintptr_t)sym_addr, (usize)csz);
         }
-        else if (sym_addr || bind == STB_WEAK)
+        else if (is_resolved || sym_addr || bind == STB_WEAK)
         {
             u64 wsz = (type == R_X86_64_PC32 || type == R_X86_64_PLT32 || type == R_X86_64_32 || type == R_X86_64_32S) ? 4ULL : 8ULL;
             if (check_bounds && (dest < span_start || dest > span_end - wsz))
@@ -737,11 +802,16 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
             else if (type == R_X86_64_32S)
                 *(i32 *)(uintptr_t)dest = (i32)s_plus_a;
             else if (type == R_X86_64_DTPOFF64)
-                *(u64 *)(uintptr_t)dest = (u64)((i64)(sym ? sym->st_value : 0ULL) + r->r_addend);
+                *(u64 *)(uintptr_t)dest = (u64)((i64)def_val + r->r_addend);
             else if (type == R_X86_64_TPOFF64)
             {
-                usize tls_blk = __libc_pt_tls_info(NULL, NULL, NULL, NULL);
-                *(u64 *)(uintptr_t)dest = (u64)((i64)(sym ? sym->st_value : 0ULL) + r->r_addend - (i64)tls_blk);
+                usize tls_blk = 0;
+                usize pt_align = 1;
+                __libc_pt_tls_info(NULL, NULL, &tls_blk, &pt_align);
+                if (pt_align == 0 || pt_align > 4096UL || (pt_align & (pt_align - 1UL)) != 0)
+                    pt_align = 16;
+                usize aligned_tls = (tls_blk + pt_align - 1UL) & ~(pt_align - 1UL);
+                *(u64 *)(uintptr_t)dest = (u64)((i64)def_val + r->r_addend - (i64)aligned_tls);
             }
         }
     }
@@ -1270,7 +1340,7 @@ int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void
         items[count].dlpi_phnum = o->phnum_;
         items[count].dlpi_adds = adds;
         items[count].dlpi_subs = subs;
-        items[count].dlpi_tls_modid = 0;
+        items[count].dlpi_tls_modid = (size_t)o->tls_mod_id_;
         items[count].dlpi_tls_data = NULL;
         count++;
     }
@@ -1282,6 +1352,142 @@ int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void
             return ret;
     }
     return 0;
+}
+struct dl_tls_index
+{
+    u64 ti_module_;
+    u64 ti_offset_;
+};
+void __libc_free_tls_dtv(struct __triesta_tcb *tcb)
+{
+    if (!tcb)
+        return;
+    if (tcb->tls_dtv_)
+    {
+        for (u32 i = 0; i < tcb->tls_dtv_cap_; i++)
+        {
+            if (tcb->tls_dtv_raw_ && tcb->tls_dtv_raw_[i])
+                free(tcb->tls_dtv_raw_[i]);
+        }
+        free(tcb->tls_dtv_);
+        free(tcb->tls_dtv_raw_);
+        free(tcb->tls_dtv_gen_);
+        tcb->tls_dtv_ = NULL;
+        tcb->tls_dtv_raw_ = NULL;
+        tcb->tls_dtv_gen_ = NULL;
+        tcb->tls_dtv_cap_ = 0;
+    }
+    if (tcb->tls_retired_)
+    {
+        for (u32 i = 0; i < tcb->tls_retired_cnt_; i++)
+            free(tcb->tls_retired_[i]);
+        free(tcb->tls_retired_);
+        tcb->tls_retired_ = NULL;
+        tcb->tls_retired_cnt_ = 0;
+        tcb->tls_retired_cap_ = 0;
+    }
+}
+void *__tls_get_addr(struct dl_tls_index *ti)
+{
+    if (!ti || ti->ti_module_ == 0ULL)
+        return NULL;
+    if (ti->ti_module_ == 1ULL)
+    {
+        u64 fs_base = 0;
+        __asm__ __volatile__("mov %%fs:0, %0" : "=r"(fs_base));
+        usize pt_memsz = 0;
+        usize pt_align = 1;
+        __libc_pt_tls_info(NULL, NULL, &pt_memsz, &pt_align);
+        if (pt_align == 0 || pt_align > 4096UL || (pt_align & (pt_align - 1UL)) != 0)
+            pt_align = 16;
+        usize aligned_tls = (pt_memsz + pt_align - 1UL) & ~(pt_align - 1UL);
+        return (void *)(uintptr_t)(fs_base - (u64)aligned_tls + ti->ti_offset_);
+    }
+    if (ti->ti_module_ > (u64)DL_MAX_OBJS)
+        return NULL;
+    u32 slot = (u32)(ti->ti_module_ - 1ULL);
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    if (!tcb)
+        return NULL;
+    u32 cur_gen = __atomic_load_n(&dl_objs__[slot].tls_gen_, __ATOMIC_ACQUIRE);
+    if (cur_gen != 0U && slot < tcb->tls_dtv_cap_ &&
+        tcb->tls_dtv_[slot] && tcb->tls_dtv_gen_[slot] == cur_gen)
+        return (void *)((u8 *)tcb->tls_dtv_[slot] + ti->ti_offset_);
+    pthread_mutex_lock(&dl_lock__);
+    seed_boot_objects_locked();
+    struct dl_obj *obj = &dl_objs__[slot];
+    if (!obj->in_use_ || obj->tls_memsz_ == 0)
+    {
+        pthread_mutex_unlock(&dl_lock__);
+        return NULL;
+    }
+    u32 gen = __atomic_load_n(&obj->tls_gen_, __ATOMIC_ACQUIRE);
+    u64 img = obj->tls_img_vaddr_;
+    usize fsz = obj->tls_filesz_;
+    usize msz = obj->tls_memsz_;
+    usize al = obj->tls_align_;
+    pthread_mutex_unlock(&dl_lock__);
+    if (slot >= tcb->tls_dtv_cap_)
+    {
+        u32 ncap = tcb->tls_dtv_cap_ ? tcb->tls_dtv_cap_ : 16U;
+        while (ncap <= slot)
+            ncap *= 2U;
+        if (ncap > (u32)DL_MAX_OBJS)
+            ncap = (u32)DL_MAX_OBJS;
+        void **ndtv = (void **)calloc(ncap, sizeof(void *));
+        void **nraw = (void **)calloc(ncap, sizeof(void *));
+        u32 *ngen = (u32 *)calloc(ncap, sizeof(u32));
+        if (!ndtv || !nraw || !ngen)
+        {
+            free(ndtv);
+            free(nraw);
+            free(ngen);
+            return NULL;
+        }
+        if (tcb->tls_dtv_cap_ > 0)
+        {
+            memcpy(ndtv, tcb->tls_dtv_, (usize)tcb->tls_dtv_cap_ * sizeof(void *));
+            memcpy(nraw, tcb->tls_dtv_raw_, (usize)tcb->tls_dtv_cap_ * sizeof(void *));
+            memcpy(ngen, tcb->tls_dtv_gen_, (usize)tcb->tls_dtv_cap_ * sizeof(u32));
+            free(tcb->tls_dtv_);
+            free(tcb->tls_dtv_raw_);
+            free(tcb->tls_dtv_gen_);
+        }
+        tcb->tls_dtv_ = ndtv;
+        tcb->tls_dtv_raw_ = nraw;
+        tcb->tls_dtv_gen_ = ngen;
+        tcb->tls_dtv_cap_ = ncap;
+    }
+    if (tcb->tls_dtv_raw_[slot])
+    {
+        if (tcb->tls_retired_cnt_ >= tcb->tls_retired_cap_)
+        {
+            u32 nrcap = tcb->tls_retired_cap_ ? (tcb->tls_retired_cap_ * 2U) : 16U;
+            void **nr = (void **)realloc(tcb->tls_retired_, (usize)nrcap * sizeof(void *));
+            if (nr)
+            {
+                tcb->tls_retired_ = nr;
+                tcb->tls_retired_cap_ = nrcap;
+            }
+        }
+        if (tcb->tls_retired_ && tcb->tls_retired_cnt_ < tcb->tls_retired_cap_)
+            tcb->tls_retired_[tcb->tls_retired_cnt_++] = tcb->tls_dtv_raw_[slot];
+        tcb->tls_dtv_raw_[slot] = NULL;
+        tcb->tls_dtv_[slot] = NULL;
+        tcb->tls_dtv_gen_[slot] = 0;
+    }
+    if (al < 16)
+        al = 16;
+    void *raw = calloc(1, msz + al);
+    if (!raw)
+        return NULL;
+    uintptr_t aligned = ((uintptr_t)raw + (al - 1U)) & ~(uintptr_t)(al - 1U);
+    if (img && fsz > 0)
+        memcpy((void *)aligned, (const void *)(uintptr_t)img, fsz);
+    tcb->tls_dtv_raw_[slot] = raw;
+    tcb->tls_dtv_[slot] = (void *)aligned;
+    tcb->tls_dtv_gen_[slot] = gen;
+    return (void *)((u8 *)aligned + ti->ti_offset_);
 }
 void *dlopen(const char *filename, int flags)
 {
@@ -1463,7 +1669,15 @@ int dlclose(void *handle)
     decref_obj_locked(root, fini_queue, &fini_count, DL_MAX_OBJS);
     pthread_mutex_unlock(&dl_lock__);
     for (int i = 0; i < fini_count; i++)
-        run_obj_finis(fini_queue[i]);
+    {
+        struct dl_obj *fo = fini_queue[i];
+        if (fo && fo->map_base_ && fo->map_span_ > 0)
+        {
+            uintptr_t fstart = (uintptr_t)fo->map_base_;
+            __libc_cxa_finalize_range(fstart, fstart + fo->map_span_);
+        }
+        run_obj_finis(fo);
+    }
     if (fini_count > 0)
     {
         pthread_mutex_lock(&dl_lock__);
