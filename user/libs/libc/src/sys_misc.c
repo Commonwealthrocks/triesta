@@ -1,7 +1,8 @@
 // sys_misc.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <stdio.h>
@@ -15,6 +16,7 @@
 #include <unistd.h>
 #include <utime.h>
 extern i64 __syscall_ret(i64 ret);
+extern int __resolve_at_path(int dirfd, const char *pathname, char *out_buf, usize out_sz);
 static char syslog_ident__[64] = "";
 static int syslog_option__ = 0;
 static int syslog_mask__ = 0xFF;
@@ -63,7 +65,7 @@ int getrusage(int who, struct rusage *usage)
 }
 int utime(const char *filename, const struct utimbuf *times)
 {
-    return (int)__syscall_ret(syscall2(SYS_UTIME, (i64)filename, (i64)times));
+    return (int)__syscall_ret(syscall3(SYS_UTIME, (i64)filename, (i64)times, 0));
 }
 int utimes(const char *filename, const struct timeval times[2])
 {
@@ -76,28 +78,46 @@ int utimes(const char *filename, const struct timeval times[2])
 }
 int lutimes(const char *filename, const struct timeval times[2])
 {
-    return utimes(filename, times);
+    if (!times)
+        return (int)__syscall_ret(syscall3(SYS_UTIME, (i64)filename, 0, AT_SYMLINK_NOFOLLOW));
+    struct utimbuf tb;
+    tb.actime = times[0].tv_sec;
+    tb.modtime = times[1].tv_sec;
+    return (int)__syscall_ret(syscall3(SYS_UTIME, (i64)filename, (i64)&tb, AT_SYMLINK_NOFOLLOW));
 }
 int utimensat(int dirfd, const char *pathname, const struct timespec times[2], int flags)
 {
-    (void)flags;
+    if ((flags & ~AT_SYMLINK_NOFOLLOW) != 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
     if (!pathname)
     {
         errno = EFAULT;
         return -1;
     }
+    char full_buf[PATH_MAX];
+    const char *target = pathname;
     if (dirfd != AT_FDCWD && pathname[0] != '/')
     {
-        errno = ENOSYS;
-        return -1;
+        if (__resolve_at_path(dirfd, pathname, full_buf, sizeof(full_buf)) != 0)
+            return -1;
+        target = full_buf;
     }
+    bool is_nofollow = ((flags & AT_SYMLINK_NOFOLLOW) != 0);
+    i64 kflags = is_nofollow ? AT_SYMLINK_NOFOLLOW : 0;
     if (!times)
-        return utime(pathname, NULL);
+        return (int)__syscall_ret(syscall3(SYS_UTIME, (i64)target, 0, kflags));
     if (times[0].tv_nsec == UTIME_OMIT && times[1].tv_nsec == UTIME_OMIT)
         return 0;
     struct stat st;
-    if ((times[0].tv_nsec == UTIME_OMIT || times[1].tv_nsec == UTIME_OMIT) && stat(pathname, &st) != 0)
-        return -1;
+    if (times[0].tv_nsec == UTIME_OMIT || times[1].tv_nsec == UTIME_OMIT)
+    {
+        int sres = is_nofollow ? lstat(target, &st) : stat(target, &st);
+        if (sres != 0)
+            return -1;
+    }
     struct timespec now;
     if (times[0].tv_nsec == UTIME_NOW || times[1].tv_nsec == UTIME_NOW)
         clock_gettime(CLOCK_REALTIME, &now);
@@ -114,13 +134,20 @@ int utimensat(int dirfd, const char *pathname, const struct timespec times[2], i
         tb.modtime = st.st_mtime;
     else
         tb.modtime = times[1].tv_sec;
-    return utime(pathname, &tb);
+    return (int)__syscall_ret(syscall3(SYS_UTIME, (i64)target, (i64)&tb, kflags));
 }
 int futimens(int fd, const struct timespec times[2])
 {
-    (void)fd;
-    (void)times;
-    return 0;
+    char path_buf[PATH_MAX];
+    i64 rc = syscall3(SYS_FDPATH, (i64)fd, (i64)path_buf, (i64)sizeof(path_buf));
+    if (rc < 0)
+    {
+        struct stat st;
+        if (fstat(fd, &st) != 0)
+            return -1;
+        return 0;
+    }
+    return utimensat(AT_FDCWD, path_buf, times, 0);
 }
 int __popcountdi2(u64 a)
 {
