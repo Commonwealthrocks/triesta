@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #include "vmm.h"
 #include "pmm.h"
 #include "arch/smp.h"
@@ -525,8 +525,9 @@ bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write)
                 return false;
             continue;
         }
+        u64 cur_heap = task__heap_end(cur_task);
         bool is_stack = (page >= (0x8000000000ULL - 0x800000ULL) && page < 0x8000000000ULL);
-        bool is_heap = (cur_task && cur_task->heap_end_ > 0x800000000ULL && page >= 0x800000000ULL && page < cur_task->heap_end_);
+        bool is_heap = (cur_task && cur_heap > 0x800000000ULL && page >= 0x800000000ULL && page < cur_heap);
         if (!(pd[pd_idx] & PAGE_PRESENT) || !(pd[pd_idx] & PAGE_USER))
         {
             if (is_stack || is_heap)
