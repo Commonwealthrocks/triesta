@@ -1,7 +1,13 @@
 // glob.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "shell.h"
 #include <dirent.h>
+static int cmp_glob_str(const void *a, const void *b)
+{
+    const char *const *sa = (const char *const *)a;
+    const char *const *sb = (const char *const *)b;
+    return strcmp(*sa, *sb);
+}
 static char glob_lower(char c)
 {
     return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
@@ -267,28 +273,49 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
     int matches = 0;
     if (d)
     {
+        char **found = NULL;
+        int found_cap = 0;
         struct dirent *de;
         while ((de = readdir(d)) != NULL)
         {
             if (is_entry_glob_match(pattern, de->d_name))
             {
-                if (matches > 0)
-                    glob__append_str(out_buf, out_pos, max_out, " ");
-                snprintf(full, PATH_MAX, "%s%s", prefix, de->d_name);
-                if (strchr(full, ' '))
+                if (matches >= found_cap)
                 {
-                    glob__append_str(out_buf, out_pos, max_out, "\"");
-                    glob__append_str(out_buf, out_pos, max_out, full);
-                    glob__append_str(out_buf, out_pos, max_out, "\"");
+                    int ncap = (found_cap > 0) ? (found_cap * 2) : 32;
+                    char **nf = (char **)realloc(found, (usize)ncap * sizeof(*nf));
+                    if (!nf)
+                        break;
+                    found = nf;
+                    found_cap = ncap;
                 }
-                else
-                {
-                    glob__append_str(out_buf, out_pos, max_out, full);
-                }
-                matches++;
+                char *dup = strdup(de->d_name);
+                if (!dup)
+                    break;
+                found[matches++] = dup;
             }
         }
         closedir(d);
+        if (matches > 1)
+            qsort(found, (usize)matches, sizeof(found[0]), cmp_glob_str);
+        for (int i = 0; i < matches; i++)
+        {
+            if (i > 0)
+                glob__append_str(out_buf, out_pos, max_out, " ");
+            snprintf(full, PATH_MAX, "%s%s", prefix, found[i]);
+            if (strchr(full, ' '))
+            {
+                glob__append_str(out_buf, out_pos, max_out, "\"");
+                glob__append_str(out_buf, out_pos, max_out, full);
+                glob__append_str(out_buf, out_pos, max_out, "\"");
+            }
+            else
+            {
+                glob__append_str(out_buf, out_pos, max_out, full);
+            }
+            free(found[i]);
+        }
+        free(found);
     }
     free(dir_path);
     free(pattern);
