@@ -384,6 +384,7 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_TIN_PROC_SPAWN:
     case SYS_TIN_PROC_EXIT_CODE:
     case SYS_TIN_PROC_KILL:
+    case SYS_TIN_PROC_SIGNAL:
     case SYS_TIN_PROC_LIST:
         req = PLEDGE_PROC;
         break;
