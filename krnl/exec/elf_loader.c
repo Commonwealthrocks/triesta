@@ -86,7 +86,7 @@ static int map_pt_tls(u64 *pml4, int fd, const struct elf64_phdr *tls_phdr, u64 
         u64 to_copy = tls_phdr->p_filesz_;
         if (to_copy > tls_phdr->p_memsz_)
             to_copy = tls_phdr->p_memsz_;
-        vfs__seek(fd, (int)tls_phdr->p_offset_);
+        vfs__seek2(fd, (i64)tls_phdr->p_offset_, SEEK_SET);
         u8 buf[1024];
         u64 copied = 0;
         while (copied < to_copy)
@@ -132,7 +132,9 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
     if (header.e_ident_[0] != 0x7F || header.e_ident_[1] != 'E' ||
         header.e_ident_[2] != 'L' || header.e_ident_[3] != 'F' ||
         header.e_ident_[4] != 2 || header.e_phnum_ == 0 ||
-        header.e_phnum_ > 128 || !is_elf_user_range_valid(header.e_entry_, 1))
+        header.e_phnum_ > 128 ||
+        header.e_phentsize_ != sizeof(struct elf64_phdr) ||
+        !is_elf_user_range_valid(header.e_entry_, 1))
     {
         vfs__close(fd);
         return -err_noexec;
@@ -173,7 +175,7 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
             rm_pml4(new_pml4);
             return -err_nomem;
         }
-        vfs__seek(fd, (int)header.e_phoff_);
+        vfs__seek2(fd, (i64)header.e_phoff_, SEEK_SET);
         int phdr_bytes = (int)(header.e_phnum_ * sizeof(struct elf64_phdr));
         if (vfs__read(fd, (u8 *)phdrs, phdr_bytes) != phdr_bytes)
         {
@@ -216,12 +218,27 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
                 page_flags |= PAGE_WRITE;
             if (!(phdr->p_flags_ & 1U))
                 page_flags |= PAGE_NX;
+            if ((page_flags & PAGE_WRITE) && !(page_flags & PAGE_NX))
+            {
+                mfree_kern(phdrs);
+                vfs__close(fd);
+                rm_pml4(new_pml4);
+                return -err_noexec;
+            }
             for (u32 j = 0; j < pages; j++)
             {
                 u64 curr_vaddr = aligned_start + ((u64)j * 4096ULL);
                 u64 *existing_pte = vmm__fetch_pte(new_pml4, curr_vaddr);
                 if (existing_pte && (*existing_pte & PAGE_PRESENT))
                 {
+                    if (((*existing_pte & PAGE_WRITE) && !(page_flags & PAGE_NX)) ||
+                        (!(*existing_pte & PAGE_NX) && (page_flags & PAGE_WRITE)))
+                    {
+                        mfree_kern(phdrs);
+                        vfs__close(fd);
+                        rm_pml4(new_pml4);
+                        return -err_noexec;
+                    }
                     if (page_flags & PAGE_WRITE)
                         *existing_pte |= PAGE_WRITE;
                     if (!(page_flags & PAGE_NX))
@@ -244,7 +261,7 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
             }
             if (file_size > 0)
             {
-                vfs__seek(fd, (int)phdr->p_offset_);
+                vfs__seek2(fd, (i64)phdr->p_offset_, SEEK_SET);
                 u64 remaining = file_size;
                 u64 cur_dest = seg_vaddr;
                 u8 stack_chunk[1024];
@@ -523,7 +540,7 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const a
     write_user_virt(pml4, cur, aux, 16);
     cur += 16;
     aux[0] = AT_EGID;
-    aux[1] = (u64)(u32)gid;
+    aux[1] = (u64)(u32)(cur_task ? cur_task->egid_ : gid);
     write_user_virt(pml4, cur, aux, 16);
     cur += 16;
     aux[0] = AT_SECURE;
