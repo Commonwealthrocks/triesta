@@ -1,5 +1,5 @@
 ## Makefile
-## last updated: 26/12/2026
+## last updated: 27/12/2026
 .PHONY: all kernel user pkgs images uefi tests sysroot check \
 	fuzz fuzz-start fuzz-status fuzz-stop fuzz-repro \
 	run run-only run-noaccel run-only-noaccel run-uefi run-uefi-noaccel \
@@ -102,6 +102,7 @@ IMAGE_DEPS = \
 	$(BZIP2_STAMP) $(ZSTD_STAMP) $(LIBFFI_STAMP) $(EXPAT_STAMP) $(PCRE2_STAMP) $(SQLITE3_STAMP) $(READLINE_STAMP) \
 	$(LUA_STAMP) $(PYTHON_STAMP) \
 	$(LESS_STAMP) $(BC_STAMP) $(JQ_STAMP) $(FILE_STAMP) $(VIM_STAMP) $(RSYNC_STAMP) \
+	$(SOCAT_STAMP) $(IPERF3_STAMP) $(LIGHTTPD_STAMP) $(VALKEY_STAMP) \
 	$(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) $(NANO_SYNTAX_FILES) $(BASE_FS_FILES)
 SYSROOT ?= $(HOME)/triesta-toolchain/sysroot
 export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A LIBSSP_A LIBSSP_NS_A LIBTIN32B_A CRT_OBJS \
@@ -122,7 +123,8 @@ pkgs: $(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(DASH_STAMP) $(M4_STAMP) $(AUTOCONF_STAMP) $(AUTOMAKE_STAMP) $(PKGCONF_STAMP) $(PATCH_STAMP) $(BISON_STAMP) $(FLEX_STAMP) \
 	$(BZIP2_STAMP) $(ZSTD_STAMP) $(LIBFFI_STAMP) $(EXPAT_STAMP) $(PCRE2_STAMP) $(SQLITE3_STAMP) $(READLINE_STAMP) \
 	$(LUA_STAMP) $(PYTHON_STAMP) \
-	$(LESS_STAMP) $(BC_STAMP) $(JQ_STAMP) $(FILE_STAMP) $(VIM_STAMP) $(RSYNC_STAMP)
+	$(LESS_STAMP) $(BC_STAMP) $(JQ_STAMP) $(FILE_STAMP) $(VIM_STAMP) $(RSYNC_STAMP) \
+	$(SOCAT_STAMP) $(IPERF3_STAMP) $(LIGHTTPD_STAMP) $(VALKEY_STAMP)
 images: rootfs.ext4 fat32.img
 tests: $(TEST_ELFS) $(OBJ_DIR)/tests/test_tin_m3_pie.elf $(OBJ_DIR)/tests/test_tin_m5_pie.elf $(LIBDLTEST_SO)
 check: all tests
@@ -341,32 +343,32 @@ rebuild-pkgs:
 	$(MAKE) pkgs
 help:
 	@echo "targets:"
-	@echo "  all          incremental build (os.bin, rootfs.ext4, fat32.img)"
-	@echo "  kernel       incremental kernel build (os.bin)"
-	@echo "  user         incremental 1st party userspace + tests"
-	@echo "  pkgs         incremental 3rd party ports"
-	@echo "  images       rebuild rootfs.ext4 and fat32.img"
-	@echo "  usb-img      build bootable GPT+UEFI+ext4 USB image (uefi.img)"
-	@echo "  tests        build user/tests/*.elf"
-	@echo "  check        build OS + tests and run headless QEMU SMP regression suite"
-	@echo "  fuzz         run bounded host fuzzer suite (libFuzzer + ASan + UBSan)"
-	@echo "  fuzz-start   start unbounded background fuzzers for all targets"
-	@echo "  fuzz-status  show live table of background fuzzer progress"
-	@echo "  fuzz-stop    stop background fuzzers and print summaries"
-	@echo "  fuzz-repro   replay crash file (TARGET=<name> FILE=<path>)"
+	@echo "  all              incremental build (os.bin, rootfs.ext4, fat32.img)"
+	@echo "  kernel           incremental kernel build (os.bin)"
+	@echo "  user             incremental 1st party userspace + tests"
+	@echo "  pkgs             incremental 3rd party ports"
+	@echo "  images           rebuild rootfs.ext4 and fat32.img"
+	@echo "  usb-img          build bootable GPT+UEFI+ext4 USB image (uefi.img)"
+	@echo "  tests            build user/tests/*.elf"
+	@echo "  check            build OS + tests and run headless QEMU SMP regression suite"
+	@echo "  fuzz             run bounded host fuzzer suite (libFuzzer + ASan + UBSan)"
+	@echo "  fuzz-start       start unbounded background fuzzers for all targets"
+	@echo "  fuzz-status      show live table of background fuzzer progress"
+	@echo "  fuzz-stop    	  stop background fuzzers and print summaries"
+	@echo "  fuzz-repro       replay crash file (TARGET=<name> FILE=<path>)"
 	@echo "  run              update if needed, boot QEMU (auto WHPX/KVM/TCG; alias: qemu)"
 	@echo "  run-only         boot QEMU immediately without rebuilding (alias: boot)"
 	@echo "  run-noaccel      update if needed, boot QEMU with TCG (aliases: qemu-noaccel)"
 	@echo "  boot-noaccel     boot QEMU immediately with TCG (alias: run-only-noaccel)"
 	@echo "  run-vga          update if needed, boot QEMU with VGA (auto accel)"
 	@echo "  run-uefi         boot UEFI image (auto WHPX/KVM/TCG)"
-	@echo "  debug        update if needed, boot QEMU logging interrupts"
-	@echo "  clean        wipe all build artifacts"
-	@echo "  clean-os     wipe kernel + 1st party userspace + images (keep pkgs)"
-	@echo "  clean-pkgs   wipe 3rd party pkg builds"
-	@echo "  rebuild      clean + all"
-	@echo "  rebuild-os   clean-os + all"
-	@echo "  rebuild-pkgs clean-pkgs + pkgs"
+	@echo "  debug            update if needed, boot QEMU logging interrupts"
+	@echo "  clean            wipe all build artifacts"
+	@echo "  clean-os         wipe kernel + 1st party userspace + images (keep pkgs)"
+	@echo "  clean-pkgs       wipe 3rd party pkg builds"
+	@echo "  rebuild          clean + all"
+	@echo "  rebuild-os       clean-os + all"
+	@echo "  rebuild-pkgs     clean-pkgs + pkgs"
 ALL_OS_DEP_FILES = $(patsubst %.o,%.d,$(KRNL_OBJS) $(BOOT_OBJS) \
 	$(LIBC_OBJS) $(LIBC_SO_OBJS) $(CRT_OBJS) $(LIBTIN32B_OBJS) $(OBJ_DIR)/tin_crt0.o \
 	$(LIBCRYPTO_OBJS) $(LIBCRYPTO_PIC_OBJS) \
