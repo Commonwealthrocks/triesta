@@ -1,5 +1,5 @@
 // epoll.c
-// last updated: 12/12/2026
+// last updated: 20/12/2026
 #include "fs/epoll.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -30,6 +30,7 @@ struct kepoll_event
 } __attribute__((packed));
 struct epoll_item
 {
+    u64 item_id_;
     int fd_;
     struct vfs_node *node_;
     u32 events_;
@@ -42,19 +43,25 @@ struct epoll_obj
 {
     struct epoll_item *items_;
     int item_cnt_;
+    int rr_cursor_;
+    u64 next_item_id_;
     struct epoll_obj *next_global_;
 };
 struct epoll_snap
 {
-    struct epoll_item *item_;
+    u64 item_id_;
     int fd_;
     struct vfs_node *node_;
     u32 events_;
     u64 data_;
 };
+struct epoll_commit
+{
+    u64 item_id_;
+    u32 cur_r_;
+};
 static smp_spinlock_t epoll_lock__ = SMP_SPINLOCK_INIT;
 static struct epoll_obj *epoll_list__ = 0;
-static int epoll_poll_depth__ = 0;
 static bool is_node_try_ref(struct vfs_node *node)
 {
     if (!node)
@@ -67,12 +74,14 @@ static bool is_node_try_ref(struct vfs_node *node)
     }
     return false;
 }
-static int epoll__collect_events(struct epoll_obj *ep, struct kepoll_event *out_evs, int maxevents, bool is_consume)
+static int epoll__collect_events(struct epoll_obj *ep, struct kepoll_event *out_evs, struct epoll_commit *out_commits, int maxevents, bool is_rearm_drop)
 {
     if (!ep || maxevents <= 0)
         return 0;
+    int cap = (maxevents > EPOLL_MAX_ITEMS) ? EPOLL_MAX_ITEMS : maxevents;
     struct epoll_snap snaps[EPOLL_MAX_ITEMS];
     int nsnaps = 0;
+    int rr_start = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&epoll_lock__, &flags);
     for (struct epoll_item *it = ep->items_; it && nsnaps < EPOLL_MAX_ITEMS; it = it->next_)
@@ -81,13 +90,15 @@ static int epoll__collect_events(struct epoll_obj *ep, struct kepoll_event *out_
             continue;
         if (!is_node_try_ref(it->node_))
             continue;
-        snaps[nsnaps].item_ = it;
+        snaps[nsnaps].item_id_ = it->item_id_;
         snaps[nsnaps].fd_ = it->fd_;
         snaps[nsnaps].node_ = it->node_;
         snaps[nsnaps].events_ = it->events_;
         snaps[nsnaps].data_ = it->data_;
         nsnaps++;
     }
+    if (nsnaps > 0)
+        rr_start = ep->rr_cursor_ % nsnaps;
     spin_unlock_irqrestore(&epoll_lock__, flags);
     if (nsnaps == 0)
         return 0;
@@ -102,12 +113,13 @@ static int epoll__collect_events(struct epoll_obj *ep, struct kepoll_event *out_
     }
     int n_out = 0;
     spin_lock_irqsave(&epoll_lock__, &flags);
-    for (int i = 0; i < nsnaps; i++)
+    for (int step = 0; step < nsnaps; step++)
     {
+        int i = (rr_start + step) % nsnaps;
         struct epoll_item *match = 0;
         for (struct epoll_item *it = ep->items_; it; it = it->next_)
         {
-            if (it == snaps[i].item_ && it->node_ == snaps[i].node_)
+            if (it->item_id_ == snaps[i].item_id_ && it->node_ == snaps[i].node_)
             {
                 match = it;
                 break;
@@ -118,22 +130,23 @@ static int epoll__collect_events(struct epoll_obj *ep, struct kepoll_event *out_
         u32 cur_r = raw_ready[i];
         bool is_et = (match->events_ & EPOLLET_BIT) != 0;
         bool is_ready = is_et ? ((cur_r & ~match->last_ready_) != 0) : (cur_r != 0);
-        if (is_ready && n_out < maxevents)
+        if (is_ready && n_out < cap)
         {
-            if (is_consume)
-                match->last_ready_ = cur_r;
             if (out_evs)
             {
                 out_evs[n_out].events_ = cur_r;
                 out_evs[n_out].data_ = match->data_;
             }
+            if (out_commits)
+            {
+                out_commits[n_out].item_id_ = match->item_id_;
+                out_commits[n_out].cur_r_ = cur_r;
+            }
             n_out++;
-            if (is_consume && (match->events_ & EPOLLONESHOT_BIT))
-                match->is_disabled_ = true;
         }
-        else if (!is_ready && is_consume)
+        else if (is_rearm_drop)
         {
-            match->last_ready_ = cur_r;
+            match->last_ready_ &= cur_r;
         }
     }
     spin_unlock_irqrestore(&epoll_lock__, flags);
@@ -141,19 +154,42 @@ static int epoll__collect_events(struct epoll_obj *ep, struct kepoll_event *out_
         vfs__rel_node(snaps[i].node_);
     return n_out;
 }
+static void epoll__commit_events(struct epoll_obj *ep, const struct epoll_commit *commits, int cnt)
+{
+    if (!ep || !commits || cnt <= 0)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&epoll_lock__, &flags);
+    for (int i = 0; i < cnt; i++)
+    {
+        for (struct epoll_item *it = ep->items_; it; it = it->next_)
+        {
+            if (it->item_id_ == commits[i].item_id_)
+            {
+                it->last_ready_ = commits[i].cur_r_;
+                if (it->events_ & EPOLLONESHOT_BIT)
+                    it->is_disabled_ = true;
+                break;
+            }
+        }
+    }
+    ep->rr_cursor_++;
+    spin_unlock_irqrestore(&epoll_lock__, flags);
+}
 static u32 epoll__poll(struct vfs_node *node)
 {
     if (!node || !node->ptr_)
         return 0;
-    int depth = __atomic_add_fetch(&epoll_poll_depth__, 1, __ATOMIC_ACQ_REL);
+    int depth = cur_task ? ++cur_task->epoll_poll_depth_ : 1;
     u32 rev = 0;
     if (depth <= EPOLL_MAX_DEPTH)
     {
         struct epoll_obj *ep = (struct epoll_obj *)node->ptr_;
-        if (epoll__collect_events(ep, 0, 1, false) > 0)
+        if (epoll__collect_events(ep, 0, 0, 1, false) > 0)
             rev = EPOLLIN_BIT;
     }
-    __atomic_sub_fetch(&epoll_poll_depth__, 1, __ATOMIC_ACQ_REL);
+    if (cur_task && cur_task->epoll_poll_depth_ > 0)
+        cur_task->epoll_poll_depth_--;
     return rev;
 }
 static void epoll__close(struct vfs_node *node)
@@ -273,8 +309,6 @@ u64 sys_epoll_ctl_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_epoll_ctl_args kargs;
     if (!arg1 || uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    if (kargs.epfd_ == kargs.fd_)
-        return (u64)-err_inval;
     struct vfs_node *ep_node = vfs__get_fd(kargs.epfd_);
     if (!ep_node)
         return (u64)-err_badf;
@@ -288,6 +322,12 @@ u64 sys_epoll_ctl_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         vfs__rel_node(ep_node);
         return (u64)-err_badf;
+    }
+    if (ep_node == t_node || kargs.epfd_ == kargs.fd_)
+    {
+        vfs__rel_node(t_node);
+        vfs__rel_node(ep_node);
+        return (u64)-err_inval;
     }
     struct epoll_obj *ep = (struct epoll_obj *)ep_node->ptr_;
     int rc = 0;
@@ -318,6 +358,7 @@ u64 sys_epoll_ctl_handler(u64 arg1, u64 arg2, u64 arg3)
             else
             {
                 memset(ni, 0, sizeof(*ni));
+                ni->item_id_ = ++ep->next_item_id_;
                 ni->fd_ = kargs.fd_;
                 ni->node_ = t_node;
                 ni->events_ = kargs.events_;
@@ -367,7 +408,7 @@ u64 sys_epoll_wait_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_epoll_wait_args kargs;
     if (!arg1 || uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    if (kargs.maxevents_ <= 0 || kargs.maxevents_ > EPOLL_MAX_ITEMS || !kargs.events_)
+    if (kargs.maxevents_ <= 0 || kargs.maxevents_ > 1048576 || !kargs.events_)
         return (u64)-err_inval;
     struct vfs_node *ep_node = vfs__get_fd(kargs.epfd_);
     if (!ep_node)
@@ -379,12 +420,20 @@ u64 sys_epoll_wait_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     struct epoll_obj *ep = (struct epoll_obj *)ep_node->ptr_;
     struct kepoll_event kout[EPOLL_MAX_ITEMS];
-    int n = epoll__collect_events(ep, kout, kargs.maxevents_, true);
+    struct epoll_commit commits[EPOLL_MAX_ITEMS];
+    int n = epoll__collect_events(ep, kout, commits, kargs.maxevents_, true);
     if (n > 0 || kargs.timeout_ms_ == 0)
     {
+        if (n > 0)
+        {
+            if (uaccess__to_user(kargs.events_, kout, (u64)n * sizeof(struct kepoll_event)) != 0)
+            {
+                vfs__rel_node(ep_node);
+                return (u64)-err_fault;
+            }
+            epoll__commit_events(ep, commits, n);
+        }
         vfs__rel_node(ep_node);
-        if (n > 0 && uaccess__to_user(kargs.events_, kout, (u64)n * sizeof(struct kepoll_event)) != 0)
-            return (u64)-err_fault;
         return (u64)n;
     }
     u64 start_tick = timer_ticks__;
@@ -397,12 +446,16 @@ u64 sys_epoll_wait_handler(u64 arg1, u64 arg2, u64 arg3)
             return (u64)-err_intr;
         }
         task__yield();
-        n = epoll__collect_events(ep, kout, kargs.maxevents_, true);
+        n = epoll__collect_events(ep, kout, commits, kargs.maxevents_, true);
         if (n > 0)
         {
-            vfs__rel_node(ep_node);
             if (uaccess__to_user(kargs.events_, kout, (u64)n * sizeof(struct kepoll_event)) != 0)
+            {
+                vfs__rel_node(ep_node);
                 return (u64)-err_fault;
+            }
+            epoll__commit_events(ep, commits, n);
+            vfs__rel_node(ep_node);
             return (u64)n;
         }
     }
