@@ -365,15 +365,10 @@ int dup2(int oldfd, int newfd)
 }
 int dup3(int oldfd, int newfd, int flags)
 {
-    if (oldfd == newfd)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    int r = dup2(oldfd, newfd);
-    if (r >= 0 && (flags & O_CLOEXEC))
-        fcntl(r, F_SETFD, FD_CLOEXEC);
-    return r;
+    int rc = (int)__syscall_ret(syscall3(SYS_DUP3, (i64)oldfd, (i64)newfd, (i64)flags));
+    if (rc >= 0 && oldfd != newfd)
+        track_fd_dup(oldfd, newfd);
+    return rc;
 }
 int pipe(int fds[2])
 {
@@ -381,19 +376,7 @@ int pipe(int fds[2])
 }
 int pipe2(int pipefd[2], int flags)
 {
-    if (pipe(pipefd) < 0)
-        return -1;
-    if (flags & O_CLOEXEC)
-    {
-        fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
-        fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-    }
-    if (flags & O_NONBLOCK)
-    {
-        fcntl(pipefd[0], F_SETFL, O_NONBLOCK);
-        fcntl(pipefd[1], F_SETFL, O_NONBLOCK);
-    }
-    return 0;
+    return (int)__syscall_ret(syscall2(SYS_PIPE2, (i64)pipefd, (i64)flags));
 }
 long long lseek(int fd, long long offset, int whence)
 {
@@ -436,7 +419,13 @@ int ioctl(int fd, unsigned long request, ...)
 }
 int isatty(int fd)
 {
-    return (int)syscall1(SYS_ISATTY, (i64)fd);
+    i64 res = syscall1(SYS_ISATTY, (i64)fd);
+    if (res < 0)
+    {
+        errno = (int)-res;
+        return 0;
+    }
+    return (int)res;
 }
 int ttyname_r(int fd, char *buf, size_t buflen)
 {
@@ -446,10 +435,7 @@ int ttyname_r(int fd, char *buf, size_t buflen)
         return EINVAL;
     }
     if (!isatty(fd))
-    {
-        errno = ENOTTY;
-        return ENOTTY;
-    }
+        return errno ? errno : ENOTTY;
     unsigned int ptn = 0;
     int saved_err = errno;
     char tmp[32];
