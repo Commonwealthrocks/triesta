@@ -1,0 +1,6 @@
+NAME
+    head - output the first lines of files or stdin
+
+SYNOPSIS
+    head [-n lines] [files...]
+
