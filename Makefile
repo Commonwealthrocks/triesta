@@ -1,8 +1,9 @@
 ## Makefile
-## last updated: 29/11/2026
+## last updated: 30/11/2026
 .PHONY: all kernel user pkgs images uefi tests sysroot \
 	fuzz fuzz-start fuzz-status fuzz-stop fuzz-repro \
-	run run-only run-uefi boot qemu qemu-accel qemu-noaccel run-vga debug \
+	run run-only run-noaccel run-only-noaccel run-uefi run-uefi-noaccel \
+	boot boot-noaccel qemu qemu-accel qemu-noaccel run-vga run-vga-noaccel debug \
 	clean clean-os clean-pkgs rebuild rebuild-os rebuild-pkgs help
 .SECONDARY:
 CC = gcc
@@ -257,27 +258,35 @@ uefi.img: $(OBJ_DIR)/BOOTX64.EFI $(OBJ_DIR)/kernel.bin rootfs.ext2 mk/images.sh
 	sh mk/images.sh uefi
 uefi: uefi.img
 OVMF_FW ?= /usr/share/ovmf/OVMF.fd
+QEMU_ACCEL ?= auto
 run-uefi: uefi.img
-	qemu-system-x86_64 -accel kvm -accel tcg -nographic -m 1024M -smp 4 -bios $(OVMF_FW) -drive format=raw,file=uefi.img,if=none,id=d0 -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0 -no-reboot -serial mon:stdio -netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1
+	QEMU_ACCEL=$(QEMU_ACCEL) OVMF_FW=$(OVMF_FW) sh mk/qemu_run.sh uefi
+run-uefi-noaccel: uefi.img
+	QEMU_ACCEL=tcg OVMF_FW=$(OVMF_FW) sh mk/qemu_run.sh uefi
 sysroot: $(LIBC_A) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBSSP_A) $(LIBSSP_NS_A) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(LIBPANEL_A) $(LIBPANEL_SO) $(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
 	$(CRT_OBJS) $(LIBC_SO) $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) $(LIBCRYPTO_A) $(LIBCRYPTO_SO) \
 	$(LIBZ_A) $(LIBZ_SO) $(LIBCURL_A) $(LIBCURL_SO) mk/sysroot.sh
 	sh mk/sysroot.sh
-QEMU_ARGS = -m 1024M -smp 4 -drive format=raw,file=os.bin -drive format=raw,file=rootfs.ext2,index=1 -drive format=raw,file=fat32.img,index=2 -no-reboot -serial mon:stdio -netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1
 run: all
-	qemu-system-x86_64 -accel kvm -accel tcg -nographic $(QEMU_ARGS)
+	QEMU_ACCEL=$(QEMU_ACCEL) sh mk/qemu_run.sh bios
 run-only:
-	qemu-system-x86_64 -accel kvm -accel tcg -nographic $(QEMU_ARGS)
+	QEMU_ACCEL=$(QEMU_ACCEL) sh mk/qemu_run.sh bios
 boot: run-only
 qemu: run
 qemu-accel: run
-qemu-noaccel: all
-	qemu-system-x86_64 -accel tcg -nographic $(QEMU_ARGS)
+run-noaccel: all
+	QEMU_ACCEL=tcg sh mk/qemu_run.sh bios
+run-only-noaccel:
+	QEMU_ACCEL=tcg sh mk/qemu_run.sh bios
+boot-noaccel: run-only-noaccel
+qemu-noaccel: run-noaccel
 run-vga: all
-	qemu-system-x86_64 -vga std $(QEMU_ARGS)
+	QEMU_ACCEL=$(QEMU_ACCEL) sh mk/qemu_run.sh vga
+run-vga-noaccel: all
+	QEMU_ACCEL=tcg sh mk/qemu_run.sh vga
 debug: all
-	qemu-system-x86_64 -nographic -d int,cpu_reset $(QEMU_ARGS) 2>qemu_debug.log
+	QEMU_ACCEL=tcg sh mk/qemu_run.sh debug
 clean:
 	rm -rf $(OBJ_DIR)/* os.bin fat32.img rootfs.ext2 uefi.img rootfs_staging offset
 clean-os:
@@ -324,10 +333,12 @@ help:
 	@echo "  fuzz-status  show live table of background fuzzer progress"
 	@echo "  fuzz-stop    stop background fuzzers and print summaries"
 	@echo "  fuzz-repro   replay crash file (TARGET=<name> FILE=<path>)"
-	@echo "  run          update if needed, then boot QEMU (alias: qemu)"
-	@echo "  run-only     boot QEMU immediately without rebuilding (alias: boot)"
-	@echo "  qemu-noaccel update if needed, boot QEMU with TCG"
-	@echo "  run-vga      update if needed, boot QEMU with VGA"
+	@echo "  run              update if needed, boot QEMU (auto WHPX/KVM/TCG; alias: qemu)"
+	@echo "  run-only         boot QEMU immediately without rebuilding (alias: boot)"
+	@echo "  run-noaccel      update if needed, boot QEMU with TCG (aliases: qemu-noaccel)"
+	@echo "  boot-noaccel     boot QEMU immediately with TCG (alias: run-only-noaccel)"
+	@echo "  run-vga          update if needed, boot QEMU with VGA (auto accel)"
+	@echo "  run-uefi         boot UEFI image (auto WHPX/KVM/TCG)"
 	@echo "  debug        update if needed, boot QEMU logging interrupts"
 	@echo "  clean        wipe all build artifacts"
 	@echo "  clean-os     wipe kernel + 1st party userspace + images (keep pkgs)"
