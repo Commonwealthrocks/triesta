@@ -1,8 +1,9 @@
 // ahci.c
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #include "ahci.h"
 #include "blkdev.h"
 #include "pci.h"
+#include "arch/tsc.h"
 #include "core/lock.h"
 #include "core/serial.h"
 #include "dlib/string.h"
@@ -11,8 +12,16 @@
 #include "posix/errno.h"
 #define AHCI_MAX_PORTS 8
 #define AHCI_GHC_AE (1U << 31)
+#define AHCI_CAP_SSS (1U << 27)
 #define AHCI_CAP_S64A (1U << 31)
+#define AHCI_CAP2_BOH (1U << 0)
+#define AHCI_BOHC_BOS (1U << 0)
+#define AHCI_BOHC_OOS (1U << 1)
+#define AHCI_BOHC_OOC (1U << 3)
+#define AHCI_BOHC_BB (1U << 4)
 #define AHCI_PX_CMD_ST (1U << 0)
+#define AHCI_PX_CMD_SUD (1U << 1)
+#define AHCI_PX_CMD_POD (1U << 2)
 #define AHCI_PX_CMD_FRE (1U << 4)
 #define AHCI_PX_CMD_FR (1U << 14)
 #define AHCI_PX_CMD_CR (1U << 15)
@@ -76,12 +85,43 @@ static inline void ahci_w32(volatile u8 *base, u32 off, u32 val)
 {
     *(volatile u32 *)(base + off) = val;
 }
+static void ahci_bios_handoff(volatile u8 *abar)
+{
+    u32 cap2 = ahci_r32(abar, 0x24);
+    if (!(cap2 & AHCI_CAP2_BOH))
+        return;
+    u32 bohc = ahci_r32(abar, 0x28);
+    if ((bohc & AHCI_BOHC_OOS) && !(bohc & AHCI_BOHC_BOS))
+        return;
+    ahci_w32(abar, 0x28, bohc | AHCI_BOHC_OOS);
+    u64 start = tsc__fetch_us();
+    while (tsc__fetch_us() - start < 25000ULL)
+    {
+        if (!(ahci_r32(abar, 0x28) & AHCI_BOHC_BOS))
+            break;
+        __asm__ __volatile__("pause");
+    }
+    if (ahci_r32(abar, 0x28) & AHCI_BOHC_BB)
+    {
+        u64 bb_start = tsc__fetch_us();
+        while (tsc__fetch_us() - bb_start < 2000000ULL)
+        {
+            if (!(ahci_r32(abar, 0x28) & AHCI_BOHC_BOS))
+                break;
+            __asm__ __volatile__("pause");
+        }
+    }
+    bohc = ahci_r32(abar, 0x28);
+    if (bohc & AHCI_BOHC_OOC)
+        ahci_w32(abar, 0x28, bohc | AHCI_BOHC_OOC);
+}
 static void ahci_stop_port(volatile u8 *port)
 {
     u32 cmd = ahci_r32(port, 0x18);
     cmd &= ~(AHCI_PX_CMD_ST | AHCI_PX_CMD_FRE);
     ahci_w32(port, 0x18, cmd);
-    for (u32 spin = 0; spin < 500000U; spin++)
+    u64 start = tsc__fetch_us();
+    while (tsc__fetch_us() - start < 500000ULL)
     {
         u32 cur = ahci_r32(port, 0x18);
         if (!(cur & (AHCI_PX_CMD_FR | AHCI_PX_CMD_CR)))
@@ -91,26 +131,59 @@ static void ahci_stop_port(volatile u8 *port)
 }
 static void ahci_start_port(volatile u8 *port)
 {
-    for (u32 spin = 0; spin < 500000U; spin++)
+    u64 start = tsc__fetch_us();
+    while (tsc__fetch_us() - start < 500000ULL)
     {
         if (!(ahci_r32(port, 0x18) & AHCI_PX_CMD_CR))
             break;
         __asm__ __volatile__("pause");
     }
-    u32 cmd = ahci_r32(port, 0x18);
+    u32 cmd = ahci_r32(port, 0x18) | AHCI_PX_CMD_SUD | AHCI_PX_CMD_POD;
     ahci_w32(port, 0x18, cmd | AHCI_PX_CMD_FRE);
     ahci_w32(port, 0x18, cmd | AHCI_PX_CMD_FRE | AHCI_PX_CMD_ST);
+}
+static void ahci_comreset_port(volatile u8 *port)
+{
+    ahci_stop_port(port);
+    u32 sctl = ahci_r32(port, 0x2C);
+    ahci_w32(port, 0x2C, (sctl & ~0x0FU) | 1U);
+    tsc__delay_ms(2);
+    ahci_w32(port, 0x2C, sctl & ~0x0FU);
+    u64 start = tsc__fetch_us();
+    while (tsc__fetch_us() - start < 100000ULL)
+    {
+        if ((ahci_r32(port, 0x28) & 0x0FU) == 3U)
+            break;
+        __asm__ __volatile__("pause");
+    }
+    ahci_w32(port, 0x30, 0xFFFFFFFFU);
+    start = tsc__fetch_us();
+    while (tsc__fetch_us() - start < 500000ULL)
+    {
+        if (!(ahci_r32(port, 0x20) & 0x88U))
+            break;
+        __asm__ __volatile__("pause");
+    }
+}
+static void *ahci_alloc_dma(int pages, bool has_64a, bool is_zero)
+{
+    if (!has_64a)
+        return is_zero ? pmm__malloc_dma32_flags(pages, PMM_NO_RECLAIM) : pmm__malloc_dma32_raw_flags(pages, PMM_NO_RECLAIM);
+    if (pages == 1)
+        return is_zero ? pmm__malloc_page_flags(PMM_NO_RECLAIM) : pmm__malloc_page_raw_flags(PMM_NO_RECLAIM);
+    return is_zero ? pmm__malloc_pages_flags(pages, PMM_NO_RECLAIM) : pmm__malloc_pages_raw_flags(pages, PMM_NO_RECLAIM);
 }
 // locked: caller holds ctx->lock_ ->
 static int ahci_exec_cmd__(struct ahci_port_ctx *ctx, u8 ata_cmd, u64 lba, u16 cnt, bool is_write, bool use_lba, u64 buf_phys, u32 bytes)
 {
     volatile u8 *port = ctx->port_mmio_;
-    for (u32 spin = 0; spin < 1000000U; spin++)
+    u64 start = tsc__fetch_us();
+    for (;;)
     {
         u32 tfd = ahci_r32(port, 0x20);
         if (!(tfd & 0x88U))
             break;
-        if (spin == 999999U)
+        if (tsc__fetch_us() - start >= 5000000ULL)
             return -err_io;
         __asm__ __volatile__("pause");
     }
@@ -123,7 +196,7 @@ static int ahci_exec_cmd__(struct ahci_port_ctx *ctx, u8 ata_cmd, u64 lba, u16 c
     hdr->prdbc_ = 0;
     u64 ctba_phys = (u64)ctx->ctba_;
     hdr->ctba_ = (u32)(ctba_phys & 0xFFFFFFFFU);
-    hdr->ctbau_ = (u32)(ctba_phys >> 32);
+    hdr->ctbau_ = ctx->has_64a_ ? (u32)(ctba_phys >> 32) : 0U;
     memset(ctx->ctba_, 0, 256);
     struct ahci_fis_h2d *fis = (struct ahci_fis_h2d *)ctx->ctba_;
     fis->fis_type_ = 0x27;
@@ -142,12 +215,14 @@ static int ahci_exec_cmd__(struct ahci_port_ctx *ctx, u8 ata_cmd, u64 lba, u16 c
     {
         struct ahci_prdt_entry *prdt = (struct ahci_prdt_entry *)(ctx->ctba_ + 0x80);
         prdt->dba_ = (u32)(buf_phys & 0xFFFFFFFFU);
-        prdt->dbau_ = (u32)(buf_phys >> 32);
+        prdt->dbau_ = ctx->has_64a_ ? (u32)(buf_phys >> 32) : 0U;
         prdt->rsvd_ = 0;
         prdt->dbc_ = (bytes - 1U) | 1U;
     }
+    __asm__ __volatile__("mfence" : : : "memory");
     ahci_w32(port, 0x38, 1U);
-    for (u32 spin = 0; spin < 5000000U; spin++)
+    start = tsc__fetch_us();
+    for (;;)
     {
         u32 ci = ahci_r32(port, 0x38);
         u32 is = ahci_r32(port, 0x10);
@@ -160,9 +235,10 @@ static int ahci_exec_cmd__(struct ahci_port_ctx *ctx, u8 ata_cmd, u64 lba, u16 c
                 return -err_io;
             return 0;
         }
+        if (tsc__fetch_us() - start >= 5000000ULL)
+            return -err_io;
         __asm__ __volatile__("pause");
     }
-    return -err_io;
 }
 static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_contig)
 {
@@ -243,33 +319,60 @@ static void ahci__blk_flush(void *ctx_ptr)
 void ahci__init_dev(u8 bus, u8 slot, u8 func)
 {
     u64 abar_phys = 0;
+    u64 map_sz = 0;
     bool is_io = false;
-    if (!pci__fetch_bar(bus, slot, func, 5, &abar_phys, &is_io) || is_io || !abar_phys)
+    if (!pci__fetch_bar_size(bus, slot, func, 5, &abar_phys, &map_sz, &is_io) || is_io || !abar_phys)
         return;
+    if (map_sz < 8192ULL)
+        map_sz = 8192ULL;
+    if (map_sz > 65536ULL)
+        map_sz = 65536ULL;
     pci__enable_bus_master(bus, slot, func);
-    volatile u8 *abar = (volatile u8 *)vmm__map_mmio(abar_phys, 8192);
+    volatile u8 *abar = (volatile u8 *)vmm__map_mmio(abar_phys, map_sz);
     if (!abar)
         return;
+    ahci_bios_handoff(abar);
     u32 ghc = ahci_r32(abar, 0x04);
     ahci_w32(abar, 0x04, ghc | AHCI_GHC_AE);
     u32 cap = ahci_r32(abar, 0x00);
     u32 pi = ahci_r32(abar, 0x0C);
     bool has_64a = (cap & AHCI_CAP_S64A) != 0;
+    bool has_sss = (cap & AHCI_CAP_SSS) != 0;
     for (int p = 0; p < 32 && ahci_port_cnt__ < AHCI_MAX_PORTS; p++)
     {
         if (!(pi & (1U << p)))
             continue;
         volatile u8 *port = abar + 0x100U + (u32)(p * 0x80U);
         u32 ssts = ahci_r32(port, 0x28);
+        if (has_sss && (ssts & 0x0FU) != 3U)
+        {
+            u32 pcmd = ahci_r32(port, 0x18);
+            ahci_w32(port, 0x18, (pcmd & 0x0FFFFFFFU) | AHCI_PX_CMD_SUD | AHCI_PX_CMD_POD | (1U << 28));
+            u64 sp_start = tsc__fetch_us();
+            while (tsc__fetch_us() - sp_start < 20000ULL)
+            {
+                if ((ahci_r32(port, 0x28) & 0x0FU) == 3U)
+                    break;
+                __asm__ __volatile__("pause");
+            }
+            ssts = ahci_r32(port, 0x28);
+        }
+        if ((ssts & 0x0FU) != 3U)
+            continue;
+        if (((ssts >> 8) & 0x0FU) != 1U || (ahci_r32(port, 0x20) & 0x88U) != 0)
+        {
+            ahci_comreset_port(port);
+            ssts = ahci_r32(port, 0x28);
+        }
         if ((ssts & 0x0FU) != 3U || ((ssts >> 8) & 0x0FU) != 1U)
             continue;
         if (ahci_r32(port, 0x24) != AHCI_SIG_ATA)
             continue;
-        u8 *clb = (u8 *)pmm__malloc_page();
-        u8 *fb = (u8 *)pmm__malloc_page();
-        u8 *ctba = (u8 *)pmm__malloc_page();
-        u8 *dma_buf = (u8 *)pmm__malloc_pages_raw(16);
-        if (!clb || !fb || !ctba || !dma_buf || (!has_64a && ((u64)clb >= 0x100000000ULL || (u64)fb >= 0x100000000ULL || (u64)ctba >= 0x100000000ULL || (u64)dma_buf + 65536ULL > 0x100000000ULL)))
+        u8 *clb = (u8 *)ahci_alloc_dma(1, has_64a, true);
+        u8 *fb = (u8 *)ahci_alloc_dma(1, has_64a, true);
+        u8 *ctba = (u8 *)ahci_alloc_dma(1, has_64a, true);
+        u8 *dma_buf = (u8 *)ahci_alloc_dma(16, has_64a, false);
+        if (!clb || !fb || !ctba || !dma_buf)
         {
             if (clb)
                 pmm__mfree_page(clb);
@@ -283,9 +386,9 @@ void ahci__init_dev(u8 bus, u8 slot, u8 func)
         }
         ahci_stop_port(port);
         ahci_w32(port, 0x00, (u32)((u64)clb & 0xFFFFFFFFU));
-        ahci_w32(port, 0x04, (u32)((u64)clb >> 32));
+        ahci_w32(port, 0x04, has_64a ? (u32)((u64)clb >> 32) : 0U);
         ahci_w32(port, 0x08, (u32)((u64)fb & 0xFFFFFFFFU));
-        ahci_w32(port, 0x0C, (u32)((u64)fb >> 32));
+        ahci_w32(port, 0x0C, has_64a ? (u32)((u64)fb >> 32) : 0U);
         ahci_w32(port, 0x30, 0xFFFFFFFFU);
         ahci_w32(port, 0x10, 0xFFFFFFFFU);
         ahci_start_port(port);
@@ -309,9 +412,10 @@ void ahci__init_dev(u8 bus, u8 slot, u8 func)
             continue;
         }
         const u16 *id = (const u16 *)dma_buf;
+        bool has_lba48 = (id[83] & (1U << 10)) != 0;
         u64 lba48 = ((u64)id[103] << 48) | ((u64)id[102] << 32) | ((u64)id[101] << 16) | (u64)id[100];
         u64 lba28 = ((u64)id[61] << 16) | (u64)id[60];
-        ctx->sectors_ = lba48 ? lba48 : lba28;
+        ctx->sectors_ = (has_lba48 && lba48 != 0) ? lba48 : lba28;
         if (ctx->sectors_ == 0)
         {
             ahci_stop_port(port);
@@ -324,6 +428,12 @@ void ahci__init_dev(u8 bus, u8 slot, u8 func)
         char name[16] = "ahci0";
         name[4] = (char)('0' + ahci_port_cnt__);
         ahci_port_cnt__++;
+        serial__puts("ahci: port ");
+        serial__put_dec((u64)p);
+        serial__puts(" ready (");
+        serial__puts(name);
+        serial__puts(", ");
+        serial__puts(has_64a ? "64-bit DMA)\n" : "32-bit DMA)\n");
         blk__register(-1, name, "ahci-sata", ctx->sectors_, 512, ahci__blk_read, ahci__blk_write, ahci__blk_flush, ctx);
     }
 }
