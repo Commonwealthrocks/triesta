@@ -1,5 +1,5 @@
 // task.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "security/sandbox.h"
@@ -580,21 +580,44 @@ void rm_task(struct task *t)
     rm_task_unlinked(t);
 }
 // locked: caller holds irq/global_task_lock ->
-static struct task *reparent_find_parent__(struct task *exiting_task)
+static struct task *reparent_find_parent__(struct task *exiting_task, int *out_stop_pgs, int *out_stop_sids, int *out_stop_cnt)
 {
     struct task *parent = 0;
+    int scnt = 0;
     if (task_queue__)
     {
         struct task *curr = task_queue__;
         do
         {
             if (curr->ppid_ == exiting_task->pid_)
+            {
                 curr->ppid_ = 1;
+                if (curr->state_ != _task_dead && curr->is_stopped_ && curr->pgid_ > 1 && out_stop_pgs && scnt < 16)
+                {
+                    bool has_pg = false;
+                    for (int k = 0; k < scnt; k++)
+                    {
+                        if (out_stop_pgs[k] == curr->pgid_)
+                        {
+                            has_pg = true;
+                            break;
+                        }
+                    }
+                    if (!has_pg)
+                    {
+                        out_stop_pgs[scnt] = curr->pgid_;
+                        out_stop_sids[scnt] = (curr->sid_ > 0) ? curr->sid_ : curr->pid_;
+                        scnt++;
+                    }
+                }
+            }
             if (exiting_task->ppid_ > 0 && curr->pid_ == exiting_task->ppid_)
                 parent = curr;
             curr = curr->global_next_;
         } while (curr != task_queue__);
     }
+    if (out_stop_cnt)
+        *out_stop_cnt = scnt;
     return parent;
 }
 void task__terminate_cur(int exit_code, int exit_signal)
@@ -626,6 +649,9 @@ void task__terminate_cur(int exit_code, int exit_signal)
     loop__cleanup_task(cur_task->pid_);
     task_vm__release(cur_task);
     struct task *parent = 0;
+    int orph_pgs[16];
+    int orph_sids[16];
+    int orph_cnt = 0;
     __asm__ __volatile__("cli" ::: "memory");
     smp__lock(&global_task_lock__);
     if (fg_task__ == cur_task)
@@ -636,7 +662,7 @@ void task__terminate_cur(int exit_code, int exit_signal)
     cur_task->exit_signal_ = exit_signal;
     cur_task->state_ = _task_dead;
     if (!is_thread)
-        parent = reparent_find_parent__(cur_task);
+        parent = reparent_find_parent__(cur_task, orph_pgs, orph_sids, &orph_cnt);
     if (!is_thread && parent && parent != cur_task)
     {
         void (**p_handlers)(int) = task__sig_handlers(parent);
@@ -648,6 +674,14 @@ void task__terminate_cur(int exit_code, int exit_signal)
             send_sig_core(parent, 17, true, false);
     }
     smp__unlock(&global_task_lock__);
+    for (int oi = 0; oi < orph_cnt; oi++)
+    {
+        if (is_task_pgrp_orphaned(orph_pgs[oi], orph_sids[oi]))
+        {
+            task__send_sig_pgrp_async(orph_pgs[oi], 1);
+            task__send_sig_pgrp_async(orph_pgs[oi], 18);
+        }
+    }
     if (!is_thread)
     {
         extern struct wait_queue waitpid_wq;
@@ -719,8 +753,8 @@ void task__stop_cur(int signum)
 {
     if (!cur_task || cur_task->pid_ <= 1)
         return;
-    irq_flags_t flags;
-    spin_lock_irqsave(&global_task_lock__, &flags);
+    irq_flags_t sf = irq_save();
+    smp__lock(&global_task_lock__);
     int cur_tgid = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
     int my_cpu = smp__fetch_cpu_id();
     if (task_queue__)
@@ -741,12 +775,14 @@ void task__stop_cur(int signum)
             curr = curr->global_next_;
         } while (curr && curr != task_queue__);
     }
-    spin_unlock_irqrestore(&global_task_lock__, flags);
+    smp__unlock(&global_task_lock__);
     extern struct wait_queue waitpid_wq;
     wq__wake_all(&waitpid_wq);
-    irq_flags_t sf = irq_save();
     while (cur_task->is_stopped_ && cur_task->state_ != _task_dead)
+    {
+        smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
         __asm__ __volatile__("sti\n\thlt\n\tcli");
+    }
     irq_restore(sf);
     if (cur_task->state_ == _task_dead)
         task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
@@ -1094,20 +1130,25 @@ static int send_sig_core(struct task *task, int signum, bool is_global_locked, b
             task->stop_reported_ = false;
             task->is_cont_pending_ = false;
             __atomic_and_fetch(&task->pending_signals_, ~(1U << 18), __ATOMIC_RELEASE);
-            if (task->assigned_cpu_ != smp__fetch_cpu_id())
-                smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
-            else if (task == cur_task)
-                smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
-            irq_restore(flags);
             extern struct wait_queue waitpid_wq;
             wq__wake_all(&waitpid_wq);
+            if (task->assigned_cpu_ != smp__fetch_cpu_id())
+                smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
             if (task == cur_task && !is_async)
             {
-                irq_flags_t sf = irq_save();
                 while (cur_task->is_stopped_ && cur_task->state_ != _task_dead)
+                {
+                    smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
                     __asm__ __volatile__("sti\n\thlt\n\tcli");
-                irq_restore(sf);
+                }
+                irq_restore(flags);
+                if (cur_task->state_ == _task_dead)
+                    task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
+                return 0;
             }
+            if (task == cur_task)
+                smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
+            irq_restore(flags);
             return 0;
         }
         irq_restore(flags);
@@ -1413,6 +1454,47 @@ bool is_task_pgrp_settable(const struct task *caller, int pgid)
     }
     spin_unlock_irqrestore(&global_task_lock__, flags);
     return has_match && !has_foreign_uid;
+}
+bool is_task_pgrp_orphaned(int pgid, int sid)
+{
+    if (pgid <= 1)
+        return false;
+    bool has_live_member = false;
+    bool has_outside_parent = false;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    if (task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr->state_ != _task_dead && curr->pid_ > 1 && curr->pgid_ == pgid)
+            {
+                has_live_member = true;
+                int my_sid = (sid > 0) ? sid : ((curr->sid_ > 0) ? curr->sid_ : curr->pid_);
+                if (curr->ppid_ > 1)
+                {
+                    struct task *p = task_queue__;
+                    do
+                    {
+                        if (p->state_ != _task_dead && p->pid_ == curr->ppid_)
+                        {
+                            int p_sid = (p->sid_ > 0) ? p->sid_ : p->pid_;
+                            if (p_sid == my_sid && p->pgid_ != pgid)
+                                has_outside_parent = true;
+                            break;
+                        }
+                        p = p->global_next_;
+                    } while (p && p != task_queue__);
+                }
+                if (has_outside_parent)
+                    break;
+            }
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+    }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    return has_live_member && !has_outside_parent;
 }
 bool is_task_pid_alive_unstopped(int pid)
 {
