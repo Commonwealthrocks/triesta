@@ -1,5 +1,5 @@
 // mv.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -21,10 +21,10 @@ static const char *fetch_basename(const char *path)
 }
 static bool is_subpath_of(const char *parent, const char *child)
 {
-    char rp[512], rc[512];
-    if (!realpath(parent, rp))
+    char *rp = realpath(parent, NULL);
+    if (!rp)
         return false;
-    char cbuf[512];
+    char cbuf[PATH_MAX];
     snprintf(cbuf, sizeof(cbuf), "%s", child);
     usize clen = strlen(cbuf);
     while (clen > 1 && is_path_sep(cbuf[clen - 1]))
@@ -36,12 +36,17 @@ static bool is_subpath_of(const char *parent, const char *child)
         cbuf[1] = '\0';
     else
         snprintf(cbuf, sizeof(cbuf), ".");
-    if (!realpath(cbuf, rc))
+    char *rc = realpath(cbuf, NULL);
+    if (!rc)
+    {
+        free(rp);
         return false;
+    }
     usize plen = strlen(rp);
-    if (strncmp(rc, rp, plen) == 0 && (rc[plen] == '\0' || rc[plen] == '/'))
-        return true;
-    return false;
+    bool is_sub = (strncmp(rc, rp, plen) == 0 && (rc[plen] == '\0' || rc[plen] == '/'));
+    free(rp);
+    free(rc);
+    return is_sub;
 }
 static int copy_reg_file(const char *src, const char *dst, u32 mode)
 {
@@ -110,7 +115,7 @@ static int copy_reg_file(const char *src, const char *dst, u32 mode)
 }
 static int move_cross_fs(const char *src, const char *dst, int depth)
 {
-    if (depth > 48)
+    if (depth > CMD_MAX_WALK_DEPTH)
     {
         errno = ELOOP;
         return -1;
@@ -120,7 +125,7 @@ static int move_cross_fs(const char *src, const char *dst, int depth)
         return -1;
     if (S_ISLNK(st.st_mode))
     {
-        char target[512];
+        char target[PATH_MAX];
         isize rl = readlink(src, target, sizeof(target) - 1);
         if (rl < 0)
             return -1;
@@ -141,7 +146,7 @@ static int move_cross_fs(const char *src, const char *dst, int depth)
         if (mkdir(dst, dmode) != 0 && errno != EEXIST)
             return -1;
         int cnt = 0;
-        struct tin_dirent *ents = cmd__alloc_readdir("mv", src, 1024, &cnt, NULL);
+        struct tin_dirent *ents = cmd__alloc_readdir("mv", src, 256, &cnt, NULL);
         if (!ents)
             return -1;
         int rc = 0;
@@ -149,7 +154,7 @@ static int move_cross_fs(const char *src, const char *dst, int depth)
         {
             if (strcmp(ents[i].name, ".") == 0 || strcmp(ents[i].name, "..") == 0)
                 continue;
-            char ssub[512], dsub[512];
+            char ssub[PATH_MAX], dsub[PATH_MAX];
             cmd__join_path(ssub, sizeof(ssub), src, ents[i].name);
             cmd__join_path(dsub, sizeof(dsub), dst, ents[i].name);
             if (move_cross_fs(ssub, dsub, depth + 1) != 0)
@@ -173,7 +178,12 @@ int main(int argc, char **argv)
     bool is_force = false;
     bool is_verbose = false;
     bool end_opts = false;
-    const char *targets[128];
+    const char **targets = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!targets)
+    {
+        cmd__err_errno("mv", ENOMEM, "out of memory");
+        return 1;
+    }
     int num_targets = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -229,11 +239,11 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (num_targets < 128)
-            targets[num_targets++] = a;
+        targets[num_targets++] = a;
     }
     if (num_targets < 2)
     {
+        free(targets);
         cmd__usage_err("mv", "missing file operand");
         return 1;
     }
@@ -244,6 +254,7 @@ int main(int argc, char **argv)
     if (num_targets > 2 && !is_dst_dir)
     {
         cmd__err("mv", "target '%s' is not a directory", dst);
+        free(targets);
         return 1;
     }
     int errs = 0;
@@ -251,7 +262,7 @@ int main(int argc, char **argv)
     for (int s = 0; s < num_targets - 1; s++)
     {
         const char *src = targets[s];
-        char final_dst[512];
+        char final_dst[PATH_MAX];
         if (is_dst_dir)
             cmd__join_path(final_dst, sizeof(final_dst), dst, fetch_basename(src));
         else
@@ -270,6 +281,7 @@ int main(int argc, char **argv)
             printed_info = true;
         }
     }
+    free(targets);
     if (printed_info)
         printf("\n");
     if (errs > 0)
