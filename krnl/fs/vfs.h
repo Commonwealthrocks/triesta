@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 21/12/2026
+// last updated: 22/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
@@ -191,7 +191,10 @@ int vfs__rename(const char *old_path, const char *new_path);
 int vfs__chmod(const char *path, u32 mode);
 int vfs__fchmod(int fd, u32 mode);
 int vfs__chown(const char *path, u32 uid, u32 gid);
+int vfs__lchown(const char *path, u32 uid, u32 gid);
 int vfs__fchown(int fd, u32 uid, u32 gid);
+int vfs__pread_node(struct vfs_node *node, u8 *buf, int count, u64 off);
+int vfs__pwrite_node(struct vfs_node *node, const u8 *buf, int count, u64 off);
 int vfs__getflags(const char *path, u32 *out_flags);
 int vfs__setflags(const char *path, u32 flags);
 int vfs__utime(const char *path, u32 atime, u32 mtime);
