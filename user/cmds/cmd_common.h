@@ -1,6 +1,7 @@
 // cmd_common.h
 // last updated: 01/12/2026
 #pragma once
+#include <errno.h>
 #include <fcntl.h>
 #include <ini.h>
 #include <poll.h>
@@ -616,6 +617,33 @@ static inline void cmd__walk_leave(struct cmd_dir_guard *g)
 {
     if (g && g->depth_ > 0)
         g->depth_--;
+}
+static inline struct tin_dirent *cmd__alloc_readdir(const char *cmd, const char *path, int cap, int *out_count, int *out_err)
+{
+    struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * (usize)cap);
+    if (!entries)
+    {
+        cmd__err_errno_line(cmd, ENOMEM, "cannot read directory '%s'", path);
+        if (out_err)
+            *out_err = 1;
+        if (out_count)
+            *out_count = -1;
+        return NULL;
+    }
+    int count = triesta_readdir(path, entries, cap);
+    if (count < 0)
+    {
+        cmd__err_errno_line(cmd, errno, "cannot read directory '%s'", path);
+        free(entries);
+        if (out_err)
+            *out_err = 1;
+        if (out_count)
+            *out_count = -1;
+        return NULL;
+    }
+    if (out_count)
+        *out_count = count;
+    return entries;
 }
 static inline int cmd__request_power_state(bool is_reboot)
 {
