@@ -1,5 +1,5 @@
 // time.h
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #pragma once
 #define _SYS_TIME_H 1
 #include <time.h>
@@ -23,6 +23,8 @@ extern "C"
     int gettimeofday(struct timeval *tv, struct timezone *tz);
     int setitimer(int which, const struct itimerval *new_value, struct itimerval *old_value);
     int getitimer(int which, struct itimerval *curr_value);
+    int utimes(const char *filename, const struct timeval times[2]);
+    int lutimes(const char *filename, const struct timeval times[2]);
 #define timerisset(tvp) ((tvp)->tv_sec || (tvp)->tv_usec)
 #define timerclear(tvp) ((tvp)->tv_sec = (tvp)->tv_usec = 0)
 #define timercmp(a, b, CMP) (((a)->tv_sec == (b)->tv_sec) ? ((a)->tv_usec CMP(b)->tv_usec) : ((a)->tv_sec CMP(b)->tv_sec))
