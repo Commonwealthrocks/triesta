@@ -467,6 +467,26 @@ int blk__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
     }
     return ata__write_sects(drive, (u32)lba, cnt, buf);
 }
+void blk__unregister(int drive)
+{
+    if (!is_blk_init__ || drive < 0 || drive >= BLKDEV_MAX)
+        return;
+    blk__unregister_parts(drive);
+    irq_flags_t flags;
+    spin_lock_irqsave(&blk_lock__, &flags);
+    if (blk_devs__[drive].is_used_)
+    {
+        __atomic_store_n(&blk_devs__[drive].is_used_, false, __ATOMIC_RELEASE);
+        blk_devs__[drive].name_[0] = '\0';
+        blk_devs__[drive].read_fn_ = 0;
+        blk_devs__[drive].write_fn_ = 0;
+        blk_devs__[drive].flush_fn_ = 0;
+        blk_devs__[drive].ctx_ = 0;
+        blk_devs__[drive].parent_drive_ = -1;
+        blk_devs__[drive].total_sects_ = 0;
+    }
+    spin_unlock_irqrestore(&blk_lock__, flags);
+}
 int blk__rescan(int raw_drive)
 {
     const struct blk_dev *bd = blk__fetch_dev(raw_drive);
