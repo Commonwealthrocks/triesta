@@ -1,5 +1,5 @@
 // tee.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -38,13 +38,18 @@ int main(int argc, char **argv)
             break;
         }
     }
-    int file_fds[MAX_OUT_FILES];
+    int *file_fds = (int *)malloc(sizeof(int) * (usize)(argc > 1 ? argc : 1));
+    if (!file_fds)
+    {
+        cmd__err_errno("tee", ENOMEM, "out of memory");
+        return 1;
+    }
     int num_fds = 0;
     int open_flags = O_WRONLY | O_CREAT | (is_append ? O_APPEND : O_TRUNC);
     if (files_start > 0)
     {
         bool had_err = false;
-        for (int i = files_start; i < argc && num_fds < MAX_OUT_FILES; i++)
+        for (int i = files_start; i < argc; i++)
         {
             int fd = open(argv[i], open_flags, 0666);
             if (fd >= 0)
@@ -68,6 +73,7 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < num_fds; i++)
         close(file_fds[i]);
+    free(file_fds);
     return 0;
 }
 
