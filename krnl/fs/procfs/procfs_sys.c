@@ -1,5 +1,5 @@
 // procfs_sys.c
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #include "procfs_internal.h"
 #include "arch/cpu.h"
 #include "dlib/string.h"
@@ -220,68 +220,59 @@ char *proc__gen_cpuinfo(u32 *out_len)
 }
 char *proc__gen_current(u32 *out_len)
 {
-    char *buf = (char *)malloc_kern(1024);
-    if (!buf)
+    struct proc_buf pb = {0, 0, 0};
+    if (proc__buf_ensure(&pb, 512) != 0)
         return 0;
-    buf[0] = '\0';
-    strcat(buf, "current >>\n");
+    proc__buf_append(&pb, "current >>\n");
     if (!cur_task)
     {
-        strcat(buf, "No task currently running\n\n");
+        proc__buf_append(&pb, "No task currently running\n\n");
     }
     else
     {
-        strcat(buf, "State:       ");
+        proc__buf_append(&pb, "State:       ");
         if (cur_task->state_ == _task_running)
-            strcat(buf, "RUNNING\n");
+            proc__buf_append(&pb, "RUNNING\n");
         else if (cur_task->state_ == _task_sleeping)
-            strcat(buf, "SLEEPING\n");
+            proc__buf_append(&pb, "SLEEPING\n");
         else if (cur_task->state_ == _task_waiting)
-            strcat(buf, "WAITING\n");
+            proc__buf_append(&pb, "WAITING\n");
         else if (cur_task->state_ == _task_blocked)
-            strcat(buf, "BLOCKED\n");
+            proc__buf_append(&pb, "BLOCKED\n");
         else
-            strcat(buf, "DEAD\n");
-        strcat(buf, "Ring:        ");
-        strcat(buf, cur_task->is_ring3_ ? "Ring 3 (user)\n" : "Ring 0 (kernel)\n");
-        char num[32];
+            proc__buf_append(&pb, "DEAD\n");
+        proc__buf_append(&pb, "Ring:        ");
+        proc__buf_append(&pb, cur_task->is_ring3_ ? "Ring 3 (user)\n" : "Ring 0 (kernel)\n");
         if (cur_task->euid_ == 0)
         {
-            proc__itoa((u32)cur_task->cr3_, num, 16);
-            strcat(buf, "PML4 (CR3):  0x");
-            strcat(buf, num);
-            strcat(buf, "\n");
-            proc__itoa((u32)cur_task->kernel_stack_, num, 16);
-            strcat(buf, "Kernel stack:0x");
-            strcat(buf, num);
-            strcat(buf, "\n");
-            proc__itoa((u32)task__heap_end(cur_task), num, 16);
-            strcat(buf, "Heap break:  0x");
-            strcat(buf, num);
-            strcat(buf, "\n");
+            proc__buf_append(&pb, "PML4 (CR3):  0x");
+            proc__buf_append_num(&pb, (u64)(u32)cur_task->cr3_, 16);
+            proc__buf_append(&pb, "\nKernel stack:0x");
+            proc__buf_append_num(&pb, (u64)(u32)cur_task->kernel_stack_, 16);
+            proc__buf_append(&pb, "\nHeap break:  0x");
+            proc__buf_append_num(&pb, (u64)(u32)task__heap_end(cur_task), 16);
+            proc__buf_append(&pb, "\n");
         }
         else
         {
-            strcat(buf, "PML4 (CR3):  [redacted]\n");
-            strcat(buf, "Kernel stack:[redacted]\n");
-            proc__itoa((u32)task__heap_end(cur_task), num, 16);
-            strcat(buf, "Heap break:  0x");
-            strcat(buf, num);
-            strcat(buf, "\n");
+            proc__buf_append(&pb, "PML4 (CR3):  [redacted]\nKernel stack:[redacted]\nHeap break:  0x");
+            proc__buf_append_num(&pb, (u64)(u32)task__heap_end(cur_task), 16);
+            proc__buf_append(&pb, "\n");
         }
-        strcat(buf, "Command:     ");
+        proc__buf_append(&pb, "Command:     ");
         if (cur_task->cmdline_[0])
         {
-            strcat(buf, cur_task->cmdline_);
-            strcat(buf, "\n");
+            proc__buf_append(&pb, cur_task->cmdline_);
+            proc__buf_append(&pb, "\n");
         }
         else
         {
-            strcat(buf, "[kernel/main]\n");
+            proc__buf_append(&pb, "[kernel/main]\n");
         }
     }
-    *out_len = (u32)strlen(buf);
-    return buf;
+    if (out_len)
+        *out_len = pb.len_;
+    return pb.data_;
 }
 char *proc__gen_tasks(u32 *out_len)
 {
