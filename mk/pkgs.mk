@@ -1,5 +1,5 @@
 ## pkgs.mk
-## last updated: 20/12/2026
+## last updated: 21/12/2026
 PKG_LIBC_ISYSTEM = -isystem user/libs/libc/include -isystem user/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
 PKG_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(PKG_LIBC_ISYSTEM)
 PKG_PIC_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(PKG_LIBC_ISYSTEM)
@@ -314,6 +314,7 @@ NINJA_STAMP = $(OBJ_DIR)/pkgs/ninja.stamp
 CMAKE_STAMP = $(OBJ_DIR)/pkgs/cmake.stamp
 PERL_STAMP = $(OBJ_DIR)/pkgs/perl.stamp
 GIT_STAMP = $(OBJ_DIR)/pkgs/git.stamp
+NASM_STAMP = $(OBJ_DIR)/pkgs/nasm.stamp
 $(MAKE_STAMP): pkgs/make/VERSION pkgs/make/build.sh
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/make/build.sh
@@ -349,6 +350,10 @@ $(PERL_STAMP): pkgs/perl/VERSION pkgs/perl/SHA256 pkgs/perl/build.sh | $(LIBC_SO
 $(GIT_STAMP): pkgs/git/VERSION pkgs/git/SHA256 pkgs/git/build.sh | $(LIBZ_SO) $(LIBCURL_SO) $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/git/build.sh
+	@touch $@
+$(NASM_STAMP): pkgs/nasm/VERSION pkgs/nasm/SHA256 pkgs/nasm/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/nasm/build.sh
 	@touch $@
 
 ## end
