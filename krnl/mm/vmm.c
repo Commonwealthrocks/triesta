@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 15/12/2026
+// last updated: 20/12/2026
 #include "vmm.h"
 #include "page_cache.h"
 #include "pmm.h"
@@ -261,11 +261,8 @@ u64 vmm__pin_shared_dirty_page(u64 *pml4, u64 vaddr, bool is_force)
     }
     pmm__inc_ref(paddr);
     *pte &= ~(1ULL << 6);
-    u64 cur_cr3;
-    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cur_cr3));
-    if ((cur_cr3 & PTE_ADDR_MASK) == ((u64)pml4 & PTE_ADDR_MASK))
-        __asm__ __volatile__("invlpg (%0)" : : "r"(page_addr) : "memory");
     spin_unlock_irqrestore(&cow_lock__, flags);
+    smp__tlb_shootdown((u64)pml4, page_addr);
     return paddr;
 }
 static bool vmm__map_page_locked(u64 *pml4, u64 vaddr, u64 paddr, u64 flags, u64 *out_replaced_paddr, bool *out_was_present)
@@ -366,6 +363,8 @@ bool vmm__try_map_fault_page(u64 *pml4, u64 fault_addr, u64 phys_addr, u64 page_
         bool is_ok = ((*cur_pte & PAGE_PRESENT) != 0) && ((*cur_pte & PAGE_USER) != 0);
         if (is_ok && (page_flags & PAGE_WRITE) && !(*cur_pte & PAGE_WRITE) && !(*cur_pte & PAGE_COW))
             is_ok = false;
+        if (is_ok && !(page_flags & PAGE_NX) && (*cur_pte & PAGE_NX))
+            is_ok = false;
         spin_unlock_irqrestore(&cow_lock__, flags);
         pmm__mfree_page((void *)phys_addr);
         return is_ok;
@@ -391,6 +390,8 @@ bool vmm__try_alloc_demand_page(u64 *pml4, u64 fault_addr, u64 page_flags)
     {
         bool is_ok = ((*cur_pte & PAGE_PRESENT) != 0) && ((*cur_pte & PAGE_USER) != 0);
         if (is_ok && (page_flags & PAGE_WRITE) && !(*cur_pte & PAGE_WRITE) && !(*cur_pte & PAGE_COW))
+            is_ok = false;
+        if (is_ok && !(page_flags & PAGE_NX) && (*cur_pte & PAGE_NX))
             is_ok = false;
         spin_unlock_irqrestore(&cow_lock__, flags);
         return is_ok;
