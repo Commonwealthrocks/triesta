@@ -1,5 +1,5 @@
 // asi_ini.c
-// last updated: 24/11/2026
+// last updated: 01/12/2026
 #include "asi.h"
 static void set_asi_err(char *err_buf, usize cap, int line, const char *a, const char *b)
 {
@@ -523,30 +523,44 @@ void asi__seed_fallback_plan(struct asi_cfg_plan *plan)
 {
     memset(plan, 0, sizeof(*plan));
     plan->quiet_boot_ = true;
-    plan->count_ = 3;
-    strcpy(plan->svcs_[0].name_, "startup");
-    strcpy(plan->svcs_[0].desc_, "System Startup Script");
-    strcpy(plan->svcs_[0].cmd_, "/System/shell.elf /System/Configuration/startup.sh");
+    plan->count_ = 5;
+    strcpy(plan->svcs_[0].name_, "mounts");
+    strcpy(plan->svcs_[0].desc_, "Filesystem Auto-Mounter");
+    strcpy(plan->svcs_[0].cmd_, "/System/Commands/mount.elf -a");
     strcpy(plan->svcs_[0].type_, "oneshot");
     strcpy(plan->svcs_[0].user_, "root");
     plan->svcs_[0].stop_timeout_ms_ = ASI_DEFAULT_STOP_MS;
     plan->svcs_[0].is_enabled_ = true;
-    strcpy(plan->svcs_[1].name_, "console");
-    strcpy(plan->svcs_[1].desc_, "Interactive User Console Session");
-    strcpy(plan->svcs_[1].cmd_, "/System/shell.elf -u Common");
-    strcpy(plan->svcs_[1].type_, "interactive");
-    strcpy(plan->svcs_[1].user_, "Common");
+    strcpy(plan->svcs_[1].name_, "netcfg");
+    strcpy(plan->svcs_[1].desc_, "Network Interface Configurator");
+    strcpy(plan->svcs_[1].cmd_, "/System/Commands/netcfg.elf");
+    strcpy(plan->svcs_[1].type_, "oneshot");
+    strcpy(plan->svcs_[1].user_, "root");
     plan->svcs_[1].stop_timeout_ms_ = ASI_DEFAULT_STOP_MS;
     plan->svcs_[1].is_enabled_ = true;
-    plan->svcs_[1].should_restart_ = true;
-    strcpy(plan->svcs_[2].name_, "telnetd");
-    strcpy(plan->svcs_[2].desc_, "Remote Telnet Terminal Daemon");
-    strcpy(plan->svcs_[2].cmd_, "/System/Server/telnetd.elf");
-    strcpy(plan->svcs_[2].type_, "daemon");
+    strcpy(plan->svcs_[2].name_, "startup");
+    strcpy(plan->svcs_[2].desc_, "System Startup Script");
+    strcpy(plan->svcs_[2].cmd_, "/System/shell.elf /System/Configuration/startup.sh");
+    strcpy(plan->svcs_[2].type_, "oneshot");
     strcpy(plan->svcs_[2].user_, "root");
     plan->svcs_[2].stop_timeout_ms_ = ASI_DEFAULT_STOP_MS;
-    plan->svcs_[2].is_enabled_ = false;
-    plan->svcs_[2].should_restart_ = true;
+    plan->svcs_[2].is_enabled_ = true;
+    strcpy(plan->svcs_[3].name_, "console");
+    strcpy(plan->svcs_[3].desc_, "Interactive User Console Session");
+    strcpy(plan->svcs_[3].cmd_, "/System/shell.elf -u Common");
+    strcpy(plan->svcs_[3].type_, "interactive");
+    strcpy(plan->svcs_[3].user_, "Common");
+    plan->svcs_[3].stop_timeout_ms_ = ASI_DEFAULT_STOP_MS;
+    plan->svcs_[3].is_enabled_ = true;
+    plan->svcs_[3].should_restart_ = true;
+    strcpy(plan->svcs_[4].name_, "telnetd");
+    strcpy(plan->svcs_[4].desc_, "Remote Telnet Terminal Daemon");
+    strcpy(plan->svcs_[4].cmd_, "/System/Server/telnetd.elf");
+    strcpy(plan->svcs_[4].type_, "daemon");
+    strcpy(plan->svcs_[4].user_, "root");
+    plan->svcs_[4].stop_timeout_ms_ = ASI_DEFAULT_STOP_MS;
+    plan->svcs_[4].is_enabled_ = false;
+    plan->svcs_[4].should_restart_ = true;
 }
 bool asi__set_ini_key(const char *section, const char *key, const char *val)
 {
