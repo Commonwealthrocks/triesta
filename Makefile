@@ -1,5 +1,5 @@
 ## Makefile
-## last updated: 25/11/2026
+## last updated: 28/11/2026
 .PHONY: all kernel user pkgs images uefi tests sysroot \
 	run run-only run-uefi boot qemu qemu-accel qemu-noaccel run-vga debug \
 	clean clean-os clean-pkgs rebuild rebuild-os rebuild-pkgs help
@@ -91,6 +91,7 @@ IMAGE_DEPS = \
 	$(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
 	$(CMD_ELFS) $(NANO_ELF) $(CURL_ELF) $(OPENSSH_ELFS) \
 	$(GNU_BINUTILS_STAMP) $(GCC_STAMP) \
+	$(MAKE_STAMP) $(XZ_STAMP) $(LIBARCHIVE_STAMP) $(GZIP_STAMP) $(NINJA_STAMP) $(CMAKE_STAMP) \
 	$(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) $(NANO_SYNTAX_FILES) $(BASE_FS_FILES)
 SYSROOT ?= $(HOME)/triesta-toolchain/sysroot
 export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A LIBTIN32B_A CRT_OBJS \
@@ -107,7 +108,7 @@ pkgs: $(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(LIBPANEL_A) $(LIBPANEL_SO) $(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
 	$(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) $(LIBCURL_A) $(LIBCURL_SO) \
 	$(NANO_ELF) $(CURL_ELF) $(OPENSSH_ELFS) $(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) \
-	$(GNU_BINUTILS_STAMP) $(GCC_STAMP)
+	$(GNU_BINUTILS_STAMP) $(GCC_STAMP) $(MAKE_STAMP) $(XZ_STAMP) $(LIBARCHIVE_STAMP) $(GZIP_STAMP) $(NINJA_STAMP) $(CMAKE_STAMP)
 images: rootfs.ext2 fat32.img
 tests: $(TEST_ELFS) $(OBJ_DIR)/tests/test_tin_m3_pie.elf $(OBJ_DIR)/tests/test_tin_m5_pie.elf $(LIBDLTEST_SO)
 $(OBJ_DIR)/boot.bin: $(BOOT_DIR)/boot.asm
