@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -39,6 +39,7 @@
 #define MNT_REMOUNT 0x10U
 struct vfs_node;
 struct vfs_mount;
+struct stat;
 typedef int (*vfs_read_fn)(struct vfs_node *node, u64 off, u32 sz, u8 *buf);
 typedef int (*vfs_write_fn)(struct vfs_node *node, u64 off, u32 sz, const u8 *buf);
 typedef void (*vfs_close_fn)(struct vfs_node *node);
@@ -46,6 +47,7 @@ typedef int (*vfs_ioctl_fn)(struct vfs_node *node, u64 req, void *arg);
 typedef int (*vfs_truncate_fn)(struct vfs_node *node, u64 new_sz);
 typedef int (*vfs_fchmod_fn)(struct vfs_node *node, u32 mode);
 typedef int (*vfs_fchown_fn)(struct vfs_node *node, u32 uid, u32 gid);
+typedef int (*vfs_stat_fn)(struct vfs_node *node, struct stat *out_st);
 typedef u64 (*vfs_mmap_phys_fn)(struct vfs_node *node, u64 off);
 typedef u32 (*vfs_poll_fn)(struct vfs_node *node);
 struct vfs_node
@@ -67,6 +69,7 @@ struct vfs_node
     vfs_truncate_fn truncate_;
     vfs_fchmod_fn fchmod_;
     vfs_fchown_fn fchown_;
+    vfs_stat_fn stat_;
     vfs_mmap_phys_fn mmap_phys_;
     vfs_poll_fn poll_;
     // 1 = pty master
@@ -87,7 +90,7 @@ struct vfs_dirent
 };
 struct stat
 {
-    u32 size_;
+    u64 size_;
     int is_dir_;
     u32 mode_;
     u32 uid_;
@@ -95,6 +98,7 @@ struct stat
     u32 mtime_;
     u32 st_dev_;
     u32 st_ino_;
+    u32 st_nlink_;
 };
 struct vfs_fs_ops
 {
