@@ -1,5 +1,5 @@
 // assert.h
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #ifndef _ASSERT_FAIL_DECLARED
 #define _ASSERT_FAIL_DECLARED
 #include <stdio.h>
@@ -18,6 +18,9 @@ extern "C"
 #define assert(expr) ((void)0)
 #else
 #define assert(expr) ((expr) ? (void)0 : __assert_fail(#expr, __FILE__, __LINE__, __func__))
+#endif
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(static_assert)
+#define static_assert _Static_assert
 #endif
 
 // end
