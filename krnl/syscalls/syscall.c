@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 18/11/2026
+// last updated: 20/11/2026
 #include "syscalls/syscall.h"
 #include "posix/errno.h"
 #include "security/sandbox.h"
@@ -14,6 +14,7 @@
 #define MSR_FMASK 0xC0000084U
 #define MSR_EFER 0xC0000080U
 extern void syscall_entry(void);
+extern int posix__check_perm(struct task *task);
 static inline void wrmsr(u32 msr, u64 val)
 {
     u32 low = (u32)(val & 0xFFFFFFFFU);
@@ -280,6 +281,24 @@ void syscall__init_core(void)
 {
     syscall__init_cpu(smp__fetch_cpu_id());
 }
+static bool is_posix_subsys_syscall(u64 sys_num)
+{
+    switch (sys_num)
+    {
+    case SYS_FORK:
+    case SYS_EXECVE:
+    case SYS_SETSID:
+    case SYS_SETPGID:
+    case SYS_OPENPTY:
+    case SYS_SOCKET:
+    case SYS_SOCKETPAIR:
+    case SYS_SIGACTION:
+    case SYS_FCNTL:
+        return true;
+    default:
+        return false;
+    }
+}
 u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *frame)
 {
     (void)arg4;
@@ -295,6 +314,8 @@ u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *
             task__terminate_cur(128 + 9, 9);
         return (u64)-err_perm;
     }
+    if (is_posix_subsys_syscall(sys_num) && posix__check_perm(cur_task) != 0)
+        return (u64)-err_perm;
     if (sys_num < 256 && syscall_handlers__[sys_num])
     {
         u64 ret = syscall_handlers__[sys_num](arg1, arg2, arg3);
