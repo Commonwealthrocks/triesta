@@ -12,8 +12,10 @@
 static u8 *pmm_bitmap__ = 0;
 static u32 *pmm_refcnt__ = 0;
 static u64 pmm_total_pages__ = 0;
+static u64 pmm_alloc_limit__ = 0;
 static u64 pmm_usable_mem__ = 0;
 static u64 pmm_last_page__ = 0;
+static u64 pmm_dma32_last__ = 0;
 static u64 pmm_used_pages__ = 0;
 static u64 pmm_prot_pages__ = 0x800000ULL / PAGE_SIZE;
 static smp_spinlock_t pmm_lock__ = 0;
@@ -31,6 +33,14 @@ static int pmm__try_reclaim(int pages, u32 alloc_flags, irq_flags_t entry_rflags
     int freed = bcache__shrink(pages);
     __atomic_store_n(&pmm_in_reclaim__, 0, __ATOMIC_RELEASE);
     return freed;
+}
+void pmm__set_high_mem_ready(u64 mapped_bytes)
+{
+    u64 limit = mapped_bytes / PAGE_SIZE;
+    if (limit > pmm_total_pages__)
+        limit = pmm_total_pages__;
+    if (limit > pmm_alloc_limit__)
+        __atomic_store_n(&pmm_alloc_limit__, limit, __ATOMIC_RELEASE);
 }
 void pmm__enable_magazines(void)
 {
@@ -54,11 +64,26 @@ void pmm__init(void)
 {
     pmm_lock__ = 0;
     pmm_last_page__ = 0;
+    pmm_dma32_last__ = 0;
     pmm_usable_mem__ = 0;
     u32 count = *E820_COUNT_PTR;
     struct e820_entry *map = E820_ARRAY_PTR;
+    if (*(const volatile u32 *)0x090C == BOOT_EXT_MAGIC &&
+        BOOT_EXT_INFO_PTR->version_ >= 1U &&
+        BOOT_EXT_INFO_PTR->ext_e820_phys_ != 0 &&
+        BOOT_EXT_INFO_PTR->ext_e820_phys_ < 0x100000000ULL &&
+        BOOT_EXT_INFO_PTR->ext_e820_cnt_ > 0)
+    {
+        count = BOOT_EXT_INFO_PTR->ext_e820_cnt_;
+        if (count > BOOT_E820_EXT_MAX)
+            count = BOOT_E820_EXT_MAX;
+        map = (struct e820_entry *)BOOT_EXT_INFO_PTR->ext_e820_phys_;
+    }
+    u64 map_start = (u64)map;
+    u64 map_end = map_start + (u64)count * sizeof(struct e820_entry);
     u64 max_addr = 0;
     u64 ceiling = 0x400000000ULL;
+    u64 meta_ceiling = 0x100000000ULL;
     for (u32 i = 0; i < count; i++)
     {
         if (map[i].type_ != E820_USABLE || map[i].base_addr_ >= ceiling)
@@ -81,16 +106,19 @@ void pmm__init(void)
     if (min_base < 0x200000ULL)
         min_base = 0x200000ULL;
     u64 bitmap_addr = min_base;
+    // keep pmm metadata strictly < 4 gib and clear of ext e820 buffer
     for (u32 i = 0; i < count; i++)
     {
-        if (map[i].type_ != E820_USABLE || map[i].base_addr_ >= ceiling)
+        if (map[i].type_ != E820_USABLE || map[i].base_addr_ >= meta_ceiling)
             continue;
-        u64 avail_lim = ceiling - map[i].base_addr_;
-        u64 region_end = (map[i].len_ > avail_lim) ? ceiling : (map[i].base_addr_ + map[i].len_);
+        u64 avail_lim = meta_ceiling - map[i].base_addr_;
+        u64 region_end = (map[i].len_ > avail_lim) ? meta_ceiling : (map[i].base_addr_ + map[i].len_);
         u64 cand_start = (map[i].base_addr_ + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
         if (cand_start < min_base)
             cand_start = min_base;
         u64 end_aligned = region_end & ~((u64)PAGE_SIZE - 1);
+        if (cand_start < map_end && cand_start + meta_size > map_start)
+            cand_start = (map_end + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
         if (end_aligned > cand_start && (end_aligned - cand_start) >= meta_size)
         {
             bitmap_addr = cand_start;
@@ -131,14 +159,18 @@ void pmm__init(void)
         if (is_pmm_bit_set(p))
             pmm_used_pages__++;
     }
-    pmm_last_page__ = pmm_prot_pages__ < pmm_total_pages__ ? pmm_prot_pages__ : 0;
+    u64 low4g_pages = 0x100000000ULL / PAGE_SIZE;
+    pmm_alloc_limit__ = (pmm_total_pages__ < low4g_pages) ? pmm_total_pages__ : low4g_pages;
+    pmm_last_page__ = pmm_prot_pages__ < pmm_alloc_limit__ ? pmm_prot_pages__ : 0;
+    pmm_dma32_last__ = pmm_last_page__;
 }
 // locked: caller holds pmm_lock__ ->
 static int pmm__bitmap_take_batch__(u64 *out_pages, int want)
 {
     int got = 0;
+    u64 limit_pages = __atomic_load_n(&pmm_alloc_limit__, __ATOMIC_ACQUIRE);
     u64 min_word = pmm_prot_pages__ / 64ULL;
-    u64 max_words = pmm_total_pages__ / 64ULL;
+    u64 max_words = limit_pages / 64ULL;
     u64 *words = (u64 *)pmm_bitmap__;
     if (max_words > min_word)
     {
@@ -157,7 +189,7 @@ static int pmm__bitmap_take_batch__(u64 *out_pages, int want)
                 u64 bit = (u64)__builtin_ctzll(inv);
                 u64 cand = w * 64ULL + bit;
                 inv &= (inv - 1ULL);
-                if (cand >= pmm_prot_pages__ && cand < pmm_total_pages__)
+                if (cand >= pmm_prot_pages__ && cand < limit_pages)
                 {
                     words[w] |= (1ULL << bit);
                     __atomic_store_n(&pmm_refcnt__[cand], 0U, __ATOMIC_RELAXED);
@@ -169,7 +201,7 @@ static int pmm__bitmap_take_batch__(u64 *out_pages, int want)
     }
     if (got < want)
     {
-        for (u64 p = max_words * 64ULL; p < pmm_total_pages__ && got < want; p++)
+        for (u64 p = max_words * 64ULL; p < limit_pages && got < want; p++)
         {
             if (p >= pmm_prot_pages__ && !is_pmm_bit_set(p))
             {
@@ -180,7 +212,7 @@ static int pmm__bitmap_take_batch__(u64 *out_pages, int want)
             }
         }
     }
-    if (pmm_last_page__ >= pmm_total_pages__)
+    if (pmm_last_page__ >= limit_pages)
         pmm_last_page__ = pmm_prot_pages__;
     return got;
 }
@@ -351,19 +383,20 @@ void *pmm__malloc_pages_raw_flags(int count, u32 alloc_flags)
                 continue;
             break;
         }
+        u64 limit_pages = __atomic_load_n(&pmm_alloc_limit__, __ATOMIC_ACQUIRE);
         int consecutive = 0;
         u64 start_page = 0;
-        u64 start_search = (pmm_last_page__ < pmm_prot_pages__) ? pmm_prot_pages__ : pmm_last_page__;
-        u64 total_span = (pmm_total_pages__ > pmm_prot_pages__) ? (pmm_total_pages__ - pmm_prot_pages__) : 0;
+        u64 start_search = (pmm_last_page__ < pmm_prot_pages__ || pmm_last_page__ >= limit_pages) ? pmm_prot_pages__ : pmm_last_page__;
+        u64 total_span = (limit_pages > pmm_prot_pages__) ? (limit_pages - pmm_prot_pages__) : 0;
         u64 i = start_search;
         u64 *bm64 = (u64 *)pmm_bitmap__;
         for (u64 scanned = 0; scanned < total_span;)
         {
-            if (consecutive == 0 && (i & 63ULL) == 0 && (i + 64ULL) <= pmm_total_pages__ && bm64[i / 64ULL] == ~0ULL)
+            if (consecutive == 0 && (i & 63ULL) == 0 && (i + 64ULL) <= limit_pages && bm64[i / 64ULL] == ~0ULL)
             {
                 i += 64ULL;
                 scanned += 64ULL;
-                if (i >= pmm_total_pages__)
+                if (i >= limit_pages)
                     i = pmm_prot_pages__;
                 continue;
             }
@@ -381,7 +414,7 @@ void *pmm__malloc_pages_raw_flags(int count, u32 alloc_flags)
                     }
                     __atomic_add_fetch(&pmm_used_pages__, (u64)count, __ATOMIC_RELAXED);
                     pmm_last_page__ = start_page + (u64)count;
-                    if (pmm_last_page__ >= pmm_total_pages__)
+                    if (pmm_last_page__ >= limit_pages)
                         pmm_last_page__ = pmm_prot_pages__;
                     spin_unlock_irqrestore(&pmm_lock__, flags);
                     return (void *)(start_page * PAGE_SIZE);
@@ -393,7 +426,7 @@ void *pmm__malloc_pages_raw_flags(int count, u32 alloc_flags)
             }
             i++;
             scanned++;
-            if (i >= pmm_total_pages__)
+            if (i >= limit_pages)
             {
                 i = pmm_prot_pages__;
                 consecutive = 0;
@@ -420,6 +453,84 @@ void *pmm__malloc_pages_flags(int count, u32 alloc_flags)
 void *pmm__malloc_pages(int count)
 {
     return pmm__malloc_pages_flags(count, 0U);
+}
+void *pmm__malloc_dma32_raw_flags(int count, u32 alloc_flags)
+{
+    if (count <= 0 || pmm_total_pages__ == 0 || !pmm_refcnt__)
+        return 0;
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        irq_flags_t flags;
+        spin_lock_irqsave(&pmm_lock__, &flags);
+        u64 dma_lim = __atomic_load_n(&pmm_alloc_limit__, __ATOMIC_ACQUIRE);
+        u64 low4g = 0x100000000ULL / PAGE_SIZE;
+        if (dma_lim > low4g)
+            dma_lim = low4g;
+        int consecutive = 0;
+        u64 start_page = 0;
+        u64 start_search = (pmm_dma32_last__ < pmm_prot_pages__ || pmm_dma32_last__ >= dma_lim) ? pmm_prot_pages__ : pmm_dma32_last__;
+        u64 total_span = (dma_lim > pmm_prot_pages__) ? (dma_lim - pmm_prot_pages__) : 0;
+        u64 i = start_search;
+        u64 *bm64 = (u64 *)pmm_bitmap__;
+        for (u64 scanned = 0; scanned < total_span;)
+        {
+            if (consecutive == 0 && (i & 63ULL) == 0 && (i + 64ULL) <= dma_lim && bm64[i / 64ULL] == ~0ULL)
+            {
+                i += 64ULL;
+                scanned += 64ULL;
+                if (i >= dma_lim)
+                    i = pmm_prot_pages__;
+                continue;
+            }
+            if (!is_pmm_bit_set(i))
+            {
+                if (consecutive == 0)
+                    start_page = i;
+                consecutive++;
+                if (consecutive == count)
+                {
+                    for (u64 j = start_page; j < start_page + (u64)count; j++)
+                    {
+                        set_pmm_bit__(j);
+                        __atomic_store_n(&pmm_refcnt__[j], 1U, __ATOMIC_RELEASE);
+                    }
+                    __atomic_add_fetch(&pmm_used_pages__, (u64)count, __ATOMIC_RELAXED);
+                    pmm_dma32_last__ = start_page + (u64)count;
+                    if (pmm_dma32_last__ >= dma_lim)
+                        pmm_dma32_last__ = pmm_prot_pages__;
+                    spin_unlock_irqrestore(&pmm_lock__, flags);
+                    return (void *)(start_page * PAGE_SIZE);
+                }
+            }
+            else
+            {
+                consecutive = 0;
+            }
+            i++;
+            scanned++;
+            if (i >= dma_lim)
+            {
+                i = pmm_prot_pages__;
+                consecutive = 0;
+            }
+        }
+        spin_unlock_irqrestore(&pmm_lock__, flags);
+        if (attempt == 0 && (pmm__drain_local_mag() > 0 || pmm__try_reclaim(count + 16, alloc_flags, flags) > 0))
+            continue;
+        break;
+    }
+    return 0;
+}
+void *pmm__malloc_dma32_flags(int count, u32 alloc_flags)
+{
+    void *ptr = pmm__malloc_dma32_raw_flags(count, alloc_flags);
+    if (ptr)
+        memset(ptr, 0, (usize)count * PAGE_SIZE);
+    return ptr;
+}
+void *pmm__malloc_dma32(int count)
+{
+    return pmm__malloc_dma32_flags(count, 0U);
 }
 void pmm__mfree_page(void *ptr)
 {
