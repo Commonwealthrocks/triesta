@@ -1,5 +1,5 @@
 // ls.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,7 +90,7 @@ static u32 resolve_entry_mode(const char *dir_path, const char *name, bool is_di
     u32 mode = is_dir ? 0755U : 0644U;
     if (is_dir)
         return mode;
-    char full_path[256];
+    char full_path[PATH_MAX];
     struct stat st;
     if (dir_path && dir_path[0] != '\0')
         cmd__join_path(full_path, sizeof(full_path), dir_path, name);
@@ -102,7 +102,7 @@ static u32 resolve_entry_mode(const char *dir_path, const char *name, bool is_di
 }
 static void print_long_entry(const char *dir_path, const char *name, u32 size, bool is_dir, const struct ls_opts *opts)
 {
-    char full_path[256];
+    char full_path[PATH_MAX];
     if (dir_path && dir_path[0] != '\0')
         cmd__join_path(full_path, sizeof(full_path), dir_path, name);
     else
@@ -151,7 +151,7 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
         printf("%llu ", (unsigned long long)ino);
     if (S_ISLNK(mode))
     {
-        char target[256];
+        char target[PATH_MAX];
         ssize_t tlen = readlink(full_path, target, sizeof(target) - 1);
         if (tlen < 0)
             tlen = 0;
@@ -183,7 +183,7 @@ static void print_name_grid(const char *dir_path, const struct tin_dirent *entri
         const char *suf = fetch_classify_suffix(is_d, mode, opts->is_classify_);
         if (opts->is_show_inode_)
         {
-            char fp[256];
+            char fp[PATH_MAX];
             struct stat ist;
             if (dir_path && dir_path[0] != '\0')
                 cmd__join_path(fp, sizeof(fp), dir_path, entries[i].name);
@@ -245,24 +245,20 @@ static void list_dir(const char *path, const struct ls_opts *opts, bool show_hea
 {
     if (opts->is_recursive_ && !cmd__walk_enter(&ls_guard__, path, ls_guard__.depth_ == 0))
         return;
-    struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
-    struct tin_dirent *shown = (struct tin_dirent *)malloc(1024 * sizeof(*shown));
-    if (!entries || !shown)
+    int count = 0;
+    struct tin_dirent *entries = cmd__alloc_readdir("ls", path, 256, &count, out_err);
+    if (!entries)
     {
-        free(entries);
-        free(shown);
         if (opts->is_recursive_)
             cmd__walk_leave(&ls_guard__);
         if (out_err)
             *out_err = 2;
         return;
     }
-    int count = triesta_readdir(path, entries, 1024);
-    if (count < 0)
+    struct tin_dirent *shown = (struct tin_dirent *)malloc((usize)(count > 0 ? count : 1) * sizeof(*shown));
+    if (!shown)
     {
-        cmd__err_errno_line("ls", errno, "cannot access '%s'", path);
         free(entries);
-        free(shown);
         if (opts->is_recursive_)
             cmd__walk_leave(&ls_guard__);
         if (out_err)
@@ -318,7 +314,7 @@ static void list_dir(const char *path, const struct ls_opts *opts, bool show_hea
                 continue;
             if (strcmp(shown[i].name, ".") == 0 || strcmp(shown[i].name, "..") == 0)
                 continue;
-            char new_path[512];
+            char new_path[PATH_MAX];
             cmd__join_path(new_path, sizeof(new_path), path, shown[i].name);
             list_dir(new_path, opts, true, out_first, out_printed, out_err);
         }
@@ -344,8 +340,11 @@ static void print_usage(void)
 }
 int main(int argc, char **argv)
 {
-    char cwd_buf[256];
-    const char *paths[128];
+    char cwd_buf[PATH_MAX];
+    usize arg_cap = (usize)(argc > 1 ? argc : 1);
+    const char **paths = (const char **)malloc(sizeof(char *) * arg_cap);
+    if (!paths)
+        return 2;
     int num_paths = 0;
     struct ls_opts opts;
     memset(&opts, 0, sizeof(opts));
@@ -418,8 +417,7 @@ int main(int argc, char **argv)
             if (!is_unknown)
                 continue;
         }
-        if (num_paths < 128)
-            paths[num_paths++] = arg;
+        paths[num_paths++] = arg;
     }
     if (num_paths == 0)
     {
@@ -431,8 +429,15 @@ int main(int argc, char **argv)
         paths[0] = cwd_buf;
         num_paths = 1;
     }
-    const char *file_args[128];
-    const char *dir_args[128];
+    const char **file_args = (const char **)malloc(sizeof(char *) * (usize)num_paths);
+    const char **dir_args = (const char **)malloc(sizeof(char *) * (usize)num_paths);
+    if (!file_args || !dir_args)
+    {
+        free(paths);
+        free(file_args);
+        free(dir_args);
+        return 2;
+    }
     int n_files = 0;
     int n_dirs = 0;
     int exit_code = 0;
@@ -481,13 +486,14 @@ int main(int argc, char **argv)
         }
         else
         {
-            struct tin_dirent f_ents[128];
-            for (int i = 0; i < n_files; i++)
+            struct tin_dirent *f_ents = (struct tin_dirent *)calloc((usize)n_files, sizeof(*f_ents));
+            if (f_ents)
             {
-                memset(&f_ents[i], 0, sizeof(f_ents[i]));
-                strncpy(f_ents[i].name, file_args[i], sizeof(f_ents[i].name) - 1);
+                for (int i = 0; i < n_files; i++)
+                    strncpy(f_ents[i].name, file_args[i], sizeof(f_ents[i].name) - 1);
+                print_name_grid("", f_ents, n_files, &opts);
+                free(f_ents);
             }
-            print_name_grid("", f_ents, n_files, &opts);
             printed = true;
         }
         is_first = false;
@@ -495,6 +501,9 @@ int main(int argc, char **argv)
     bool show_hdr = (num_paths > 1) || (n_dirs > 1) || (n_files > 0 && n_dirs > 0);
     for (int i = 0; i < n_dirs; i++)
         list_dir(dir_args[i], &opts, show_hdr, &is_first, &printed, &exit_code);
+    free(file_args);
+    free(dir_args);
+    free(paths);
     if (printed && isatty(1))
         printf("\n");
     if (exit_code != 0)
