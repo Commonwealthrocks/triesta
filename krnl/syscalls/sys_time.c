@@ -1,18 +1,19 @@
 // sys_time.c
-// last updated: 17/11/2026
+// last updated: 21/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "arch/tsc.h"
 #include "core/io.h"
+#include "core/serial.h"
 #include "core/task.h"
 #include "fs/vfs.h"
+#include "dlib/ini.h"
 #include "dlib/string.h"
 extern volatile u64 timer_ticks__;
 #define CMOS_ADDRESS 0x70
 #define CMOS_DATA 0x71
 int sys_tz_offset__ = 0;
-static u64 last_tz_refresh_tick__ = 0;
 struct kernel_timespec
 {
     i64 tv_sec_;
@@ -192,64 +193,101 @@ u64 sys_sleep_handler(u64 arg1, u64 arg2, u64 arg3)
     task__sleep((u32)arg1);
     return 0;
 }
-static void refresh_tz_config(void)
+struct tz_parse_ctx
+{
+    bool is_drivers_ini_;
+    bool found_;
+    i32 offset_;
+};
+static int tz_ini_cb(void *vctx, int line, const char *sec, const char *key, const char *val, struct ini_diag *diag)
+{
+    struct tz_parse_ctx *ctx = (struct tz_parse_ctx *)vctx;
+    if (ctx->is_drivers_ini_)
+    {
+        if (ini__case_eq(sec, "RTC") && ini__case_eq(key, "default_offset"))
+        {
+            if (!ini__parse_i32_range(val, -12, 14, &ctx->offset_))
+            {
+                ini__set_diag(diag, line, "invalid RTC default_offset: ", val);
+                return -err_inval;
+            }
+            ctx->found_ = true;
+        }
+        return 0;
+    }
+    if (ini__case_eq(key, "offset"))
+    {
+        if (!ini__parse_i32_range(val, -12, 14, &ctx->offset_))
+        {
+            ini__set_diag(diag, line, "invalid timezone offset (expected -12..14): ", val);
+            return -err_inval;
+        }
+        ctx->found_ = true;
+        return 0;
+    }
+    if (ini__case_eq(key, "zone"))
+    {
+        if (!val[0])
+        {
+            ini__set_diag(diag, line, "empty timezone name", 0);
+            return -err_inval;
+        }
+        return 0;
+    }
+    ini__set_diag(diag, line, "unknown timezone.conf key: ", key);
+    return -err_inval;
+}
+int sys_time__reload_tz(struct ini_diag *out_diag, i32 *out_off)
 {
     int fd = vfs__open("/System/Configuration/timezone.conf", 0);
+    bool from_drivers = false;
     if (fd < 0)
+    {
         fd = vfs__open("/System/Configuration/drivers.ini", 0);
+        from_drivers = true;
+    }
     if (fd < 0)
-        return;
-    char buf[256];
+    {
+        ini__set_diag(out_diag, 0, "timezone config not found", 0);
+        return -err_noent;
+    }
+    char buf[512];
     int n = vfs__read(fd, (u8 *)buf, (int)sizeof(buf) - 1);
     vfs__close(fd);
-    if (n <= 0)
-        return;
+    if (n < 0)
+    {
+        ini__set_diag(out_diag, 0, "failed reading timezone config", 0);
+        return -err_io;
+    }
     buf[n] = '\0';
-    char *p = strstr(buf, "offset=");
-    if (!p)
-        p = strstr(buf, "offset =");
-    if (!p)
-        p = strstr(buf, "default_offset=");
-    if (!p)
-        p = strstr(buf, "default_offset =");
-    if (!p)
-        return;
-    while (*p && *p != '=')
-        p++;
-    if (*p == '=')
-        p++;
-    while (*p == ' ' || *p == '\t')
-        p++;
-    int sign = 1;
-    if (*p == '+')
+    struct tz_parse_ctx ctx;
+    ctx.is_drivers_ini_ = from_drivers;
+    ctx.found_ = false;
+    ctx.offset_ = sys_tz_offset__;
+    int rc = ini__parse(buf, from_drivers, tz_ini_cb, &ctx, out_diag);
+    if (rc != 0)
+        return rc;
+    if (!from_drivers && !ctx.found_)
     {
-        sign = 1;
-        p++;
+        ini__set_diag(out_diag, 0, "timezone.conf missing 'offset=' key", 0);
+        return -err_inval;
     }
-    else if (*p == '-')
-    {
-        sign = -1;
-        p++;
-    }
-    int val = 0;
-    while (*p >= '0' && *p <= '9')
-    {
-        val = val * 10 + (*p - '0');
-        p++;
-    }
-    val *= sign;
-    if (val >= -12 && val <= 14)
-        sys_tz_offset__ = val;
+    if (ctx.found_)
+        sys_tz_offset__ = ctx.offset_;
+    if (out_off)
+        *out_off = sys_tz_offset__;
+    return 0;
+}
+void sys_time__init(void)
+{
+    struct ini_diag diag;
+    if (sys_time__reload_tz(&diag, 0) != 0)
+        serial__puts("kernel: invalid timezone.conf ignored (using default UTC offset)\n");
 }
 void rtc__fetch_info(u32 out_info[8])
 {
     if (!out_info)
         return;
-    if (timer_ticks__ - last_tz_refresh_tick__ >= 20 || last_tz_refresh_tick__ == 0)
-    {
-        last_tz_refresh_tick__ = timer_ticks__;
-        refresh_tz_config();
-    }
     struct rtc_raw_time t;
     rtc_read_utc(&t);
     u32 full_year = (u32)t.century_ * 100U + (u32)t.year_;
