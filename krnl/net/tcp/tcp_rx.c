@@ -1,5 +1,5 @@
 // tcp_rx.c
-// last updated: 19/11/2026
+// last updated: 25/11/2026
 #include "tcp_internal.h"
 #include "drivers/terminal.h"
 #include "dlib/string.h"
@@ -54,12 +54,18 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
             if (listener_idx >= 0)
             {
                 int syn_count = 0;
+                int unacc_count = 0;
                 for (int i = 0; i < MAX_TCP_SOCKETS; i++)
                 {
-                    if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == listener_idx && tcp_sockets__[i].state_ == _tcp_syn_received)
-                        syn_count++;
+                    if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == listener_idx)
+                    {
+                        if (tcp_sockets__[i].state_ == _tcp_syn_received)
+                            syn_count++;
+                        if (!tcp_sockets__[i].is_accepted_)
+                            unacc_count++;
+                    }
                 }
-                if (syn_count >= 4)
+                if (syn_count >= 4 || unacc_count >= 8)
                 {
                     net__unlock(flags);
                     return;
@@ -116,6 +122,11 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         sock->so_error_ = (sock->state_ == _tcp_syn_sent) ? err_connrefused : err_connreset;
         sock->has_reset_rx_ = true;
         sock->state_ = _tcp_closed;
+        if (sock->parent_listener_ >= 0 && !sock->is_accepted_)
+        {
+            sock->is_in_use_ = false;
+            sock->parent_listener_ = -1;
+        }
         net__unlock(flags);
         return;
     }
