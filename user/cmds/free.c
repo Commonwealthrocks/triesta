@@ -1,5 +1,5 @@
 // free.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #define CMD_NO_FS_PROBE 1
 #include "cmd_common.h"
 #include <stdlib.h>
@@ -18,7 +18,7 @@ static void print_usage(void)
 }
 static u64 parse_pages_field(const char *line)
 {
-    const char *lp = strchr(line, '(');
+    const char *lp = strrchr(line, '(');
     if (!lp)
         return 0;
     return (u64)strtoull(lp + 1, NULL, 10);
@@ -108,6 +108,7 @@ int main(int argc, char **argv)
     u64 total_pages = 0;
     u64 used_pages = 0;
     u64 free_pages = 0;
+    u64 cache_pages = 0;
     u64 page_size = 4096;
     char line[256];
     while (fgets(line, (int)sizeof(line), f))
@@ -118,6 +119,8 @@ int main(int argc, char **argv)
             used_pages = parse_pages_field(line);
         else if (strncmp(line, "Free RAM:", 9) == 0)
             free_pages = parse_pages_field(line);
+        else if (strncmp(line, "Reclaimable:", 12) == 0)
+            cache_pages = parse_pages_field(line);
         else if (strncmp(line, "Page size:", 10) == 0)
         {
             u64 ps = (u64)strtoull(line + 10, NULL, 10);
@@ -127,15 +130,22 @@ int main(int argc, char **argv)
     }
     fclose(f);
     u64 total_b = total_pages * page_size;
-    u64 used_b = used_pages * page_size;
+    u64 cache_b = cache_pages * page_size;
     u64 free_b = free_pages * page_size;
-    char s_tot[32], s_use[32], s_free[32], s_zero[32];
+    u64 used_b = (used_pages > cache_pages) ? ((used_pages - cache_pages) * page_size) : 0;
+    u64 avail_pages = free_pages + cache_pages;
+    if (avail_pages > total_pages)
+        avail_pages = total_pages;
+    u64 avail_b = avail_pages * page_size;
+    char s_tot[32], s_use[32], s_free[32], s_cache[32], s_avail[32], s_zero[32];
     fmt_scaled(total_b, div, is_human, s_tot, sizeof(s_tot));
     fmt_scaled(used_b, div, is_human, s_use, sizeof(s_use));
     fmt_scaled(free_b, div, is_human, s_free, sizeof(s_free));
+    fmt_scaled(cache_b, div, is_human, s_cache, sizeof(s_cache));
+    fmt_scaled(avail_b, div, is_human, s_avail, sizeof(s_avail));
     fmt_scaled(0, div, is_human, s_zero, sizeof(s_zero));
-    printf("%-10s %12s %12s %12s %12s\n", "", "total", "used", "free", "available");
-    printf("%-10s %12s %12s %12s %12s\n", "Mem:", s_tot, s_use, s_free, s_free);
+    printf("%-10s %12s %12s %12s %12s %12s\n", "", "total", "used", "free", "buff/cache", "available");
+    printf("%-10s %12s %12s %12s %12s %12s\n", "Mem:", s_tot, s_use, s_free, s_cache, s_avail);
     printf("%-10s %12s %12s %12s\n", "Swap:", s_zero, s_zero, s_zero);
     return 0;
 }
