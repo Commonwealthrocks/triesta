@@ -1,5 +1,5 @@
 // string.h
-// last updated: 27/11/2026
+// last updated: 26/12/2026
 #pragma once
 #include <stddef.h>
 #include <strings.h>
@@ -17,6 +17,8 @@ extern "C"
     size_t strnlen(const char *s, size_t maxlen);
     char *strcpy(char *dest, const char *src);
     char *strncpy(char *dest, const char *src, size_t n);
+    char *stpcpy(char *dest, const char *src);
+    char *stpncpy(char *dest, const char *src, size_t n);
     int strcmp(const char *s1, const char *s2);
     int strncmp(const char *s1, const char *s2, size_t n);
     int strcoll(const char *s1, const char *s2);
