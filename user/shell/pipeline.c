@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -143,8 +143,7 @@ static bool is_enclosing_subshell(const char *input, int len)
 static void pipe__report_open_err(const char *file, const char *mode, int err)
 {
     int e = (errno != 0) ? errno : ((err < 0) ? -err : err);
-    printf("\033[31merr:\033[0m cannot open '%s' for %s: %s\n", file,
-           mode, strerror(e));
+    fprintf(stderr, "shell: '%s' (%s): %s\n\n", file, mode, shell__win_err_msg(e, false));
 }
 int shell__exec_cmd(char *input)
 {
@@ -356,8 +355,7 @@ int shell__exec_cmd(char *input)
             *clr = ' ';
         if (fn == 0)
         {
-            printf("\033[31merr:\033[0m missing filename for "
-                   "redirection\n");
+            fprintf(stderr, "The syntax of the command is incorrect.\n\n");
             return -err_inval;
         }
         int fd = (best_op->kind_ == 3)
