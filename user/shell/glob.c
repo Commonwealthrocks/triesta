@@ -1,5 +1,5 @@
 // glob.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "shell.h"
 static char glob_lower(char c)
 {
@@ -149,6 +149,11 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
     bool has_wildcard = false;
     for (const char *p = token; *p; p++)
     {
+        if (*p == '\\' && (p[1] == '*' || p[1] == '?' || p[1] == '[' || p[1] == '\\'))
+        {
+            p++;
+            continue;
+        }
         if (*p == '*' || *p == '?' || (*p == '[' && strchr(p + 1, ']') != NULL))
         {
             has_wildcard = true;
@@ -219,8 +224,8 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
         }
         strcpy(pattern, token + last_slash + 1);
     }
-    struct tin_dirent entries[128];
-    int count = triesta_readdir(dir_path, entries, 128);
+    struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
+    int count = entries ? triesta_readdir(dir_path, entries, 1024) : -1;
     int matches = 0;
     if (count > 0)
     {
@@ -247,6 +252,7 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
             }
         }
     }
+    free(entries);
     if (matches == 0)
         glob__append_str(out_buf, out_pos, max_out, token);
 }
