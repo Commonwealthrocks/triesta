@@ -1,5 +1,5 @@
 // krnl.c
-// last updated: 25/11/2026
+// last updated: 01/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -31,7 +31,10 @@ static const char *resolve_cmd_alias(const char *cmd_name)
         {"wget", "fetch"},
         {"taskkill", "kill"},
         {"checkdisk", "chkdsk"},
+        {"where", "which"},
+        {"tasklist", "ps"},
         {"poweroff", "shutdown"},
+        {"reboot", "shutdown"},
         {"man", "help"}};
     for (usize i = 0; i < sizeof(map) / sizeof(map[0]); i++)
     {
@@ -206,6 +209,11 @@ int main(int argc, char **argv)
         int fd = open(cmd_path, 0);
         if (fd < 0)
         {
+            snprintf(cmd_path, sizeof(cmd_path), "/System/Commands/%s", cmd_name);
+            fd = open(cmd_path, 0);
+        }
+        if (fd < 0)
+        {
             snprintf(cmd_path, sizeof(cmd_path), "/System/%s.elf", cmd_name);
             fd = open(cmd_path, 0);
         }
@@ -216,7 +224,7 @@ int main(int argc, char **argv)
     }
     char *exec_argv[64];
     int narg = 0;
-    exec_argv[narg++] = (char *)cmd_name;
+    exec_argv[narg++] = argv[1];
     for (int i = start_idx; i < argc && narg < 63; i++)
     {
         exec_argv[narg++] = argv[i];
