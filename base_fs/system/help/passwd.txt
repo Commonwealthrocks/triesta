@@ -1,0 +1,6 @@
+NAME
+    passwd - update user account password hash (Argon2id)
+
+SYNOPSIS
+    passwd [-d] [username]
+
