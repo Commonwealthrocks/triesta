@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -177,7 +177,7 @@ static bool is_enclosing_subshell(const char *input, int len)
 static void pipe__report_open_err(const char *file, const char *mode, int err)
 {
     int e = (errno != 0) ? errno : ((err < 0) ? -err : err);
-    fprintf(stderr, "shell: '%s' (%s): %s\n\n", file, mode, shell__win_err_msg(e, false));
+    fprintf(stderr, "sh: %s (%s): %s\n", file, mode, strerror(e));
 }
 static int pipe__save_fd(int target_fd)
 {
@@ -855,9 +855,7 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
         {
             while (*cmd1 == ' ')
                 cmd1++;
-            if (pipe__find_str_unquoted(cmd1, "|") ||
-                pipe__find_str_unquoted(cmd1, ">") ||
-                pipe__find_str_unquoted(cmd1, "<"))
+            if (pipe__find_str_unquoted(cmd1, "|") || pipe__find_str_unquoted(cmd1, ">") || pipe__find_str_unquoted(cmd1, "<"))
             {
                 fflush(stdout);
                 fflush(stderr);
