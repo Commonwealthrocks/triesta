@@ -1,5 +1,5 @@
 // stdio.h
-// last updated: 27/11/2026
+// last updated: 29/11/2026
 #pragma once
 #define _STDIO_H 1
 #define __DEFINED_FILE 1
@@ -23,7 +23,7 @@ extern FILE __stdio_stderr;
 #ifndef BUFSIZ
 #define BUFSIZ 4096
 #endif
-#define FILENAME_MAX 256
+#define FILENAME_MAX 1024
 #define FOPEN_MAX 64
 #define TMP_MAX 10000
 #define L_tmpnam 32
@@ -43,6 +43,12 @@ extern "C"
     int vsprintf(char *str, const char *format, va_list args);
     int snprintf(char *str, unsigned long size, const char *format, ...);
     int vsnprintf(char *str, unsigned long size, const char *format, va_list args);
+    int asprintf(char **strp, const char *format, ...);
+    int vasprintf(char **strp, const char *format, va_list args);
+    int dprintf(int fd, const char *format, ...);
+    int vdprintf(int fd, const char *format, va_list args);
+    ssize_t getdelim(char **lineptr, size_t *n, int delim, FILE *stream);
+    ssize_t getline(char **lineptr, size_t *n, FILE *stream);
     int puts(const char *s);
     int putchar(int c);
     int getchar(void);
