@@ -1,5 +1,5 @@
 // elf_dyn_load.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -255,14 +255,14 @@ static struct vfs_node *open_shared_lib(const char *lib_name, const struct loade
             return node;
     }
     struct vfs_dirent *entries =
-        (struct vfs_dirent *)malloc_kern(sizeof(struct vfs_dirent) * 64);
+        (struct vfs_dirent *)malloc_kern(sizeof(struct vfs_dirent) * 256);
     if (!entries)
     {
         if (out_err)
             *out_err = -err_nomem;
         return 0;
     }
-    int count = vfs__readdir("/System/Libraries", entries, 64);
+    int count = vfs__readdir("/System/Libraries", entries, 256);
     for (int i = 0; i < count; i++)
     {
         if (!entries[i].is_dir_)
@@ -385,7 +385,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
         out_lib->st_ino_ = st.st_ino_;
     }
     out_lib->base_vaddr_ = lib_base;
-    u64 lib_needed_offsets[32];
+    u64 lib_needed_offsets[MAX_NEEDED_DEPS];
     int lib_num_needed = 0;
     bool has_textrel = false;
     for (int i = 0; i < ehdr.e_phnum_; i++)
@@ -693,7 +693,7 @@ int elf__load_dyn_deps(u64 *pml4, struct vfs_node *exec_node, const char *exec_p
     const struct shared_lib_cache_entry **cached_entries =
         (const struct shared_lib_cache_entry **)malloc_kern(
             sizeof(struct shared_lib_cache_entry *) * (MAX_LOADED_SHARED_LIBS + 1));
-    int queue_cap = 128;
+    int queue_cap = 512;
     struct needed_req *needed_queue = (struct needed_req *)malloc_kern(
         sizeof(struct needed_req) * (usize)queue_cap);
     if (!loaded_libs || !lib_caches || !owned_caches || !cached_entries || !needed_queue)
@@ -741,7 +741,7 @@ int elf__load_dyn_deps(u64 *pml4, struct vfs_node *exec_node, const char *exec_p
             align = 4096ULL;
         loaded_libs[0].tls_block_sz_ = (tls_phdr->p_memsz_ + align - 1ULL) & ~(align - 1ULL);
     }
-    u64 needed_offsets[32];
+    u64 needed_offsets[MAX_NEEDED_DEPS];
     int num_needed = 0;
     bool exec_textrel = false;
     elf__parse_dyn_entries(dyns, num_dyn, &loaded_libs[0], needed_offsets, &num_needed, &exec_textrel);
