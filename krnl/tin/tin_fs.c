@@ -8,6 +8,8 @@
 #include "drivers/pty.h"
 #include "drivers/terminal.h"
 #include "fs/ext2.h"
+#include "fs/fat32.h"
+#include "fs/path_handler.h"
 #include "fs/pipe.h"
 #include "fs/vfs/vfs_internal.h"
 #include "mm/heap.h"
@@ -21,6 +23,7 @@ struct tin_vfs_obj
     char root_path_[TIN_ABI_PATH_MAX];
     struct vfs_node *node_;
     struct vfs_mount *pin_mnt_;
+    u32 pin_mnt_id_;
     smp_spinlock_t lock__;
     u64 pos_;
     bool is_lstat_;
@@ -88,6 +91,7 @@ int tin_vfs__wrap_node(struct hnd_table *tbl, struct vfs_node *node, u32 kind, c
         v->root_path_[TIN_ABI_PATH_MAX - 1] = '\0';
     }
     v->pin_mnt_ = pin_mnt;
+    v->pin_mnt_id_ = pin_mnt ? pin_mnt->mount_id_ : 0;
     int rc = hnd__alloc(tbl, &v->base_, rights, flags, out_h);
     tin_kobj__unref(&v->base_);
     return rc;
@@ -199,8 +203,13 @@ static int check_mount_boundary(const struct tin_vfs_obj *dir, tin_rights dir_ri
     struct vfs_mount *m = vfs__resolve_mount(path, &rel);
     if (!m)
         return -err_noent;
-    if (dir->pin_mnt_ && m != dir->pin_mnt_ && !(dir_rights & TIN_RIGHT_CROSS_MOUNT))
-        return -err_xdev;
+    if (dir->pin_mnt_)
+    {
+        if (!is_vfs_mount_alive(dir->pin_mnt_, dir->pin_mnt_id_))
+            return -err_noent;
+        if (m != dir->pin_mnt_ && !(dir_rights & TIN_RIGHT_CROSS_MOUNT))
+            return -err_xdev;
+    }
     return 0;
 }
 static int tin_vfs__resolve_beneath(const struct tin_vfs_obj *dir, tin_rights dir_rights, const char *rel_in, bool follow_last, bool allow_empty, char *out_path, usize cap)
@@ -217,7 +226,7 @@ static int tin_vfs__resolve_beneath(const struct tin_vfs_obj *dir, tin_rights di
         out_path[cap - 1] = '\0';
         return 0;
     }
-    if (rel_in[0] == '/' && !base_is_root)
+    if ((rel_in[0] == '/' || path__parse_drive_prefix(rel_in, 0, 0, 0, 0, 0)) && !base_is_root)
         return -err_acces;
     char rem[TIN_ABI_PATH_MAX];
     strncpy(rem, rel_in, sizeof(rem) - 1);
@@ -1252,7 +1261,9 @@ u64 sys_tin__fs_statvfs(u64 arg1, u64 arg2, u64 arg3)
     }
     struct tin_vfs_obj *v = (struct tin_vfs_obj *)obj;
     const char *rel = 0;
-    struct vfs_mount *m = v->pin_mnt_ ? v->pin_mnt_ : vfs__resolve_mount(v->root_path_[0] ? v->root_path_ : "/", &rel);
+    struct vfs_mount *m = (v->pin_mnt_ && is_vfs_mount_alive(v->pin_mnt_, v->pin_mnt_id_))
+                              ? v->pin_mnt_
+                              : vfs__resolve_mount(v->root_path_[0] ? v->root_path_ : "/", &rel);
     struct tin_fs_statvfs_data out;
     memset(&out, 0, sizeof(out));
     out.size_ = sizeof(out);
@@ -1264,6 +1275,15 @@ u64 sys_tin__fs_statvfs(u64 arg1, u64 arg2, u64 arg3)
         out.bfree_ = fs->sb_.s_free_blocks_count_;
         out.inodes_ = fs->sb_.s_inodes_count_;
         out.ifree_ = fs->sb_.s_free_inodes_count_;
+    }
+    else if (m && m->ops_ == &fat32_fs_ops__ && m->fs_data_)
+    {
+        struct fat32_fs_info *fs = (struct fat32_fs_info *)m->fs_data_;
+        out.bsize_ = (u64)fs->bpb_.bytes_per_sector_ * fs->bpb_.sectors_per_cluster_;
+        out.blocks_ = fs->total_clusters_;
+        out.bfree_ = fs->free_clusters_;
+        out.inodes_ = 0;
+        out.ifree_ = 0;
     }
     else
     {
