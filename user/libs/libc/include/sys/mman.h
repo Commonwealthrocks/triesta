@@ -1,8 +1,9 @@
 // mman.h
-// last updated: 29/11/2026
+// last updated: 13/12/2026
 #pragma once
 #include <stddef.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
 #define PROT_NONE 0x0
 #define PROT_READ 0x1
 #define PROT_WRITE 0x2
@@ -36,6 +37,8 @@ extern "C"
     int mlockall(int flags);
     int munlockall(void);
     int msync(void *addr, size_t length, int flags);
+    int shm_open(const char *name, int oflag, mode_t mode);
+    int shm_unlink(const char *name);
 #ifdef __cplusplus
 }
 #endif
