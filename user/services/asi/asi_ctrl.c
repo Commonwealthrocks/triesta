@@ -1,5 +1,5 @@
 // asi_ctrl.c
-// last updated: 24/11/2026
+// last updated: 01/12/2026
 #include "asi.h"
 static char ctrl_rx_buf__[1024];
 static usize ctrl_rx_len__ = 0;
@@ -134,7 +134,11 @@ bool asi__load_config(bool is_initial, char *out_err, usize err_cap)
                 }
                 else if (p == 0)
                 {
-                    if (asi__has_rel_file("System/Configuration/startup.sh") || asi__has_rel_file("System/Configuration/startup.bat"))
+                    bool need_startup = (strcmp(s->name_, "startup") == 0);
+                    bool has_startup = (!need_startup ||
+                                        asi__has_rel_file("System/Configuration/startup.sh") ||
+                                        asi__has_rel_file("System/Configuration/startup.bat"));
+                    if (has_startup)
                     {
                         tin_handle oh = asi__spawn_service(s, (const char *)0, (i32 *)0);
                         if (oh != TIN_HANDLE_INVALID)
@@ -282,10 +286,14 @@ static void dispatch_cmd_line(char *line, u64 now_ns)
         }
         return;
     }
-    if (strcmp(cmd, "SHUTDOWN") == 0)
+    if (strcmp(cmd, "SHUTDOWN") == 0 || strcmp(cmd, "REBOOT") == 0)
     {
-        asi__print("asi: initiating clean service shutdown\n");
+        bool is_reboot = (strcmp(cmd, "REBOOT") == 0);
+        asi__print(is_reboot ? "asi: initiating clean service shutdown for reboot\n"
+                             : "asi: initiating clean service shutdown\n");
         asi_shutting_down__ = true;
+        asi_shutdown_reboot__ = is_reboot;
+        asi_shutdown_deadline_ns__ = now_ns + 5000000000ULL;
         for (int i = asi_num_svcs__ - 1; i >= 0; i--)
         {
             struct service *s = &asi_svcs__[i];
@@ -400,6 +408,52 @@ void asi__init_ctrl(void)
     tin_handle h = TIN_HANDLE_INVALID;
     if (tin_fs_open(asi_root_h__, ASI_IPC_CTRL_REL, strlen(ASI_IPC_CTRL_REL), TIN_OPEN_READ | TIN_OPEN_CREAT, TIN_RIGHT_READ | TIN_RIGHT_WRITE, 0600U, &h) == 0)
         tin_handle_close(h);
+}
+void asi__complete_power_transition(bool is_reboot)
+{
+    asi__print("asi: syncing and unmounting filesystems...\n");
+    if (asi_root_h__ != TIN_HANDLE_INVALID)
+        tin_fs_sync(asi_root_h__);
+    char storage_buf[4096];
+    usize slen = 0;
+    if (asi__read_rel_file("System/Drivers/storage", storage_buf, sizeof(storage_buf), &slen) == 0)
+    {
+        const char *p = storage_buf;
+        while (*p)
+        {
+            const char *nl = strchr(p, '\n');
+            usize llen = nl ? (usize)(nl - p) : strlen(p);
+            if (llen > 6 && strncmp(p, "mount:", 6) == 0)
+            {
+                char mp[128];
+                usize off = 6;
+                while (off < llen && (p[off] == ' ' || p[off] == '\t'))
+                    off++;
+                usize mlen = llen - off;
+                if (mlen > 0 && mlen < sizeof(mp))
+                {
+                    memcpy(mp, p + off, mlen);
+                    mp[mlen] = '\0';
+                    asi__trim_ws(mp);
+                    if (mp[0] && strcmp(mp, "/") != 0)
+                        tin_sys_umount(mp, strlen(mp));
+                }
+            }
+            if (!nl)
+                break;
+            p = nl + 1;
+        }
+    }
+    if (asi_root_h__ != TIN_HANDLE_INVALID)
+        tin_fs_sync(asi_root_h__);
+    const char *act = is_reboot ? "reboot\n" : "poweroff\n";
+    tin_handle ph = TIN_HANDLE_INVALID;
+    if (tin_fs_open(asi_root_h__, "System/Hardware/power/state", 27, TIN_OPEN_WRITE, TIN_RIGHT_WRITE, 0, &ph) == 0)
+    {
+        usize out_n = 0;
+        tin_io_write(ph, act, strlen(act), &out_n);
+        tin_handle_close(ph);
+    }
 }
 void asi__poll_ctrl(u64 now_ns)
 {
