@@ -1,5 +1,5 @@
 // func.c
-// last updated: 07/12/2026
+// last updated: 23/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -108,46 +108,81 @@ bool ctrl__parse_func_def(const char *s, char *out_name, usize name_cap, int *ou
     int brace_open = i;
     i++;
     int depth = 1;
-    char q = 0;
-    bool is_in_bt = false;
     while (s[i] && depth > 0)
     {
-        char c = s[i++];
-        if (q)
+        char c = s[i];
+        if (c == '\\' && s[i + 1])
         {
-            if (q == '"' && c == '\\' && s[i])
-                i++;
-            else if (c == q)
-                q = 0;
+            i += 2;
+            continue;
         }
-        else if (is_in_bt)
-        {
-            if (c == '\\' && s[i])
-                i++;
-            else if (c == '`')
-                is_in_bt = false;
-        }
-        else if (c == '\\' && s[i])
+        if (c == '\'')
         {
             i++;
+            while (s[i] && s[i] != '\'')
+                i++;
+            if (s[i])
+                i++;
+            continue;
         }
-        else if (c == '\'' || c == '"')
+        if (c == '"')
         {
-            q = c;
+            int e = shell__skip_double_quote(s, i);
+            i = s[e] ? (e + 1) : e;
+            continue;
         }
-        else if (c == '`')
+        if (c == '`')
         {
-            is_in_bt = true;
+            i++;
+            while (s[i] && s[i] != '`')
+            {
+                if (s[i] == '\\' && s[i + 1])
+                    i += 2;
+                else
+                    i++;
+            }
+            if (s[i])
+                i++;
+            continue;
         }
-        else if (c == '#' && (i - 1 == brace_open + 1 || s[i - 2] == ' ' || s[i - 2] == '\t' || s[i - 2] == '\n' || s[i - 2] == ';'))
+        if (c == '$' && s[i + 1] == '(' && s[i + 2] == '(')
+        {
+            int e = shell__find_arith_end(s, i + 3);
+            if (e >= 0)
+            {
+                i = e + 2;
+                continue;
+            }
+        }
+        if (c == '$' && s[i + 1] == '(')
+        {
+            int e = shell__find_cmdsub_end(s, i + 2);
+            if (e >= 0)
+            {
+                i = e + 1;
+                continue;
+            }
+        }
+        if (c == '$' && s[i + 1] == '{')
+        {
+            int e = shell__find_brace_end(s, i + 2);
+            if (e >= 0)
+            {
+                i = e + 1;
+                continue;
+            }
+        }
+        if (c == '#' && (i == brace_open + 1 || s[i - 1] == ' ' || s[i - 1] == '\t' || s[i - 1] == '\n' || s[i - 1] == ';'))
         {
             while (s[i] && s[i] != '\n')
                 i++;
+            continue;
         }
-        else if (c == '{')
+        if (c == '{' && ctrl__is_kw_delim(s[i + 1]) && (i == brace_open + 1 || ctrl__is_kw_delim(s[i - 1])))
             depth++;
-        else if (c == '}')
+        else if (c == '}' && (depth == 1 || (ctrl__is_kw_delim(s[i + 1]) && ctrl__is_kw_delim(s[i - 1]))))
             depth--;
+        i++;
     }
     if (depth != 0)
         return false;
