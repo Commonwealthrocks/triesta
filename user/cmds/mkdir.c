@@ -1,7 +1,8 @@
 // mkdir.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <triesta_types.h>
@@ -28,9 +29,9 @@ static bool has_illegal_chars(const char *path)
     }
     return false;
 }
-static int mk_parents(const char *path)
+static int mk_parents(const char *path, mode_t mode)
 {
-    char tmp[256];
+    char tmp[1024];
     usize len = strlen(path);
     if (len >= sizeof(tmp))
         return -err_nametoolong;
@@ -45,31 +46,61 @@ static int mk_parents(const char *path)
             tmp[i] = saved;
         }
     }
-    return mkdir(tmp, 0755);
+    return mkdir(tmp, mode);
 }
 int main(int argc, char **argv)
 {
     bool is_parents = false;
-    const char *dirs[128];
+    bool is_verbose = false;
+    mode_t mode = 0755;
+    bool end_opts = false;
+    const char *dirs[256];
     int num_dirs = 0;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-p") == 0 || strcmp(argv[i], "/p") == 0 || strcmp(argv[i], "/P") == 0)
+        const char *a = argv[i];
+        if (!end_opts && strcmp(a, "--") == 0)
         {
-            is_parents = true;
+            end_opts = true;
+            continue;
         }
-        else if (is_help_flag(argv[i]))
+        if (!end_opts && is_help_flag(a))
         {
             static const char *const usage[] = {"mkdir [options] <directory> [dirs...]"};
-            static const struct cmd_opt_doc opts[] = {{"-p, /p, /P", "create intermediate parent directories as needed"}, {"-h, --help, /?, /h", "display this help and exit"}};
+            static const struct cmd_opt_doc opts[] = {
+                {"-p, /p, /P, --parents", "create intermediate parent directories as needed"},
+                {"-m <mode>", "set file mode (octal)"},
+                {"-v", "print a message for each created directory"},
+                {"-h, --help, /?, /h", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"mkdir", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
         }
-        else if (num_dirs < 128)
+        if (!end_opts && (strcmp(a, "/p") == 0 || strcmp(a, "/P") == 0 || strcmp(a, "--parents") == 0))
         {
-            dirs[num_dirs++] = argv[i];
+            is_parents = true;
+            continue;
         }
+        if (!end_opts && a[0] == '-' && a[1] != '\0' && a[1] != '-')
+        {
+            for (int k = 1; a[k]; k++)
+            {
+                if (a[k] == 'p')
+                    is_parents = true;
+                else if (a[k] == 'v')
+                    is_verbose = true;
+                else if (a[k] == 'm')
+                {
+                    const char *mstr = a[k + 1] ? (a + k + 1) : ((i + 1 < argc) ? argv[++i] : NULL);
+                    if (mstr)
+                        mode = (mode_t)strtol(mstr, NULL, 8);
+                    break;
+                }
+            }
+            continue;
+        }
+        if (num_dirs < 256)
+            dirs[num_dirs++] = a;
     }
     if (num_dirs == 0)
     {
@@ -85,17 +116,19 @@ int main(int argc, char **argv)
             ret = 1;
             continue;
         }
-        int err = is_parents ? mk_parents(dirs[i]) : mkdir(dirs[i], 0755);
+        int err = is_parents ? mk_parents(dirs[i], mode) : mkdir(dirs[i], mode);
         if (err != 0)
         {
             int saved_err = errno;
             struct stat st;
             if (is_parents && stat(dirs[i], &st) == 0 && st.is_dir)
-            {
                 continue;
-            }
             cmd__err_errno_line("mkdir", saved_err, "cannot create directory '%s'", dirs[i]);
             ret = 1;
+        }
+        else if (is_verbose)
+        {
+            printf("mkdir: created directory '%s'\n", dirs[i]);
         }
     }
     if (ret != 0)
