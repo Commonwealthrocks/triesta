@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 29/11/2026
+// last updated: 01/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -318,6 +318,61 @@ int vfs__ftruncate(int fd, u64 length)
     vfs__rel_node(node);
     return res;
 }
+static void vfs_merge_mount_subdirs(const char *dir_path, struct vfs_dirent *out_entries, int *cnt, int max_entries)
+{
+    if (!dir_path || !out_entries || !cnt || *cnt < 0 || *cnt >= max_entries)
+        return;
+    struct vfs_mount *mounts[64];
+    int mcnt = vfs__fetch_mounts(mounts, 64);
+    usize dlen = strlen(dir_path);
+    for (int i = 0; i < mcnt && *cnt < max_entries; i++)
+    {
+        const char *mp = mounts[i]->mount_point_;
+        const char *child = 0;
+        if (dlen == 1 && dir_path[0] == '/')
+        {
+            if (mp[0] != '/' || mp[1] == '\0')
+                continue;
+            child = mp + 1;
+        }
+        else if (vfs__strncasecmp(mp, dir_path, dlen) == 0 && mp[dlen] == '/' && mp[dlen + 1] != '\0')
+        {
+            child = mp + dlen + 1;
+        }
+        else
+        {
+            continue;
+        }
+        bool has_slash = false;
+        for (const char *c = child; *c; c++)
+        {
+            if (*c == '/')
+            {
+                has_slash = true;
+                break;
+            }
+        }
+        if (has_slash)
+            continue;
+        bool exists = false;
+        for (int j = 0; j < *cnt; j++)
+        {
+            if (vfs__strcasecmp(out_entries[j].name_, child) == 0)
+            {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists)
+        {
+            strncpy(out_entries[*cnt].name_, child, sizeof(out_entries[*cnt].name_) - 1);
+            out_entries[*cnt].name_[sizeof(out_entries[*cnt].name_) - 1] = '\0';
+            out_entries[*cnt].size_ = 0;
+            out_entries[*cnt].is_dir_ = true;
+            (*cnt)++;
+        }
+    }
+}
 int vfs__readdir(const char *path, struct vfs_dirent *out_entries, int max_entries)
 {
     char safe_path[256];
@@ -332,7 +387,10 @@ int vfs__readdir(const char *path, struct vfs_dirent *out_entries, int max_entri
         return -err_noent;
     if (!m->ops_ || !m->ops_->readdir_)
         return -err_nosys;
-    return m->ops_->readdir_(m, rel_path, out_entries, max_entries);
+    int cnt = m->ops_->readdir_(m, rel_path, out_entries, max_entries);
+    if (cnt >= 0 && (!rel_path || rel_path[0] == '\0'))
+        vfs_merge_mount_subdirs(safe_path, out_entries, &cnt, max_entries);
+    return cnt;
 }
 int vfs__chdir(const char *path)
 {
