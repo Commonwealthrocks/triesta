@@ -10,7 +10,8 @@ int shell__exec_script(const char *path)
     int fd = open(path, 0);
     if (fd < 0)
     {
-        printf("\033[31merr:\033[0m could not open script '%s'\n\n", path);
+        int saved_err = errno;
+        fprintf(stderr, "shell: '%s': %s\n\n", path, shell__win_err_msg(saved_err, false));
         return -err_noent;
     }
     char line[2048];
@@ -132,7 +133,7 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     {
         execve(path, argv, environ);
         int saved_err = errno;
-        fprintf(stderr, "shell: %s: %s\n", path, strerror(saved_err));
+        fprintf(stderr, "shell: '%s': %s\n\n", path, shell__win_err_msg(saved_err, false));
         _exit((saved_err == EACCES || saved_err == ENOEXEC) ? 126 : 127);
     }
     if (is_bg)
@@ -180,6 +181,11 @@ static const char *exec__map_alias(const char *cmd)
             return aliases__[i].target_;
     }
     return cmd;
+}
+static void exec__print_unrecognized(const char *cmd)
+{
+    fprintf(stderr, "'%s' is not recognized as an internal or external command,\n", cmd);
+    fprintf(stderr, "operable program or batch file.\n\n");
 }
 int shell__exec_one(char *input)
 {
@@ -257,9 +263,9 @@ int shell__exec_one_ex(char *input, bool is_bg)
     if (strcmp(cmd, "desktop") == 0 || strcmp(cmd, "gui") == 0 ||
         strcmp(cmd, "win") == 0)
     {
-        printf("TriestaOS is operating as a pure headless OS.\n");
-        printf("Graphical desktop components have been retired.\n");
-        printf("Type 'help' to list available command-line tools.\n\n");
+        printf("TriestaOS is operating as a pure headless OS\n");
+        printf("Graphical desktop components have been retired\n");
+        printf("Type 'help' to list available command-line tools\n\n");
         return 0;
     }
     if (has_sep)
@@ -272,12 +278,7 @@ int shell__exec_one_ex(char *input, bool is_bg)
             err = exec__run_binary(try_elf, input, is_bg);
         }
         if (err < 0)
-        {
-            printf("\033[31mError:\033[0m '%s' is not recognized as an "
-                   "internal or external command,\n",
-                   cmd);
-            printf("operable program or batch file.\n\n");
-        }
+            exec__print_unrecognized(cmd);
         return err;
     }
     const char *path_env = getenv("PATH");
@@ -325,24 +326,17 @@ int shell__exec_one_ex(char *input, bool is_bg)
     struct stat cwd_st;
     char local_elf[256];
     snprintf(local_elf, sizeof(local_elf), "%s.elf", cmd);
+    const char *local_hint = NULL;
     if (stat(cmd, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
+        local_hint = cmd;
+    else if (stat(local_elf, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
+        local_hint = local_elf;
+    if (local_hint)
     {
-        printf("\033[31mError:\033[0m '%s' was not found anywhere in the "
-               "system's path; did you mean './%s'?\n\n",
-               cmd, cmd);
+        fprintf(stderr, "'%s' was not found in the system path; did you mean './%s'?\n\n", cmd, local_hint);
         return -err_noent;
     }
-    if (stat(local_elf, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
-    {
-        printf("\033[31mError:\033[0m '%s' was not found anywhere in the "
-               "system's path; did you mean './%s'?\n\n",
-               cmd, local_elf);
-        return -err_noent;
-    }
-    printf("\033[31mError:\033[0m '%s' is not recognized as an internal or "
-           "external command,\n",
-           cmd);
-    printf("operable program or batch file.\n\n");
+    exec__print_unrecognized(cmd);
     return -err_noent;
 }
 
