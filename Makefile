@@ -19,7 +19,7 @@ KRNL_CFLAGS = $(COMMON_FLAGS) -mgeneral-regs-only -fno-pie -I$(KRNL_DIR)
 USER_INC_FLAGS = -Iuser/libs/libc/include -Iuser/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
 USER_CFLAGS = $(COMMON_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(USER_INC_FLAGS)
 USER_PIC_CFLAGS = $(COMMON_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(USER_INC_FLAGS)
-rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
+rwildcard = $(shell find $(1) -type f -name '$(2)')
 KRNL_SRCS = $(call rwildcard,$(KRNL_DIR),*.c)
 KRNL_OBJS = $(patsubst $(KRNL_DIR)/%.c,$(OBJ_DIR)/%.o,$(KRNL_SRCS))
 BOOT_OBJS = $(OBJ_DIR)/isr.o
@@ -279,6 +279,34 @@ help:
 	@echo "  rebuild      clean + all"
 	@echo "  rebuild-os   clean-os + all"
 	@echo "  rebuild-pkgs clean-pkgs + pkgs"
--include $(call rwildcard,$(OBJ_DIR),*.d)
+ALL_OS_DEP_FILES = $(patsubst %.o,%.d,$(KRNL_OBJS) $(BOOT_OBJS) \
+	$(LIBC_OBJS) $(LIBC_SO_OBJS) $(CRT_OBJS) \
+	$(LIBCRYPTO_OBJS) $(LIBCRYPTO_PIC_OBJS) \
+	$(EDIT_SUB_OBJS) $(SHELL_OBJS) $(TELNETD_OBJS)) \
+	$(OBJ_DIR)/user_asi.d $(OBJ_DIR)/cmds/edit.d \
+	$(patsubst $(OBJ_DIR)/cmds/%.elf,$(OBJ_DIR)/cmds/%.d,$(CMD_ELFS)) \
+	$(patsubst $(OBJ_DIR)/tests/%.elf,$(OBJ_DIR)/tests/%.d,$(TEST_ELFS))
+ALL_PKG_DEP_FILES = $(patsubst %.o,%.d,$(ZLIB_OBJS) $(ZLIB_PIC_OBJS) \
+	$(BLAKE2B_OBJS) $(BLAKE2B_PIC_OBJS) \
+	$(ARGON2ID_OBJS) $(ARGON2ID_PIC_OBJS) \
+	$(MBEDCRYPTO_OBJS) $(MBEDCRYPTO_PIC_OBJS) \
+	$(MBEDX509_OBJS) $(MBEDX509_PIC_OBJS) \
+	$(MBEDTLS_OBJS) $(MBEDTLS_PIC_OBJS) \
+	$(NCURSES_OBJS) $(NCURSES_PIC_OBJS) \
+	$(PANEL_OBJS) $(PANEL_PIC_OBJS) \
+	$(MENU_OBJS) $(MENU_PIC_OBJS) $(FORM_OBJS) $(FORM_PIC_OBJS) \
+	$(NANO_LIB_OBJS) $(NANO_OBJS) \
+	$(CURL_LIB_OBJS) $(CURL_LIB_PIC_OBJS) $(CURL_TOOL_OBJS) \
+	$(OPENBSD_COMPAT_OBJS) $(OPENSSH_LIBSSH_OBJS) \
+	$(OPENSSH_SSH_OBJS) $(OPENSSH_SCP_OBJS) $(OPENSSH_SFTP_OBJS) \
+	$(OPENSSH_SSHKEYGEN_OBJS) $(OPENSSH_SSHD_OBJS) \
+	$(OPENSSH_SSHD_SESSION_OBJS) $(OPENSSH_SSHD_AUTH_OBJS) \
+	$(OPENSSH_SFTPSERVER_OBJS))
+ifeq ($(filter help clean clean-os clean-pkgs run-only boot,$(MAKECMDGOALS)),)
+-include $(ALL_OS_DEP_FILES)
+ifneq ($(filter pkgs rebuild-pkgs,$(MAKECMDGOALS)),)
+-include $(ALL_PKG_DEP_FILES)
+endif
+endif
 
 ## end
