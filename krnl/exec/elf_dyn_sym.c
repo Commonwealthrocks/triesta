@@ -1,5 +1,5 @@
 // elf_dyn_sym.c
-// last updated: 29/11/2026
+// last updated: 09/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "core/serial.h"
@@ -65,12 +65,15 @@ int elf__write_vmm_virt(u64 *pml4, u64 vaddr, const void *src, u64 len)
         if (!(*pte & PAGE_SHARED) &&
             ((*pte & PAGE_COW) || (!(*pte & PAGE_WRITE) && pmm__fetch_ref(phys) > 1)))
         {
-            void *new_page = pmm__malloc_page();
+            void *new_page = pmm__malloc_page_raw();
             if (!new_page)
                 return -err_nomem;
             memcpy(new_page, (const void *)phys, 4096);
+            bool was_cow = ((*pte & PAGE_COW) != 0);
             pmm__dec_ref(phys);
             u64 keep = *pte & ~(PTE_ADDR_MASK | PAGE_COW);
+            if (was_cow)
+                keep |= PAGE_WRITE;
             *pte = ((u64)new_page & PTE_ADDR_MASK) | keep;
             phys = (u64)new_page;
             __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr & ~0xFFFULL) : "memory");
