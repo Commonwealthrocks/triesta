@@ -275,6 +275,14 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_TIN_BLK_READ:
     case SYS_TIN_BLK_WRITE:
     case SYS_TIN_BLK_FLUSH:
+    case SYS_TIN_MEM_MAP:
+    case SYS_TIN_MEM_UNMAP:
+    case SYS_TIN_MEM_PROTECT:
+    case SYS_TIN_SHM_CREATE:
+    case SYS_TIN_SHM_SEAL:
+    case SYS_TIN_FUTEX_WAIT:
+    case SYS_TIN_FUTEX_WAKE:
+    case SYS_TIN_SYS_INFO:
         req = PLEDGE_STDIO;
         break;
     case SYS_OPEN:
