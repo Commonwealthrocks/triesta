@@ -296,6 +296,7 @@ void syscall__init(void)
     syscall__reg(SYS_EPOLL_WAIT, sys_epoll_wait_handler);
     syscall__reg(SYS_DUP3, sys_dup3_handler);
     syscall__reg(SYS_PIPE2, sys_pipe2_handler);
+    syscall__reg(SYS_ACCEPT4, sys_accept4_handler);
     syscall__reg(SYS_TIN_HANDLE_CLOSE, sys_tin__handle_close);
     syscall__reg(SYS_TIN_HANDLE_DUP, sys_tin__handle_dup);
     syscall__reg(SYS_TIN_HANDLE_INFO, sys_tin__handle_info);
@@ -440,6 +441,7 @@ u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *
         cur_task->syscall_restartable_ =
             (sys_num == SYS_READ || sys_num == SYS_WRITE ||
              sys_num == SYS_WAITPID || sys_num == SYS_ACCEPT ||
+             sys_num == SYS_ACCEPT4 ||
              sys_num == SYS_CONNECT || sys_num == SYS_RECVFROM ||
              sys_num == SYS_SENDTO || sys_num == SYS_SENDMSG ||
              sys_num == SYS_RECVMSG);
