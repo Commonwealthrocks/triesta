@@ -1,5 +1,5 @@
 // math.c
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <math.h>
 #include <triesta_types.h>
@@ -106,28 +106,37 @@ double fmod(double x, double y)
 {
     if (!__isfinite_d(x) || __isnan_d(y) || y == 0.0)
         return (double)NAN;
-    if (__isinf_d(y))
+    if (__isinf_d(y) || x == 0.0)
         return x;
-    double ay = fabs(y);
     double ax = fabs(x);
+    double ay = fabs(y);
     if (ax < ay)
         return x;
-    double q = floor(ax / ay);
-    double r = ax - q * ay;
-    while (r >= ay)
-        r -= ay;
-    while (r < 0.0)
-        r += ay;
-    return (x < 0.0) ? -r : r;
+    int ex = 0;
+    int ey = 0;
+    frexp(ax, &ex);
+    frexp(ay, &ey);
+    int diff = ex - ey;
+    while (diff >= 0)
+    {
+        double scaled = ldexp(ay, diff);
+        if (ax >= scaled)
+            ax -= scaled;
+        diff--;
+    }
+    return copysign(ax, x);
 }
 double remainder(double x, double y)
 {
     if (!__isfinite_d(x) || __isnan_d(y) || y == 0.0)
         return (double)NAN;
-    if (__isinf_d(y))
+    if (__isinf_d(y) || x == 0.0)
         return x;
-    double q = round(x / y);
-    return x - q * y;
+    double ay = fabs(y);
+    double r = fmod(fabs(x), ay);
+    if (r + r > ay || (r + r == ay && fmod(fabs(x) - r, ay + ay) != 0.0))
+        r -= ay;
+    return __signbit_d(x) ? -r : r;
 }
 double fmin(double x, double y)
 {
@@ -344,7 +353,7 @@ double atan(double x)
         is_shifted = true;
         x = (x - tan_pi6) / (1.0 + x * tan_pi6);
     }
-    // |x| <= tan(pi/12) converges quickly in 11 odd terms
+    // | x | <= tan(pi / 12) converges quickly in 11 odd terms
     double x2 = x * x;
     double sum = x;
     double term = x;
@@ -486,9 +495,32 @@ double pow(double x, double y)
         return 1.0;
     if (__isnan_d(x) || __isnan_d(y))
         return (double)NAN;
+    if (__isinf_d(y))
+    {
+        double ax = fabs(x);
+        if (ax == 1.0)
+            return 1.0;
+        if (y > 0.0)
+            return (ax > 1.0) ? (double)INFINITY : 0.0;
+        return (ax < 1.0) ? (double)INFINITY : 0.0;
+    }
+    bool y_is_int = (y == floor(y));
+    bool y_is_odd_int = (y_is_int && fabs(y) < 9007199254740992.0 && fmod(fabs(y), 2.0) == 1.0);
     if (x == 0.0)
-        return (y > 0.0) ? 0.0 : (double)INFINITY;
-    if (y == floor(y) && fabs(y) <= 4294967295.0)
+    {
+        if (y > 0.0)
+            return y_is_odd_int ? x : 0.0;
+        return y_is_odd_int ? copysign((double)INFINITY, x) : (double)INFINITY;
+    }
+    if (__isinf_d(x))
+    {
+        if (x > 0.0)
+            return (y > 0.0) ? (double)INFINITY : 0.0;
+        if (y > 0.0)
+            return y_is_odd_int ? -(double)INFINITY : (double)INFINITY;
+        return y_is_odd_int ? -0.0 : 0.0;
+    }
+    if (y_is_int && fabs(y) <= 4294967295.0)
     {
         i64 n = (i64)y;
         bool is_inv = false;
@@ -511,6 +543,11 @@ double pow(double x, double y)
     }
     if (x < 0.0)
     {
+        if (y_is_int)
+        {
+            double mag = exp(y * log(-x));
+            return y_is_odd_int ? -mag : mag;
+        }
         errno = EDOM;
         return (double)NAN;
     }
@@ -549,7 +586,10 @@ float sqrtf(float x)
 }
 float fabsf(float x)
 {
-    return x < 0.0f ? -x : x;
+    flt_bits b;
+    b.f_ = x;
+    b.u_ &= 0x7FFFFFFFU;
+    return b.f_;
 }
 float floorf(float x)
 {
