@@ -6,5 +6,5 @@ SYNOPSIS
 
 OPTIONS
     -c              Do not create files that do not exist
-    -h, /?, --help  Show this help message
+    -h, --help      Show this help message
 
