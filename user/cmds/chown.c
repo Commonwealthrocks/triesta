@@ -1,5 +1,5 @@
 // chown.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,14 +22,18 @@ static void print_help(void)
     static const struct cmd_help_spec spec = {"chown", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
+static struct cmd_dir_guard chown_guard__;
 static int apply_chown(const char *path, u32 target_uid, u32 target_gid, bool is_recursive, bool is_verbose, bool is_changes)
 {
     struct stat st;
-    if (stat(path, &st) != 0)
+    int sres = is_recursive ? lstat(path, &st) : stat(path, &st);
+    if (sres != 0)
     {
         cmd__err_errno_line("chown", errno, "cannot access '%s'", path);
         return 1;
     }
+    if (is_recursive && S_ISLNK(st.mode))
+        return 0;
     u32 final_uid = (target_uid == (u32)-1) ? st.uid : target_uid;
     u32 final_gid = (target_gid == (u32)-1) ? st.gid : target_gid;
     bool is_changed = (st.uid != final_uid || st.gid != final_gid);
@@ -52,7 +56,8 @@ static int apply_chown(const char *path, u32 target_uid, u32 target_gid, bool is
         else if (is_verbose)
             cmd__info_line("chown", "ownership of '%s' retained as %s:%s", path, ou, og);
     }
-    if (is_recursive && st.is_dir)
+    if (is_recursive && st.is_dir && !cmd__is_drives_root_dir(path) &&
+        cmd__walk_enter(&chown_guard__, path, false))
     {
         struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
         if (entries)
@@ -69,6 +74,7 @@ static int apply_chown(const char *path, u32 target_uid, u32 target_gid, bool is
             }
             free(entries);
         }
+        cmd__walk_leave(&chown_guard__);
     }
     return ret;
 }
