@@ -1,5 +1,5 @@
 // main.c
-// last updated: 26/11/2026
+// last updated: 28/11/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
@@ -104,7 +104,7 @@ int main(int argc, char **argv)
     {
         jobs__poll();
         shell__restore_termios();
-        if (getcwd(cwd_buf, sizeof(cwd_buf)))
+        if (__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
             printf("\033[32m%s>\033[0m ", cwd_buf);
         else
             printf("\033[32mC:\\>\033[0m ");
