@@ -1,5 +1,5 @@
 // cpuinfo.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,18 +55,19 @@ int main(int argc, char **argv)
         cmd__err("cpuinfo", "failed to open CPU information");
         return 1;
     }
-    char buf[4096];
-    int bytes = read(fd, buf, sizeof(buf) - 1);
+    usize bytes = 0;
+    char *buf = cmd__read_all_fd(fd, &bytes);
     close(fd);
-    if (bytes <= 0)
+    if (!buf || bytes == 0)
     {
+        free(buf);
         cmd__err("cpuinfo", "failed to read CPU information");
         return 1;
     }
-    buf[bytes] = '\0';
     if (is_raw)
     {
         printf("%s", buf);
+        free(buf);
         return 0;
     }
     char model[128] = "unknown";
@@ -105,6 +106,7 @@ int main(int argc, char **argv)
             break;
         line = next + 1;
     }
+    free(buf);
     if (is_short)
     {
         printf("%s (%s) - %s [%s cores]\n", model, vendor, tier, cores);
