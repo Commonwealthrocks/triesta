@@ -1,5 +1,5 @@
 ;; isr.asm
-;; last updated: 18/11/2026
+;; last updated: 20/11/2026
 [bits 64]
 section .text
 global isr32
@@ -334,6 +334,7 @@ extern irq__dispatch
     push r9
     push r10
     push r11
+    push rbp
     mov rbp, rsp
     mov rdi, %1
     mov rcx, %1
@@ -341,6 +342,7 @@ extern irq__dispatch
     sub rsp, 32
     call irq__dispatch
     mov rsp, rbp
+    pop rbp
     pop r11
     pop r10
     pop r9
