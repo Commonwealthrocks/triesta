@@ -1,5 +1,5 @@
 // server.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include "telnetd.h"
 #include <sys/wait.h>
 int telnet__server_run(int port)
@@ -22,7 +22,7 @@ int telnet__server_run(int port)
         close(listen_sock);
         return 1;
     }
-    if (listen(listen_sock, 5) < 0)
+    if (listen(listen_sock, 32) < 0)
     {
         printf("telnetd: listen failed on port %d\n", port);
         close(listen_sock);
