@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 05/12/2026
+// last updated: 06/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -305,6 +305,20 @@ bool is_ioctl_pledge_ok(struct task *task, u64 req)
     case FIONREAD:
     case FIONBIO:
         if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_UNIX))
+            return true;
+        break;
+    case BLKGETSIZE64:
+    case BLKSSZGET:
+    case LOOP_GET_INFO:
+        if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_CONFIG | PLEDGE_UNIX))
+            return true;
+        break;
+    case BLKFLSBUF:
+    case BLKRRPART:
+    case LOOP_SET_FD:
+    case LOOP_CLR_FD:
+    case LOOP_SET_FILE:
+        if (task->pledge_flags_ & (PLEDGE_CONFIG | PLEDGE_UNIX))
             return true;
         break;
     default:
