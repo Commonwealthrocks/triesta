@@ -159,8 +159,8 @@ int elf__read_cached_pages(const struct cached_lib_page *pages, int num_pages, u
         const u8 *base_ptr = 0;
         if (!(cp->flags_ & PAGE_WRITE) && cp->ro_phys_)
             base_ptr = (const u8 *)cp->ro_phys_;
-        else if (cp->rw_template_)
-            base_ptr = cp->rw_template_;
+        else if (cp->rw_phys_)
+            base_ptr = (const u8 *)cp->rw_phys_;
         if (base_ptr)
             memcpy(d, base_ptr + page_off, chunk);
         else
