@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 ## win_serial_bridge.py
-## last updated: 30/11/2026
+## last updated: 01/12/2026
 ##
-## Bridges host terminal <-> Windows qemu-system-x86_64.exe TCP serial chardev.
-## - On WSL: Linux python3 (--wsl-relay <win_py> <bridge_win_path>) owns the
-##   POSIX PTY in raw mode (so ANSI escapes, CPR probes, hidden passwords, and
+## bridges host terminal <-> Windows qemu-system-x86_64.exe TCP serial chardev
+## - on WSL: Linux python3 (--wsl-relay <win_py> <bridge_win_path>) owns the
+##   POSIX PTY in raw mode (so ANSI escapes, CPR probes, hidden passwords and
 ##   keystrokes are never mangled by Win32 console translation) and talks to
-##   Windows python.exe (--pipe) over binary pipes.
-## - On Windows (direct or --pipe): Windows python.exe sets binary fd modes
-##   (and Win32 VT/raw console modes when attached directly to a Windows console)
+##   Windows python.exe (--pipe) over binary pipes
+## - on Windows (direct or --pipe): Windows python.exe sets binary fd modes
+##   (and Win32 VT / raw console modes when attached directly to a Windows console)
 ##   and bridges stdio <-> QEMU's Winsock TCP serial port, avoiding QEMU's
-##   Windows stdio chardev paste-drop bug.
-
+##   Windows stdio chardev paste drop bug
 import os
 import signal
 import socket
@@ -23,6 +22,7 @@ import time
 try:
     import termios
     import tty
+
     HAS_TERMIOS = True
 except ImportError:
     HAS_TERMIOS = False
@@ -73,13 +73,16 @@ def setup_win32_console():
     out_mode = ctypes.c_uint32(0)
     has_in = bool(kernel32.GetConsoleMode(hin, ctypes.byref(in_mode)))
     has_out = bool(kernel32.GetConsoleMode(hout, ctypes.byref(out_mode)))
-    saved = (hin, in_mode.value if has_in else None, hout, out_mode.value if has_out else None)
+    saved = (
+        hin,
+        in_mode.value if has_in else None,
+        hout,
+        out_mode.value if has_out else None,
+    )
     if has_in:
-        # Disable cooked line input, echo, and Ctrl+C signal processing; enable VT input.
         new_in = (in_mode.value & ~0x0007) | 0x0200
         kernel32.SetConsoleMode(hin, new_in)
     if has_out:
-        # Enable ANSI VT sequence processing on Windows Console stdout.
         new_out = out_mode.value | 0x0001 | 0x0004
         kernel32.SetConsoleMode(hout, new_out)
     return saved
@@ -94,6 +97,18 @@ def restore_win32_console(saved):
         kernel32.SetConsoleMode(hin, old_in)
     if old_out is not None:
         kernel32.SetConsoleMode(hout, old_out)
+
+
+def read_win32_console(hin) -> bytes:
+    kernel32 = ctypes.windll.kernel32
+    wbuf = ctypes.create_unicode_buffer(1024)
+    nread = ctypes.c_uint32(0)
+    ok = kernel32.ReadConsoleW(hin, wbuf, 1024, ctypes.byref(nread), None)
+    if not ok:
+        raise OSError("ReadConsoleW failed")
+    if nread.value == 0:
+        return b""
+    return wbuf[: nread.value].encode("utf-8", errors="replace")
 
 
 def filter_ctrl_a(data: bytes, saw_ctrl_a: bool, on_exit):
@@ -213,7 +228,9 @@ def run_wsl_relay(win_py: str, bridge_win_path: str, qemu_args) -> int:
                     if not is_tty:
                         write_all_fd(in_fd, data)
                         continue
-                    chunk, saw_ctrl_a, exited = filter_ctrl_a(data, saw_ctrl_a, trigger_exit)
+                    chunk, saw_ctrl_a, exited = filter_ctrl_a(
+                        data, saw_ctrl_a, trigger_exit
+                    )
                     if exited:
                         return
                     if chunk:
@@ -315,7 +332,9 @@ def run_win_tcp_bridge(qemu_args, pipe_mode: bool) -> int:
                 time.sleep(0.01)
 
         if sock is None:
-            sys.stderr.write("win_serial_bridge: timed out connecting to QEMU serial port\n")
+            sys.stderr.write(
+                "win_serial_bridge: timed out connecting to QEMU serial port\n"
+            )
             proc.terminate()
             return 1
 
@@ -348,9 +367,14 @@ def run_win_tcp_bridge(qemu_args, pipe_mode: bool) -> int:
                 except Exception:
                     pass
 
+            has_win_in = saved_win is not None and saved_win[1] is not None
             try:
                 while not stop_evt.is_set():
-                    data = os.read(0, 4096)
+                    data = (
+                        read_win32_console(saved_win[0])
+                        if has_win_in
+                        else os.read(0, 4096)
+                    )
                     if not data:
                         if pipe_mode or is_tty:
                             stop_evt.set()
@@ -362,7 +386,9 @@ def run_win_tcp_bridge(qemu_args, pipe_mode: bool) -> int:
                     if not is_tty:
                         sock.sendall(data)
                         continue
-                    chunk, saw_ctrl_a, exited = filter_ctrl_a(data, saw_ctrl_a, trigger_exit)
+                    chunk, saw_ctrl_a, exited = filter_ctrl_a(
+                        data, saw_ctrl_a, trigger_exit
+                    )
                     if exited:
                         return
                     if chunk:
@@ -416,10 +442,14 @@ def main() -> int:
         pipe_mode = True
         args = args[1:]
     if len(args) < 1:
-        sys.stderr.write("usage: win_serial_bridge.py [--pipe | --wsl-relay <win_py> <bridge_win>] <qemu-cmd> [args...]\n")
+        sys.stderr.write(
+            "usage: win_serial_bridge.py [--pipe | --wsl-relay <win_py> <bridge_win>] <qemu-cmd> [args...]\n"
+        )
         return 2
     return run_win_tcp_bridge(args, pipe_mode)
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+## this linter always adds a newline at the end for whatever
+## reason?
