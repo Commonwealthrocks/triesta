@@ -1,5 +1,5 @@
 // procfs_internal.h
-// last updated: 25/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "fs/procfs.h"
 #include "core/task.h"
@@ -24,7 +24,7 @@ struct proc_task_snap
     u64 kern_stack_;
     u64 heap_end_;
     bool is_ring3_;
-    char cmdline_[256];
+    char cmdline_[1024];
     char exe_path_[256];
     char username_[32];
     char cwd_[256];
