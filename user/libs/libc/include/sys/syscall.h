@@ -147,6 +147,7 @@ struct sys_mmap_args
 #define SYS_EPOLL_WAIT 142
 #define SYS_DUP3 143
 #define SYS_PIPE2 144
+#define SYS_ACCEPT4 145
 #define POSIX_CTRL_CHECK 1
 #define POSIX_CTRL_RELOAD 2
 #define POSIX_CTRL_STATUS 3
@@ -247,6 +248,13 @@ struct sys_epoll_wait_args
     int timeout_ms;
     int pad;
     void *events;
+};
+struct sys_accept4_args
+{
+    int fd;
+    int flags;
+    void *addr;
+    unsigned int *addrlen;
 };
 #ifndef __ASSEMBLER__
 long long syscall0(long long num);
