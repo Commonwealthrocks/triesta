@@ -1,5 +1,5 @@
 // useradd.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -22,15 +22,13 @@ static void print_help(void)
 static int grp_next_uid(void)
 {
     int max_uid = 999;
-    char content[4096];
     int fd = open(USERS_CONF, 0);
     if (fd >= 0)
     {
-        int len = read(fd, content, sizeof(content) - 1);
+        char *content = cmd__read_all_fd(fd, NULL);
         close(fd);
-        if (len > 0)
+        if (content)
         {
-            content[len] = '\0';
             char *p = content;
             while ((p = strstr(p, "uid=")))
             {
@@ -39,6 +37,7 @@ static int grp_next_uid(void)
                 if (val > max_uid && val < 65000)
                     max_uid = val;
             }
+            free(content);
         }
     }
     return max_uid + 1;
