@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 25/11/2026
+// last updated: 07/12/2026
 #include "pmm.h"
 #include "e820.h"
 #include "core/lock.h"
@@ -188,8 +188,17 @@ void *pmm__malloc_pages_raw(int count)
         u64 start_search = (pmm_last_page__ < pmm_prot_pages__) ? pmm_prot_pages__ : pmm_last_page__;
         u64 total_span = (pmm_total_pages__ > pmm_prot_pages__) ? (pmm_total_pages__ - pmm_prot_pages__) : 0;
         u64 i = start_search;
-        for (u64 scanned = 0; scanned < total_span; scanned++)
+        u64 *bm64 = (u64 *)pmm_bitmap__;
+        for (u64 scanned = 0; scanned < total_span;)
         {
+            if (consecutive == 0 && (i & 63ULL) == 0 && (i + 64ULL) <= pmm_total_pages__ && bm64[i / 64ULL] == ~0ULL)
+            {
+                i += 64ULL;
+                scanned += 64ULL;
+                if (i >= pmm_total_pages__)
+                    i = pmm_prot_pages__;
+                continue;
+            }
             if (!is_pmm_bit_set(i))
             {
                 if (consecutive == 0)
@@ -215,6 +224,7 @@ void *pmm__malloc_pages_raw(int count)
                 consecutive = 0;
             }
             i++;
+            scanned++;
             if (i >= pmm_total_pages__)
             {
                 i = pmm_prot_pages__;
@@ -258,7 +268,6 @@ void pmm__mfree_pages(void *ptr, int count)
             pmm_refcnt__[cur]--;
             if (pmm_refcnt__[cur] == 0)
             {
-                memset((void *)(cur * PAGE_SIZE), 0, PAGE_SIZE);
                 rm_pmm_bit__(cur);
                 if (pmm_used_pages__ > 0)
                     pmm_used_pages__--;
@@ -290,7 +299,6 @@ u32 pmm__dec_ref(u64 paddr)
         ret = --pmm_refcnt__[page];
         if (ret == 0)
         {
-            memset((void *)(page * PAGE_SIZE), 0, PAGE_SIZE);
             rm_pmm_bit__(page);
             if (pmm_used_pages__ > 0)
                 pmm_used_pages__--;
