@@ -16,6 +16,9 @@ extern sched__finish
     swapgs
 %%kernel_entry:
     cld
+    pushfq
+    and qword [rsp], ~0x40400
+    popfq
     push rax
     push rbx
     push rcx
@@ -73,6 +76,10 @@ isr33:
     jz .isr33_kernel
     swapgs
 .isr33_kernel:
+    cld
+    pushfq
+    and qword [rsp], ~0x40400
+    popfq
     push rax
     push rbx
     push rcx
@@ -120,6 +127,10 @@ isr36:
     jz .isr36_kernel
     swapgs
 .isr36_kernel:
+    cld
+    pushfq
+    and qword [rsp], ~0x40400
+    popfq
     push rax
     push rbx
     push rcx
@@ -211,6 +222,10 @@ isr_common_stub:
     jz .isr_common_kernel
     swapgs
 .isr_common_kernel:
+    cld
+    pushfq
+    and qword [rsp], ~0x40400
+    popfq
     push rax
     push rbx
     push rcx
@@ -262,6 +277,9 @@ isr254:
     swapgs
 .isr254_kernel:
     cld
+    pushfq
+    and qword [rsp], ~0x40400
+    popfq
     push rax
     push rcx
     push rdx
@@ -295,6 +313,54 @@ isr254:
 global isr_spurious
 isr_spurious:
     iretq
+extern irq__dispatch
+%macro IRQ_DEV 1
+  global isr%1
+  isr%1:
+    test byte [rsp + 8], 3
+    jz %%kern
+    swapgs
+%%kern:
+    cld
+    pushfq
+    and qword [rsp], ~0x40400
+    popfq
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rbp, rsp
+    mov rdi, %1
+    mov rcx, %1
+    and rsp, 0xFFFFFFFFFFFFFFF0
+    sub rsp, 32
+    call irq__dispatch
+    mov rsp, rbp
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    test byte [rsp + 8], 3
+    jz %%skip_swap
+    swapgs
+%%skip_swap:
+    iretq
+%endmacro
+%assign vec 48
+%rep 24
+  IRQ_DEV vec
+%assign vec vec+1
+%endrep
 global syscall_entry
 global user_rsp_scratch
 extern syscall__dispatch
@@ -363,13 +429,20 @@ syscall_entry:
     pop r11
     push rax
     mov rax, rcx
-    shr rax, 47
+    shr rax, 39
     test rax, rax
-    pop rax
-    jz .sysret_canon
+    jz .sysret_rip_ok
     xor ecx, ecx
-.sysret_canon:
-    and r11, -0x37101
+.sysret_rip_ok:
+    mov rax, [rsp + 8]
+    shr rax, 39
+    test rax, rax
+    jz .sysret_rsp_ok
+    mov qword [rsp + 8], 0
+    xor ecx, ecx
+.sysret_rsp_ok:
+    pop rax
+    and r11, ~0x77500
     or r11, 0x202
     pop rsp
     swapgs
