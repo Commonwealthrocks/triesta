@@ -1,5 +1,5 @@
 // procfs_internal.h
-// last updated: 29/11/2026
+// last updated: 25/12/2026
 #pragma once
 #include "fs/procfs.h"
 #include "core/task.h"
@@ -42,6 +42,7 @@ char *proc__gen_tasks(u32 *out_len);
 char *proc__gen_version(u32 *out_len);
 char *proc__gen_uptime(u32 *out_len);
 char *proc__gen_mounts(u32 *out_len);
+char *proc__gen_console(u32 *out_len);
 char *proc__gen_pid_status(int pid, u32 *out_len);
 char *proc__gen_pid_cmdline(int pid, u32 *out_len);
 char *proc__gen_pid_stat(int pid, u32 *out_len);
