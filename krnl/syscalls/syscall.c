@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "syscalls/syscall.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
@@ -37,6 +37,7 @@ extern u64 sys_write_handler(u64, u64, u64);
 extern u64 sys_close_handler(u64, u64, u64);
 extern u64 sys_exec_handler(u64, u64, u64);
 extern u64 sys_readdir_handler(u64, u64, u64);
+extern u64 sys_readdir_off_handler(u64, u64, u64);
 extern u64 sys_chdir_handler(u64, u64, u64);
 extern u64 sys_getcwd_handler(u64, u64, u64);
 extern u64 sys_brk_handler(u64, u64, u64);
@@ -309,6 +310,7 @@ void syscall__init(void)
     syscall__reg(SYS_PWRITE, sys_pwrite_handler);
     syscall__reg(SYS_LCHOWN, sys_lchown_handler);
     syscall__reg(SYS_FDPATH, sys_fdpath_handler);
+    syscall__reg(SYS_READDIR_OFF, sys_readdir_off_handler);
     syscall__reg(SYS_TIN_HANDLE_CLOSE, sys_tin__handle_close);
     syscall__reg(SYS_TIN_HANDLE_DUP, sys_tin__handle_dup);
     syscall__reg(SYS_TIN_HANDLE_INFO, sys_tin__handle_info);
