@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 18/11/2026
+// last updated: 24/11/2026
 #include "pmm.h"
 #include "e820.h"
 #include "core/lock.h"
@@ -168,9 +168,10 @@ void *pmm__malloc_pages_raw(int count)
         }
         int consecutive = 0;
         u64 start_page = 0;
-        u64 start_search = pmm_last_page__;
+        u64 start_search = (pmm_last_page__ < pmm_prot_pages__) ? pmm_prot_pages__ : pmm_last_page__;
+        u64 total_span = (pmm_total_pages__ > pmm_prot_pages__) ? (pmm_total_pages__ - pmm_prot_pages__) : 0;
         u64 i = start_search;
-        do
+        for (u64 scanned = 0; scanned < total_span; scanned++)
         {
             if (!is_pmm_bit_set(i))
             {
@@ -199,10 +200,10 @@ void *pmm__malloc_pages_raw(int count)
             i++;
             if (i >= pmm_total_pages__)
             {
-                i = 0;
+                i = pmm_prot_pages__;
                 consecutive = 0;
             }
-        } while (i != start_search);
+        }
         spin_unlock_irqrestore(&pmm_lock__, flags);
         if (attempt == 0 && bcache__shrink(count + 16) > 0)
             continue;
