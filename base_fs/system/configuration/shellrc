@@ -1,3 +1,31 @@
+## note: to apply any changes made to the shell config file; run
+##       `source /System/Configuration/shellrc` to apply (or your corresponding)
+##       path depending on your env
+##
+## `path_divisor` chooses the OSes path seperator and flag policy...
+##  >> using `hybrid` (default) will make it so regular slashes and 
+##     backslashes are supported for paths and `/?` (DOS-like flags)
+##     can be used in native triesta commands
+##  >> using `slash` forces a POSIX-like shell where any `/` gets treated
+##     as a path and DOS-like flags are forbidden out right for native
+##     commands
+##  >> using `backslash` forces the OS to display a DOS-like shell with
+##     backslashes represting paths; however commands will still support
+##     `--` and `-` switches
+path_divisor=hybrid
+## `path_display` is what path resolution the shell will display; this setting
+##  only works if `path_divisor=hybrid` is true...
+##  >> using `dos-like` (default) will show DOS-like paths (`\`) in the shell on your
+##     typing line (ex. C:\Users\Common)
+##  >> using `posix-like` will show POSIX-like paths (`/`) in your shell on your typing
+##     line (ex. /Users/Common)
+path_display=dos-like
+## note for root / krnl user...
+## >> if your config is set to a DOS-like path resolution; root / krnl perms will be shown with
+##    a prefixed hash (#) to your path (ex. #C:\Users\Common)
+## >> while on POSIX-like path resolution it will be shown with a prefixed colon (:) to your path
+##    (ex. :/Users/Common)
+
 ## DOS / CMD compatibility aliases
 alias type=cat
 alias copy=cp
@@ -16,6 +44,9 @@ alias checkdisk=chkdsk
 alias where=which
 alias tasklist=ps
 alias man=help
+
+alis sudo=krnl
+alias doas=krnl
 
 ## common navigation shortcuts
 alias ll="ls -l"
