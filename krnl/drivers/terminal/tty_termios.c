@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 25/12/2026
+// last updated: 27/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -77,7 +77,7 @@ int console__check_bg_read(void)
             return 0;
         bool is_ign = (task__sig_handlers(cur_task)[21] == (void (*)(int))1);
         bool is_blk = ((cur_task->blocked_signals_ & (1U << 21)) != 0);
-        if (is_ign || is_blk)
+        if (is_ign || is_blk || is_task_pgrp_orphaned(cur_task->pgid_, cur_task->sid_))
             return -err_io;
         task__send_sig_pgrp(cur_task->pgid_, 21);
         if (task__pending_unblocked(cur_task))
@@ -100,6 +100,8 @@ int console__check_bg_write(void)
         bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
         if (is_ign || is_blk)
             return 0;
+        if (is_task_pgrp_orphaned(cur_task->pgid_, cur_task->sid_))
+            return -err_io;
         task__send_sig_pgrp(cur_task->pgid_, 22);
         if (task__pending_unblocked(cur_task))
             return -err_intr;
@@ -121,6 +123,8 @@ int console__check_bg_tcset(void)
         bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
         if (is_ign || is_blk)
             return 0;
+        if (is_task_pgrp_orphaned(cur_task->pgid_, cur_task->sid_))
+            return -err_io;
         task__send_sig_pgrp(cur_task->pgid_, 22);
         if (task__pending_unblocked(cur_task))
             return -err_intr;
