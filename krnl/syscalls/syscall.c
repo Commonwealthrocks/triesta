@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "syscalls/syscall.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
@@ -460,7 +460,7 @@ u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *
             task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
         return ret;
     }
-    return (u64)-err_perm;
+    return (u64)-err_nosys;
 }
 
 // end
