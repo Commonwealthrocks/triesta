@@ -1,5 +1,5 @@
 // cp.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -205,25 +205,25 @@ int main(int argc, char **argv)
             {
                 static const char *const usage[] = {"cp [options] <source...> <destination>"};
                 static const struct cmd_opt_doc opts[] = {
-                    {"-r, -R, --recursive, /s, /r", "copy directories recursively"},
-                    {"-v, --verbose, /v, /V", "explain what is being done"},
-                    {"-y, /y, -f, --force, /f", "overwrite existing files without prompting"},
-                    {"-h, --help, /?, /h", "display this help and exit"}};
+                    {"-r, -R, --recursive", "copy directories recursively"},
+                    {"-v, --verbose", "explain what is being done"},
+                    {"-y, -f, --force", "overwrite existing files without prompting"},
+                    {"-h, --help", "display this help and exit"}};
                 static const struct cmd_help_spec spec = {"cp", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
                 cmd__print_help(&spec);
                 return 0;
             }
-            if (strcmp(a, "--recursive") == 0 || cmd__match_slash_ci(a, "s") || cmd__match_slash_ci(a, "r"))
+            if (strcmp(a, "--recursive") == 0)
             {
                 is_recursive = true;
                 continue;
             }
-            if (strcmp(a, "--verbose") == 0 || cmd__match_slash_ci(a, "v"))
+            if (strcmp(a, "--verbose") == 0)
             {
                 is_verbose = true;
                 continue;
             }
-            if (strcmp(a, "--force") == 0 || cmd__match_slash_ci(a, "y") || cmd__match_slash_ci(a, "f"))
+            if (strcmp(a, "--force") == 0)
             {
                 is_force = true;
                 continue;
