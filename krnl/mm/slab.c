@@ -1,5 +1,5 @@
 // slab.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "slab.h"
 #include "pmm.h"
 #include "core/lock.h"
@@ -48,7 +48,7 @@ static inline u32 fetch_slab_off(u32 obj_sz)
 // locked ->
 static struct slab_hdr *mk_slab__(struct slab_cache *cache)
 {
-    void *page = pmm__malloc_page();
+    void *page = pmm__malloc_page_raw();
     if (!page)
         return 0;
     memset(page, 0, 64);
