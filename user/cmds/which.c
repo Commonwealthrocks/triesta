@@ -1,5 +1,5 @@
 // which.c
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,8 +11,8 @@ static void print_help(void)
 {
     static const char *const usage[] = {"which [options] <program...>"};
     static const struct cmd_opt_doc opts[] = {
-        {"-a, /a, /all", "print all matching pathnames in PATH"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-a, --all", "print all matching pathnames in PATH"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"which", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -25,7 +25,7 @@ static bool is_which_drive_colon(const char *entry_start, const char *colon_pos)
     {
         char c = entry_start[0];
         bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-        return is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+        return is_alpha && colon_pos[1] == '/';
     }
     if (idx >= 3 && entry_start[0] == '_')
     {
@@ -34,7 +34,7 @@ static bool is_which_drive_colon(const char *entry_start, const char *colon_pos)
             k++;
         char c = entry_start[idx - 1];
         bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-        return k == idx - 1 && is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+        return k == idx - 1 && is_alpha && colon_pos[1] == '/';
     }
     return false;
 }
@@ -65,7 +65,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(arg, "-a") == 0 || cmd__match_slash_ci(arg, "a") || cmd__match_slash_ci(arg, "all"))
+        if (strcmp(arg, "-a") == 0 || strcmp(arg, "--all") == 0)
             is_all = true;
         else
         {
@@ -80,12 +80,12 @@ int main(int argc, char **argv)
     }
     const char *path_env = getenv("PATH");
     if (!path_env || path_env[0] == '\0')
-        path_env = "\\System\\Commands;C:\\System\\Commands";
+        path_env = "/usr/bin:/bin:/System/Commands";
     bool is_any_found = false;
     for (int i = args_start; i < argc; i++)
     {
         const char *target = argv[i];
-        if (strchr(target, '/') || strchr(target, '\\'))
+        if (strchr(target, '/'))
         {
             if (has_file(target))
             {
