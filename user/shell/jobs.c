@@ -1,5 +1,5 @@
 // jobs.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "jobs.h"
 #include "shell.h"
 #include <errno.h>
@@ -35,8 +35,7 @@ int jobs__add(int pid, const char *cmd)
     }
     if (slot == -1)
     {
-        printf("\033[31merr:\033[0m job table full (max %d jobs).\n",
-               MAX_JOBS);
+        fprintf(stderr, "The maximum number of background jobs (%d) has been reached.\n\n", MAX_JOBS);
         return -err_again;
     }
     int jid = next_job_id__++;
@@ -64,7 +63,7 @@ void jobs__poll(void)
                 int code = WIFEXITED(status) ? WEXITSTATUS(status) : status;
                 jobs_table__[i].state_ = _job_done;
                 jobs_table__[i].exit_code_ = code;
-                printf("[%d]+ Done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
+                printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
                 jobs_table__[i].state_ = _job_empty;
                 break;
             }
@@ -123,7 +122,7 @@ int jobs__wait(int job_id)
                 return status;
             }
         }
-        printf("\033[31mwait:\033[0m no such job: %%%d\n", job_id);
+        fprintf(stderr, "wait: %%%d: no such job.\n\n", job_id);
         return -err_srch;
     }
     int wait_count = 0;
@@ -134,7 +133,7 @@ int jobs__wait(int job_id)
             int status = 0;
             waitpid(jobs_table__[i].pid_, &status, 0);
             jobs_table__[i].exit_code_ = status;
-            printf("[%d]+ Done (%d)               %s\n", jobs_table__[i].id_, status, jobs_table__[i].cmd_);
+            printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, status, jobs_table__[i].cmd_);
             jobs_table__[i].state_ = _job_empty;
             wait_count++;
         }
@@ -169,7 +168,7 @@ int jobs__fg(int job_id)
     }
     if (slot == -1)
     {
-        printf("\033[31mfg:\033[0m %s\n", job_id > 0 ? "no such job" : "no current job");
+        fprintf(stderr, "fg: %s.\n\n", job_id > 0 ? "no such job" : "no current job");
         return -err_srch;
     }
     printf("%s\n", jobs_table__[slot].cmd_);
