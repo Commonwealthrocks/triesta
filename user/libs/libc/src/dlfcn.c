@@ -1,5 +1,5 @@
 // dlfcn.c
-// last updated: 13/12/2026
+// last updated: 22/12/2026
 #include <dlfcn.h>
 #include <elf.h>
 #include <errno.h>
@@ -104,6 +104,7 @@ static const struct triesta_dl_obj_aux *boot_dl_objs__ = NULL;
 static const Elf64_Phdr *boot_exec_phdr__ = NULL;
 static u16 boot_exec_phnum__ = 0;
 static bool boot_seeded__ = false;
+static bool is_aux_secure__ = false;
 static struct dl_obj dl_objs__[DL_MAX_OBJS];
 static int dl_main_handle_sentinel__ = 0;
 static u32 next_load_seq__ = 1;
@@ -177,10 +178,48 @@ static u32 dl_sysv_hash(const char *s)
     }
     return h;
 }
+static bool is_dl_range_in_span(const struct dl_obj *obj, u64 addr, u64 len)
+{
+    if (!obj || obj->is_boot_pinned_ || !obj->map_base_ || obj->map_span_ == 0)
+        return true;
+    u64 start = (u64)(uintptr_t)obj->map_base_;
+    u64 end = start + (u64)obj->map_span_;
+    if (end <= start || addr < start || addr >= end)
+        return false;
+    if (len > end - addr)
+        return false;
+    return true;
+}
+static const char *dl_str_at(const struct dl_obj *obj, u64 off)
+{
+    if (!obj || !obj->strtab_)
+        return NULL;
+    if (obj->strsz_ > 0)
+    {
+        if (off >= obj->strsz_)
+            return NULL;
+        const char *s = obj->strtab_ + off;
+        if (!obj->is_boot_pinned_ && !memchr(s, '\0', (usize)(obj->strsz_ - off)))
+            return NULL;
+        return s;
+    }
+    if (!obj->is_boot_pinned_)
+        return NULL;
+    return obj->strtab_ + off;
+}
 static u64 compute_sym_count(const struct dl_obj *obj)
 {
     if (obj->sysv_hash_)
-        return (u64)obj->sysv_hash_[1];
+    {
+        if (!is_dl_range_in_span(obj, (u64)(uintptr_t)obj->sysv_hash_, 8ULL))
+            return 0;
+        u32 nb = obj->sysv_hash_[0];
+        u32 nc = obj->sysv_hash_[1];
+        u64 hbytes = 8ULL + ((u64)nb + (u64)nc) * 4ULL;
+        if (!is_dl_range_in_span(obj, (u64)(uintptr_t)obj->sysv_hash_, hbytes))
+            return 0;
+        return (u64)nc;
+    }
     if (obj->gnu_hash_)
     {
         u32 nbuckets = obj->gnu_hash_[0];
@@ -226,11 +265,16 @@ static u64 compute_sym_count(const struct dl_obj *obj)
 static void parse_object_dynamic(struct dl_obj *obj)
 {
     const Elf64_Dyn *dyn = NULL;
+    u64 dyn_sz = 0;
     for (u16 i = 0; i < obj->phnum_; i++)
     {
-        if (obj->phdrs_[i].p_type == PT_DYNAMIC && obj->phdrs_[i].p_memsz > 0)
+        if (obj->phdrs_[i].p_type == PT_DYNAMIC && obj->phdrs_[i].p_memsz >= sizeof(Elf64_Dyn))
         {
-            dyn = (const Elf64_Dyn *)(uintptr_t)(obj->base_bias_ + obj->phdrs_[i].p_vaddr);
+            u64 daddr = obj->base_bias_ + obj->phdrs_[i].p_vaddr;
+            if (!is_dl_range_in_span(obj, daddr, obj->phdrs_[i].p_memsz))
+                return;
+            dyn = (const Elf64_Dyn *)(uintptr_t)daddr;
+            dyn_sz = obj->phdrs_[i].p_memsz;
             break;
         }
     }
@@ -240,7 +284,8 @@ static void parse_object_dynamic(struct dl_obj *obj)
     obj->syment_ = sizeof(Elf64_Sym);
     obj->relaent_ = sizeof(Elf64_Rela);
     obj->num_needed_offs_ = 0;
-    for (usize i = 0; dyn[i].d_tag != DT_NULL; i++)
+    u64 max_dyn = dyn_sz / sizeof(Elf64_Dyn);
+    for (u64 i = 0; i < max_dyn && dyn[i].d_tag != DT_NULL; i++)
     {
         Elf64_Sxword tag = dyn[i].d_tag;
         u64 val = dyn[i].d_un.d_val;
@@ -296,16 +341,64 @@ static void parse_object_dynamic(struct dl_obj *obj)
         else if (tag == DT_NEEDED && obj->num_needed_offs_ < DL_MAX_DEPS)
             obj->needed_offs_[obj->num_needed_offs_++] = val;
     }
+    if (!obj->is_boot_pinned_)
+    {
+        if (obj->strtab_ && (!obj->strsz_ || !is_dl_range_in_span(obj, (u64)(uintptr_t)obj->strtab_, obj->strsz_)))
+        {
+            obj->strtab_ = NULL;
+            obj->strsz_ = 0;
+        }
+        if (obj->symtab_ && !is_dl_range_in_span(obj, (u64)(uintptr_t)obj->symtab_, obj->syment_))
+            obj->symtab_ = NULL;
+        if (obj->sysv_hash_ && !is_dl_range_in_span(obj, (u64)(uintptr_t)obj->sysv_hash_, 8ULL))
+            obj->sysv_hash_ = NULL;
+        if (obj->gnu_hash_ && !is_dl_range_in_span(obj, (u64)(uintptr_t)obj->gnu_hash_, 16ULL))
+            obj->gnu_hash_ = NULL;
+        if (obj->rela_ && !is_dl_range_in_span(obj, (u64)(uintptr_t)obj->rela_, obj->relasz_))
+        {
+            obj->rela_ = NULL;
+            obj->relasz_ = 0;
+        }
+        if (obj->jmprel_ && !is_dl_range_in_span(obj, (u64)(uintptr_t)obj->jmprel_, obj->pltrelsz_))
+        {
+            obj->jmprel_ = NULL;
+            obj->pltrelsz_ = 0;
+        }
+        if (obj->init_fn_ && !is_dl_range_in_span(obj, obj->init_fn_, 1ULL))
+            obj->init_fn_ = 0;
+        if (obj->fini_fn_ && !is_dl_range_in_span(obj, obj->fini_fn_, 1ULL))
+            obj->fini_fn_ = 0;
+        if (obj->init_array_ && !is_dl_range_in_span(obj, (u64)(uintptr_t)obj->init_array_, obj->init_arraysz_))
+        {
+            obj->init_array_ = NULL;
+            obj->init_arraysz_ = 0;
+        }
+        if (obj->fini_array_ && !is_dl_range_in_span(obj, (u64)(uintptr_t)obj->fini_array_, obj->fini_arraysz_))
+        {
+            obj->fini_array_ = NULL;
+            obj->fini_arraysz_ = 0;
+        }
+    }
     if (obj->strtab_)
     {
-        if (obj->has_soname_ && (!obj->strsz_ || obj->dt_soname_ < obj->strsz_))
-            snprintf(obj->soname_, sizeof(obj->soname_), "%s", obj->strtab_ + obj->dt_soname_);
-        if (obj->has_rpath_ && (!obj->strsz_ || obj->dt_rpath_ < obj->strsz_))
-            snprintf(obj->rpath_, sizeof(obj->rpath_), "%s", obj->strtab_ + obj->dt_rpath_);
-        if (obj->has_runpath_ && (!obj->strsz_ || obj->dt_runpath_ < obj->strsz_))
-            snprintf(obj->runpath_, sizeof(obj->runpath_), "%s", obj->strtab_ + obj->dt_runpath_);
+        const char *sn = obj->has_soname_ ? dl_str_at(obj, obj->dt_soname_) : NULL;
+        if (sn)
+            snprintf(obj->soname_, sizeof(obj->soname_), "%s", sn);
+        const char *rp = obj->has_rpath_ ? dl_str_at(obj, obj->dt_rpath_) : NULL;
+        if (rp)
+            snprintf(obj->rpath_, sizeof(obj->rpath_), "%s", rp);
+        const char *rnp = obj->has_runpath_ ? dl_str_at(obj, obj->dt_runpath_) : NULL;
+        if (rnp)
+            snprintf(obj->runpath_, sizeof(obj->runpath_), "%s", rnp);
     }
     obj->sym_count_ = compute_sym_count(obj);
+    if (!obj->is_boot_pinned_ && obj->symtab_ && obj->sym_count_ > 0)
+    {
+        u64 sym_span_end = (u64)(uintptr_t)obj->map_base_ + (u64)obj->map_span_;
+        u64 max_syms = (sym_span_end - (u64)(uintptr_t)obj->symtab_) / obj->syment_;
+        if (obj->sym_count_ > max_syms)
+            obj->sym_count_ = max_syms;
+    }
 }
 static struct dl_obj *alloc_dl_slot(void)
 {
@@ -380,6 +473,10 @@ void __libc_set_exec_phdrs(const void *phdr, u16 phnum)
     boot_exec_phdr__ = (const Elf64_Phdr *)phdr;
     boot_exec_phnum__ = phnum;
 }
+void __libc_set_secure(bool is_secure)
+{
+    is_aux_secure__ = is_secure;
+}
 static const Elf64_Sym *sym_at(const struct dl_obj *obj, u32 idx)
 {
     if (!obj->symtab_ || (obj->sym_count_ && idx >= obj->sym_count_))
@@ -395,9 +492,8 @@ static u64 match_sym_addr(const struct dl_obj *obj, const Elf64_Sym *sym, const 
     u8 vis = ELF64_ST_VISIBILITY(sym->st_other);
     if (bind == STB_LOCAL || vis >= 2)
         return 0;
-    if (!obj->strtab_ || (obj->strsz_ && sym->st_name >= obj->strsz_))
-        return 0;
-    if (strcmp(obj->strtab_ + sym->st_name, name) != 0)
+    const char *sname = dl_str_at(obj, sym->st_name);
+    if (!sname || strcmp(sname, name) != 0)
         return 0;
     return (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
 }
@@ -411,7 +507,9 @@ static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
         u32 symoffset = obj->gnu_hash_[1];
         u32 bloom_size = obj->gnu_hash_[2];
         u32 bloom_shift = obj->gnu_hash_[3];
-        if (nbuckets > 0 && bloom_size > 0)
+        u64 gh_hdr = 16ULL + ((u64)bloom_size * 8ULL) + ((u64)nbuckets * 4ULL);
+        if (nbuckets > 0 && bloom_size > 0 &&
+            is_dl_range_in_span(obj, (u64)(uintptr_t)obj->gnu_hash_, gh_hdr))
         {
             const u64 *bloom = (const u64 *)(const void *)((const u8 *)obj->gnu_hash_ + 16);
             const u32 *buckets = (const u32 *)(const void *)(bloom + bloom_size);
@@ -428,6 +526,9 @@ static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
             u32 h_cmp = h1 | 1U;
             while (symidx < obj->sym_count_)
             {
+                u64 coff = (u64)(symidx - symoffset) * 4ULL;
+                if (!is_dl_range_in_span(obj, (u64)(uintptr_t)chains + coff, 4ULL))
+                    break;
                 u32 cval = chains[symidx - symoffset];
                 if ((cval | 1U) == h_cmp)
                 {
@@ -447,7 +548,9 @@ static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
     {
         u32 nbucket = obj->sysv_hash_[0];
         u32 nchain = obj->sysv_hash_[1];
-        if (nbucket > 0 && nchain > 0)
+        u64 sh_bytes = 8ULL + ((u64)nbucket + (u64)nchain) * 4ULL;
+        if (nbucket > 0 && nchain > 0 &&
+            is_dl_range_in_span(obj, (u64)(uintptr_t)obj->sysv_hash_, sh_bytes))
         {
             const u32 *buckets = obj->sysv_hash_ + 2;
             const u32 *chains = buckets + nbucket;
@@ -588,9 +691,14 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
         {
             sym_addr = (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
         }
-        else if (sym && sym->st_name && obj->strtab_ && (!obj->strsz_ || sym->st_name < obj->strsz_))
+        else if (sym && sym->st_name)
         {
-            const char *sname = obj->strtab_ + sym->st_name;
+            const char *sname = dl_str_at(obj, sym->st_name);
+            if (!sname)
+            {
+                dl__set_error("dlopen: invalid symbol string", obj->name_);
+                return -1;
+            }
             sym_addr = resolve_sym_for_reloc(obj, sname);
             if (!sym_addr && type != R_X86_64_COPY && sym->st_shndx != 0)
                 sym_addr = (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
@@ -672,7 +780,7 @@ static bool dl_expand_origin(const char *seg, usize seg_len, const char *origin,
     out_dir[out_len] = '\0';
     return true;
 }
-static int dl_try_open_in_list(const char *list, const char *origin, bool allow_origin, const char *lib_name, char *out_path, usize cap)
+static int dl_try_open_in_list(const char *list, const char *origin, bool allow_origin, bool is_secure, const char *lib_name, char *out_path, usize cap)
 {
     if (!list || !list[0])
         return -1;
@@ -685,14 +793,19 @@ static int dl_try_open_in_list(const char *list, const char *origin, bool allow_
         bool ok = false;
         if (seg_len == 0)
         {
-            dir_buf[0] = '.';
-            dir_buf[1] = '\0';
-            ok = true;
+            if (!is_secure)
+            {
+                dir_buf[0] = '.';
+                dir_buf[1] = '\0';
+                ok = true;
+            }
         }
         else
         {
             ok = dl_expand_origin(p, seg_len, origin, allow_origin, dir_buf, sizeof(dir_buf));
         }
+        if (ok && is_secure && (dir_buf[0] != '/' || strstr(dir_buf, "..") != NULL))
+            ok = false;
         if (ok && dir_buf[0])
         {
             usize dlen = strlen(dir_buf);
@@ -723,40 +836,39 @@ static int open_so_file(const char *lib_name, const struct dl_obj *requester, ch
     }
     if (strlen(lib_name) >= 200 || strstr(lib_name, "..") != NULL)
         return -1;
-    bool is_priv = (getuid() != geteuid()) || (getgid() != getegid());
+    bool is_priv = is_aux_secure__ || (getuid() != geteuid()) || (getgid() != getegid());
     bool allow_origin = !is_priv;
     if (requester && requester->rpath_[0] && !requester->runpath_[0])
     {
-        int fd = dl_try_open_in_list(requester->rpath_, requester->dir_, allow_origin, lib_name, out_path, cap);
+        int fd = dl_try_open_in_list(requester->rpath_, requester->dir_, allow_origin, is_priv, lib_name, out_path, cap);
         if (fd >= 0)
             return fd;
     }
     const struct dl_obj *main_obj = dl_objs__[0].in_use_ ? &dl_objs__[0] : NULL;
     if (main_obj && main_obj != requester && main_obj->rpath_[0] && !main_obj->runpath_[0])
     {
-        int fd = dl_try_open_in_list(main_obj->rpath_, main_obj->dir_, allow_origin, lib_name, out_path, cap);
+        int fd = dl_try_open_in_list(main_obj->rpath_, main_obj->dir_, allow_origin, is_priv, lib_name, out_path, cap);
         if (fd >= 0)
             return fd;
     }
     const char *ld_path = is_priv ? NULL : getenv("LD_LIBRARY_PATH");
     if (ld_path && ld_path[0])
     {
-        int fd = dl_try_open_in_list(ld_path, NULL, false, lib_name, out_path, cap);
+        int fd = dl_try_open_in_list(ld_path, NULL, false, is_priv, lib_name, out_path, cap);
         if (fd >= 0)
             return fd;
     }
     if (requester && requester->runpath_[0])
     {
-        int fd = dl_try_open_in_list(requester->runpath_, requester->dir_, allow_origin, lib_name, out_path, cap);
+        int fd = dl_try_open_in_list(requester->runpath_, requester->dir_, allow_origin, is_priv, lib_name, out_path, cap);
         if (fd >= 0)
             return fd;
     }
     static const char *const prefixes__[] = {
         "/System/Libraries/",
         "/System/POSIX/Lib/",
-        "/System/Commands/",
-        "/"};
-    for (int i = 0; i < 4; i++)
+        "/System/Commands/"};
+    for (int i = 0; i < 3; i++)
     {
         snprintf(out_path, cap, "%s%s", prefixes__[i], lib_name);
         int fd = open(out_path, O_RDONLY);
@@ -876,8 +988,16 @@ static int apply_segment_protections(const struct dl_obj *obj)
         const Elf64_Phdr *ph = &obj->phdrs_[i];
         if (ph->p_type != PT_GNU_RELRO || ph->p_memsz == 0)
             continue;
-        u64 r_start = (obj->base_bias_ + ph->p_vaddr) & ~(DL_PAGE_SIZE - 1ULL);
-        u64 r_end = (obj->base_bias_ + ph->p_vaddr + ph->p_memsz) & ~(DL_PAGE_SIZE - 1ULL);
+        if (ph->p_vaddr > UINT64_MAX - ph->p_memsz)
+            continue;
+        u64 raw_start = obj->base_bias_ + ph->p_vaddr;
+        u64 raw_end = raw_start + ph->p_memsz;
+        if (raw_end < raw_start)
+            continue;
+        u64 r_start = (raw_start + DL_PAGE_SIZE - 1ULL) & ~(DL_PAGE_SIZE - 1ULL);
+        if ((raw_start & (DL_PAGE_SIZE - 1ULL)) == 0)
+            r_start = raw_start;
+        u64 r_end = raw_end & ~(DL_PAGE_SIZE - 1ULL);
         for (u64 p = r_start; p < r_end; p += DL_PAGE_SIZE)
         {
             if (p >= span_start && p < span_start + obj->map_span_)
@@ -904,7 +1024,7 @@ static int apply_segment_protections(const struct dl_obj *obj)
     free(page_perms);
     return res;
 }
-static int dl__load_locked(const char *lib_name, const struct dl_obj *requester, int flags, struct dl_obj **out_obj, struct dl_obj **init_queue, int *init_count, int init_cap, struct dl_obj **new_queue, int *new_count, int new_cap)
+static int dl__load_locked(const char *lib_name, const struct dl_obj *requester, int flags, struct dl_obj **out_obj, struct dl_obj **init_queue, int *init_count, int init_cap, struct dl_obj **new_queue, int *new_count, int new_cap, struct dl_obj **bumped_queue, int *bumped_count, int bumped_cap)
 {
     bool want_global = (flags & RTLD_GLOBAL) != 0;
     bool want_nodelete = (flags & RTLD_NODELETE) != 0;
@@ -913,7 +1033,11 @@ static int dl__load_locked(const char *lib_name, const struct dl_obj *requester,
     if (existing)
     {
         if (!is_noload)
+        {
             existing->refcount_++;
+            if (bumped_queue && bumped_count && *bumped_count < bumped_cap)
+                bumped_queue[(*bumped_count)++] = existing;
+        }
         if (want_global)
             existing->is_global_ = true;
         if (want_nodelete)
@@ -956,6 +1080,8 @@ static int dl__load_locked(const char *lib_name, const struct dl_obj *requester,
         {
             close(fd);
             existing->refcount_++;
+            if (bumped_queue && bumped_count && *bumped_count < bumped_cap)
+                bumped_queue[(*bumped_count)++] = existing;
             if (want_global)
                 existing->is_global_ = true;
             if (want_nodelete)
@@ -1065,12 +1191,11 @@ static int dl__load_locked(const char *lib_name, const struct dl_obj *requester,
         new_queue[(*new_count)++] = obj;
     for (int i = 0; i < obj->num_needed_offs_; i++)
     {
-        u64 off = obj->needed_offs_[i];
-        if (!obj->strtab_ || (obj->strsz_ && off >= obj->strsz_))
+        const char *dep_name = dl_str_at(obj, obj->needed_offs_[i]);
+        if (!dep_name || !dep_name[0])
             continue;
-        const char *dep_name = obj->strtab_ + off;
         struct dl_obj *dep = NULL;
-        if (dl__load_locked(dep_name, obj, flags, &dep, init_queue, init_count, init_cap, new_queue, new_count, new_cap) != 0)
+        if (dl__load_locked(dep_name, obj, flags, &dep, init_queue, init_count, init_cap, new_queue, new_count, new_cap, bumped_queue, bumped_count, bumped_cap) != 0)
             return -1;
         if (obj->num_deps_ < DL_MAX_DEPS)
             obj->deps_[obj->num_deps_++] = dep;
@@ -1169,12 +1294,19 @@ void *dlopen(const char *filename, int flags)
     }
     struct dl_obj *init_queue[DL_MAX_OBJS];
     struct dl_obj *new_queue[DL_MAX_OBJS];
+    struct dl_obj *bumped_queue[DL_MAX_OBJS];
     int init_count = 0;
     int new_count = 0;
+    int bumped_count = 0;
     struct dl_obj *obj = NULL;
-    int rc = dl__load_locked(filename, dl_objs__[0].in_use_ ? &dl_objs__[0] : NULL, flags, &obj, init_queue, &init_count, DL_MAX_OBJS, new_queue, &new_count, DL_MAX_OBJS);
+    int rc = dl__load_locked(filename, dl_objs__[0].in_use_ ? &dl_objs__[0] : NULL, flags, &obj, init_queue, &init_count, DL_MAX_OBJS, new_queue, &new_count, DL_MAX_OBJS, bumped_queue, &bumped_count, DL_MAX_OBJS);
     if (rc != 0)
     {
+        for (int i = bumped_count - 1; i >= 0; i--)
+        {
+            if (bumped_queue[i] && bumped_queue[i]->in_use_ && bumped_queue[i]->refcount_ > 1)
+                bumped_queue[i]->refcount_--;
+        }
         for (int i = new_count - 1; i >= 0; i--)
         {
             if (new_queue[i] && new_queue[i]->in_use_ && !new_queue[i]->is_boot_pinned_)
