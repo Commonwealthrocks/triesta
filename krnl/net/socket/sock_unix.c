@@ -1,5 +1,5 @@
 // sock_unix.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "sock_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -295,7 +295,7 @@ u64 sys_socketpair_handler(u64 arg1, u64 arg2, u64 arg3)
     ks0->unix_pair_ = ks1->unix_pair_ = pair;
     ks0->unix_side_ = 0;
     ks1->unix_side_ = 1;
-    int sv[2] = { -1, -1 };
+    int sv[2] = {-1, -1};
     int r0 = sock__alloc_fd(ks0, kargs.type_, &sv[0]);
     if (r0 < 0)
     {
@@ -308,7 +308,7 @@ u64 sys_socketpair_handler(u64 arg1, u64 arg2, u64 arg3)
     if (r1 < 0)
     {
         vfs__close(sv[0]);
-        mfree_kern(ks1);
+        unix__close(ks1);
         return (u64)r1;
     }
     if (uaccess__to_user(kargs.sv_, sv, sizeof(sv)) != 0)
