@@ -1,10 +1,11 @@
 // unistd_fd.c
-// last updated: 29/11/2026
+// last updated: 06/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -31,7 +32,17 @@ static bool is_abs_or_drive_path(const char *path)
     if (path[0] == '/' || path[0] == '\\')
         return true;
     bool is_alpha = (path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z');
-    return is_alpha && path[1] == ':';
+    if (is_alpha && path[1] == ':')
+        return true;
+    if (path[0] == '_')
+    {
+        int i = 1;
+        while (path[i] >= '0' && path[i] <= '9' && i < 10)
+            i++;
+        bool is_tier_alpha = (path[i] >= 'A' && path[i] <= 'Z') || (path[i] >= 'a' && path[i] <= 'z');
+        return i > 1 && is_tier_alpha && path[i + 1] == ':';
+    }
+    return false;
 }
 static int join_base_and_rel(const char *base, const char *rel, char *out_buf, usize out_sz)
 {
@@ -61,9 +72,14 @@ static void track_fd_open_path(int fd, const char *path)
 {
     if (fd < 0 || fd >= MAX_FD_PATH_SLOTS || !path || !path[0])
         return;
+    int saved_err = errno;
     char resolved[FD_PATH_BUF_MAX];
     bool ok = false;
-    if (is_abs_or_drive_path(path))
+    if (realpath(path, resolved))
+    {
+        ok = true;
+    }
+    else if (is_abs_or_drive_path(path))
     {
         usize plen = strlen(path);
         if (plen < sizeof(resolved))
@@ -78,6 +94,7 @@ static void track_fd_open_path(int fd, const char *path)
         if (getcwd(cwd, (int)sizeof(cwd)) && join_base_and_rel(cwd, path, resolved, sizeof(resolved)) == 0)
             ok = true;
     }
+    errno = saved_err;
     lock_fd_paths();
     if (ok)
     {
