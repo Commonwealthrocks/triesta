@@ -1,0 +1,5 @@
+NAME
+    sha256sum - compute and check SHA-256 message digests
+
+SYNOPSIS
+    sha256sum [-c] [-q] [--status] [file...]
