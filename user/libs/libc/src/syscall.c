@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include <sys/syscall.h>
 #include <triesta_types.h>
 #undef errno
@@ -26,14 +26,19 @@ i64 __syscall_keep_ret(i64 ret)
 i64 syscall0(i64 num)
 {
     i64 ret;
-    __asm__ __volatile__( "syscall" : "=a"(ret) : "a"(num) : "rcx", "r11", "memory");
+    register i64 z1 __asm__("rdi") = 0;
+    register i64 z2 __asm__("rsi") = 0;
+    register i64 z3 __asm__("rdx") = 0;
+    __asm__ __volatile__("syscall" : "=a"(ret) : "a"(num), "r"(z1), "r"(z2), "r"(z3) : "rcx", "r11", "memory");
     return ret;
 }
 i64 syscall1(i64 num, i64 arg1)
 {
     i64 ret;
     register i64 r_arg1 __asm__("rdi") = arg1;
-    __asm__ __volatile__( "syscall" : "=a"(ret) : "a"(num), "r"(r_arg1) : "rcx", "r11", "memory");
+    register i64 z2 __asm__("rsi") = 0;
+    register i64 z3 __asm__("rdx") = 0;
+    __asm__ __volatile__("syscall" : "=a"(ret) : "a"(num), "r"(r_arg1), "r"(z2), "r"(z3) : "rcx", "r11", "memory");
     return ret;
 }
 i64 syscall2(i64 num, i64 arg1, i64 arg2)
@@ -41,7 +46,8 @@ i64 syscall2(i64 num, i64 arg1, i64 arg2)
     i64 ret;
     register i64 r_arg1 __asm__("rdi") = arg1;
     register i64 r_arg2 __asm__("rsi") = arg2;
-    __asm__ __volatile__( "syscall" : "=a"(ret) : "a"(num), "r"(r_arg1), "r"(r_arg2) : "rcx", "r11", "memory");
+    register i64 z3 __asm__("rdx") = 0;
+    __asm__ __volatile__("syscall" : "=a"(ret) : "a"(num), "r"(r_arg1), "r"(r_arg2), "r"(z3) : "rcx", "r11", "memory");
     return ret;
 }
 i64 syscall3(i64 num, i64 arg1, i64 arg2, i64 arg3)
@@ -50,7 +56,7 @@ i64 syscall3(i64 num, i64 arg1, i64 arg2, i64 arg3)
     register i64 r_arg1 __asm__("rdi") = arg1;
     register i64 r_arg2 __asm__("rsi") = arg2;
     register i64 r_arg3 __asm__("rdx") = arg3;
-    __asm__ __volatile__( "syscall" : "=a"(ret) : "a"(num), "r"(r_arg1), "r"(r_arg2), "r"(r_arg3) : "rcx", "r11", "memory");
+    __asm__ __volatile__("syscall" : "=a"(ret) : "a"(num), "r"(r_arg1), "r"(r_arg2), "r"(r_arg3) : "rcx", "r11", "memory");
     return ret;
 }
 i64 syscall4(i64 num, i64 arg1, i64 arg2, i64 arg3, i64 arg4)
@@ -60,7 +66,7 @@ i64 syscall4(i64 num, i64 arg1, i64 arg2, i64 arg3, i64 arg4)
     register i64 r_arg2 __asm__("rsi") = arg2;
     register i64 r_arg3 __asm__("rdx") = arg3;
     register i64 r_arg4 __asm__("r10") = arg4;
-    __asm__ __volatile__( "syscall" : "=a"(ret) : "a"(num), "r"(r_arg1), "r"(r_arg2), "r"(r_arg3), "r"(r_arg4) : "rcx", "r11", "memory");
+    __asm__ __volatile__("syscall" : "=a"(ret) : "a"(num), "r"(r_arg1), "r"(r_arg2), "r"(r_arg3), "r"(r_arg4) : "rcx", "r11", "memory");
     return ret;
 }
 
