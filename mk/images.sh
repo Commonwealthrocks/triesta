@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 04/12/2026
+## last updated: 06/12/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -30,6 +30,7 @@ mk_ext2() {
     done
     chmod 1777 "$stg/tmp"
     cp -r base_fs/system/configuration/* "$stg/System/Configuration/"
+    ln -sf /proc/mounts "$stg/System/Configuration/mtab"
     cp -r base_fs/system/help/* "$stg/System/Help/"
     cp -r base_fs/system/tin32b/* "$stg/System/Libraries/tin32b/docs/"
     cp "$obj_dir/asi.elf" "$stg/System/asi.elf"
