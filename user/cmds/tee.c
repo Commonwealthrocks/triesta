@@ -1,5 +1,5 @@
 // tee.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -13,8 +13,8 @@ static void print_help(void)
 {
     static const char *const usage[] = {"tee [options] [file...]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-a, /a, /append", "append to files, do not overwrite"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-a, --append", "append to files, do not overwrite"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"tee", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -30,7 +30,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(arg, "-a") == 0 || cmd__match_slash_ci(arg, "a") || cmd__match_slash_ci(arg, "append"))
+        if (strcmp(arg, "-a") == 0 || strcmp(arg, "--append") == 0)
             is_append = true;
         else
         {
