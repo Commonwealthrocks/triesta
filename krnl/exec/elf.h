@@ -1,5 +1,5 @@
 // elf.h
-// last updated: 13/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 #define EI_NIDENT 16
@@ -149,9 +149,13 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
 void elf__exec_cache_inval_path(const char *path);
 void elf__exec_cache_inval_ino(u32 dev, u32 ino);
 void elf__exec_cache_inval_dev(u32 dev);
+int elf__exec_cache_shrink(int max_pages);
+u64 elf__exec_cache_pages(void);
 void elf__dyn_cache_inval_path(const char *path);
 void elf__dyn_cache_inval_ino(u32 dev, u32 ino);
 void elf__dyn_cache_inval_dev(u32 dev);
+int elf__dyn_cache_shrink(int max_pages);
+u64 elf__dyn_cache_pages(void);
 void posix__hash_cache_inval_ino(u32 dev, u32 ino);
 void posix__hash_cache_inval_dev(u32 dev);
 
