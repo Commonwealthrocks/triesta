@@ -1,5 +1,5 @@
 // xhci.c
-// last updated: 26/11/2026
+// last updated: 13/12/2026
 #include "xhci.h"
 #include "blkdev.h"
 #include "keyboard.h"
@@ -346,8 +346,9 @@ static int usb__blk_read(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig)
     spin_unlock_irqrestore(&d->ctrl_->lock_, flags);
     return 0;
 }
-static int usb__blk_write(void *ctx, u64 lba, u32 cnt, const u8 *buf)
+static int usb__blk_write(void *ctx, u64 lba, u32 cnt, const u8 *buf, bool is_contig)
 {
+    (void)is_contig;
     struct xhci_usb_dev *d = (struct xhci_usb_dev *)ctx;
     if (!d || !buf || lba + cnt < lba || lba + cnt > d->sectors_)
         return -err_inval;
