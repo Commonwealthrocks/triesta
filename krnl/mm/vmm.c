@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "vmm.h"
 #include "pmm.h"
 #include "arch/smp.h"
@@ -86,6 +86,7 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
             return 0;
         }
         memset(new_pdpt, 0, PAGE_SIZE);
+        new_pml4[i] = ((u64)new_pdpt & PTE_ADDR_MASK) | (parent_pml4[i] & ~PTE_ADDR_MASK);
         int start_j = 0;
         if (i == 0)
         {
@@ -105,6 +106,7 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
                 return 0;
             }
             memset(new_pd, 0, PAGE_SIZE);
+            new_pdpt[j] = ((u64)new_pd & PTE_ADDR_MASK) | (old_pdpt[j] & ~PTE_ADDR_MASK);
             for (int k = 0; k < 512; k++)
             {
                 if (!(old_pd[k] & PAGE_PRESENT))
@@ -122,6 +124,7 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
                     return 0;
                 }
                 memset(new_pt, 0, PAGE_SIZE);
+                new_pd[k] = ((u64)new_pt & PTE_ADDR_MASK) | (old_pd[k] & ~PTE_ADDR_MASK);
                 for (int l = 0; l < 512; l++)
                 {
                     if (!(old_pt[l] & PAGE_PRESENT))
@@ -153,11 +156,8 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
                         new_pt[l] = pte;
                     }
                 }
-                new_pd[k] = ((u64)new_pt & PTE_ADDR_MASK) | (old_pd[k] & ~PTE_ADDR_MASK);
             }
-            new_pdpt[j] = ((u64)new_pd & PTE_ADDR_MASK) | (old_pdpt[j] & ~PTE_ADDR_MASK);
         }
-        new_pml4[i] = ((u64)new_pdpt & PTE_ADDR_MASK) | (parent_pml4[i] & ~PTE_ADDR_MASK);
     }
     u64 cr3;
     __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
