@@ -24,21 +24,21 @@ static bool is_valid_user_handler(void (*handler)(int))
     u64 addr = (u64)handler;
     if (addr == 0 || addr == 1)
         return true;
-    return (addr >= 0x400000000ULL && addr < 0x0000800000000000ULL);
+    return (addr >= 0x400000000ULL && addr < 0x8000000000ULL);
 }
 static bool is_valid_user_restorer(void (*restorer)(void))
 {
     u64 addr = (u64)restorer;
     if (addr == 0)
         return true;
-    return (addr >= 0x400000000ULL && addr < 0x0000800000000000ULL);
+    return (addr >= 0x400000000ULL && addr < 0x8000000000ULL);
 }
 int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void (*handler)(int))
 {
     if (!task || !frame || sig <= 0 || sig >= 32)
         return 0;
     u64 h_addr = (u64)handler;
-    if (h_addr < 0x400000000ULL || h_addr >= 0x0000800000000000ULL)
+    if (h_addr < 0x400000000ULL || h_addr >= 0x8000000000ULL)
         return 0;
     u64 old_rip = (is_irq == 2) ? frame[17] : (is_irq ? frame[15] : frame[13]);
     u64 old_rflags = (is_irq == 2) ? frame[19] : (is_irq ? frame[17] : frame[14]);
@@ -98,6 +98,7 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
         task->blocked_signals_ |=
             (task->sig_action_masks_[sig] | (1U << sig)) &
             ~((1U << 9) | (1U << 19));
+        task->sig_depth_++;
         if (is_irq == 2)
         {
             frame[20] = new_sp;
@@ -123,6 +124,9 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
     u64 new_sp = old_rsp - sizeof(u64);
     if (uaccess__to_user((void *)new_sp, &old_rip, sizeof(u64)) == 0)
     {
+        task->blocked_signals_ |=
+            (task->sig_action_masks_[sig] | (1U << sig)) &
+            ~((1U << 9) | (1U << 19));
         if (is_irq == 2)
         {
             frame[20] = new_sp;
@@ -242,7 +246,8 @@ u64 sys_sigreturn_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg1;
     (void)arg2;
     (void)arg3;
-    if (!cur_task || !cur_task->is_ring3_ || !cur_task->syscall_frame_)
+    if (!cur_task || !cur_task->is_ring3_ || !cur_task->syscall_frame_ ||
+        cur_task->sig_depth_ <= 0)
         return (u64)-err_inval;
     u64 *frame = cur_task->syscall_frame_;
     u64 user_sp = frame[15];
@@ -252,9 +257,10 @@ u64 sys_sigreturn_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sig_ucontext uctx;
     if (uaccess__from_user(&uctx, (const void *)user_sp, sizeof(uctx)) != 0)
         return (u64)-err_fault;
-    if (uctx.rip_ < 0x400000000ULL || uctx.rip_ >= 0x0000800000000000ULL ||
+    if (uctx.rip_ < 0x400000000ULL || uctx.rip_ >= 0x8000000000ULL ||
         uctx.rsp_ < 0x400000000ULL || uctx.rsp_ > 0x8000000000ULL)
         return (u64)-err_fault;
+    cur_task->sig_depth_--;
     frame[0] = uctx.r15_;
     frame[1] = uctx.r14_;
     frame[2] = uctx.r13_;
@@ -291,7 +297,7 @@ void syscall__check_sigs(u64 *rbp)
             continue;
         if (s == 9 || (handler == 0 && is_sig_fatal_default(s)))
             task__terminate_cur(128 + s, s);
-        if ((u64)handler < 0x400000000ULL || (u64)handler >= 0x0000800000000000ULL)
+        if ((u64)handler < 0x400000000ULL || (u64)handler >= 0x8000000000ULL)
             continue;
         sig__deliver_frame(cur_task, rbp, 0, s, handler);
         break;
