@@ -1,5 +1,5 @@
 // tcp_core.c
-// last updated: 17/12/2026
+// last updated: 22/12/2026
 #include "tcp_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -196,6 +196,34 @@ void tcp__poll_sock__(struct tcp_socket *sock)
     }
     int available = (sock->tx_tail_ - sock->tx_nxt_ + TCP_TX_BUF_SIZE) %
                     TCP_TX_BUF_SIZE;
+    if (sock->remote_window_ > 0)
+    {
+        sock->persist_probes_ = 0;
+        sock->last_persist_time_ = 0;
+    }
+    else if (available > 0 && unacked == 0)
+    {
+        if (sock->last_persist_time_ == 0)
+            sock->last_persist_time_ = timer_ticks__;
+        else if ((timer_ticks__ - sock->last_persist_time_) > 250ULL)
+        {
+            if (sock->persist_probes_ >= 10)
+            {
+                sock->so_error_ = err_timedout;
+                sock->state_ = _tcp_closed;
+                if (sock->is_orphaned_)
+                    sock->is_in_use_ = false;
+                return;
+            }
+            int avail_rx = sock->rx_head_ - sock->rx_tail_ - 1;
+            if (avail_rx < 0)
+                avail_rx += TCP_RX_BUF_SIZE;
+            // zero-window persist probe with seq_num - 1
+            tcp__send_raw(sock->local_ip_, sock->remote_ip_, sock->local_port_, sock->remote_port_, sock->seq_num_ - 1U, sock->ack_num_, (u16)avail_rx, TCP_ACK, 0, 0);
+            sock->persist_probes_++;
+            sock->last_persist_time_ = timer_ticks__;
+        }
+    }
     if (available > 0 && unacked < sock->remote_window_)
     {
         u8 *chunk = (u8 *)malloc_kern(1460);
@@ -278,7 +306,7 @@ void tcp__poll_all(void)
             continue;
         if (tcp_sockets__[i].state_ == _tcp_established || tcp_sockets__[i].state_ == _tcp_close_wait || tcp_sockets__[i].state_ == _tcp_fin_wait_1)
             tcp__poll_sock__(&tcp_sockets__[i]);
-        else if (tcp_sockets__[i].state_ == _tcp_last_ack)
+        else if (tcp_sockets__[i].state_ == _tcp_last_ack || tcp_sockets__[i].state_ == _tcp_closing)
         {
             if ((timer_ticks__ - tcp_sockets__[i].last_tx_time_) > 200)
             {
@@ -295,6 +323,21 @@ void tcp__poll_all(void)
                 if (!tcp__send_seg(&tcp_sockets__[i], TCP_FIN | TCP_ACK, 0, 0))
                     tcp_sockets__[i].seq_num_++;
                 tcp_sockets__[i].last_tx_time_ = timer_ticks__;
+            }
+        }
+        else if (tcp_sockets__[i].state_ == _tcp_fin_wait_2)
+        {
+            u64 fw2_lim = tcp_sockets__[i].is_orphaned_ ? 3000ULL : 15000ULL;
+            if ((timer_ticks__ - tcp_sockets__[i].last_tx_time_) > fw2_lim)
+            {
+                tcp_sockets__[i].so_error_ = err_timedout;
+                tcp_sockets__[i].state_ = _tcp_closed;
+                if ((tcp_sockets__[i].parent_listener_ >= 0 && !tcp_sockets__[i].is_accepted_) ||
+                    tcp_sockets__[i].is_orphaned_)
+                {
+                    tcp_sockets__[i].is_in_use_ = false;
+                    tcp_sockets__[i].parent_listener_ = -1;
+                }
             }
         }
         else if (tcp_sockets__[i].state_ == _tcp_syn_sent)
