@@ -71,12 +71,20 @@ __attribute__((section(".text.entry"))) void kernel_main(void)
     }
     else
     {
-        for (int d = 4; d < BLKDEV_MAX && fs_ok != 0; d++)
+        for (int pass = 0; pass < 2 && fs_ok != 0; pass++)
         {
-            if (blk__fetch_dev(d) && vfs__mount("/", d, &ext2_fs_ops__) == 0)
+            for (int d = 0; d < BLKDEV_MAX && fs_ok != 0; d++)
             {
-                fs_ok = 0;
-                serial__puts("kernel: mounted ext2 on / (blkdev)\n");
+                const struct blk_dev *bd = blk__fetch_dev(d);
+                if (!bd || bd->is_part_ != (pass == 0))
+                    continue;
+                if (vfs__mount("/", d, &ext2_fs_ops__) == 0)
+                {
+                    fs_ok = 0;
+                    serial__puts("kernel: mounted ext2 on / (");
+                    serial__puts(bd->name_);
+                    serial__puts(")\n");
+                }
             }
         }
         if (fs_ok != 0 && vfs__mount("/", 1, &fat32_fs_ops__) == 0)
