@@ -1,5 +1,5 @@
 // grep.c
-// last updated: 12/12/2026
+// last updated: 22/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -151,16 +151,20 @@ static int grp_re_atom_len(const char *p)
     }
     return 1;
 }
-static const char *grp_re_here(const char *pat, const char *s, bool is_nocase, bool is_ere)
+#define GREP_RE_MAX_STEPS 200000U
+static const char *grp_re_here(const char *pat, const char *s, bool is_nocase, bool is_ere, u32 *steps)
 {
+    if (*steps >= GREP_RE_MAX_STEPS)
+        return NULL;
+    (*steps)++;
     if (pat[0] == '\0')
         return s;
     if (pat[0] == '$' && pat[1] == '\0')
         return (*s == '\0') ? s : NULL;
     if (is_ere && (pat[0] == '(' || pat[0] == ')'))
-        return grp_re_here(pat + 1, s, is_nocase, is_ere);
+        return grp_re_here(pat + 1, s, is_nocase, is_ere, steps);
     if (!is_ere && pat[0] == '\\' && (pat[1] == '(' || pat[1] == ')'))
-        return grp_re_here(pat + 2, s, is_nocase, is_ere);
+        return grp_re_here(pat + 2, s, is_nocase, is_ere, steps);
     int alen = grp_re_atom_len(pat);
     char q = pat[alen];
     bool is_q = (q == '*') || (is_ere && (q == '+' || q == '?'));
@@ -174,11 +178,11 @@ static const char *grp_re_here(const char *pat, const char *s, bool is_nocase, b
             int st = 0;
             if (*s && is_re_atom(pat, *s, is_nocase, &st))
             {
-                const char *r = grp_re_here(rest, s + 1, is_nocase, is_ere);
+                const char *r = grp_re_here(rest, s + 1, is_nocase, is_ere, steps);
                 if (r)
                     return r;
             }
-            return grp_re_here(rest, s, is_nocase, is_ere);
+            return grp_re_here(rest, s, is_nocase, is_ere, steps);
         }
         int min_cnt = (kind == '+') ? 1 : 0;
         const char *cur = s;
@@ -189,9 +193,9 @@ static const char *grp_re_here(const char *pat, const char *s, bool is_nocase, b
             cur++;
             cnt++;
         }
-        while (cnt >= min_cnt)
+        while (cnt >= min_cnt && *steps < GREP_RE_MAX_STEPS)
         {
-            const char *r = grp_re_here(rest, cur, is_nocase, is_ere);
+            const char *r = grp_re_here(rest, cur, is_nocase, is_ere, steps);
             if (r)
                 return r;
             if (cnt == 0)
@@ -204,13 +208,14 @@ static const char *grp_re_here(const char *pat, const char *s, bool is_nocase, b
     int step = 0;
     if (!*s || !is_re_atom(pat, *s, is_nocase, &step))
         return NULL;
-    return grp_re_here(pat + step, s + 1, is_nocase, is_ere);
+    return grp_re_here(pat + step, s + 1, is_nocase, is_ere, steps);
 }
 static char *grp_re_branch(const char *pat, const char *line, bool is_nocase, bool is_ere, int *out_len)
 {
+    u32 steps = 0;
     if (pat[0] == '^')
     {
-        const char *end = grp_re_here(pat + 1, line, is_nocase, is_ere);
+        const char *end = grp_re_here(pat + 1, line, is_nocase, is_ere, &steps);
         if (end)
         {
             *out_len = (int)(end - line);
@@ -218,9 +223,9 @@ static char *grp_re_branch(const char *pat, const char *line, bool is_nocase, bo
         }
         return NULL;
     }
-    for (const char *s = line;; s++)
+    for (const char *s = line; steps < GREP_RE_MAX_STEPS; s++)
     {
-        const char *end = grp_re_here(pat, s, is_nocase, is_ere);
+        const char *end = grp_re_here(pat, s, is_nocase, is_ere, &steps);
         if (end)
         {
             *out_len = (int)(end - s);
