@@ -1,0 +1,11 @@
+NAME
+    rm, del, erase - remove files or directories
+
+SYNOPSIS
+    rm [options] <target...>
+
+OPTIONS
+    -r, -R, /s      Remove directories recursively
+    -f, /f          Ignore missing files
+    -h, /?, --help  Show usage information
+
