@@ -37,6 +37,8 @@ __attribute__((section(".text.entry"))) void kernel_main(void)
     cpu__init_features();
     extern int acpi__init(void);
     acpi__init();
+    extern void ioapic__init(void);
+    ioapic__init();
     extern void smp__init(void);
     smp__init();
     extern void tsc__init(void);
