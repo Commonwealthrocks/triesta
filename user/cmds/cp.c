@@ -1,5 +1,5 @@
 // cp.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -156,23 +156,15 @@ static int copy_entry(const char *src, const char *dst, bool is_recursive, bool 
         cmd__walk_leave(&cp_guard__);
         return 0;
     }
-    struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
+    int count = 0;
+    struct tin_dirent *entries = cmd__alloc_readdir("cp", src, 256, &count, NULL);
     if (!entries)
     {
-        cmd__err_errno_line("cp", ENOMEM, "failed to allocate directory buffer for '%s'", src);
         cmd__walk_leave(&cp_guard__);
         return 1;
     }
-    int count = triesta_readdir(src, entries, 1024);
-    if (count < 0)
-    {
-        free(entries);
-        cmd__walk_leave(&cp_guard__);
-        cmd__err_errno_line("cp", errno, "failed to read directory '%s'", src);
-        return 1;
-    }
-    char src_path[512];
-    char dst_path[512];
+    char src_path[PATH_MAX];
+    char dst_path[PATH_MAX];
     int errs = 0;
     for (int i = 0; i < count; i++)
     {
@@ -204,7 +196,12 @@ int main(int argc, char **argv)
     bool is_force = false;
     bool is_preserve = false;
     bool end_opts = false;
-    const char *targets[128];
+    const char **targets = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!targets)
+    {
+        cmd__err_errno("cp", ENOMEM, "out of memory");
+        return 1;
+    }
     int num_targets = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -277,11 +274,11 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (num_targets < 128)
-            targets[num_targets++] = a;
+        targets[num_targets++] = a;
     }
     if (num_targets < 2)
     {
+        free(targets);
         cmd__usage_err("cp", "missing file operand");
         return 1;
     }
@@ -292,13 +289,14 @@ int main(int argc, char **argv)
     if (num_targets > 2 && !is_dst_dir)
     {
         cmd__err("cp", "target '%s' is not a directory", dst);
+        free(targets);
         return 1;
     }
     int errs = 0;
     for (int s = 0; s < num_targets - 1; s++)
     {
         const char *src = targets[s];
-        char final_dst[256];
+        char final_dst[PATH_MAX];
         if (is_dst_dir)
             cmd__join_path(final_dst, sizeof(final_dst), dst, fetch_basename(src));
         else
@@ -306,6 +304,7 @@ int main(int argc, char **argv)
         if (copy_entry(src, final_dst, is_recursive, is_verbose, is_preserve) != 0)
             errs++;
     }
+    free(targets);
     if (errs == 0)
         return 0;
     return 1;
