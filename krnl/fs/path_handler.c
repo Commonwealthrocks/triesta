@@ -1,5 +1,5 @@
 // path_handler.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
@@ -629,18 +629,32 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
             return path__apply_posix_aliases(out_path, out_sz);
         }
     }
-    char *scratch = (char *)malloc_kern((usize)VFS_PATH_MAX * 3U);
-    if (!scratch)
+    if (!has_drv && in_path[0] == '\0')
     {
+        out_path[0] = '\0';
+        return -err_noent;
+    }
+    char *work = vfs__path_alloc();
+    char *before = vfs__path_alloc();
+    char *combined = 0;
+    if (!work || !before)
+    {
+        vfs__path_free(work);
+        vfs__path_free(before);
         out_path[0] = '\0';
         return -err_nomem;
     }
-    char *combined = scratch;
-    char *work = scratch + VFS_PATH_MAX;
-    char *before = scratch + (VFS_PATH_MAX * 2);
     const char *path_to_norm = in_path;
     if (has_drv)
     {
+        combined = vfs__path_alloc();
+        if (!combined)
+        {
+            vfs__path_free(work);
+            vfs__path_free(before);
+            out_path[0] = '\0';
+            return -err_nomem;
+        }
         const char *tail = in_path + pfx_len;
         char drv_mp[VFS_MOUNT_PATH_MAX];
         if (vfs__resolve_drive(drv_label, drv_mp, (int)sizeof(drv_mp)) != 0)
@@ -655,12 +669,16 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
             int jrc = path__join_buf(sentinel, tail, combined, VFS_PATH_MAX);
             if (jrc < 0)
             {
-                mfree_kern(scratch);
+                vfs__path_free(combined);
+                vfs__path_free(work);
+                vfs__path_free(before);
                 out_path[0] = '\0';
                 return jrc;
             }
             int rn = path__norm(combined, out_path, out_sz);
-            mfree_kern(scratch);
+            vfs__path_free(combined);
+            vfs__path_free(work);
+            vfs__path_free(before);
             return rn;
         }
         int jrc = 0;
@@ -679,33 +697,41 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
         }
         if (jrc < 0)
         {
-            mfree_kern(scratch);
+            vfs__path_free(combined);
+            vfs__path_free(work);
+            vfs__path_free(before);
             out_path[0] = '\0';
             return jrc;
         }
         path_to_norm = combined;
     }
-    else if (in_path[0] != '/' && in_path[0] != '\0')
+    else if (in_path[0] != '/')
     {
+        combined = vfs__path_alloc();
+        if (!combined)
+        {
+            vfs__path_free(work);
+            vfs__path_free(before);
+            out_path[0] = '\0';
+            return -err_nomem;
+        }
         int jrc = path__join_buf((cwd && cwd[0]) ? cwd : "/", in_path, combined, VFS_PATH_MAX);
         if (jrc < 0)
         {
-            mfree_kern(scratch);
+            vfs__path_free(combined);
+            vfs__path_free(work);
+            vfs__path_free(before);
             out_path[0] = '\0';
             return jrc;
         }
         path_to_norm = combined;
     }
-    else if (in_path[0] == '\0')
-    {
-        mfree_kern(scratch);
-        out_path[0] = '\0';
-        return -err_noent;
-    }
     int nrc = path__norm(path_to_norm, work, VFS_PATH_MAX);
+    vfs__path_free(combined);
     if (nrc < 0)
     {
-        mfree_kern(scratch);
+        vfs__path_free(work);
+        vfs__path_free(before);
         out_path[0] = '\0';
         return nrc;
     }
@@ -715,7 +741,8 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
         int arc = path__apply_posix_aliases(work, VFS_PATH_MAX);
         if (arc < 0)
         {
-            mfree_kern(scratch);
+            vfs__path_free(work);
+            vfs__path_free(before);
             out_path[0] = '\0';
             return arc;
         }
@@ -724,7 +751,8 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
             break;
     }
     int rc = path__norm(work, out_path, out_sz);
-    mfree_kern(scratch);
+    vfs__path_free(work);
+    vfs__path_free(before);
     return rc;
 }
 
