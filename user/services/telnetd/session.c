@@ -1,5 +1,5 @@
 // session.c
-// last updated: 25/11/2026
+// last updated: 20/12/2026
 #include "telnetd.h"
 #include <ini.h>
 void telnet__run_session(int client_sock, const char *username, int uid)
@@ -35,15 +35,42 @@ void telnet__run_session(int client_sock, const char *username, int uid)
         return;
     }
     fcntl(master_fd, F_SETFD, FD_CLOEXEC);
+    int save0 = fcntl(0, F_DUPFD_CLOEXEC, 64);
+    int save1 = fcntl(1, F_DUPFD_CLOEXEC, 64);
+    int save2 = fcntl(2, F_DUPFD_CLOEXEC, 64);
     dup2(slave_fd, 0);
     dup2(slave_fd, 1);
     dup2(slave_fd, 2);
     char cmdline[64];
     snprintf(cmdline, sizeof(cmdline), "shell -u %s", username);
     int child_pid = spawn("/System/shell.elf", cmdline);
-    dup2(-1, 0);
-    dup2(-1, 1);
-    dup2(-1, 2);
+    if (save0 >= 0)
+    {
+        dup2(save0, 0);
+        close(save0);
+    }
+    else
+    {
+        close(0);
+    }
+    if (save1 >= 0)
+    {
+        dup2(save1, 1);
+        close(save1);
+    }
+    else
+    {
+        close(1);
+    }
+    if (save2 >= 0)
+    {
+        dup2(save2, 2);
+        close(save2);
+    }
+    else
+    {
+        close(2);
+    }
     close(slave_fd);
     if (child_pid <= 0)
     {
