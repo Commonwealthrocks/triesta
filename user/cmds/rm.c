@@ -1,5 +1,5 @@
 // rm.c
-// last updated: 17/11/2026
+// last updated: 20/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +14,7 @@ static int rm_target(const char *path, bool is_recursive, bool is_force)
         return 1;
     }
     struct stat st;
-    if (stat(path, &st) != 0)
+    if (lstat(path, &st) != 0)
     {
         if (!is_force)
         {
@@ -40,7 +40,11 @@ static int rm_target(const char *path, bool is_recursive, bool is_force)
                     continue;
                 char subpath[256];
                 int plen = (int)strlen(path);
-                bool need_slash = (plen > 0 && path[plen - 1] != '/' && path[plen - 1] != '\\'); snprintf(subpath, sizeof(subpath), "%s%s%s", path, need_slash ? "/" : "", entries[i].name); rm_target(subpath, is_recursive, is_force); } }
+                bool need_slash = (plen > 0 && path[plen - 1] != '/' && path[plen - 1] != '\\');
+                snprintf(subpath, sizeof(subpath), "%s%s%s", path, need_slash ? "/" : "", entries[i].name);
+                rm_target(subpath, is_recursive, is_force);
+            }
+        }
         // in this OS filesystem, unlink removes files and directories
         if (unlink(path) != 0 && !is_force)
         {
@@ -93,7 +97,6 @@ int main(int argc, char **argv)
             if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "-R") == 0 || strcmp(argv[i], "/s") == 0 || strcmp(argv[i], "/S") == 0 || strcmp(argv[i], "/r") == 0 || strcmp(argv[i], "/R") == 0 || strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "/f") == 0 || strcmp(argv[i], "/F") == 0)
                 continue;
         }
-        // support comma-separated targets if passed (e.g. del file1,file2)
         char arg_buf[256];
         int ai = 0;
         const char *p = argv[i];
