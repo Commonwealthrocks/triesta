@@ -1,10 +1,11 @@
 // sys_time.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "arch/tsc.h"
 #include "core/io.h"
+#include "core/lock.h"
 #include "core/serial.h"
 #include "core/task.h"
 #include "fs/vfs.h"
@@ -43,8 +44,11 @@ static inline bool is_leap_year(int y)
 {
     return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
 }
+static smp_spinlock_t rtc_lock__ = SMP_SPINLOCK_INIT;
 static void rtc_read_utc(struct rtc_raw_time *out)
 {
+    irq_flags_t rflags;
+    spin_lock_irqsave(&rtc_lock__, &rflags);
     struct rtc_raw_time last;
     while (is_rtc_updating())
     {
@@ -71,6 +75,7 @@ static void rtc_read_utc(struct rtc_raw_time *out)
         out->century_ = fetch_rtc_reg(0x32);
     } while ((last.second_ != out->second_) || (last.minute_ != out->minute_) || (last.hour_ != out->hour_) || (last.day_ != out->day_) || (last.month_ != out->month_) || (last.year_ != out->year_) || (last.century_ != out->century_));
     u8 reg_b = fetch_rtc_reg(0x0B);
+    spin_unlock_irqrestore(&rtc_lock__, rflags);
     if (!(reg_b & 0x04))
     {
         out->second_ = (u8)((out->second_ & 0x0F) + ((out->second_ / 16) * 10));
@@ -98,8 +103,9 @@ u64 sys_time_handler(u64 arg1, u64 arg2, u64 arg3)
 static u64 fetch_boot_epoch_secs(void)
 {
     static u64 cached_boot_epoch__ = 0;
-    if (cached_boot_epoch__ != 0)
-        return cached_boot_epoch__;
+    u64 cached = __atomic_load_n(&cached_boot_epoch__, __ATOMIC_ACQUIRE);
+    if (cached != 0)
+        return cached;
     struct rtc_raw_time t;
     rtc_read_utc(&t);
     int full_year = (int)t.century_ * 100 + (int)t.year_;
@@ -119,8 +125,9 @@ static u64 fetch_boot_epoch_secs(void)
         days += (u64)(t.day_ - 1);
     u64 secs = days * 86400ULL + (u64)t.hour_ * 3600ULL + (u64)t.minute_ * 60ULL + t.second_;
     u64 current_sec_offset = tsc__fetch_ns() / 1000000000ULL;
-    cached_boot_epoch__ = (secs >= current_sec_offset) ? (secs - current_sec_offset) : secs;
-    return cached_boot_epoch__;
+    u64 base = (secs >= current_sec_offset) ? (secs - current_sec_offset) : secs;
+    __atomic_store_n(&cached_boot_epoch__, base, __ATOMIC_RELEASE);
+    return base;
 }
 u64 sys_time__fetch_boot_epoch_secs(void)
 {
@@ -169,6 +176,7 @@ u64 sys_nanosleep_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 max_sec = ((~0ULL) - 999999999ULL) / 1000000000ULL;
     u64 sec = ((u64)req.tv_sec_ > max_sec) ? max_sec : (u64)req.tv_sec_;
     u64 total_ns = (sec * 1000000000ULL) + (u64)req.tv_nsec_;
+    u64 start_ns = tsc__fetch_ns();
     if (total_ns < 4000000ULL)
     {
         tsc__delay_ns(total_ns);
@@ -179,7 +187,19 @@ u64 sys_nanosleep_handler(u64 arg1, u64 arg2, u64 arg3)
         u32 ms = (ms64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)ms64;
         task__sleep(ms);
         if (cur_task && task__pending_unblocked(cur_task))
+        {
+            if (user_rem)
+            {
+                u64 elapsed = tsc__fetch_ns() - start_ns;
+                u64 rem = (total_ns > elapsed) ? (total_ns - elapsed) : 0ULL;
+                struct kernel_timespec rem_ts;
+                rem_ts.tv_sec_ = (i64)(rem / 1000000000ULL);
+                rem_ts.tv_nsec_ = (i64)(rem % 1000000000ULL);
+                if (uaccess__to_user(user_rem, &rem_ts, sizeof(rem_ts)) != 0)
+                    return (u64)-err_fault;
+            }
             return (u64)-err_intr;
+        }
         u64 rem_ns = total_ns % 1000000ULL;
         if (rem_ns > 0 && ms64 <= 0xFFFFFFFFULL)
             tsc__delay_ns(rem_ns);
@@ -187,7 +207,8 @@ u64 sys_nanosleep_handler(u64 arg1, u64 arg2, u64 arg3)
     if (user_rem)
     {
         struct kernel_timespec zero_rem = {0, 0};
-        uaccess__to_user(user_rem, &zero_rem, sizeof(zero_rem));
+        if (uaccess__to_user(user_rem, &zero_rem, sizeof(zero_rem)) != 0)
+            return (u64)-err_fault;
     }
     return 0;
 }
@@ -195,7 +216,8 @@ u64 sys_sleep_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
-    task__sleep((u32)arg1);
+    u32 ms = (arg1 > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)arg1;
+    task__sleep(ms);
     return 0;
 }
 struct tz_parse_ctx
@@ -333,7 +355,7 @@ void rtc__fetch_info(u32 out_info[8])
                 local_month = 12;
                 local_year--;
             }
-            int max_d = days_in_month__[local_month];
+            int max_d = (local_month >= 1 && local_month <= 12) ? days_in_month__[local_month] : 31;
             if (local_month == 2 && is_leap_year(local_year))
                 max_d = 29;
             local_day = max_d;
