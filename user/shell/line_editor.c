@@ -1,5 +1,5 @@
 // line_editor.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -21,6 +21,12 @@ void shell__restore_termios(void)
     }
     if (!isatty(0))
         return;
+    if (is_shell_interactive__)
+    {
+        pid_t pg = getpgrp();
+        if (pg > 1 && tcgetpgrp(0) != pg)
+            tcsetpgrp(0, pg);
+    }
     int fl = fcntl(0, F_GETFL);
     if (fl >= 0 && (fl & O_NONBLOCK))
         fcntl(0, F_SETFL, fl & ~O_NONBLOCK);
@@ -187,6 +193,7 @@ static int editor__read_raw_byte(void)
         return (u8)probe_pushback__[probe_pb_head__++];
     probe_pb_head__ = 0;
     probe_pb_tail__ = 0;
+    bool did_reclaim_pgrp = false;
     for (;;)
     {
         u8 ch = 0;
@@ -201,6 +208,15 @@ static int editor__read_raw_byte(void)
             if (fl >= 0 && (fl & O_NONBLOCK))
             {
                 fcntl(0, F_SETFL, fl & ~O_NONBLOCK);
+                continue;
+            }
+        }
+        if (r < 0 && errno == EIO && !did_reclaim_pgrp && is_shell_interactive__ && isatty(0))
+        {
+            pid_t pg = getpgrp();
+            if (pg > 1 && tcsetpgrp(0, pg) == 0)
+            {
+                did_reclaim_pgrp = true;
                 continue;
             }
         }
