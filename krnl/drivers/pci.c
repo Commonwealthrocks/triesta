@@ -1,9 +1,12 @@
 // pci.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "pci.h"
+#include "ahci.h"
+#include "ata.h"
+#include "blkdev.h"
+#include "e1000.h"
+#include "nvme.h"
 #include "core/io.h"
-#include "drivers/ata.h"
-#include "drivers/e1000.h"
 #include "drivers/terminal.h"
 u32 pci__fetch_cfg32(u8 bus, u8 slot, u8 func, u8 off)
 {
@@ -16,8 +19,108 @@ u16 pci__fetch_cfg16(u8 bus, u8 slot, u8 func, u8 off)
     u32 v = pci__fetch_cfg32(bus, slot, func, off);
     return (u16)((v >> ((off & 2) * 8)) & 0xFFFFU);
 }
+u8 pci__fetch_cfg8(u8 bus, u8 slot, u8 func, u8 off)
+{
+    u32 v = pci__fetch_cfg32(bus, slot, func, off);
+    return (u8)((v >> ((off & 3) * 8)) & 0xFFU);
+}
+void pci__write_cfg32(u8 bus, u8 slot, u8 func, u8 off, u32 val)
+{
+    u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (off & 0xFCU) | 0x80000000U;
+    outl(PCI_CFG_ADDRESS, addr);
+    outl(PCI_CFG_DATA, val);
+}
+void pci__write_cfg16(u8 bus, u8 slot, u8 func, u8 off, u16 val)
+{
+    u32 aligned = off & 0xFCU;
+    u32 shift = (u32)(off & 2U) * 8U;
+    u32 cur = pci__fetch_cfg32(bus, slot, func, (u8)aligned);
+    cur = (cur & ~(0xFFFFU << shift)) | ((u32)val << shift);
+    pci__write_cfg32(bus, slot, func, (u8)aligned, cur);
+}
+void pci__enable_bus_master(u8 bus, u8 slot, u8 func)
+{
+    u16 cmd = pci__fetch_cfg16(bus, slot, func, 0x04);
+    pci__write_cfg16(bus, slot, func, 0x04, (u16)(cmd | 0x06U));
+}
+bool pci__fetch_bar(u8 bus, u8 slot, u8 func, int bar_idx, u64 *out_phys, bool *out_is_io)
+{
+    if (!out_phys || !out_is_io || bar_idx < 0 || bar_idx > 5)
+        return false;
+    u8 reg = (u8)(0x10 + bar_idx * 4);
+    u32 lo = pci__fetch_cfg32(bus, slot, func, reg);
+    if (lo == 0 || lo == 0xFFFFFFFFU)
+        return false;
+    if (lo & 1U)
+    {
+        *out_is_io = true;
+        *out_phys = (u64)(lo & ~0x3U);
+        return true;
+    }
+    *out_is_io = false;
+    u32 btype = (lo >> 1) & 0x3U;
+    u64 addr = (u64)(lo & ~0xFULL);
+    if (btype == 2U && bar_idx < 5)
+    {
+        u32 hi = pci__fetch_cfg32(bus, slot, func, (u8)(reg + 4));
+        addr |= ((u64)hi << 32);
+    }
+    *out_phys = addr;
+    return addr != 0;
+}
+bool pci__enable_msi(u8 bus, u8 slot, u8 func, u8 vector, u8 apic_id)
+{
+    u16 st = pci__fetch_cfg16(bus, slot, func, 0x06);
+    if (!(st & (1U << 4)))
+        return false;
+    u8 cap_ptr = pci__fetch_cfg8(bus, slot, func, 0x34) & 0xFCU;
+    for (int hop = 0; hop < 32 && cap_ptr >= 0x40U; hop++)
+    {
+        u8 id = pci__fetch_cfg8(bus, slot, func, cap_ptr);
+        if (id == 0x05U)
+        {
+            u16 ctrl = pci__fetch_cfg16(bus, slot, func, (u8)(cap_ptr + 2));
+            u32 msg_addr = 0xFEE00000U | ((u32)apic_id << 12);
+            pci__write_cfg32(bus, slot, func, (u8)(cap_ptr + 4), msg_addr);
+            if (ctrl & (1U << 7))
+            {
+                pci__write_cfg32(bus, slot, func, (u8)(cap_ptr + 8), 0);
+                pci__write_cfg16(bus, slot, func, (u8)(cap_ptr + 12), vector);
+            }
+            else
+            {
+                pci__write_cfg16(bus, slot, func, (u8)(cap_ptr + 8), vector);
+            }
+            ctrl = (u16)((ctrl & ~0x0070U) | 0x0001U);
+            pci__write_cfg16(bus, slot, func, (u8)(cap_ptr + 2), ctrl);
+            u16 cmd = pci__fetch_cfg16(bus, slot, func, 0x04);
+            pci__write_cfg16(bus, slot, func, 0x04, (u16)(cmd | (1U << 10)));
+            return true;
+        }
+        cap_ptr = pci__fetch_cfg8(bus, slot, func, (u8)(cap_ptr + 1)) & 0xFCU;
+    }
+    return false;
+}
+static bool is_intel_e1000_dev(u16 vendor, u16 device)
+{
+    if (vendor != 0x8086U)
+        return false;
+    static const u16 ids[] =
+        {
+            0x100EU, 0x100FU, 0x1019U, 0x107CU,
+            0x10D3U, 0x10EAU, 0x10EFU, 0x1502U,
+            0x153AU, 0x15B7U, 0x15B8U, 0x15F3U};
+    for (usize i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
+    {
+        if (device == ids[i])
+            return true;
+    }
+    return false;
+}
 void pci__init(void)
 {
+    blk__init();
+    ata__probe_all();
     term__print("pci: scanning PCI bus...\n");
     for (u16 bus = 0; bus < 256; bus++)
     {
@@ -26,7 +129,9 @@ void pci__init(void)
             u16 vendor = pci__fetch_cfg16((u8)bus, slot, 0, 0);
             if (vendor == 0xFFFFU)
                 continue;
-            for (u8 func = 0; func < 8; func++)
+            u8 hdr = pci__fetch_cfg8((u8)bus, slot, 0, 0x0E);
+            u8 max_func = (hdr & 0x80U) ? 8 : 1;
+            for (u8 func = 0; func < max_func; func++)
             {
                 vendor = pci__fetch_cfg16((u8)bus, slot, func, 0);
                 if (vendor == 0xFFFFU)
@@ -43,19 +148,23 @@ void pci__init(void)
                     if ((bar4 & 0x1U) && bm_base != 0)
                     {
                         u16 cmd = pci__fetch_cfg16((u8)bus, slot, func, 0x04);
-                        u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | 0x04U | 0x80000000U;
-                        outl(PCI_CFG_ADDRESS, addr);
-                        outw(PCI_CFG_DATA, (u16)(cmd | 0x05U));
+                        pci__write_cfg16((u8)bus, slot, func, 0x04, (u16)(cmd | 0x05U));
                         ata__init_bmide(bm_base);
                     }
                 }
-                if (vendor == 0x8086 && device == 0x100E)
+                else if (base_class == 0x01 && sub_class == 0x06 && prog_if == 0x01)
+                {
+                    term__print("pci: AHCI SATA controller initialized\n");
+                    ahci__init_dev((u8)bus, slot, func);
+                }
+                else if (base_class == 0x01 && sub_class == 0x08 && prog_if == 0x02)
+                {
+                    term__print("pci: NVMe SSD controller initialized\n");
+                    nvme__init_dev((u8)bus, slot, func);
+                }
+                if (is_intel_e1000_dev(vendor, device))
                 {
                     term__print("pci: Intel PRO / 1000 (e1000) initialized\n");
-                    u16 cmd = pci__fetch_cfg16((u8)bus, slot, func, 0x04);
-                    u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | 0x04U | 0x80000000U;
-                    outl(PCI_CFG_ADDRESS, addr);
-                    outw(PCI_CFG_DATA, (u16)(cmd | (1 << 2)));
                     e1000__init_dev((u8)bus, slot, func);
                 }
             }
