@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 29/11/2026
+## last updated: 01/12/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -8,7 +8,7 @@ mk_ext2() {
     stg=$(mktemp -d /tmp/triesta_staging.XXXXXX)
     trap 'rm -rf "$stg"' EXIT
     for d in \
-        System/Commands System/Process System/Drivers System/Drives System/Server/ssh \
+        tmp System/Commands System/Process System/Drivers System/Hardware System/Drives System/Server/ssh \
         System/Server/ssh-empty System/IPC System/Configuration System/Help \
         System/Libraries/tin32b/docs System/Libraries/tin32b/include System/Libraries/tin32b/lib System/Libraries/tin32b/src/crt \
         System/Libraries/libc/include System/Libraries/libc/lib \
@@ -25,6 +25,7 @@ mk_ext2() {
     do
         mkdir -p "$stg/$d"
     done
+    chmod 1777 "$stg/tmp"
     cp -r base_fs/system/configuration/* "$stg/System/Configuration/"
     cp -r base_fs/system/help/* "$stg/System/Help/"
     cp -r base_fs/system/tin32b/* "$stg/System/Libraries/tin32b/docs/"
@@ -223,7 +224,9 @@ stamp_posix_ini() {
     ini_file="$stg_root/System/Configuration/posix.ini"
     [ -f "$ini_file" ] || return 0
     python3 - "$stg_root" "$ini_file" <<'PYEOF'
-import hashlib, os, sys
+import hashlib
+import os
+import sys
 
 stg, ini_path = sys.argv[1], sys.argv[2]
 
@@ -380,7 +383,11 @@ mk_uefi() {
     mcopy -i "$esp" "$obj_dir/kernel.bin" ::/EFI/TRIESTA/kernel.bin
     mcopy -i "$esp" "$obj_dir/kernel.bin" ::/kernel.bin
     python3 - "$esp" rootfs.ext2 uefi.img <<'PYEOF'
-import os, struct, sys, uuid, zlib
+import os
+import struct
+import sys
+import uuid
+import zlib
 
 esp_path, rootfs_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
 esp_sects = os.path.getsize(esp_path) // 512
@@ -396,7 +403,6 @@ def guid_bytes(s):
 esp_type = guid_bytes("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
 rfs_type = guid_bytes("0FC63DAF-8483-4772-8E79-3D69D8477DE4")
 disk_guid = uuid.uuid4().bytes_le
-
 entries = bytearray(128 * 128)
 struct.pack_into("<16s16sQQQ", entries, 0, esp_type, uuid.uuid4().bytes_le, esp_lba, esp_lba + esp_sects - 1, 0)
 entries[56:56 + 14] = "TRIESTA-EFI".encode("utf-16le")[:14].ljust(14, b"\x00")
@@ -418,7 +424,6 @@ mbr = bytearray(512)
 struct.pack_into("<16s", mbr, 446, struct.pack("<BBBBBBBBII", 0x00, 0x00, 0x02, 0x00, 0xEE, 0xFF, 0xFF, 0xFF, 1, min(_tot_s - 1, 0xFFFFFFFF)))
 mbr[510] = 0x55
 mbr[511] = 0xAA
-
 with open(out_path, "wb") as f:
     f.truncate(_tot_s * 512)
     f.seek(0)
