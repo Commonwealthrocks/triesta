@@ -1,5 +1,5 @@
 // main.c
-// last updated: 25/11/2026
+// last updated: 26/11/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
@@ -70,10 +70,17 @@ int main(int argc, char **argv)
             chdir(home);
         }
     }
+    shell__sync_cwd();
     if (cmd_to_eval)
+    {
+        shell__source_rc(false);
         return shell__exec_cmd((char *)cmd_to_eval);
+    }
     if (script_file)
+    {
+        shell__source_rc(false);
         return shell__exec_script(script_file);
+    }
     if (isatty(0))
     {
         signal(SIGINT, SIG_IGN);
@@ -87,6 +94,7 @@ int main(int argc, char **argv)
     shell__probe_winsize();
     printf("TriestaOS user space shell\n");
     printf("Type 'help' for commands\n\n");
+    shell__source_rc(true);
     hist__set_persist(true);
     hist__load();
     jobs__init();
