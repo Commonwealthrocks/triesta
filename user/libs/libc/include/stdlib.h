@@ -1,5 +1,5 @@
 // stdlib.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -63,6 +63,8 @@ extern "C"
     lldiv_t lldiv(long long numer, long long denom);
     int rand(void);
     void srand(unsigned int seed);
+    long random(void);
+    void srandom(unsigned int seed);
     double drand48(void);
     double erand48(unsigned short xsubi[3]);
     long lrand48(void);
