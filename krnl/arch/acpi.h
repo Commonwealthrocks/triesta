@@ -173,6 +173,7 @@ struct smp_cpu_info
 int acpi__init(void);
 int acpi__fetch_cpu_cnt(void);
 struct smp_cpu_info *acpi__fetch_cpu(int idx);
+u64 acpi__fetch_rsdp_phys(void);
 u64 acpi__fetch_lapic_addr(void);
 u64 acpi__fetch_ioapic_addr(void);
 int acpi__fetch_ioapic_cnt(void);
