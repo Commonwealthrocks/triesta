@@ -1,12 +1,14 @@
 // vfs_fd.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
 #include "drivers/terminal.h"
 #include "mm/heap.h"
+#include "core/lock.h"
 static struct vfs_node *fd_table__[MAX_FD];
 static u8 fd_flags_table__[MAX_FD];
+static smp_spinlock_t fd_lock__ = SMP_SPINLOCK_INIT;
 struct vfs_node **vfs__fetch_cur_fds(void)
 {
     if (cur_task)
@@ -61,14 +63,33 @@ void vfs__rel_node(struct vfs_node *node)
     if (__sync_sub_and_fetch(&node->refcount_, 1) <= 0)
     {
         if (node->close_)
-            node->close_(node);
+        {
+            vfs_close_fn cl = node->close_;
+            node->close_ = 0;
+            cl(node);
+        }
         mfree_kern(node);
     }
+}
+struct vfs_node *vfs__get_fd(int fd)
+{
+    if (fd < 0 || fd >= MAX_FD)
+        return 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&fd_lock__, &flags);
+    struct vfs_node **fds = vfs__fetch_cur_fds();
+    struct vfs_node *node = fds[fd];
+    if (node)
+        __sync_add_and_fetch(&node->refcount_, 1);
+    spin_unlock_irqrestore(&fd_lock__, flags);
+    return node;
 }
 int vfs__alloc_fd(struct vfs_node *node)
 {
     if (!node)
         return -err_inval;
+    irq_flags_t flags;
+    spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
     u8 *fd_flags = vfs__fetch_cur_fd_flags();
     for (int i = 3; i < MAX_FD; i++)
@@ -79,60 +100,80 @@ int vfs__alloc_fd(struct vfs_node *node)
                 node->refcount_ = 1;
             fds[i] = node;
             fd_flags[i] = 0;
+            spin_unlock_irqrestore(&fd_lock__, flags);
             return i;
         }
     }
+    spin_unlock_irqrestore(&fd_lock__, flags);
     return -err_mfile;
 }
 void vfs__close(int fd)
 {
+    if (fd < 0 || fd >= MAX_FD)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
     u8 *fd_flags = vfs__fetch_cur_fd_flags();
-    if (fd < 0 || fd >= MAX_FD || !fds[fd])
-        return;
     struct vfs_node *node = fds[fd];
+    if (!node)
+    {
+        spin_unlock_irqrestore(&fd_lock__, flags);
+        return;
+    }
     fds[fd] = 0;
     fd_flags[fd] = 0;
-    if (__sync_sub_and_fetch(&node->refcount_, 1) <= 0)
-    {
-        if (node->close_)
-            node->close_(node);
-        mfree_kern(node);
-    }
+    spin_unlock_irqrestore(&fd_lock__, flags);
+    vfs__rel_node(node);
 }
 int vfs__dup2(int oldfd, int newfd)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    u8 *fd_flags = vfs__fetch_cur_fd_flags();
     if (newfd < 0 || newfd >= MAX_FD)
         return -err_badf;
-    if (oldfd != -1 && (oldfd < 0 || oldfd >= MAX_FD || !fds[oldfd]))
-        return -err_badf;
     if (newfd == oldfd)
+    {
+        struct vfs_node *chk = vfs__get_fd(oldfd);
+        if (!chk)
+            return -err_badf;
+        vfs__rel_node(chk);
         return newfd;
-    if (fds[newfd] != 0)
-        vfs__close(newfd);
-    if (oldfd == -1)
-    {
-        fds[newfd] = 0;
-        fd_flags[newfd] = 0;
     }
-    else
+    irq_flags_t flags;
+    spin_lock_irqsave(&fd_lock__, &flags);
+    struct vfs_node **fds = vfs__fetch_cur_fds();
+    u8 *fd_flags = vfs__fetch_cur_fd_flags();
+    struct vfs_node *old_node = 0;
+    if (oldfd != -1)
     {
-        __sync_add_and_fetch(&fds[oldfd]->refcount_, 1);
-        fds[newfd] = fds[oldfd];
-        fd_flags[newfd] = 0;
+        if (oldfd < 0 || oldfd >= MAX_FD || !fds[oldfd])
+        {
+            spin_unlock_irqrestore(&fd_lock__, flags);
+            return -err_badf;
+        }
+        old_node = fds[oldfd];
+        __sync_add_and_fetch(&old_node->refcount_, 1);
     }
+    struct vfs_node *replaced = fds[newfd];
+    fds[newfd] = old_node;
+    fd_flags[newfd] = 0;
+    spin_unlock_irqrestore(&fd_lock__, flags);
+    if (replaced)
+        vfs__rel_node(replaced);
     return newfd;
 }
 int vfs__dup_min(int oldfd, int minfd, int cloexec)
 {
+    if (minfd < 0 || minfd >= MAX_FD)
+        return -err_inval;
+    irq_flags_t flags;
+    spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
     u8 *fd_flags = vfs__fetch_cur_fd_flags();
     if (oldfd < 0 || oldfd >= MAX_FD || !fds[oldfd])
+    {
+        spin_unlock_irqrestore(&fd_lock__, flags);
         return -err_badf;
-    if (minfd < 0 || minfd >= MAX_FD)
-        return -err_inval;
+    }
     for (int i = minfd; i < MAX_FD; i++)
     {
         if (fds[i] == 0)
@@ -140,9 +181,11 @@ int vfs__dup_min(int oldfd, int minfd, int cloexec)
             __sync_add_and_fetch(&fds[oldfd]->refcount_, 1);
             fds[i] = fds[oldfd];
             fd_flags[i] = cloexec ? FD_CLOEXEC : 0;
+            spin_unlock_irqrestore(&fd_lock__, flags);
             return i;
         }
     }
+    spin_unlock_irqrestore(&fd_lock__, flags);
     return -err_mfile;
 }
 int vfs__fcntl(int fd, int cmd, i64 arg)
@@ -223,20 +266,23 @@ int vfs__ioctl(int fd, u64 req, void *arg)
             return console__tcsets((const struct termios *)arg);
         return -err_notty;
     }
-    if (!fds || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
         return -err_badf;
-    if (fds[fd]->ioctl_)
-        return fds[fd]->ioctl_(fds[fd], req, arg);
-    if (req == 0x5421 && arg)
+    int ioctl_res = -err_notty;
+    if (node->ioctl_)
+        ioctl_res = node->ioctl_(node, req, arg);
+    else if (req == 0x5421 && arg)
     {
         int on = *(const int *)arg;
         if (on)
-            fds[fd]->flags_ |= O_NONBLOCK;
+            node->flags_ |= O_NONBLOCK;
         else
-            fds[fd]->flags_ &= (u32)~O_NONBLOCK;
-        return 0;
+            node->flags_ &= (u32)~O_NONBLOCK;
+        ioctl_res = 0;
     }
-    return -err_notty;
+    vfs__rel_node(node);
+    return ioctl_res;
 }
 
 // end
