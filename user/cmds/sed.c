@@ -1,5 +1,5 @@
 // sed.c
-// last updated: 03/12/2026
+// last updated: 12/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -493,6 +493,17 @@ static void parse_script(const char *s)
                 c->repl_[o++] = *p++;
             c->repl_[o] = '\0';
         }
+        else if (c->op_ == 'r' || c->op_ == 'w')
+        {
+            while (*p == ' ' || *p == '\t')
+                p++;
+            usize o = 0;
+            while (*p && *p != '\n' && *p != '\r' && o + 1 < sizeof(c->repl_))
+                c->repl_[o++] = *p++;
+            while (o > 0 && (c->repl_[o - 1] == ' ' || c->repl_[o - 1] == '\t'))
+                o--;
+            c->repl_[o] = '\0';
+        }
         ncmds__++;
     }
     while (brace_top > 0)
@@ -696,6 +707,29 @@ static void append_with_nl(char **io_dst, const char *tail)
     free(*io_dst);
     *io_dst = nb;
 }
+static void sed_flush_pending(FILE *out, const char **vals, const bool *is_files, int *npend)
+{
+    for (int k = 0; k < *npend; k++)
+    {
+        if (!is_files[k])
+        {
+            fprintf(out, "%s\n", vals[k]);
+        }
+        else
+        {
+            FILE *rf = fopen(vals[k], "r");
+            if (rf)
+            {
+                char rbuf[4096];
+                usize nr;
+                while ((nr = fread(rbuf, 1, sizeof(rbuf), rf)) > 0)
+                    fwrite(rbuf, 1, nr, out);
+                fclose(rf);
+            }
+        }
+    }
+    *npend = 0;
+}
 static void process_stream(FILE *in, FILE *out)
 {
     char *cur = NULL;
@@ -716,7 +750,9 @@ static void process_stream(FILE *in, FILE *out)
         bool is_deleted = false;
         bool is_quit = false;
         bool has_sub = false;
-        char *append_text = NULL;
+        const char *pend_val[64];
+        bool is_pend_file[64];
+        int npend = 0;
         int steps = 0;
         for (int ci = 0; ci < ncmds__ && steps < 100000; ci++, steps++)
         {
@@ -751,6 +787,7 @@ static void process_stream(FILE *in, FILE *out)
             {
                 if (!opt_quiet__)
                     fprintf(out, "%s\n", pat);
+                sed_flush_pending(out, pend_val, is_pend_file, &npend);
                 if (next_len < 0)
                 {
                     is_deleted = true;
@@ -831,7 +868,33 @@ static void process_stream(FILE *in, FILE *out)
             }
             else if (c->op_ == 'a')
             {
-                append_text = c->repl_;
+                if (npend < 64)
+                {
+                    pend_val[npend] = c->repl_;
+                    is_pend_file[npend] = false;
+                    npend++;
+                }
+            }
+            else if (c->op_ == 'r')
+            {
+                if (npend < 64 && c->repl_[0])
+                {
+                    pend_val[npend] = c->repl_;
+                    is_pend_file[npend] = true;
+                    npend++;
+                }
+            }
+            else if (c->op_ == 'w')
+            {
+                if (c->repl_[0])
+                {
+                    FILE *wf = fopen(c->repl_, "a");
+                    if (wf)
+                    {
+                        fprintf(wf, "%s\n", pat);
+                        fclose(wf);
+                    }
+                }
             }
             else if (c->op_ == 'c')
             {
@@ -866,8 +929,7 @@ static void process_stream(FILE *in, FILE *out)
         }
         if (!is_deleted && !opt_quiet__)
             fprintf(out, "%s\n", pat);
-        if (append_text)
-            fprintf(out, "%s\n", append_text);
+        sed_flush_pending(out, pend_val, is_pend_file, &npend);
         free(pat);
         if (is_quit)
             break;
