@@ -1,6 +1,8 @@
 // pty.c
-// last updated: 27/11/2026
+// last updated: 01/12/2026
 #include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <termios.h>
@@ -109,8 +111,31 @@ int login_tty(int fd)
         close(fd);
     return 0;
 }
+int posix_openpt(int flags)
+{
+    return open("/dev/ptmx", flags);
+}
+int grantpt(int fd)
+{
+    unsigned int ptn = 0;
+    if (ioctl(fd, TIOCGPTN, &ptn) != 0)
+        return -1;
+    return 0;
+}
+int unlockpt(int fd)
+{
+    int lock = 0;
+    return ioctl(fd, TIOCSPTLCK, &lock);
+}
 char *ptsname(int fd)
 {
+    static char pts_buf[32];
+    unsigned int ptn = 0;
+    if (ioctl(fd, TIOCGPTN, &ptn) == 0)
+    {
+        snprintf(pts_buf, sizeof(pts_buf), "/dev/pts/%u", ptn);
+        return pts_buf;
+    }
     if (!isatty(fd))
     {
         errno = ENOTTY;
