@@ -12,6 +12,9 @@
 #include "xhci.h"
 #include "core/io.h"
 #include "drivers/terminal.h"
+#include "arch/acpi.h"
+#include "arch/apic.h"
+#include "arch/ioapic.h"
 u32 pci__fetch_cfg32(u8 bus, u8 slot, u8 func, u8 off)
 {
     u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (off & 0xFCU) | 0x80000000U;
@@ -130,6 +133,46 @@ static bool is_realtek_r8169_dev(u16 vendor, u16 device)
     {
         if (device == ids[i])
             return true;
+    }
+    return false;
+}
+bool pci__setup_irq(u8 bus, u8 slot, u8 func, void (*fn)(void *), void *ctx, u8 *out_vec, bool *out_is_msi)
+{
+    if (!fn)
+        return false;
+    u8 bsp_apic = is_apic_enabled() ? (u8)((lapic__fetch(LAPIC_ID) >> 24) & 0xFFU) : 0;
+    u8 msi_vec = irq__alloc_msi_vector();
+    if (pci__enable_msi(bus, slot, func, msi_vec, bsp_apic))
+    {
+        if (irq__register(msi_vec, fn, ctx))
+        {
+            if (out_vec)
+                *out_vec = msi_vec;
+            if (out_is_msi)
+                *out_is_msi = true;
+            return true;
+        }
+    }
+    u8 irq_line = pci__fetch_cfg8(bus, slot, func, 0x3C);
+    u8 irq_pin = pci__fetch_cfg8(bus, slot, func, 0x3D);
+    if (irq_pin != 0 && irq_line < 16 && is_ioapic_ready())
+    {
+        u32 gsi = acpi__map_isa_irq(irq_line);
+        if (gsi < 24)
+        {
+            u8 vec = (u8)(IRQ_VEC_BASE + gsi);
+            if (irq__register(vec, fn, ctx))
+            {
+                u16 cmd = pci__fetch_cfg16(bus, slot, func, 0x04);
+                pci__write_cfg16(bus, slot, func, 0x04, (u16)(cmd & ~(1U << 10)));
+                ioapic__route_irq((u8)gsi, vec, bsp_apic, true);
+                if (out_vec)
+                    *out_vec = vec;
+                if (out_is_msi)
+                    *out_is_msi = false;
+                return true;
+            }
+        }
     }
     return false;
 }
