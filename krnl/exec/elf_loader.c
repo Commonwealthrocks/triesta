@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -241,7 +241,7 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
         *out_st = st;
     if (out_has_stat)
         *out_has_stat = has_stat;
-    struct exec_cache_entry *cached = (!is_et_dyn && has_stat) ? elf__grp_pin_exec_cache(path, &st, &header) : 0;
+    struct exec_cache_entry *cached = has_stat ? elf__grp_pin_exec_cache(path, &st, &header) : 0;
     u64 pie_bias = 0;
     bool is_static_pie = false;
     u64 *new_pml4 = mk_pml4();
@@ -256,7 +256,24 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
     const struct elf64_phdr *tls_phdr = 0;
     if (cached)
     {
-        int mres = elf__map_cached_exec(new_pml4, cached);
+        if (is_et_dyn)
+        {
+            u64 rpage = 0;
+            csprng__fetch_bytes(&rpage, sizeof(rpage));
+            pie_bias = ELF_USER_VADDR_MIN + ((rpage & 0x3FFFULL) << 12);
+            is_static_pie = cached->is_static_pie_;
+            u64 biased_entry = pie_bias + header.e_entry_;
+            if (biased_entry < pie_bias ||
+                !is_elf_user_range_valid(biased_entry, 1) ||
+                biased_entry >= (ELF_USER_STACK_TOP - 0x800000ULL))
+            {
+                elf__unpin_exec_cache(cached);
+                vfs__close(fd);
+                rm_pml4(new_pml4);
+                return -err_noexec;
+            }
+        }
+        int mres = elf__map_cached_exec(new_pml4, cached, pie_bias);
         if (mres != 0)
         {
             elf__unpin_exec_cache(cached);
@@ -426,8 +443,8 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
                 }
             }
         }
-        if (has_stat && !is_et_dyn)
-            elf__add_exec_cache(path, &st, &header, phdrs, new_pml4);
+        if (has_stat)
+            elf__add_exec_cache(path, &st, &header, phdrs, new_pml4, pie_bias, is_static_pie);
     }
     if (out_initfini)
     {
@@ -1211,6 +1228,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     if (cur_task->vm_)
     {
         mmap__flush_vm_range(cur_task->vm_, old_pml4, 0, 0, true);
+        mmap__release_vmas(cur_task->vm_);
         tin_mem__release_vm(cur_task->vm_);
         if (cur_task->vm_->handles_)
         {
