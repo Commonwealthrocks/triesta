@@ -1,0 +1,7 @@
+NAME
+    krnl - execute a command or interactive shell with elevated UID 0
+
+SYNOPSIS
+    krnl [-i | -s]
+    krnl <command> [arguments...]
+
