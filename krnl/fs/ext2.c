@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -209,8 +209,29 @@ static int ext2__mount(int drive, struct vfs_mount *mount)
         }
     }
     fs->bgd_ = (struct ext2_bgd *)bgd_buf;
+    fs->dir_scratch_ = (u8 *)malloc_kern(fs->blk_sz_);
     mount->fs_data_ = fs;
     return 0;
+}
+bool is_ext2_canon_cached(struct vfs_mount *mount, const char *rel_path, bool is_follow_last)
+{
+    if (!mount || !mount->fs_data_ || !rel_path || rel_path[0] != '/')
+        return false;
+    if (rel_path[1] == '\0')
+        return true;
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    u32 ino = 0;
+    struct ext2_inode inode;
+    int cres = custody__grp(fs, rel_path, &ino, &inode);
+    if (cres > 0)
+        return true;
+    if (cres == 0)
+    {
+        if (!is_follow_last)
+            return true;
+        return (inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFLNK;
+    }
+    return false;
 }
 // locked ->
 static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node)
@@ -221,9 +242,10 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
     u32 ino = 0;
     struct ext2_inode inode;
     bool follow_last = !(flags & O_NOFOLLOW);
+    bool is_unveil_needed = (cur_task && cur_task->is_ring3_ && cur_task->is_unveil_active_);
     char resolved[256];
     resolved[0] = '\0';
-    int resolve_res = ext2__resolve_path_ex(fs, path, follow_last, 0, &ino, &inode, resolved, sizeof(resolved));
+    int resolve_res = ext2__resolve_path_ex(fs, path, follow_last, 0, &ino, &inode, is_unveil_needed ? resolved : 0, is_unveil_needed ? (int)sizeof(resolved) : 0);
     if (resolve_res == 0 && (flags & O_NOFOLLOW) &&
         (inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFLNK)
         return -err_loop;
@@ -1240,6 +1262,8 @@ static void ext2__unmount(struct vfs_mount *mount)
             ext2_icache__[i].is_used_ = false;
     }
     spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
+    if (fs->dir_scratch_)
+        mfree_kern(fs->dir_scratch_);
     if (fs->bgd_)
         mfree_kern(fs->bgd_);
     mfree_kern(fs);
