@@ -1,9 +1,9 @@
 // jobs.h
-// last updated: 07/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <termios.h>
 #include <triesta_types.h>
-#define MAX_JOBS 32
+#define MAX_JOBS 256
 enum job_state
 {
     _job_empty = 0,
@@ -15,7 +15,7 @@ struct shell_job
 {
     int id_;
     int pid_;
-    char cmd_[128];
+    char cmd_[256];
     int state_;
     int exit_code_;
     bool is_notified_;
