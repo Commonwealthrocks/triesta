@@ -1,5 +1,5 @@
 // tcp_legacy.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 i64 tcp__sys_connect(u32 dest_ip, u16 dest_port)
@@ -238,6 +238,7 @@ i64 tcp__sys_close(i64 sock_idx)
     }
     if (sock->state_ == _tcp_listen)
     {
+        tcp__abort_listen_children_locked((int)sock_idx);
         sock->is_in_use_ = false;
         sock->state_ = _tcp_closed;
         net__unlock(flags);
