@@ -1,0 +1,5 @@
+NAME
+    nproc - print the number of available processing units
+
+SYNOPSIS
+    nproc [--all] [--ignore=N]
