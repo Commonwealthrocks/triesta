@@ -1,5 +1,5 @@
 // task.h
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -19,6 +19,17 @@ struct tin_proc_obj;
 struct tin_thread_obj;
 struct tin_vm_region;
 struct mmap_shared_region;
+#define VMA_FLAG_LAZY_ANON (1U << 0)
+#define VMA_FLAG_SHARED (1U << 1)
+#define VMA_FLAG_TIN (1U << 2)
+struct vm_area
+{
+    u64 start_;
+    u64 end_;
+    u32 prot_;
+    u32 flags_;
+    struct vm_area *next_;
+};
 struct task_vm
 {
     int refcount_;
@@ -32,6 +43,7 @@ struct task_vm
     struct hnd_table *handles_;
     struct tin_vm_region *tin_regions_;
     struct mmap_shared_region *mmap_shared_;
+    struct vm_area *vmas_;
     u64 tin_sysinfo_va_;
 };
 struct task
