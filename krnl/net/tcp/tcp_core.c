@@ -1,5 +1,5 @@
 // tcp_core.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "tcp_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -46,7 +46,7 @@ void tcp__init(void)
     irq_flags_t flags;
     net__lock(&flags);
     if (!tcp_sockets__)
-        tcp_sockets__ = (struct tcp_socket *)malloc_kern( sizeof(struct tcp_socket) * MAX_TCP_SOCKETS);
+        tcp_sockets__ = (struct tcp_socket *)malloc_kern(sizeof(struct tcp_socket) * MAX_TCP_SOCKETS);
     if (!tcp_sockets__)
     {
         net__unlock(flags);
@@ -135,21 +135,22 @@ bool tcp__send_raw(u32 local_ip, u32 remote_ip, u16 local_port, u16 remote_port,
         memcpy(packet + sizeof(struct tcp_hdr), options, options_len);
     if (data && data_len > 0)
         memcpy(packet + sizeof(struct tcp_hdr) + options_len, data, data_len);
-    tcp->checksum_ = calc_tcp_cksum( local_ip, remote_ip, tcp, (const u8 *)packet + sizeof(struct tcp_hdr), (u16)(options_len + data_len));
+    tcp->checksum_ = calc_tcp_cksum(local_ip, remote_ip, tcp, (const u8 *)packet + sizeof(struct tcp_hdr), (u16)(options_len + data_len));
     ipv4__send(remote_ip, IPV4_PROTO_TCP, packet, tcp_total_len);
     mfree_kern(packet);
     return true;
 }
-void tcp__send_seg(struct tcp_socket *sock, u8 flags, const void *data, u16 data_len)
+bool tcp__send_seg(struct tcp_socket *sock, u8 flags, const void *data, u16 data_len)
 {
     int avail = sock->rx_head_ - sock->rx_tail_ - 1;
     if (avail < 0)
         avail += TCP_RX_BUF_SIZE;
     if (!tcp__send_raw(sock->local_ip_, sock->remote_ip_, sock->local_port_, sock->remote_port_, sock->seq_num_, sock->ack_num_, (u16)avail, flags, data, data_len))
-        return;
+        return false;
     sock->seq_num_ += data_len;
     if (flags & (TCP_SYN | TCP_FIN))
         sock->seq_num_ += 1;
+    return true;
 }
 // locked: caller must hold net_raw_lock__ ->
 void tcp__poll_sock__(struct tcp_socket *sock)
@@ -160,6 +161,12 @@ void tcp__poll_sock__(struct tcp_socket *sock)
                   TCP_TX_BUF_SIZE;
     if (unacked > 0 && (timer_ticks__ - sock->last_tx_time_) > 200)
     {
+        if (sock->retransmits_ >= 10)
+        {
+            sock->so_error_ = err_timedout;
+            sock->state_ = _tcp_closed;
+            return;
+        }
         sock->seq_num_ -= (u32)unacked;
         sock->tx_nxt_ = sock->tx_head_;
         sock->retransmits_++;
@@ -187,9 +194,11 @@ void tcp__poll_sock__(struct tcp_socket *sock)
             chunk[i] = sock->tx_buf_[cur];
             cur = (cur + 1) % TCP_TX_BUF_SIZE;
         }
-        tcp__send_seg(sock, TCP_PSH | TCP_ACK, chunk, (u16)to_send);
-        sock->tx_nxt_ = cur;
-        sock->last_tx_time_ = timer_ticks__;
+        if (tcp__send_seg(sock, TCP_PSH | TCP_ACK, chunk, (u16)to_send))
+        {
+            sock->tx_nxt_ = cur;
+            sock->last_tx_time_ = timer_ticks__;
+        }
         mfree_kern(chunk);
     }
 }
