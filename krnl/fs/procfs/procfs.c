@@ -1,5 +1,5 @@
 // procfs.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/klog.h"
@@ -477,6 +477,8 @@ static int proc__readlink(struct vfs_mount *mount, const char *path, char *out_b
     proc__snap_task(pid, &snap);
     if (!snap.is_found_)
         return -err_noent;
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 && (u32)cur_task->euid_ != snap.euid_)
+        return -err_acces;
     return proc__fill_exe_target(&snap, out_buf, max_len);
 }
 static int proc__stat(struct vfs_mount *mount, const char *path, struct stat *out_st)
