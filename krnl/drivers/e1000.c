@@ -49,6 +49,7 @@ static struct e1000_rx_desc *rx_descs__ = 0;
 static struct e1000_tx_desc *tx_descs__ = 0;
 static u8 *rx_pages__[E1000_RX_PAGES];
 static u8 *tx_pages__[E1000_TX_PAGES];
+static u8 *rx_bufs__[E1000_NUM_RX_DESC];
 static u8 *tx_bufs__[E1000_NUM_TX_DESC];
 static u16 rx_cur__ = 0;
 static u16 tx_cur__ = 0;
@@ -122,6 +123,8 @@ static void e1000__free_rings(void)
             tx_pages__[i] = 0;
         }
     }
+    for (int i = 0; i < E1000_NUM_RX_DESC; i++)
+        rx_bufs__[i] = 0;
     for (int i = 0; i < E1000_NUM_TX_DESC; i++)
         tx_bufs__[i] = 0;
     if (ring_page__)
@@ -141,9 +144,11 @@ static bool e1000__init_rx(void)
         if (!pg)
             return false;
         rx_pages__[p] = pg;
-        rx_descs__[p * 2].addr_ = (u64)pg;
+        rx_bufs__[p * 2] = pg;
+        rx_bufs__[p * 2 + 1] = pg + E1000_MAX_PKT_SIZE;
+        rx_descs__[p * 2].addr_ = (u64)rx_bufs__[p * 2];
         rx_descs__[p * 2].status_ = 0;
-        rx_descs__[p * 2 + 1].addr_ = (u64)(pg + E1000_MAX_PKT_SIZE);
+        rx_descs__[p * 2 + 1].addr_ = (u64)rx_bufs__[p * 2 + 1];
         rx_descs__[p * 2 + 1].status_ = 0;
     }
     rx_cur__ = 0;
@@ -189,10 +194,10 @@ static int e1000__nd_send(void *ctx, const void *data, u16 len)
     (void)ctx;
     return e1000__send_pkt(data, len);
 }
-static int e1000__nd_poll(void *ctx, void *out_buf)
+static int e1000__nd_poll(void *ctx, void *out_buf, usize out_cap)
 {
     (void)ctx;
-    return e1000__poll_pkt(out_buf);
+    return e1000__poll_pkt(out_buf, out_cap);
 }
 static bool e1000__nd_link(void *ctx)
 {
@@ -224,8 +229,8 @@ void e1000__init_dev(u8 bus, u8 slot, u8 func)
         term__print("err: e1000 BAR0 is invalid or I/O instead of MMIO\n");
         return;
     }
-    if (map_sz < 131072ULL)
-        map_sz = 131072ULL;
+    if (map_sz < 0x5500ULL)
+        return;
     if (map_sz > 524288ULL)
         map_sz = 524288ULL;
     u16 dev_id = pci__fetch_cfg16(bus, slot, func, 2);
@@ -258,10 +263,14 @@ void e1000__init_dev(u8 bus, u8 slot, u8 func)
     ring_page__ = (u8 *)pmm__malloc_dma32_flags(1, PMM_NO_RECLAIM);
     if (!ring_page__ || !e1000__init_rx() || !e1000__init_tx())
     {
+        mmio_write_32(E1000_REG_IMC, 0xFFFFFFFFU);
+        mmio_write_32(E1000_REG_RCTL, 0);
+        mmio_write_32(E1000_REG_TCTL, 0);
         e1000__free_rings();
         mmio_base__ = 0;
         return;
     }
+    netdev__register("e1000", is_e1000e__ ? "intel 82574l e1000e" : "intel pro / 1000 gbe", mac__, e1000__nd_send, e1000__nd_poll, e1000__nd_link, 0);
     u8 vec = 0;
     bool is_msi = false;
     if (pci__setup_irq(bus, slot, func, e1000__irq_fn, 0, &vec, &is_msi))
@@ -280,7 +289,6 @@ void e1000__init_dev(u8 bus, u8 slot, u8 func)
         serial__put_dec(vec);
         serial__puts("\n");
     }
-    netdev__register("e1000", is_e1000e__ ? "intel 82574l e1000e" : "intel pro / 1000 gbe", mac__, e1000__nd_send, e1000__nd_poll, e1000__nd_link, 0);
 }
 int e1000__fetch_mac(u8 *out_mac)
 {
@@ -334,9 +342,9 @@ int e1000__send_pkt(const void *data, u16 len)
     }
     return 0;
 }
-int e1000__poll_pkt(void *buf)
+int e1000__poll_pkt(void *buf, usize out_cap)
 {
-    if (!mmio_base__ || !buf)
+    if (!mmio_base__ || !buf || out_cap == 0)
         return 0;
     irq_flags_t flags = irq_save();
     if (!smp__trylock(&e1000_lock__))
@@ -344,21 +352,23 @@ int e1000__poll_pkt(void *buf)
         irq_restore(flags);
         return 0;
     }
-    if (rx_descs__[rx_cur__].status_ & 0x01)
+    u8 st = rx_descs__[rx_cur__].status_;
+    if (st & 0x01U)
     {
         __asm__ __volatile__("lfence" ::: "memory");
         u16 len = rx_descs__[rx_cur__].len_;
         u8 errs = rx_descs__[rx_cur__].errs_;
         int ret = 0;
-        if (errs == 0 && len > 0 && len <= E1000_MAX_PKT_SIZE)
+        if ((st & 0x03U) == 0x03U && errs == 0 && len > 0 && len <= E1000_MAX_PKT_SIZE && (usize)len <= out_cap)
         {
-            void *rx_buf = (void *)rx_descs__[rx_cur__].addr_;
-            memcpy(buf, rx_buf, len);
+            memcpy(buf, rx_bufs__[rx_cur__], len);
             ret = (int)len;
         }
+        rx_descs__[rx_cur__].addr_ = (u64)rx_bufs__[rx_cur__];
         rx_descs__[rx_cur__].status_ = 0;
         u16 old_cur = rx_cur__;
         rx_cur__ = (u16)((rx_cur__ + 1U) % E1000_NUM_RX_DESC);
+        __asm__ __volatile__("mfence" ::: "memory");
         mmio_write_32(E1000_REG_RDT, old_cur);
         spin_unlock_irqrestore(&e1000_lock__, flags);
         csprng__add_entropy_u64(((u64)len << 16) ^ ((u64)errs << 8) ^ (u64)old_cur);
