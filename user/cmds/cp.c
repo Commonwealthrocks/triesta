@@ -18,6 +18,13 @@ static int copy_file(const char *src, const char *dst, bool is_verbose, bool is_
 {
     struct stat st_src;
     bool has_stat = (stat(src, &st_src) == 0);
+    struct stat st_dst;
+    if (has_stat && stat(dst, &st_dst) == 0 && st_src.st_ino != 0 &&
+        st_src.st_dev == st_dst.st_dev && st_src.st_ino == st_dst.st_ino)
+    {
+        cmd__err_line("cp", "'%s' and '%s' are the same file", src, dst);
+        return -err_inval;
+    }
     u32 dst_mode = has_stat && st_src.mode ? (st_src.mode & 07777U) : 0644U;
     if (!is_preserve || geteuid() != 0)
         dst_mode &= 0777U;
