@@ -1,5 +1,5 @@
 // task.h
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -149,6 +149,8 @@ int task__kill(struct task *task);
 int task__kill_pid(int pid);
 int task__send_sig(struct task *task, int signum);
 int task__send_sig_pid(int pid, int signum);
+int task__send_sig_pgrp(int pgid, int signum);
+bool task__pgrp_accepts_sig(int pgid, int signum);
 int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void (*handler)(int));
 void task__terminate_cur(int exit_code, int exit_signal);
 static inline bool is_sig_fatal_default(int sig)
