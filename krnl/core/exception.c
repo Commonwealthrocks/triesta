@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -151,7 +151,7 @@ void exception_handler(struct exc_regs *regs)
             if (sig != 11 && cur_task->sig_handlers_[sig] != 0 &&
                 cur_task->sig_handlers_[sig] != (void (*)(int))1)
             {
-                if (sig__deliver_frame(cur_task, (u64 *)regs, 1, sig, cur_task->sig_handlers_[sig]) == 0)
+                if (sig__deliver_frame(cur_task, (u64 *)regs, 2, sig, cur_task->sig_handlers_[sig]) != 0)
                     return;
             }
             if (cur_task->sig_handlers_[11] != 0 &&
@@ -159,40 +159,10 @@ void exception_handler(struct exc_regs *regs)
                 regs->rip_ >= 0x400000000ULL &&
                 regs->rsp_ >= 0x400000000ULL && regs->rsp_ < 0x8000000000ULL)
             {
-                if (sig__deliver_frame(cur_task, (u64 *)regs, 1, 11, cur_task->sig_handlers_[11]) == 0)
+                if (sig__deliver_frame(cur_task, (u64 *)regs, 2, 11, cur_task->sig_handlers_[11]) != 0)
                     return;
             }
-            cur_task->exit_signal_ = sig;
-            cur_task->exit_code_ = 128 + sig;
-            cur_task->state_ = _task_dead;
-            extern struct task *fg_task__;
-            if (fg_task__ == cur_task)
-                fg_task__ = 0;
-            extern struct task *task_queue__;
-            extern smp_spinlock_t global_task_lock__;
-            struct task *parent = 0;
-            irq_flags_t pflags;
-            spin_lock_irqsave(&global_task_lock__, &pflags);
-            if (task_queue__ && cur_task->ppid_ > 0)
-            {
-                struct task *curr = task_queue__;
-                do
-                {
-                    if (curr->pid_ == cur_task->ppid_)
-                    {
-                        parent = curr;
-                        break;
-                    }
-                    curr = curr->global_next_;
-                } while (curr && curr != task_queue__);
-            }
-            spin_unlock_irqrestore(&global_task_lock__, pflags);
-            if (parent && parent != cur_task)
-                task__send_sig(parent, 17);
-            extern struct wait_queue waitpid_wq;
-            extern void wq__wake_all(struct wait_queue * wq);
-            wq__wake_all(&waitpid_wq);
-            task__unblock_all();
+            task__terminate_cur(128 + sig, sig);
         }
         smp__send_ipi(smp__fetch_cpu_id(), 0xFD);
         while (1)
