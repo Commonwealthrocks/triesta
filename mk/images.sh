@@ -12,7 +12,7 @@ mk_rootfs() {
     trap 'rm -rf "$stg"' EXIT
     for d in \
         tmp System/Commands System/Process System/Drivers System/Hardware System/Drives System/Server/ssh \
-        System/Server/ssh-empty System/IPC System/Configuration System/Help \
+        System/Server/ssh-empty System/IPC System/Runtime System/Configuration System/Help \
         System/Libraries/tin32b/docs System/Libraries/tin32b/include System/Libraries/tin32b/lib System/Libraries/tin32b/src/crt \
         System/Libraries/libc/include System/Libraries/libc/lib \
         System/Libraries/cryptography/include/mbedtls System/Libraries/cryptography/include/psa \
@@ -29,6 +29,7 @@ mk_rootfs() {
         mkdir -p "$stg/$d"
     done
     chmod 1777 "$stg/tmp"
+    chmod 0755 "$stg/System/Runtime"
     cp -r base_fs/system/configuration/* "$stg/System/Configuration/"
     ln -sf /proc/mounts "$stg/System/Configuration/mtab"
     cp -r base_fs/system/help/* "$stg/System/Help/"
@@ -364,7 +365,7 @@ mk_fat32() {
     mformat -i "$fat32_img" -F ::
     for d in \
         System System/Commands System/Process System/Reserved System/Drivers \
-        System/Server System/Server/ssh System/Server/ssh-empty System/IPC \
+        System/Server System/Server/ssh System/Server/ssh-empty System/IPC System/Runtime \
         System/Configuration System/Help System/Libraries \
         System/Libraries/tin32b System/Libraries/tin32b/docs \
         System/Libraries/tin32b/include System/Libraries/tin32b/include/triesta \
