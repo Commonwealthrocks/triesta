@@ -11,20 +11,61 @@ static bool is_ident_char(char c)
 {
     return is_ident_start(c) || (c >= '0' && c <= '9');
 }
+static void expand__append_int(char *out_buf, int *out_o, int max_out, int val)
+{
+    int avail = max_out - *out_o;
+    if (avail <= 1)
+        return;
+    int w = snprintf(out_buf + *out_o, (usize)avail, "%d", val);
+    if (w > 0)
+        *out_o += (w < avail) ? w : (avail - 1);
+}
 void shell__expand_vars(const char *in, char *out_buf, int max_out)
 {
+    if (!out_buf || max_out <= 0)
+        return;
+    if (!in)
+    {
+        out_buf[0] = '\0';
+        return;
+    }
     int i = 0;
     int o = 0;
+    bool in_single = false;
+    bool in_double = false;
     while (in[i] && o < max_out - 1)
     {
+        if (!in_double && in[i] == '\'')
+        {
+            in_single = !in_single;
+            out_buf[o++] = in[i++];
+            continue;
+        }
+        if (!in_single && in[i] == '"')
+        {
+            in_double = !in_double;
+            out_buf[o++] = in[i++];
+            continue;
+        }
+        if (in_single)
+        {
+            out_buf[o++] = in[i++];
+            continue;
+        }
+        if (in[i] == '\\' && (in[i + 1] == '$' || in[i + 1] == '%'))
+        {
+            out_buf[o++] = in[i + 1];
+            i += 2;
+            continue;
+        }
         if (in[i] == '$' && in[i + 1] == '?')
         {
-            o += snprintf(out_buf + o, (usize)(max_out - o), "%d", shell_last_exit__);
+            expand__append_int(out_buf, &o, max_out, shell_last_exit__);
             i += 2;
         }
         else if (in[i] == '%' && strncmp(&in[i], "%ERRORLEVEL%", 12) == 0)
         {
-            o += snprintf(out_buf + o, (usize)(max_out - o), "%d", shell_last_exit__);
+            expand__append_int(out_buf, &o, max_out, shell_last_exit__);
             i += 12;
         }
         else if (in[i] == '$' && in[i + 1] == '$')
@@ -629,6 +670,35 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             fprintf(stderr, "kill: failed signal %d for process %d.\n\n", sig, pid);
             *out_exit_code = 1;
         }
+        return true;
+    }
+    if (strcmp(input, "history") == 0 || has_prefix(input, "history "))
+    {
+        char *arg = (strcmp(input, "history") == 0) ? (char *)"" : input + 8;
+        while (*arg == ' ' || *arg == '\t')
+            arg++;
+        if (is_help_flag(arg))
+        {
+            static const char *const usage[] = {"history [options]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-c, /c", "clear saved command history"},
+                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"history", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
+            *out_exit_code = 0;
+            return true;
+        }
+        if (strcmp(arg, "-c") == 0 || strcmp(arg, "/c") == 0)
+        {
+            hist__clear();
+            *out_exit_code = 0;
+            return true;
+        }
+        int start = (shell_history_cnt__ > HISTORY_MAX) ? (shell_history_cnt__ - HISTORY_MAX) : 0;
+        for (int i = start; i < shell_history_cnt__; i++)
+            printf("  %4d  %s\n", i + 1, hist__fetch(i));
+        cmd__tty_gap();
+        *out_exit_code = 0;
         return true;
     }
     return false;
