@@ -1,17 +1,17 @@
 // ext2_block.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
 #include "drivers/bcache.h"
 #include "mm/heap.h"
-struct ext2_incore_inode ext2_icache__[EXT2_INCORE_MAX];
+struct ext2_incore_inode *ext2_icache__ = 0;
 smp_spinlock_t ext2_icache_lock__ = SMP_SPINLOCK_INIT;
 u32 ext2__fetch_unix_time(void)
 {
     return vfs__fetch_unix_time();
 }
-#define EXT2_ICACHE_BUCKETS 1024
+#define EXT2_ICACHE_BUCKETS 2048
 static i16 icache_buckets__[EXT2_ICACHE_BUCKETS];
 static i16 icache_free_head__ = -1;
 static bool is_icache_init__ = false;
@@ -21,10 +21,17 @@ static inline u32 ext2__icache_hash(struct ext2_fs_info *fs, u32 ino)
     return h & (EXT2_ICACHE_BUCKETS - 1U);
 }
 // locked: caller holds ext2_icache_lock__ ->
-static void ext2__icache_init_locked__(void)
+static bool ext2__icache_init_locked__(void)
 {
     if (is_icache_init__)
-        return;
+        return true;
+    if (!ext2_icache__)
+    {
+        ext2_icache__ = (struct ext2_incore_inode *)malloc_kern(sizeof(struct ext2_incore_inode) * (usize)EXT2_INCORE_MAX);
+        if (!ext2_icache__)
+            return false;
+        memset(ext2_icache__, 0, sizeof(struct ext2_incore_inode) * (usize)EXT2_INCORE_MAX);
+    }
     for (int i = 0; i < EXT2_ICACHE_BUCKETS; i++)
         icache_buckets__[i] = -1;
     for (int i = 0; i < EXT2_INCORE_MAX; i++)
@@ -34,10 +41,11 @@ static void ext2__icache_init_locked__(void)
     }
     icache_free_head__ = 0;
     is_icache_init__ = true;
+    return true;
 }
 void ext2__icache_drop_locked__(struct ext2_incore_inode *ic)
 {
-    if (!ic || !ic->is_used_)
+    if (!ic || !ic->is_used_ || !ext2_icache__)
         return;
     i16 idx = (i16)(ic - &ext2_icache__[0]);
     if (idx < 0 || idx >= EXT2_INCORE_MAX)
@@ -83,7 +91,11 @@ struct ext2_incore_inode *ext2__iget__(struct ext2_fs_info *fs, u32 ino, const s
 {
     irq_flags_t flags;
     spin_lock_irqsave(&ext2_icache_lock__, &flags);
-    ext2__icache_init_locked__();
+    if (!ext2__icache_init_locked__())
+    {
+        spin_unlock_irqrestore(&ext2_icache_lock__, flags);
+        return 0;
+    }
     u32 b = ext2__icache_hash(fs, ino);
     for (i16 idx = icache_buckets__[b]; idx >= 0; idx = ext2_icache__[idx].hash_next_)
     {
@@ -1148,7 +1160,6 @@ static u32 ext2__wr_map_run(struct ext2_fs_info *fs, struct ext2_inode *inode, s
         return 0;
     if (prewrite_buf)
     {
-        // write data before publishing pointers to prevent stale block exposure
         u32 total_sects = got * fs->sects_per_blk_;
         u64 start_lba = (u64)first_blk * (u64)fs->sects_per_blk_;
         if (bcache__write_sects(fs->drive_, start_lba, (u8)total_sects, prewrite_buf) != 0)
