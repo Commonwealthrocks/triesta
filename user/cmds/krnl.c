@@ -1,5 +1,5 @@
 // krnl.c
-// last updated: 04/12/2026
+// last updated: 12/12/2026
 #include <crypto/argon2id.h>
 #include <errno.h>
 #include <ini.h>
@@ -50,7 +50,7 @@ static void build_clean_envp(char *out_envp[16], bool is_interactive)
     int n = 0;
     static const char *const allow[] = {
         "TERM=", "PWD=", "LANG=", "TZ=",
-        "TRIESTA_PATH_DIVISOR=", "TRIESTA_PATH_DISPLAY="};
+        "TRIESTA_PATH_DISPLAY="};
     if (environ)
     {
         for (int i = 0; environ[i] && n < 10; i++)
@@ -113,16 +113,16 @@ int main(int argc, char **argv)
     {
         static const char *const usage[] = {
             "krnl [options] <command> [arguments...]",
-            "krnl [-i | -s | /i | /s]"};
+            "krnl [-i | -s]"};
         static const struct cmd_opt_doc opts[] = {
-            {"-i, /i, -s, /s", "launch an interactive root shell"},
-            {"-c, /c <cmd>", "execute command string in elevated shell"},
-            {"-h, --help, /?, /h", "display this help and exit"}};
+            {"-i, -s", "launch an interactive root shell"},
+            {"-c <cmd>", "execute command string in elevated shell"},
+            {"-h, --help", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"krnl", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
         return 0;
     }
-    bool is_interactive = (strcmp(argv[1], "-i") == 0 || strcmp(argv[1], "-s") == 0 || cmd__match_slash_ci(argv[1], "i") || cmd__match_slash_ci(argv[1], "s"));
+    bool is_interactive = (strcmp(argv[1], "-i") == 0 || strcmp(argv[1], "-s") == 0);
     if (is_interactive && ruid == 0)
     {
         cmd__err("krnl", "already running in an elevated root shell (type 'exit' to return)");
@@ -167,7 +167,7 @@ int main(int argc, char **argv)
     }
     char *clean_envp[16];
     build_clean_envp(clean_envp, is_interactive);
-    if (strcmp(argv[1], "-c") == 0 || cmd__match_slash_ci(argv[1], "c"))
+    if (strcmp(argv[1], "-c") == 0)
     {
         char shell_line[512] = {0};
         for (int i = 2; i < argc; i++)
@@ -201,7 +201,7 @@ int main(int argc, char **argv)
         cmd_idx = 2;
     }
     const char *raw_cmd = argv[cmd_idx];
-    bool has_path_sep = (strchr(raw_cmd, '/') != NULL || strchr(raw_cmd, '\\') != NULL || (raw_cmd[0] && raw_cmd[1] == ':'));
+    bool has_path_sep = (strchr(raw_cmd, '/') != NULL || (raw_cmd[0] && raw_cmd[1] == ':'));
     const char *cmd_name = has_path_sep ? raw_cmd : resolve_cmd_alias(raw_cmd);
     char *exec_argv[64];
     int narg = 0;
