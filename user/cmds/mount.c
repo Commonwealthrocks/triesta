@@ -1,5 +1,5 @@
 // mount.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include "cmd_common.h"
 #define MOUNTS_INI "/System/Configuration/mounts.ini"
-#define MAX_BLK_LIST 32
+#define MAX_BLK_LIST 128
 struct blk_ent
 {
     char name_[32];
@@ -142,14 +142,13 @@ static void build_mount_spec(const char *fstype, const char *opts, char *out_spe
 }
 static void mark_mounted_devs(struct blk_ent *devs, int n)
 {
-    char *st_buf = (char *)malloc(16384);
+    int sfd = open("/System/Drivers/storage", O_RDONLY);
+    if (sfd < 0)
+        return;
+    char *st_buf = cmd__read_all_fd(sfd, NULL);
+    close(sfd);
     if (!st_buf)
         return;
-    if (read_small_text("/System/Drivers/storage", st_buf, 16384) != 0)
-    {
-        free(st_buf);
-        return;
-    }
     char *p = st_buf;
     while (*p)
     {
@@ -235,8 +234,11 @@ static int mount_all_cfg(void)
     char efi_perms[64] = "read";
     char efi_target[128] = "auto";
     int errs = 0;
-    char *ini_buf = (char *)malloc(16384);
-    if (ini_buf && read_small_text(MOUNTS_INI, ini_buf, 16384) == 0)
+    int ifd = open(MOUNTS_INI, O_RDONLY);
+    char *ini_buf = (ifd >= 0) ? cmd__read_all_fd(ifd, NULL) : NULL;
+    if (ifd >= 0)
+        close(ifd);
+    if (ini_buf)
     {
         char cur_dev[32] = "";
         char target[128] = "auto";
@@ -384,15 +386,19 @@ static bool parse_strip_loop_opt(const char *opts, char *out_clean, usize cap)
 }
 static int attach_free_loop_for_mount(const char *img_path, char *out_dev, usize cap)
 {
-    char canon[256];
-    const char *src = realpath(img_path, canon) ? canon : img_path;
+    char *canon = realpath(img_path, NULL);
+    const char *src = canon ? canon : img_path;
     for (int i = 0; i < 8; i++)
     {
         char devp[32];
         snprintf(devp, sizeof(devp), "/dev/loop%d", i);
         int fd = open(devp, O_RDWR);
         if (fd < 0)
-            return -errno;
+        {
+            int se = errno;
+            free(canon);
+            return -se;
+        }
         struct loop_info_data info;
         memset(&info, 0, sizeof(info));
         int grc = ioctl(fd, LOOP_GET_INFO, &info);
@@ -401,6 +407,7 @@ static int attach_free_loop_for_mount(const char *img_path, char *out_dev, usize
             int arc = ioctl(fd, LOOP_SET_FILE, (void *)src);
             int se = errno;
             close(fd);
+            free(canon);
             if (arc != 0)
                 return -se;
             snprintf(out_dev, cap, "loop%d", i);
@@ -408,6 +415,7 @@ static int attach_free_loop_for_mount(const char *img_path, char *out_dev, usize
         }
         close(fd);
     }
+    free(canon);
     return -EBUSY;
 }
 static void detach_loop_by_name(const char *loop_name)
@@ -425,16 +433,17 @@ int main(int argc, char **argv)
 {
     if (argc == 1)
     {
-        char *buf = (char *)malloc(16384);
+        int mfd = open("/proc/mounts", O_RDONLY);
+        if (mfd < 0)
+        {
+            cmd__err("mount", "failed to open /proc/mounts");
+            return 1;
+        }
+        char *buf = cmd__read_all_fd(mfd, NULL);
+        close(mfd);
         if (!buf)
         {
             cmd__err("mount", "out of memory");
-            return 1;
-        }
-        if (read_small_text("/proc/mounts", buf, 16384) != 0)
-        {
-            free(buf);
-            cmd__err("mount", "failed to open /proc/mounts");
             return 1;
         }
         char *p = buf;
@@ -443,8 +452,8 @@ int main(int argc, char **argv)
             char *nl = strchr(p, '\n');
             if (nl)
                 *nl = '\0';
-            char dev[64] = {0}, mp[128] = {0}, fs[32] = {0}, mopts[128] = {0};
-            if (sscanf(p, "%63s %127s %31s %127s", dev, mp, fs, mopts) >= 4)
+            char dev[64] = {0}, mp[256] = {0}, fs[32] = {0}, mopts[128] = {0};
+            if (sscanf(p, "%63s %255s %31s %127s", dev, mp, fs, mopts) >= 4)
                 printf("%s on %s type %s (%s)\n", dev, mp, fs, mopts);
             if (!nl)
                 break;
