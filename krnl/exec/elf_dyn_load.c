@@ -1,5 +1,5 @@
 // elf_dyn_load.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -79,7 +79,7 @@ static bool expand_origin_dir(const char *seg, usize seg_len, const char *origin
     if (!out_dir || cap < 2)
         return false;
     usize out_len = 0;
-    for (usize i = 0; i < seg_len; )
+    for (usize i = 0; i < seg_len;)
     {
         if (seg[i] == '$')
         {
@@ -338,8 +338,20 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
     bool has_textrel = false;
     for (int i = 0; i < ehdr.e_phnum_; i++)
     {
-        if (phdrs[i].p_type_ == PT_DYNAMIC && phdrs[i].p_filesz_ > 0 &&
-            phdrs[i].p_filesz_ <= 65536)
+        if (phdrs[i].p_type_ == PT_GNU_RELRO && phdrs[i].p_memsz_ > 0)
+        {
+            out_lib->relro_vaddr_ = phdrs[i].p_vaddr_;
+            out_lib->relro_memsz_ = phdrs[i].p_memsz_;
+        }
+        else if (phdrs[i].p_type_ == PT_TLS && phdrs[i].p_memsz_ > 0)
+        {
+            u64 align = phdrs[i].p_align_ ? phdrs[i].p_align_ : 1;
+            if (align > 4096ULL || (align & (align - 1ULL)) != 0)
+                align = 4096ULL;
+            out_lib->tls_block_sz_ = (phdrs[i].p_memsz_ + align - 1ULL) & ~(align - 1ULL);
+        }
+        else if (phdrs[i].p_type_ == PT_DYNAMIC && phdrs[i].p_filesz_ > 0 &&
+                 phdrs[i].p_filesz_ <= 65536)
         {
             int num_dyn = (int)(phdrs[i].p_filesz_ / sizeof(struct elf64_dyn));
             struct elf64_dyn *dyns = (struct elf64_dyn *)malloc_kern(phdrs[i].p_filesz_);
@@ -353,7 +365,6 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
                 }
                 mfree_kern(dyns);
             }
-            break;
         }
     }
     if (has_stat && !has_textrel)
@@ -561,13 +572,16 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
         out_initfini->num_finis_ = 0;
     }
     const struct elf64_phdr *dyn_phdr = 0;
+    const struct elf64_phdr *relro_phdr = 0;
+    const struct elf64_phdr *tls_phdr = 0;
     for (int i = 0; i < ehdr->e_phnum_; i++)
     {
         if (phdrs[i].p_type_ == PT_DYNAMIC)
-        {
             dyn_phdr = &phdrs[i];
-            break;
-        }
+        else if (phdrs[i].p_type_ == PT_GNU_RELRO && phdrs[i].p_memsz_ > 0)
+            relro_phdr = &phdrs[i];
+        else if (phdrs[i].p_type_ == PT_TLS && phdrs[i].p_memsz_ > 0)
+            tls_phdr = &phdrs[i];
     }
     if (!dyn_phdr || dyn_phdr->p_filesz_ == 0 || dyn_phdr->p_filesz_ > 65536)
         return 0;
@@ -629,6 +643,18 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
     }
     loaded_libs[0].dt_syment_ = sizeof(struct elf64_sym);
     loaded_libs[0].dt_relaent_ = sizeof(struct elf64_rela);
+    if (relro_phdr)
+    {
+        loaded_libs[0].relro_vaddr_ = relro_phdr->p_vaddr_;
+        loaded_libs[0].relro_memsz_ = relro_phdr->p_memsz_;
+    }
+    if (tls_phdr)
+    {
+        u64 align = tls_phdr->p_align_ ? tls_phdr->p_align_ : 1;
+        if (align > 4096ULL || (align & (align - 1ULL)) != 0)
+            align = 4096ULL;
+        loaded_libs[0].tls_block_sz_ = (tls_phdr->p_memsz_ + align - 1ULL) & ~(align - 1ULL);
+    }
     u64 needed_offsets[32];
     int num_needed = 0;
     bool exec_textrel = false;
@@ -755,6 +781,15 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, 
         &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
     if (ret != 0)
         goto cleanup;
+    for (int l = 0; l <= num_loaded_libs; l++)
+    {
+        if (loaded_libs[l].relro_memsz_ == 0)
+            continue;
+        u64 r_start = (loaded_libs[l].base_vaddr_ + loaded_libs[l].relro_vaddr_) & ~0xFFFULL;
+        u64 r_end = (loaded_libs[l].base_vaddr_ + loaded_libs[l].relro_vaddr_ + loaded_libs[l].relro_memsz_) & ~0xFFFULL;
+        if (r_end > r_start && is_elf_user_range_valid(r_start, r_end - r_start))
+            vmm__mprotect_pages(pml4, r_start, (r_end - r_start) / 4096ULL, false, false);
+    }
     if (out_initfini)
     {
         for (int l = num_loaded_libs; l >= 1; l--)
