@@ -10,6 +10,7 @@
 #include "fs/vfs.h"
 #include "drivers/terminal.h"
 #include "dlib/string.h"
+#include "tin/tin_obj.h"
 #define PROT_NONE 0x0
 #define PROT_READ 0x1
 #define PROT_WRITE 0x2
@@ -164,7 +165,10 @@ u64 sys_munmap_handler(u64 arg1, u64 arg2, u64 arg3)
     for (u64 i = 0; i < num_pages; i++)
         vmm__unmap_page((u64 *)cur_task->cr3_, addr + i * 4096ULL);
     if (cur_task->vm_)
+    {
+        tin_mem__on_munmap(cur_task->vm_, addr, num_pages * 4096ULL);
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+    }
     return 0;
 }
 u64 sys_mprotect_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -185,7 +189,18 @@ u64 sys_mprotect_handler(u64 arg1, u64 arg2, u64 arg3)
     if (cur_task->vm_)
         spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
     u64 num_pages = (length + 4095ULL) / 4096ULL;
+    if (cur_task->vm_)
+    {
+        int check_rc = tin_mem__check_mprotect(cur_task->vm_, addr, num_pages * 4096ULL, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
+        if (check_rc != 0)
+        {
+            spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+            return (u64)check_rc;
+        }
+    }
     int res = vmm__mprotect_pages((u64 *)cur_task->cr3_, addr, num_pages, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
+    if (res == 0 && cur_task->vm_)
+        tin_mem__update_mprotect(cur_task->vm_, addr, num_pages * 4096ULL, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
     if (cur_task->vm_)
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
     return (u64)res;
