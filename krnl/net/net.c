@@ -1,5 +1,5 @@
 // net.c
-// last updated: 17/12/2026
+// last updated: 22/12/2026
 #include "net.h"
 #include "arp.h"
 #include "dhcp.h"
@@ -68,6 +68,13 @@ bool net__try_lock(irq_flags_t *out_flags)
     net_owner_depth__ = 1;
     *out_flags = f;
     return true;
+}
+bool net__is_locked_by_me(void)
+{
+    irq_flags_t f = irq_save();
+    bool is_mine = (net_owner_cpu__ == smp__fetch_cpu_id() && net_owner_depth__ > 0);
+    irq_restore(f);
+    return is_mine;
 }
 void net__unlock(irq_flags_t saved_flags)
 {
@@ -159,6 +166,7 @@ struct loopback_pkt
     u8 data_[1500];
 };
 static struct loopback_pkt loopback_q__[LOOPBACK_Q_SIZE];
+static struct loopback_pkt lb_scratch__[NET_POLL_DEPTH_MAX];
 static int loopback_head__ = 0;
 static int loopback_tail__ = 0;
 void net__loopback_enq(const void *ipv4_pkt, u16 len)
@@ -181,7 +189,8 @@ static void net__poll_locked__(void)
 {
     if (poll_depth__ >= NET_POLL_DEPTH_MAX)
         return;
-    u8 *buf = poll_buffers__[poll_depth__++];
+    int depth = poll_depth__++;
+    u8 *buf = poll_buffers__[depth];
     int rx_budget = 32;
     int len;
     while (rx_budget-- > 0 && (len = netdev__poll_pkt(buf, 2048U)) > 0)
@@ -192,17 +201,17 @@ static void net__poll_locked__(void)
     int lb_limit = LOOPBACK_Q_SIZE;
     while (loopback_head__ != loopback_tail__ && lb_limit-- > 0)
     {
-        struct loopback_pkt pkt = loopback_q__[loopback_head__];
+        lb_scratch__[depth] = loopback_q__[loopback_head__];
         loopback_head__ = (loopback_head__ + 1) % LOOPBACK_Q_SIZE;
-        ipv4__recv(pkt.data_, pkt.len_, true);
+        ipv4__recv(lb_scratch__[depth].data_, lb_scratch__[depth].len_, true);
     }
     tcp__poll_all();
     lb_limit = LOOPBACK_Q_SIZE;
     while (loopback_head__ != loopback_tail__ && lb_limit-- > 0)
     {
-        struct loopback_pkt pkt = loopback_q__[loopback_head__];
+        lb_scratch__[depth] = loopback_q__[loopback_head__];
         loopback_head__ = (loopback_head__ + 1) % LOOPBACK_Q_SIZE;
-        ipv4__recv(pkt.data_, pkt.len_, true);
+        ipv4__recv(lb_scratch__[depth].data_, lb_scratch__[depth].len_, true);
     }
     poll_depth__--;
 }
