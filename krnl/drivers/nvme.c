@@ -1,5 +1,5 @@
 // nvme.c
-// last updated: 25/11/2026
+// last updated: 12/12/2026
 #include "nvme.h"
 #include "blkdev.h"
 #include "pci.h"
@@ -154,7 +154,6 @@ static int nvme_rw_blocks__(struct nvme_ctrl *ctrl, u8 opc, u64 lba_blk, u32 n_b
 }
 static int nvme__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_contig)
 {
-    (void)is_contig;
     struct nvme_ctrl *ctrl = (struct nvme_ctrl *)ctx_ptr;
     if (!ctrl || !buf)
         return -err_inval;
@@ -168,13 +167,17 @@ static int nvme__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
             u32 chunk = cnt - done;
             if (chunk > 128U)
                 chunk = 128U;
-            int rc = nvme_rw_blocks__(ctrl, 0x02, lba + done, chunk, (u64)ctrl->dma_buf_);
+            u8 *dst = buf + (usize)done * 512U;
+            bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst < 0x1000000000ULL);
+            u64 dma_phys = can_direct ? (u64)dst : (u64)ctrl->dma_buf_;
+            int rc = nvme_rw_blocks__(ctrl, 0x02, lba + done, chunk, dma_phys);
             if (rc != 0)
             {
                 spin_unlock_irqrestore(&ctrl->lock_, flags);
                 return rc;
             }
-            memcpy(buf + (usize)done * 512U, ctrl->dma_buf_, chunk * 512U);
+            if (!can_direct)
+                memcpy(dst, ctrl->dma_buf_, chunk * 512U);
             done += chunk;
         }
     }
