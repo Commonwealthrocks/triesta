@@ -1,5 +1,5 @@
 // chkdsk.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,7 +74,7 @@ int main(int argc, char **argv)
     bool is_surface = false;
     char target_drive = 'C';
     char cwd_buf[256];
-    if (getcwd(cwd_buf, sizeof(cwd_buf)))
+    if (__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
     {
         if ((cwd_buf[0] == 'D' || cwd_buf[0] == 'd') && cwd_buf[1] == ':')
             target_drive = 'D';
