@@ -1,5 +1,5 @@
 // krnl.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <crypto/argon2id.h>
 #include <errno.h>
 #include <ini.h>
@@ -79,14 +79,20 @@ static int try_exec_with_script_fallback(const char *path, char *const argv[], c
     int saved_err = errno;
     if (saved_err == ENOEXEC)
     {
-        char *sh_argv[66];
+        int cnt = 0;
+        while (argv[cnt])
+            cnt++;
+        char **sh_argv = (char **)malloc((usize)(cnt + 3) * sizeof(*sh_argv));
+        if (!sh_argv)
+            return ENOMEM;
         int si = 0;
         sh_argv[si++] = "shell";
         sh_argv[si++] = (char *)path;
-        for (int i = 1; argv[i] && si < 65; i++)
+        for (int i = 1; i < cnt; i++)
             sh_argv[si++] = argv[i];
         sh_argv[si] = NULL;
         execve("/System/shell.elf", sh_argv, envp);
+        free(sh_argv);
     }
     return saved_err;
 }
@@ -169,15 +175,25 @@ int main(int argc, char **argv)
     build_clean_envp(clean_envp, is_interactive);
     if (strcmp(argv[1], "-c") == 0)
     {
-        char shell_line[512] = {0};
+        usize slen = 1;
+        for (int i = 2; i < argc; i++)
+            slen += strlen(argv[i]) + 1;
+        char *shell_line = (char *)malloc(slen);
+        if (!shell_line)
+        {
+            cmd__err("krnl", "out of memory");
+            return 1;
+        }
+        shell_line[0] = '\0';
         for (int i = 2; i < argc; i++)
         {
             if (i > 2)
-                strncat(shell_line, " ", sizeof(shell_line) - strlen(shell_line) - 1);
-            strncat(shell_line, argv[i], sizeof(shell_line) - strlen(shell_line) - 1);
+                strcat(shell_line, " ");
+            strcat(shell_line, argv[i]);
         }
         char *sh_argv[] = {"shell", "-c", shell_line, NULL};
         execve("/System/shell.elf", sh_argv, clean_envp);
+        free(shell_line);
         cmd__err("krnl", "failed to execute elevated shell");
         return 1;
     }
@@ -203,13 +219,18 @@ int main(int argc, char **argv)
     const char *raw_cmd = argv[cmd_idx];
     bool has_path_sep = (strchr(raw_cmd, '/') != NULL || (raw_cmd[0] && raw_cmd[1] == ':'));
     const char *cmd_name = has_path_sep ? raw_cmd : resolve_cmd_alias(raw_cmd);
-    char *exec_argv[64];
+    char **exec_argv = (char **)malloc((usize)(argc - cmd_idx + 2) * sizeof(*exec_argv));
+    if (!exec_argv)
+    {
+        cmd__err("krnl", "out of memory");
+        return 1;
+    }
     int narg = 0;
     exec_argv[narg++] = (char *)cmd_name;
-    for (int i = cmd_idx + 1; i < argc && narg < 63; i++)
+    for (int i = cmd_idx + 1; i < argc; i++)
         exec_argv[narg++] = argv[i];
     exec_argv[narg] = NULL;
-    char cmd_path[256];
+    char cmd_path[PATH_MAX];
     cmd_path[0] = '\0';
     if (has_path_sep)
     {
@@ -222,6 +243,7 @@ int main(int argc, char **argv)
             if (err2 != ENOENT)
                 err = err2;
         }
+        free(exec_argv);
         cmd__err_errno("krnl", err, "cannot execute '%s'", cmd_name);
         return (err == ENOENT) ? 127 : 126;
     }
@@ -237,12 +259,14 @@ int main(int argc, char **argv)
         if (stat(cmd_path, &st) == 0 && !st.is_dir && !S_ISDIR(st.st_mode))
         {
             last_err = try_exec_with_script_fallback(cmd_path, exec_argv, clean_envp);
+            free(exec_argv);
             cmd__err_errno("krnl", last_err, "cannot execute '%s'", cmd_path);
             return 126;
         }
     }
+    free(exec_argv);
     struct stat cwd_st;
-    char local_elf[256];
+    char local_elf[PATH_MAX];
     snprintf(local_elf, sizeof(local_elf), "%s.elf", cmd_name);
     const char *local_hint = NULL;
     if (stat(cmd_name, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
