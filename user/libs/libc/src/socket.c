@@ -1,5 +1,5 @@
 // socket.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ifaddrs.h>
@@ -729,6 +729,7 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
     return 0;
 }
 const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
+const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 struct triesta_ifaddr_node
 {
     struct ifaddrs ifa_;
