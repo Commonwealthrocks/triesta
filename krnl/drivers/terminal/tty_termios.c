@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 16/12/2026
+// last updated: 25/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -231,29 +231,41 @@ int console__fetch_winsize(struct winsize *out_ws)
 {
     if (!out_ws)
         return -err_fault;
+    int cw = term__cell_w();
+    int ch = term__cell_h();
     if (ws_row__ > 0 && ws_col__ > 0)
     {
         out_ws->ws_row = ws_row__;
         out_ws->ws_col = ws_col__;
-        out_ws->ws_xpixel = (u16)(ws_col__ * 9);
-        out_ws->ws_ypixel = (u16)(ws_row__ * 16);
+        out_ws->ws_xpixel = (u16)(ws_col__ * cw);
+        out_ws->ws_ypixel = (u16)(ws_row__ * ch);
         return 0;
     }
     if (is_serial_console())
     {
         out_ws->ws_row = 24;
         out_ws->ws_col = 80;
-        out_ws->ws_xpixel = (u16)(out_ws->ws_col * 9);
-        out_ws->ws_ypixel = (u16)(out_ws->ws_row * 16);
+        out_ws->ws_xpixel = (u16)(out_ws->ws_col * cw);
+        out_ws->ws_ypixel = (u16)(out_ws->ws_row * ch);
     }
     else
     {
         out_ws->ws_xpixel = (u16)SCREEN_W;
         out_ws->ws_ypixel = (u16)SCREEN_H;
-        out_ws->ws_col = (u16)(SCREEN_W / 9);
-        out_ws->ws_row = (u16)(SCREEN_H / 16);
+        out_ws->ws_col = (u16)term__cols();
+        out_ws->ws_row = (u16)term__rows();
     }
     return 0;
+}
+void console__notify_resize(void)
+{
+    ws_row__ = 0;
+    ws_col__ = 0;
+    int fg_pgid = console__fetch_fg_pgrp();
+    if (fg_pgid > 1)
+        task__send_sig_pgrp_async(fg_pgid, 28);
+    else
+        task__send_sig_fg_async(28);
 }
 int console__set_winsize(const struct winsize *ws)
 {
