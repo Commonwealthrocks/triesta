@@ -1,5 +1,5 @@
 // math_c99.c
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #include <math.h>
 #include <triesta_types.h>
 float expm1f(float x)
@@ -454,15 +454,21 @@ int ilogbl(long double x)
 }
 double logb(double x)
 {
+    if (isnan(x))
+        return x;
+    if (x == 0.0)
+        return -(double)INFINITY;
+    if (isinf(x))
+        return (double)INFINITY;
     return (double)ilogb(x);
 }
 float logbf(float x)
 {
-    return (float)ilogbf(x);
+    return (float)logb((double)x);
 }
 long double logbl(long double x)
 {
-    return (long double)ilogbl(x);
+    return (long double)logb((double)x);
 }
 double fdim(double x, double y)
 {
