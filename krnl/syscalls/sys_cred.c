@@ -1,5 +1,5 @@
 // sys_cred.c
-// last updated: 24/11/2026
+// last updated: 28/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -131,9 +131,9 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     if (!cur_task)
         return (u64)-err_perm;
-    int new_uid = (int)arg1;
-    if (new_uid < 0)
+    if ((i64)arg1 < 0 || (i64)arg1 > 0x7FFFFFFFLL)
         return (u64)-err_inval;
+    int new_uid = (int)arg1;
     if (cur_task->euid_ != 0)
     {
         if (new_uid == cur_task->uid_ || new_uid == cur_task->suid_)
@@ -204,9 +204,9 @@ u64 sys_setgid_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     if (!cur_task)
         return (u64)-err_perm;
-    int new_gid = (int)arg1;
-    if (new_gid < 0)
+    if ((i64)arg1 < 0 || (i64)arg1 > 0x7FFFFFFFLL)
         return (u64)-err_inval;
+    int new_gid = (int)arg1;
     if (cur_task->euid_ == 0)
     {
         cur_task->gid_ = new_gid;
@@ -225,11 +225,11 @@ u64 sys_setresuid_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     if (!cur_task)
         return (u64)-err_perm;
+    if ((i64)arg1 < -1 || (i64)arg1 > 0x7FFFFFFFLL || (i64)arg2 < -1 || (i64)arg2 > 0x7FFFFFFFLL || (i64)arg3 < -1 || (i64)arg3 > 0x7FFFFFFFLL)
+        return (u64)-err_inval;
     int ruid = (int)arg1;
     int euid = (int)arg2;
     int suid = (int)arg3;
-    if (ruid < -1 || euid < -1 || suid < -1)
-        return (u64)-err_inval;
     if (cur_task->euid_ != 0)
     {
         if (ruid != -1 && ruid != cur_task->uid_ &&
@@ -258,11 +258,11 @@ u64 sys_setresgid_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     if (!cur_task)
         return (u64)-err_perm;
+    if ((i64)arg1 < -1 || (i64)arg1 > 0x7FFFFFFFLL || (i64)arg2 < -1 || (i64)arg2 > 0x7FFFFFFFLL || (i64)arg3 < -1 || (i64)arg3 > 0x7FFFFFFFLL)
+        return (u64)-err_inval;
     int rgid = (int)arg1;
     int egid = (int)arg2;
     int sgid = (int)arg3;
-    if (rgid < -1 || egid < -1 || sgid < -1)
-        return (u64)-err_inval;
     if (cur_task->euid_ != 0)
     {
         if (rgid != -1 && rgid != cur_task->gid_ &&
