@@ -1,5 +1,5 @@
 // uname.c
-// last updated: 04/12/2026
+// last updated: 12/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,14 +12,14 @@ static void print_help(void)
 {
     static const char *const usage[] = {"uname [options]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-a, /a, /all", "print all information in order"},
-        {"-s, /s, /sysname", "print kernel or operating system name"},
-        {"-n, /n, /nodename", "print network node hostname"},
-        {"-r, /r, /release", "print kernel release"},
-        {"-v, /v, /version", "print kernel build version"},
-        {"-m, /m, /machine", "print machine hardware architecture"},
-        {"-o, /o, /os", "print operating system"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-a, --all", "print all information in order"},
+        {"-s, --sysname", "print kernel or operating system name"},
+        {"-n, --nodename", "print network node hostname"},
+        {"-r, --release", "print kernel release"},
+        {"-v, --version", "print kernel build version"},
+        {"-m, --machine", "print machine hardware architecture"},
+        {"-o, --os", "print operating system"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"uname", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -39,19 +39,19 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(arg, "-a") == 0 || cmd__match_slash_ci(arg, "a") || cmd__match_slash_ci(arg, "all"))
+        if (strcmp(arg, "-a") == 0 || strcmp(arg, "--all") == 0)
             is_s = is_n = is_r = is_v = is_m = is_o = true;
-        else if (strcmp(arg, "-s") == 0 || cmd__match_slash_ci(arg, "s") || cmd__match_slash_ci(arg, "sysname"))
+        else if (strcmp(arg, "-s") == 0 || strcmp(arg, "--sysname") == 0)
             is_s = true;
-        else if (strcmp(arg, "-n") == 0 || cmd__match_slash_ci(arg, "n") || cmd__match_slash_ci(arg, "nodename"))
+        else if (strcmp(arg, "-n") == 0 || strcmp(arg, "--nodename") == 0)
             is_n = true;
-        else if (strcmp(arg, "-r") == 0 || cmd__match_slash_ci(arg, "r") || cmd__match_slash_ci(arg, "release"))
+        else if (strcmp(arg, "-r") == 0 || strcmp(arg, "--release") == 0)
             is_r = true;
-        else if (strcmp(arg, "-v") == 0 || cmd__match_slash_ci(arg, "v") || cmd__match_slash_ci(arg, "version"))
+        else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--version") == 0)
             is_v = true;
-        else if (strcmp(arg, "-m") == 0 || cmd__match_slash_ci(arg, "m") || cmd__match_slash_ci(arg, "machine"))
+        else if (strcmp(arg, "-m") == 0 || strcmp(arg, "--machine") == 0)
             is_m = true;
-        else if (strcmp(arg, "-o") == 0 || cmd__match_slash_ci(arg, "o") || cmd__match_slash_ci(arg, "os"))
+        else if (strcmp(arg, "-o") == 0 || strcmp(arg, "--os") == 0)
             is_o = true;
     }
     if (!is_s && !is_n && !is_r && !is_v && !is_m && !is_o)
