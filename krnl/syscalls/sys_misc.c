@@ -1,5 +1,5 @@
 // sys_misc.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -156,6 +156,13 @@ u64 sys_poweroff_handler(u64 arg1, u64 arg2, u64 arg3)
 const char *kernel__fetch_hostname(void)
 {
     return os_hostname__;
+}
+void kernel__set_hostname(const char *name)
+{
+    if (!name || !name[0])
+        return;
+    strncpy(os_hostname__, name, sizeof(os_hostname__) - 1);
+    os_hostname__[sizeof(os_hostname__) - 1] = '\0';
 }
 static int sys_ini_cb(void *ctx, int line, const char *sec, const char *key, const char *val, struct ini_diag *diag)
 {
