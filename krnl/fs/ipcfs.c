@@ -1,5 +1,5 @@
 // ipcfs.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "ipcfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -202,6 +202,7 @@ static int ipcfs__open_node(struct vfs_mount *mount, const char *path, int flags
     strncpy(node->name_, cname, 255);
     node->name_[255] = '\0';
     node->size_ = cnt;
+    node->mode_ = 0100666;
     node->inode_ = 1;
     node->read_ = ipcfs__read;
     node->write_ = ipcfs__write;
@@ -248,6 +249,7 @@ static int ipcfs__stat(struct vfs_mount *mount, const char *path, struct stat *o
     if (*path == '\0')
     {
         out_st->is_dir_ = 1;
+        out_st->mode_ = 0040755;
         out_st->size_ = 0;
         return 0;
     }
@@ -258,6 +260,7 @@ static int ipcfs__stat(struct vfs_mount *mount, const char *path, struct stat *o
         if (channels__[i].is_used_ && strcmp(channels__[i].name_, path) == 0)
         {
             out_st->is_dir_ = 0;
+            out_st->mode_ = 0100666;
             out_st->size_ = channels__[i].cnt_;
             spin_unlock_irqrestore(&ipc_lock__, flags_irq);
             return 0;
