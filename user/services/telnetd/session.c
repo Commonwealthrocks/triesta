@@ -1,7 +1,31 @@
 // session.c
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #include "telnetd.h"
 #include <ini.h>
+#include <sys/wait.h>
+static void sanitize_session_env(const char *username, const char *home_dir)
+{
+    int guard = 0;
+    while (environ && environ[0] && guard++ < 256)
+    {
+        const char *eq = strchr(environ[0], '=');
+        if (!eq)
+            break;
+        char kbuf[128];
+        usize klen = (usize)(eq - environ[0]);
+        if (klen >= sizeof(kbuf))
+            klen = sizeof(kbuf) - 1;
+        memcpy(kbuf, environ[0], klen);
+        kbuf[klen] = '\0';
+        if (unsetenv(kbuf) != 0)
+            break;
+    }
+    setenv("PATH", "/System/Commands:/usr/bin:/bin", 1);
+    setenv("HOME", home_dir, 1);
+    setenv("USER", username, 1);
+    setenv("TERM", "xterm-256color", 1);
+    setenv("SHELL", "/System/shell.elf", 1);
+}
 void telnet__run_session(int client_sock, const char *username, int uid)
 {
     int gid = ini_get_int("/System/Configuration/users.ini", username, "gid", uid, 0, 65535);
@@ -34,7 +58,10 @@ void telnet__run_session(int client_sock, const char *username, int uid)
         telnet__send_str(client_sock, "telnetd: failed to allocate PTY\r\n");
         return;
     }
+    fcntl(client_sock, F_SETFD, FD_CLOEXEC);
     fcntl(master_fd, F_SETFD, FD_CLOEXEC);
+    fcntl(slave_fd, F_SETFD, FD_CLOEXEC);
+    sanitize_session_env(username, home_dir);
     int save0 = fcntl(0, F_DUPFD_CLOEXEC, 64);
     int save1 = fcntl(1, F_DUPFD_CLOEXEC, 64);
     int save2 = fcntl(2, F_DUPFD_CLOEXEC, 64);
