@@ -1,5 +1,5 @@
 // elf_dyn_cache.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -49,7 +49,8 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_p
         if (phdr->p_type_ != PT_LOAD || phdr->p_memsz_ == 0)
             continue;
         u64 seg_start = phdr->p_vaddr_;
-        if (phdr->p_memsz_ > 512ULL * 1024ULL * 1024ULL ||
+        if ((phdr->p_flags_ & 3U) == 3U ||
+            phdr->p_memsz_ > 512ULL * 1024ULL * 1024ULL ||
             seg_start > (0x100000000ULL - phdr->p_memsz_))
         {
             has_overflow = true;
@@ -65,7 +66,7 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_p
             seg_flags |= PAGE_WRITE;
         if (!(phdr->p_flags_ & 1U))
             seg_flags |= PAGE_NX;
-        for (u64 pv = aligned_start; pv < aligned_end; pv += 4096ULL)
+        for (u64 pv = aligned_start; pv < aligned_end && !has_overflow; pv += 4096ULL)
         {
             int pos = num_pages;
             bool is_found = false;
@@ -73,6 +74,12 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_p
             {
                 if (pages[j].rel_vaddr_ == pv)
                 {
+                    if (((pages[j].flags_ & PAGE_WRITE) && !(seg_flags & PAGE_NX)) ||
+                        (!(pages[j].flags_ & PAGE_NX) && (seg_flags & PAGE_WRITE)))
+                    {
+                        has_overflow = true;
+                        break;
+                    }
                     pages[j].flags_ |= (seg_flags & PAGE_WRITE);
                     if (!(seg_flags & PAGE_NX))
                         pages[j].flags_ &= ~PAGE_NX;
@@ -329,6 +336,9 @@ int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *e
     {
         const struct cached_lib_page *cp = &entry->pages_[p];
         u64 curr_vaddr = lib_base + cp->rel_vaddr_;
+        if (curr_vaddr < lib_base || !is_elf_user_range_valid(curr_vaddr, 4096ULL) ||
+            curr_vaddr >= (ELF_USER_STACK_TOP - 0x800000ULL))
+            return -err_noexec;
         if (!(cp->flags_ & PAGE_WRITE) && cp->ro_phys_)
         {
             if (pmm__fetch_ref(cp->ro_phys_) < 60000U)
