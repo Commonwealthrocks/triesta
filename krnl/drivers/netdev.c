@@ -1,5 +1,5 @@
 // netdev.c
-// last updated: 19/11/2026
+// last updated: 15/12/2026
 #include "netdev.h"
 #include "core/lock.h"
 #include "core/serial.h"
@@ -83,12 +83,14 @@ int netdev__send_pkt(const void *data, u16 len)
         return -err_nodev;
     return nd->send_fn_(nd->ctx_, data, len);
 }
-int netdev__poll_pkt(void *out_buf)
+int netdev__poll_pkt(void *out_buf, usize out_cap)
 {
+    if (!out_buf || out_cap == 0)
+        return 0;
     const struct net_dev *nd = netdev__fetch_active();
     if (!nd || !nd->poll_fn_)
         return 0;
-    return nd->poll_fn_(nd->ctx_, out_buf);
+    return nd->poll_fn_(nd->ctx_, out_buf, out_cap);
 }
 bool netdev__is_link_up(void)
 {
