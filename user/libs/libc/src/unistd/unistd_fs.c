@@ -1,5 +1,5 @@
 // unistd_fs.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -149,6 +149,24 @@ int unlinkat(int dirfd, const char *pathname, int flags)
     if (flags & AT_REMOVEDIR)
         return rmdir(resolved);
     return unlink(resolved);
+}
+int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags)
+{
+    (void)flags;
+    char old_res[PATH_MAX];
+    char new_res[PATH_MAX];
+    if (__resolve_at_path(olddirfd, oldpath, old_res, sizeof(old_res)) < 0)
+        return -1;
+    if (__resolve_at_path(newdirfd, newpath, new_res, sizeof(new_res)) < 0)
+        return -1;
+    return link(old_res, new_res);
+}
+int symlinkat(const char *target, int newdirfd, const char *linkpath)
+{
+    char new_res[PATH_MAX];
+    if (__resolve_at_path(newdirfd, linkpath, new_res, sizeof(new_res)) < 0)
+        return -1;
+    return symlink(target, new_res);
 }
 int rename(const char *old_path, const char *new_path)
 {
