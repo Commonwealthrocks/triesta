@@ -1,9 +1,10 @@
 // hpet.c
-// last updated: 14/12/2026
+// last updated: 21/12/2026
 #include "drivers/hpet.h"
 #include "drivers/pit.h"
 #include "arch/acpi.h"
 #include "core/io.h"
+#include "core/lock.h"
 #include "core/serial.h"
 #include "mm/vmm.h"
 #define HPET_REG_CAP_ID 0x000ULL
@@ -15,6 +16,9 @@ static u64 hpet_period_fs__ = 0;
 static u64 hpet_freq_hz__ = 0;
 static bool is_hpet_64__ = false;
 static bool is_hpet_ready__ = false;
+static smp_spinlock_t hpet_wrap_lock__ = SMP_SPINLOCK_INIT;
+static u32 hpet_last_lo__ = 0;
+static u64 hpet_accum64__ = 0;
 static u16 pm_tmr_port__ = 0;
 static bool is_pm_tmr_32__ = false;
 static bool is_pm_tmr_ready__ = false;
@@ -113,6 +117,8 @@ void hpet__init(void)
         hpet_mmio__ = 0;
         return;
     }
+    hpet_last_lo__ = (u32)(hpet__read_main() & 0xFFFFFFFFULL);
+    hpet_accum64__ = (u64)hpet_last_lo__;
     is_hpet_ready__ = true;
     serial__puts("kernel: HPET initialized (");
     serial__put_dec(hpet_freq_hz__ / 1000000ULL);
@@ -142,7 +148,22 @@ u64 hpet__fetch_ns(void)
 {
     if (!is_hpet_ready__ || hpet_period_fs__ == 0 || hpet_freq_hz__ == 0)
         return 0ULL;
-    u64 cnt = hpet__read_main();
+    u64 cnt = 0;
+    if (is_hpet_64__)
+    {
+        cnt = hpet__read_main();
+    }
+    else
+    {
+        irq_flags_t flags;
+        spin_lock_irqsave(&hpet_wrap_lock__, &flags);
+        u32 cur_lo = (u32)(hpet__read_main() & 0xFFFFFFFFULL);
+        u32 delta = cur_lo - hpet_last_lo__;
+        hpet_last_lo__ = cur_lo;
+        hpet_accum64__ += (u64)delta;
+        cnt = hpet_accum64__;
+        spin_unlock_irqrestore(&hpet_wrap_lock__, flags);
+    }
     u64 sec = cnt / hpet_freq_hz__;
     u64 rem = cnt % hpet_freq_hz__;
     return (sec * 1000000000ULL) + ((rem * hpet_period_fs__) / 1000000ULL);
