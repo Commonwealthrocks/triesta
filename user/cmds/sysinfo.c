@@ -1,5 +1,5 @@
 // sysinfo.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <sys/utsname.h>
@@ -32,11 +32,13 @@ int main(int argc, char **argv)
     u32 uptime_sec = info[0] / 1000;
     u32 total_mb = info[1];
     u32 free_mb = info[2];
-    const char *fs_type = "EXT2";
+    const char *fs_type = "RAMFS";
     if (info[3] == 1)
         fs_type = "FAT32";
     else if (info[3] == 2)
         fs_type = "EXT2";
+    else if (info[3] == 4)
+        fs_type = "EXT4";
     bool is_tty = (isatty(1) != 0);
     const char *g = is_tty ? "\033[90m" : "";
     const char *y = is_tty ? "\033[33m" : "";
