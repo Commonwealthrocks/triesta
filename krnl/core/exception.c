@@ -1,11 +1,12 @@
 // exception.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
 #include "core/task.h"
 #include "core/io.h"
 #include "mm/vmm.h"
+#include "mm/pmm.h"
 #include "mm/pmm.h"
 #include "fs/vfs.h"
 #include "mm/heap.h"
@@ -79,16 +80,26 @@ void exception_handler(struct exc_regs *regs)
             if ((regs->err_code_ & 1) == 0 && cr2 >= 0x400000000ULL && cr2 < 0x8000000000ULL)
             {
                 bool is_exec_fault = (regs->err_code_ & 16) != 0;
-                if ((is_stack || is_heap) && !is_exec_fault)
+                bool is_wr_fault = (regs->err_code_ & 2) != 0;
+                for (int pf_try = 0; pf_try < 2 && !is_handled; pf_try++)
                 {
-                    if (vmm__alloc_demand_page((u64 *)cur_task->cr3_, cr2))
-                        is_handled = true;
-                }
-                else if (cur_task->vm_)
-                {
-                    bool is_wr_fault = (regs->err_code_ & 2) != 0;
-                    if (mmap__try_fault_vma(cur_task->vm_, (u64 *)cur_task->cr3_, cr2, is_wr_fault, is_exec_fault))
-                        is_handled = true;
+                    if ((is_stack || is_heap) && !is_exec_fault)
+                    {
+                        if (vmm__alloc_demand_page((u64 *)cur_task->cr3_, cr2))
+                            is_handled = true;
+                    }
+                    else if (cur_task->vm_)
+                    {
+                        if (mmap__try_fault_vma(cur_task->vm_, (u64 *)cur_task->cr3_, cr2, is_wr_fault, is_exec_fault))
+                            is_handled = true;
+                    }
+                    if (!is_handled && pf_try == 0 && should_sti && pmm__fetch_free_pages() < 64ULL)
+                    {
+                        if (pmm__reclaim_now(64) > 0)
+                            continue;
+                        task__oom_kill_largest();
+                    }
+                    break;
                 }
             }
         }
@@ -108,15 +119,28 @@ void exception_handler(struct exc_regs *regs)
     if ((regs->cs_ & 3) == 3)
     {
         int sig = 11;
-        if (regs->exc_num_ == 0 || regs->exc_num_ == 16 || regs->exc_num_ == 19)
-            sig = 8;
-        else if (regs->exc_num_ == 6)
-            sig = 4;
-        else if (regs->exc_num_ == 1 || regs->exc_num_ == 3)
-            sig = 5;
-        else if (regs->exc_num_ == 4 || regs->exc_num_ == 5 || regs->exc_num_ == 7)
-            sig = 7;
+        bool is_oom_killed = false;
         if (cur_task)
+        {
+            if ((cur_task->pending_signals_ & (1U << 9)) != 0 ||
+                (cur_task->vm_ && (__atomic_load_n(&cur_task->vm_->shared_pending_signals_, __ATOMIC_ACQUIRE) & (1U << 9)) != 0))
+            {
+                sig = 9;
+                is_oom_killed = true;
+            }
+        }
+        if (!is_oom_killed)
+        {
+            if (regs->exc_num_ == 0 || regs->exc_num_ == 16 || regs->exc_num_ == 19)
+                sig = 8;
+            else if (regs->exc_num_ == 6)
+                sig = 4;
+            else if (regs->exc_num_ == 1 || regs->exc_num_ == 3)
+                sig = 5;
+            else if (regs->exc_num_ == 4 || regs->exc_num_ == 5 || regs->exc_num_ == 7)
+                sig = 7;
+        }
+        if (cur_task && !is_oom_killed)
         {
             void (**handlers)(int) = task__sig_handlers(cur_task);
             if (sig != 11)
