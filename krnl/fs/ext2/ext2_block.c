@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -122,14 +122,16 @@ int ext2__read_blk(struct ext2_fs_info *fs, u32 blk_num, u8 *out_buf)
         memset(out_buf, 0, fs->blk_sz_);
         return 0;
     }
-    u32 lba = blk_num * fs->sects_per_blk_;
+    if (blk_num >= fs->sb_.s_blocks_count_)
+        return -err_io;
+    u64 lba = (u64)blk_num * (u64)fs->sects_per_blk_;
     return bcache__read_sects(fs->drive_, lba, (u8)fs->sects_per_blk_, out_buf);
 }
 int ext2__write_blk(struct ext2_fs_info *fs, u32 blk_num, const u8 *buf)
 {
-    if (blk_num == 0)
+    if (blk_num == 0 || blk_num >= fs->sb_.s_blocks_count_)
         return -err_inval;
-    u32 lba = blk_num * fs->sects_per_blk_;
+    u64 lba = (u64)blk_num * (u64)fs->sects_per_blk_;
     return bcache__write_sects(fs->drive_, lba, (u8)fs->sects_per_blk_, buf);
 }
 static void ext2__mark_meta_dirty(struct ext2_fs_info *fs, u32 group)
@@ -375,13 +377,16 @@ void ext2__free_blk(struct ext2_fs_info *fs, u32 blk_num)
     u8 *bitmap = (u8 *)malloc_kern(fs->blk_sz_);
     if (!bitmap)
         return;
-    if (ext2__read_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap) == 0)
+    if (ext2__read_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap) == 0 &&
+        (bitmap[i / 8] & (1U << (i % 8))))
     {
         bitmap[i / 8] &= (u8) ~(1U << (i % 8));
-        ext2__write_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap);
-        fs->bgd_[g].bg_free_blocks_count_++;
-        fs->sb_.s_free_blocks_count_++;
-        ext2__mark_meta_dirty(fs, g);
+        if (ext2__write_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap) == 0)
+        {
+            fs->bgd_[g].bg_free_blocks_count_++;
+            fs->sb_.s_free_blocks_count_++;
+            ext2__mark_meta_dirty(fs, g);
+        }
     }
     mfree_kern(bitmap);
 }
@@ -399,9 +404,15 @@ u32 ext2__alloc_inode(struct ext2_fs_info *fs, bool is_dir)
         u32 inodes_in_grp = fs->sb_.s_inodes_per_group_;
         u32 start_idx = 0;
         if (g == 0)
-            start_idx = (fs->sb_.s_rev_level_ >= 1 && fs->sb_.s_first_ino_ > 0) ? (fs->sb_.s_first_ino_ - 1) : 10;
+        {
+            u32 fi = (fs->sb_.s_rev_level_ >= 1 && fs->sb_.s_first_ino_ >= 11U) ? fs->sb_.s_first_ino_ : 11U;
+            start_idx = fi - 1U;
+        }
         for (u32 i = start_idx; i < inodes_in_grp; i++)
         {
+            u32 ino = g * fs->sb_.s_inodes_per_group_ + i + 1;
+            if (ino == 0 || ino > fs->sb_.s_inodes_count_)
+                continue;
             u32 byte_idx = i / 8;
             u32 bit_idx = i % 8;
             if (!(bitmap[byte_idx] & (1U << bit_idx)))
@@ -413,7 +424,6 @@ u32 ext2__alloc_inode(struct ext2_fs_info *fs, bool is_dir)
                     fs->bgd_[g].bg_used_dirs_count_++;
                 fs->sb_.s_free_inodes_count_--;
                 ext2__mark_meta_dirty(fs, g);
-                u32 ino = g * fs->sb_.s_inodes_per_group_ + i + 1;
                 mfree_kern(bitmap);
                 return ino;
             }
@@ -433,15 +443,18 @@ void ext2__free_inode(struct ext2_fs_info *fs, u32 ino, bool is_dir)
     u8 *bitmap = (u8 *)malloc_kern(fs->blk_sz_);
     if (!bitmap)
         return;
-    if (ext2__read_blk(fs, fs->bgd_[g].bg_inode_bitmap_, bitmap) == 0)
+    if (ext2__read_blk(fs, fs->bgd_[g].bg_inode_bitmap_, bitmap) == 0 &&
+        (bitmap[i / 8] & (1U << (i % 8))))
     {
         bitmap[i / 8] &= (u8) ~(1U << (i % 8));
-        ext2__write_blk(fs, fs->bgd_[g].bg_inode_bitmap_, bitmap);
-        fs->bgd_[g].bg_free_inodes_count_++;
-        if (is_dir && fs->bgd_[g].bg_used_dirs_count_ > 0)
-            fs->bgd_[g].bg_used_dirs_count_--;
-        fs->sb_.s_free_inodes_count_++;
-        ext2__mark_meta_dirty(fs, g);
+        if (ext2__write_blk(fs, fs->bgd_[g].bg_inode_bitmap_, bitmap) == 0)
+        {
+            fs->bgd_[g].bg_free_inodes_count_++;
+            if (is_dir && fs->bgd_[g].bg_used_dirs_count_ > 0)
+                fs->bgd_[g].bg_used_dirs_count_--;
+            fs->sb_.s_free_inodes_count_++;
+            ext2__mark_meta_dirty(fs, g);
+        }
     }
     mfree_kern(bitmap);
 }
