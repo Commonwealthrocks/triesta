@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -188,6 +188,9 @@ static void pipe__strip_comment(char *s)
 }
 int shell__exec_cmd(char *input)
 {
+    int ctrl_rc = 0;
+    if (shell__try_posix_ctrl(input, &ctrl_rc))
+        return ctrl_rc;
     pipe__strip_comment(input);
     while (*input == ' ' || *input == '\t')
         input++;
@@ -215,7 +218,7 @@ int shell__exec_cmd(char *input)
                 if (pid == 0)
                 {
                     extern char **environ;
-                    char *sh_argv[4] = {(char *)"shell", (char *)"-c", cmd1, NULL};
+                    char *sh_argv[4] = {(char *)"sh", (char *)"-c", cmd1, NULL};
                     execve("/System/shell.elf", sh_argv, environ);
                     _exit(127);
                 }
@@ -226,26 +229,28 @@ int shell__exec_cmd(char *input)
                 }
                 else
                 {
-                    ret = -err_again;
+                    ret = 1;
                 }
             }
             else
             {
                 ret = shell__exec_one_ex(cmd1, true);
             }
-            shell_last_exit__ = ret;
-            if (*cmd2)
+            shell_last_exit__ = shell__normalize_exit(ret);
+            if (*cmd2 && !has_shell_exit__ && shell_loop_ctrl__ == 0)
                 ret = shell__exec_cmd(cmd2);
         }
         else
         {
             ret = shell__exec_cmd(cmd1);
-            shell_last_exit__ = ret;
+            shell_last_exit__ = shell__normalize_exit(ret);
+            if (has_shell_exit__ || shell_loop_ctrl__ != 0)
+                return ret;
             if (op == 1 && *cmd2)
                 ret = shell__exec_cmd(cmd2);
-            else if (op == 2 && ret == 0 && *cmd2)
+            else if (op == 2 && shell_last_exit__ == 0 && *cmd2)
                 ret = shell__exec_cmd(cmd2);
-            else if (op == 3 && ret != 0 && *cmd2)
+            else if (op == 3 && shell_last_exit__ != 0 && *cmd2)
                 ret = shell__exec_cmd(cmd2);
         }
         return ret;
@@ -269,7 +274,7 @@ int shell__exec_cmd(char *input)
                 close(pipefd[1]);
                 int rc = shell__exec_cmd(cmd1);
                 fflush(stdout);
-                exit(rc);
+                _exit(has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc));
             }
             close(pipefd[1]);
             int saved_stdin = pipe__save_fd(0);
@@ -284,7 +289,7 @@ int shell__exec_cmd(char *input)
             }
             return err;
         }
-        return -err_pipe;
+        return 1;
     }
     struct redir_op
     {
@@ -420,7 +425,7 @@ int shell__exec_cmd(char *input)
         {
             int rc = shell__exec_cmd(input + 1);
             fflush(stdout);
-            exit(rc);
+            _exit(has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc));
         }
         if (pid > 0)
         {
