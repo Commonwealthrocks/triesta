@@ -684,17 +684,13 @@ int elf__load_dyn_deps(u64 *pml4, struct vfs_node *exec_node, const char *exec_p
         mfree_kern(dyns);
         return -err_noexec;
     }
-    struct loaded_shared_lib *loaded_libs = (struct loaded_shared_lib *)malloc_kern(
-        sizeof(struct loaded_shared_lib) * (MAX_LOADED_SHARED_LIBS + 1));
-    const struct dyn_sym_cache **lib_caches = (const struct dyn_sym_cache **)malloc_kern(
-        sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
-    struct dyn_sym_cache **owned_caches = (struct dyn_sym_cache **)malloc_kern(
-        sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
-    const struct shared_lib_cache_entry **cached_entries =
-        (const struct shared_lib_cache_entry **)malloc_kern(
-            sizeof(struct shared_lib_cache_entry *) * (MAX_LOADED_SHARED_LIBS + 1));
+    struct loaded_shared_lib *loaded_libs = (struct loaded_shared_lib *)malloc_kern_raw(sizeof(struct loaded_shared_lib) * (MAX_LOADED_SHARED_LIBS + 1));
+    const struct dyn_sym_cache **lib_caches = (const struct dyn_sym_cache **)malloc_kern_raw(sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
+    struct dyn_sym_cache **owned_caches = (struct dyn_sym_cache **)malloc_kern_raw(sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
+    const struct shared_lib_cache_entry **cached_entries = (const struct shared_lib_cache_entry **)malloc_kern_raw(
+        sizeof(struct shared_lib_cache_entry *) * (MAX_LOADED_SHARED_LIBS + 1));
     int queue_cap = 512;
-    struct needed_req *needed_queue = (struct needed_req *)malloc_kern(
+    struct needed_req *needed_queue = (struct needed_req *)malloc_kern_raw(
         sizeof(struct needed_req) * (usize)queue_cap);
     if (!loaded_libs || !lib_caches || !owned_caches || !cached_entries || !needed_queue)
     {
@@ -711,11 +707,10 @@ int elf__load_dyn_deps(u64 *pml4, struct vfs_node *exec_node, const char *exec_p
         mfree_kern(dyns);
         return -err_nomem;
     }
-    memset(loaded_libs, 0, sizeof(struct loaded_shared_lib) * (MAX_LOADED_SHARED_LIBS + 1));
+    memset(&loaded_libs[0], 0, sizeof(loaded_libs[0]));
     memset(lib_caches, 0, sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
     memset(owned_caches, 0, sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
     memset(cached_entries, 0, sizeof(struct shared_lib_cache_entry *) * (MAX_LOADED_SHARED_LIBS + 1));
-    memset(needed_queue, 0, sizeof(struct needed_req) * (usize)queue_cap);
     strcpy(loaded_libs[0].name_, "<exec>");
     loaded_libs[0].base_vaddr_ = exec_base;
     loaded_libs[0].end_vaddr_ = exec_end;
@@ -819,6 +814,7 @@ int elf__load_dyn_deps(u64 *pml4, struct vfs_node *exec_node, const char *exec_p
         }
         int slot_idx = 1 + num_loaded_libs;
         struct loaded_shared_lib *slot = &loaded_libs[slot_idx];
+        memset(slot, 0, sizeof(*slot));
         struct dyn_sym_cache *owned_sym = 0;
         const struct shared_lib_cache_entry *cached_entry = 0;
         int lres = load_one_shared_lib(pml4, lib_name, req, &loaded_libs[0], ld_lib_path, is_secure, loaded_libs, num_loaded_libs, slot_idx, next_lib_base, slot, &owned_sym, &cached_entry, needed_queue, &queue_len, queue_cap, out_initfini);
