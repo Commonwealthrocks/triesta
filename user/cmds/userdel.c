@@ -1,5 +1,5 @@
 // userdel.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <ini.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,11 +10,12 @@
 #define USERS_CONF "/System/Configuration/users.ini"
 static void print_help(void)
 {
-    printf("Usage: userdel [-r] <username>\n");
-    printf("Delete a user account from TriestaOS.\n\n");
-    printf("Options:\n");
-    printf("  -r, --remove-home  Remove the user's home directory (/Users/<user>)\n");
-    printf("  -h, /?             Display this help information\n\n");
+    static const char *const usage[] = {"userdel [options] <username>"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-r, --remove-home, /r", "remove user home directory (/Users/<user>)"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"userdel", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static int rm_recursive(const char *path)
 {
@@ -62,47 +63,47 @@ int main(int argc, char **argv)
     }
     if (!target_user)
     {
-        print_help();
+        cmd__usage_err("userdel", "missing username operand");
         return 1;
     }
     if (getuid() != 0)
     {
-        printf("userdel: permission denied; root privileges required (try 'krnl userdel').\n\n");
+        cmd__err("userdel", "permission denied; root privileges required (try 'krnl userdel')");
         return 1;
     }
     if (strcmp(target_user, "root") == 0)
     {
-        printf("userdel: cannot delete user 'root'.\n\n");
+        cmd__err("userdel", "cannot delete user 'root'");
         return 1;
     }
     char cur_user[32] = {0};
     getusername(cur_user, sizeof(cur_user));
     if (strcmp(target_user, cur_user) == 0)
     {
-        printf("userdel: cannot delete currently logged in user '%s'.\n\n", target_user);
+        cmd__err("userdel", "cannot delete currently logged in user '%s'", target_user);
         return 1;
     }
     int uid = ini_get_int(USERS_CONF, target_user, "uid", -1, 0, 65535);
     if (uid < 0)
     {
-        printf("userdel: user '%s' does not exist.\n\n", target_user);
+        cmd__err("userdel", "user '%s' does not exist", target_user);
         return 1;
     }
     if (ini_delete_section(USERS_CONF, target_user) != 0)
     {
-        printf("userdel: failed to remove section from %s\n\n", USERS_CONF);
+        cmd__err("userdel", "failed to remove section from %s", USERS_CONF);
         return 1;
     }
-    printf("userdel: user '%s' (UID %d) deleted successfully.\n\n", target_user, uid);
+    cmd__info_line("userdel", "user '%s' (UID %d) deleted successfully", target_user, uid);
     if (should_rm_home)
     {
         char home_path[128];
         snprintf(home_path, sizeof(home_path), "/Users/%s", target_user);
         rm_recursive(home_path);
-        printf("userdel: removed home directory '%s'.\n\n", home_path);
+        cmd__info("userdel", "removed home directory '%s'", home_path);
     }
     else
-        printf("userdel: note: home directory '/Users/%s' preserved (use 'userdel -r' to remove).\n\n", target_user);
+        cmd__info("userdel", "home directory '/Users/%s' preserved (use 'userdel -r' to remove)", target_user);
     return 0;
 }
 
