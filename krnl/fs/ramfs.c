@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -7,10 +7,10 @@
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "fs/ext2.h"
-#define RAMFS_MAX_NODES 128
-#define RAMFS_MAX_DENTRIES 256
+#define RAMFS_MAX_NODES 512
+#define RAMFS_MAX_DENTRIES 1024
 #define RAMFS_INITIAL_CAP 1024
-#define RAMFS_MAX_BYTES (16ULL * 1024ULL * 1024ULL)
+#define RAMFS_MAX_BYTES (64ULL * 1024ULL * 1024ULL)
 #define RAMFS_MAX_SYMLINK_DEPTH 8
 extern u32 ext2__fetch_unix_time(void);
 struct ramfs_inode
@@ -33,7 +33,7 @@ struct ramfs_inode
 struct ramfs_dentry
 {
     bool is_used_;
-    char name_[64];
+    char name_[256];
     int parent_ino_;
     int ino_idx_;
 };
@@ -179,8 +179,8 @@ static int ramfs__alloc_dentry__(int parent_ino, const char *name, int ino_idx)
         if (!ramfs_dentries__[i].is_used_)
         {
             ramfs_dentries__[i].is_used_ = true;
-            strncpy(ramfs_dentries__[i].name_, name, 63);
-            ramfs_dentries__[i].name_[63] = '\0';
+            strncpy(ramfs_dentries__[i].name_, name, 255);
+            ramfs_dentries__[i].name_[255] = '\0';
             ramfs_dentries__[i].parent_ino_ = parent_ino;
             ramfs_dentries__[i].ino_idx_ = ino_idx;
             return i;
@@ -297,9 +297,9 @@ static int ramfs__resolve_path_ex__(struct vfs_mount *mount, const char *path, i
                 return -err_notdir;
             if (ramfs__check_dir_exec__(cur_ino) != 0)
                 return -err_acces;
-            char token[64];
+            char token[256];
             int tlen = 0;
-            while (*p && *p != '/' && tlen < 63)
+            while (*p && *p != '/' && tlen < 255)
                 token[tlen++] = *p++;
             token[tlen] = '\0';
             while (*p == '/')
@@ -446,6 +446,11 @@ static int ramfs__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
         spin_unlock_irqrestore(&ramfs_lock__, flags);
         return -err_perm;
     }
+    if (node->flags_ & O_APPEND)
+    {
+        off = e->size_;
+        node->position_ = e->size_;
+    }
     if (off > RAMFS_MAX_BYTES || sz > RAMFS_MAX_BYTES - off)
     {
         spin_unlock_irqrestore(&ramfs_lock__, flags);
@@ -457,7 +462,7 @@ static int ramfs__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
         u32 new_cap = e->cap_ ? e->cap_ * 2 : RAMFS_INITIAL_CAP;
         while (new_cap < needed)
         {
-            if (new_cap > (16U * 1024U * 1024U))
+            if (new_cap > (64U * 1024U * 1024U))
             {
                 spin_unlock_irqrestore(&ramfs_lock__, flags);
                 return -err_nospc;
@@ -622,7 +627,7 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
     bool follow_last = ((flags & O_NOFOLLOW) == 0) && ((flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL));
     int idx = -1;
     int parent_idx = -1;
-    char leaf[64] = {0};
+    char leaf[256] = {0};
     int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, &parent_idx, leaf, follow_last);
     if (rres == -err_notdir || rres == -err_loop)
     {
@@ -797,7 +802,7 @@ static int ramfs__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode
     ramfs__init__();
     int idx = -1;
     int parent_idx = -1;
-    char leaf[64] = {0};
+    char leaf[256] = {0};
     int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, &parent_idx, leaf, false);
     if (rres == -err_notdir || rres == -err_loop)
     {
@@ -904,23 +909,63 @@ static int ramfs__rename(struct vfs_mount *mount, const char *old_path, const ch
         return (ores == -err_notdir || ores == -err_loop) ? ores : -err_noent;
     }
     int new_idx = -1;
+    int new_den = -1;
     int new_parent = -1;
-    char leaf[64] = {0};
-    int nres = ramfs__resolve_path_ex__(mount, new_path, &new_idx, 0, &new_parent, leaf, false);
+    char leaf[256] = {0};
+    int nres = ramfs__resolve_path_ex__(mount, new_path, &new_idx, &new_den, &new_parent, leaf, false);
     if (nres == -err_notdir || nres == -err_loop)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return nres;
     }
-    if (new_idx >= 0)
+    if (new_idx == old_idx)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return -err_exist;
+        return 0;
+    }
+    if (new_idx == 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_busy;
     }
     if (new_parent < 0 || leaf[0] == '\0')
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_noent;
+    }
+    if (new_idx > 0)
+    {
+        if (ramfs_inodes__[old_idx].is_dir_ && !ramfs_inodes__[new_idx].is_dir_)
+        {
+            spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+            return -err_notdir;
+        }
+        if (!ramfs_inodes__[old_idx].is_dir_ && ramfs_inodes__[new_idx].is_dir_)
+        {
+            spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+            return -err_isdir;
+        }
+        if (ramfs_inodes__[new_idx].is_dir_)
+        {
+            for (int i = 0; i < RAMFS_MAX_DENTRIES; i++)
+            {
+                if (ramfs_dentries__[i].is_used_ && ramfs_dentries__[i].parent_ino_ == new_idx)
+                {
+                    spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+                    return -err_notempty;
+                }
+            }
+        }
+        if (ramfs__check_sticky__(new_parent, new_idx) != 0)
+        {
+            spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+            return -err_acces;
+        }
+        if (ramfs_inodes__[new_idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
+        {
+            spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+            return -err_perm;
+        }
     }
     if (old_parent >= 0)
     {
@@ -965,8 +1010,19 @@ static int ramfs__rename(struct vfs_mount *mount, const char *old_path, const ch
         }
         ramfs_inodes__[old_idx].parent_dir_ino_ = new_parent;
     }
-    strncpy(ramfs_dentries__[old_den].name_, leaf, 63);
-    ramfs_dentries__[old_den].name_[63] = '\0';
+    if (new_idx > 0 && new_den >= 0)
+    {
+        ramfs_dentries__[new_den].is_used_ = false;
+        ramfs_dentries__[new_den].name_[0] = '\0';
+        ramfs_dentries__[new_den].parent_ino_ = -1;
+        ramfs_dentries__[new_den].ino_idx_ = -1;
+        if (ramfs_inodes__[new_idx].nlink_ > 0)
+            ramfs_inodes__[new_idx].nlink_--;
+        if (ramfs_inodes__[new_idx].nlink_ == 0 && ramfs_inodes__[new_idx].open_refs_ <= 0)
+            ramfs__free_inode_storage__(new_idx);
+    }
+    strncpy(ramfs_dentries__[old_den].name_, leaf, 255);
+    ramfs_dentries__[old_den].name_[255] = '\0';
     ramfs_dentries__[old_den].parent_ino_ = new_parent;
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
@@ -1023,7 +1079,7 @@ static int ramfs__link(struct vfs_mount *mount, const char *old_path, const char
     }
     int new_ino = -1;
     int new_parent = -1;
-    char leaf[64] = {0};
+    char leaf[256] = {0};
     int nres = ramfs__resolve_path_ex__(mount, new_path, &new_ino, 0, &new_parent, leaf, false);
     if (nres == -err_notdir || nres == -err_loop)
     {
@@ -1071,7 +1127,7 @@ static int ramfs__symlink(struct vfs_mount *mount, const char *target, const cha
     ramfs__init__();
     int idx = -1;
     int parent_idx = -1;
-    char leaf[64] = {0};
+    char leaf[256] = {0};
     int rres = ramfs__resolve_path_ex__(mount, link_path, &idx, 0, &parent_idx, leaf, false);
     if (rres == -err_notdir || rres == -err_loop)
     {
