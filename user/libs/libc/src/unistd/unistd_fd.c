@@ -1,5 +1,5 @@
 // unistd_fd.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -286,8 +286,6 @@ int open(const char *path, int flags, ...)
         __builtin_va_start(va, flags);
         mode = __builtin_va_arg(va, int);
         __builtin_va_end(va);
-        if ((mode & 0777) == 0)
-            mode = 0644;
     }
     int fd = (int)__syscall_ret(syscall3(SYS_OPEN, (i64)path, flags, mode));
     if (fd >= 0)
