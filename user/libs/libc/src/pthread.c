@@ -1,5 +1,5 @@
 // pthread.c
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -884,20 +884,36 @@ int pthread_detach(pthread_t thread)
     if (!thread)
         return EINVAL;
     struct __triesta_tcb *tcb = (struct __triesta_tcb *)(uintptr_t)thread;
+    pthread_mutex_lock(&reap_lock__);
     int expected = 0;
     if (!__atomic_compare_exchange_n(&tcb->detached_, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    {
+        pthread_mutex_unlock(&reap_lock__);
         return EINVAL;
+    }
     if (__atomic_load_n(&tcb->join_futex_, __ATOMIC_ACQUIRE) == 0)
     {
         void *base = tcb->stack_map_base_;
         usize len = tcb->stack_map_len_;
+        pthread_mutex_unlock(&reap_lock__);
         if (base && len)
             munmap(base, len);
         return 0;
     }
-    pthread_mutex_lock(&reap_lock__);
-    tcb->reap_next_ = reap_head__;
-    reap_head__ = tcb;
+    bool is_already = false;
+    for (struct __triesta_tcb *c = reap_head__; c; c = c->reap_next_)
+    {
+        if (c == tcb)
+        {
+            is_already = true;
+            break;
+        }
+    }
+    if (!is_already)
+    {
+        tcb->reap_next_ = reap_head__;
+        reap_head__ = tcb;
+    }
     pthread_mutex_unlock(&reap_lock__);
     return 0;
 }
@@ -1059,9 +1075,9 @@ void pthread_exit(void *retval)
     tcb->retval_ = retval;
     if (!tcb->stack_map_base_)
         exit((int)(uintptr_t)retval);
+    pthread_mutex_lock(&reap_lock__);
     if (__atomic_load_n(&tcb->detached_, __ATOMIC_ACQUIRE) == 1)
     {
-        pthread_mutex_lock(&reap_lock__);
         bool is_already = false;
         for (struct __triesta_tcb *c = reap_head__; c; c = c->reap_next_)
         {
@@ -1076,8 +1092,8 @@ void pthread_exit(void *retval)
             tcb->reap_next_ = reap_head__;
             reap_head__ = tcb;
         }
-        pthread_mutex_unlock(&reap_lock__);
     }
+    pthread_mutex_unlock(&reap_lock__);
     syscall1(SYS_THREAD_EXIT, 0);
     for (;;)
         __asm__ __volatile__("pause");
