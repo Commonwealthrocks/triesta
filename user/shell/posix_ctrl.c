@@ -1,5 +1,5 @@
 // posix_ctrl.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -491,9 +491,12 @@ static int ctrl__exec_compound_head(const char *head)
     {
         int hlen = (int)strlen(head);
         char *inner = ctrl__dup_slice(head, 1, hlen - 1);
+        fflush(stdout);
+        fflush(stderr);
         int pid = fork();
         if (pid == 0)
         {
+            is_shell_interactive__ = false;
             int rc = inner ? shell__exec_posix_block(inner) : 0;
             free(inner);
             fflush(stdout);
@@ -570,9 +573,12 @@ static int ctrl__exec_compound_tail(char *input, int cend)
             free(head);
             return 1;
         }
+        fflush(stdout);
+        fflush(stderr);
         int pid = fork();
         if (pid == 0)
         {
+            is_shell_interactive__ = false;
             close(pipefd[0]);
             dup2(pipefd[1], 1);
             close(pipefd[1]);
