@@ -1,5 +1,5 @@
 // find.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <ctype.h>
 #include <errno.h>
 #include <fnmatch.h>
@@ -221,6 +221,7 @@ static bool eval_or(const char *path, const struct stat *st)
     }
     return v;
 }
+static struct cmd_dir_guard find_guard__;
 static void walk_find(const char *path, int depth)
 {
     struct stat st;
@@ -241,23 +242,25 @@ static void walk_find(const char *path, int depth)
         return;
     if (!(st.is_dir || S_ISDIR(st.st_mode)) || S_ISLNK(st.st_mode))
         return;
+    if (cmd__is_drives_root_dir(path) || !cmd__walk_enter(&find_guard__, path, depth == 0))
+        return;
     struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
     if (!entries)
+    {
+        cmd__walk_leave(&find_guard__);
         return;
+    }
     int count = triesta_readdir(path, entries, 1024);
     for (int i = 0; i < count; i++)
     {
         if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
             continue;
         char child[1024];
-        usize plen = strlen(path);
-        if (plen > 0 && path[plen - 1] == '/')
-            snprintf(child, sizeof(child), "%s%s", path, entries[i].name);
-        else
-            snprintf(child, sizeof(child), "%s/%s", path, entries[i].name);
+        cmd__join_path(child, sizeof(child), path, entries[i].name);
         walk_find(child, depth + 1);
     }
     free(entries);
+    cmd__walk_leave(&find_guard__);
 }
 int main(int argc, char **argv)
 {
@@ -344,6 +347,7 @@ int main(int argc, char **argv)
                 i++;
         }
     }
+    cmd__walk_init(&find_guard__);
     for (int r = 0; r < nroots; r++)
         walk_find(roots[r], 0);
     return 0;
