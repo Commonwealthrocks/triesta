@@ -1,8 +1,8 @@
 // blkdev.h
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #pragma once
 #include "types.h"
-#define BLKDEV_MAX 32
+#define BLKDEV_MAX 64
 typedef int (*blk_rw_fn)(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig);
 typedef int (*blk_wr_fn)(void *ctx, u64 lba, u32 cnt, const u8 *buf, bool is_contig);
 typedef void (*blk_flush_fn)(void *ctx);
