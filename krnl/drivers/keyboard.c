@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "keyboard.h"
 #include "arch/acpi.h"
 #include "arch/apic.h"
@@ -240,20 +240,27 @@ void kbd__init(void)
         ;
     outb(0x64, 0xAE);
     if (has_serial_uart__)
-    {
         outb(0x3F8 + 1, 0x01);
+    if (is_ioapic_ready())
+    {
+        u32 bsp_apic = is_apic_enabled() ? lapic__fetch_id() : 0U;
+        u16 kbd_f = 0;
+        u32 kbd_gsi = acpi__map_isa_irq_flags(1, &kbd_f);
+        ioapic__route_irq_ex(kbd_gsi, 33, bsp_apic, (kbd_f & 0x0CU) == 0x0CU, (kbd_f & 0x03U) == 0x03U);
+        if (has_serial_uart__)
+        {
+            u16 ser_f = 0;
+            u32 ser_gsi = acpi__map_isa_irq_flags(4, &ser_f);
+            ioapic__route_irq_ex(ser_gsi, 36, bsp_apic, (ser_f & 0x0CU) == 0x0CU, (ser_f & 0x03U) == 0x03U);
+        }
+    }
+    else if (has_serial_uart__)
+    {
         outb(0x21, inb(0x21) & ~((1 << 1) | (1 << 4)));
     }
     else
     {
         outb(0x21, inb(0x21) & ~(1 << 1));
-    }
-    if (is_ioapic_ready())
-    {
-        u8 bsp_apic = is_apic_enabled() ? (u8)((lapic__fetch(LAPIC_ID) >> 24) & 0xFFU) : 0;
-        ioapic__route_irq((u8)acpi__map_isa_irq(1), 33, bsp_apic, false);
-        if (has_serial_uart__)
-            ioapic__route_irq((u8)acpi__map_isa_irq(4), 36, bsp_apic, false);
     }
 }
 void kbd__handle_hid_boot(const u8 report[8])
