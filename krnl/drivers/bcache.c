@@ -1,7 +1,7 @@
 // bcache.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "bcache.h"
-#include "ata.h"
+#include "blkdev.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -144,7 +144,7 @@ static int bcache__flush_blk__(struct bcache_block *blk)
         return 0;
     if (blk->dirty_mask_ == 0xFF)
     {
-        if (ata__write_sects(blk->drive_, blk->base_lba_, BLOCK_SECTORS, blk->data_) != 0)
+        if (blk__write_sects(blk->drive_, blk->base_lba_, BLOCK_SECTORS, blk->data_) != 0)
             return -err_io;
         blk->dirty_mask_ = 0;
         return 0;
@@ -161,7 +161,7 @@ static int bcache__flush_blk__(struct bcache_block *blk)
         while (s < BLOCK_SECTORS && (blk->dirty_mask_ & (1U << s)))
             s++;
         u8 run_len = (u8)(s - run_start);
-        if (ata__write_sects(blk->drive_, blk->base_lba_ + (u32)run_start, run_len, blk->data_ + (run_start * SECTOR_SIZE)) != 0)
+        if (blk__write_sects(blk->drive_, blk->base_lba_ + (u32)run_start, run_len, blk->data_ + (run_start * SECTOR_SIZE)) != 0)
             return -err_io;
         for (int k = run_start; k < s; k++)
             blk->dirty_mask_ &= (u8) ~(1U << k);
@@ -237,7 +237,7 @@ static int bcache__populate_sects__(struct bcache_block *blk, u8 needed_mask)
         return 0;
     if (blk->valid_mask_ == 0 && blk->dirty_mask_ == 0)
     {
-        if (ata__read_sects_contig(blk->drive_, blk->base_lba_, BLOCK_SECTORS, blk->data_) == 0)
+        if (blk__read_sects(blk->drive_, blk->base_lba_, BLOCK_SECTORS, blk->data_, true) == 0)
         {
             blk->valid_mask_ = 0xFF;
             return 0;
@@ -256,7 +256,7 @@ static int bcache__populate_sects__(struct bcache_block *blk, u8 needed_mask)
         while (s < BLOCK_SECTORS && (missing & (1U << s)))
             s++;
         u8 run_len = (u8)(s - run_start);
-        if (ata__read_sects(blk->drive_, blk->base_lba_ + (u32)run_start, run_len, blk->data_ + (run_start * SECTOR_SIZE)) != 0)
+        if (blk__read_sects(blk->drive_, blk->base_lba_ + (u32)run_start, run_len, blk->data_ + (run_start * SECTOR_SIZE), false) != 0)
             return -err_io;
         for (int k = run_start; k < s; k++)
             blk->valid_mask_ |= (u8)(1U << k);
@@ -326,7 +326,7 @@ static int bcache__fill_run__(int drive, u32 start_base, int max_blocks, irq_fla
     if (run < 2)
         return 0;
     bcache_dma_busy__ = true;
-    int res = ata__read_sects_contig(drive, start_base, (u8)(run * BLOCK_SECTORS), bcache_dma_buf__);
+    int res = blk__read_sects(drive, start_base, (u8)(run * BLOCK_SECTORS), bcache_dma_buf__, true);
     if (res != 0)
     {
         bcache_dma_busy__ = false;
@@ -379,7 +379,7 @@ static void bcache__readahead__(int drive, u32 start_lba, irq_flags_t *flags, bo
             break;
         if (blk->valid_mask_ == 0 && blk->dirty_mask_ == 0)
         {
-            if (ata__read_sects_contig(drive, target_base, BLOCK_SECTORS, blk->data_) == 0)
+            if (blk__read_sects(drive, target_base, BLOCK_SECTORS, blk->data_, true) == 0)
                 blk->valid_mask_ = 0xFF;
         }
         i++;
@@ -390,7 +390,7 @@ int bcache__read_sects(int drive, u32 lba, u8 cnt, u8 *buf)
     if (cnt == 0)
         return 0;
     if (!is_bcache_init__)
-        return ata__read_sects(drive, lba, cnt, buf);
+        return blk__read_sects(drive, lba, cnt, buf, false);
     irq_flags_t flags;
     spin_lock_irqsave(&bcache_lock__, &flags);
     if (drive == last_drive__ && lba == last_next_lba__)
@@ -430,7 +430,7 @@ int bcache__read_sects(int drive, u32 lba, u8 cnt, u8 *buf)
         if (!blk)
         {
             spin_unlock_irqrestore(&bcache_lock__, flags);
-            int res = ata__read_sects(drive, cur_lba, (u8)chunk, buf + (done * SECTOR_SIZE));
+            int res = blk__read_sects(drive, cur_lba, (u8)chunk, buf + (done * SECTOR_SIZE), false);
             if (res != 0)
                 return -err_io;
             done += chunk;
@@ -463,7 +463,7 @@ int bcache__read_bytes(int drive, u32 lba, u32 byte_off, u32 len, u8 *buf)
         u32 done = 0;
         while (done < len)
         {
-            if (ata__read_sects(drive, cur_lba, 1, sec_buf) != 0)
+            if (blk__read_sects(drive, cur_lba, 1, sec_buf, false) != 0)
                 return -err_io;
             u32 take = SECTOR_SIZE - sec_byte;
             if (take > len - done)
@@ -502,7 +502,7 @@ int bcache__read_bytes(int drive, u32 lba, u32 byte_off, u32 len, u8 *buf)
             u32 fb_off = sec_byte;
             while (sub_done < take)
             {
-                if (ata__read_sects(drive, fb_lba, 1, sec_buf) != 0)
+                if (blk__read_sects(drive, fb_lba, 1, sec_buf, false) != 0)
                     return -err_io;
                 u32 chunk = SECTOR_SIZE - fb_off;
                 if (chunk > take - sub_done)
@@ -538,7 +538,7 @@ int bcache__write_sects(int drive, u32 lba, u8 cnt, const u8 *buf)
     if (cnt == 0)
         return 0;
     if (!is_bcache_init__)
-        return ata__write_sects(drive, lba, cnt, buf);
+        return blk__write_sects(drive, lba, cnt, buf);
     irq_flags_t flags;
     spin_lock_irqsave(&bcache_lock__, &flags);
     last_drive__ = -1;
@@ -557,7 +557,7 @@ int bcache__write_sects(int drive, u32 lba, u8 cnt, const u8 *buf)
         if (!blk)
         {
             spin_unlock_irqrestore(&bcache_lock__, flags);
-            int res = ata__write_sects(drive, cur_lba, (u8)chunk, buf + (done * SECTOR_SIZE));
+            int res = blk__write_sects(drive, cur_lba, (u8)chunk, buf + (done * SECTOR_SIZE));
             if (res != 0)
                 return -err_io;
             done += chunk;
@@ -589,15 +589,15 @@ void bcache__flush(void)
         if (cur->dirty_mask_ != 0)
         {
             bcache__flush_blk__(cur);
-            if (cur->drive_ >= 0 && cur->drive_ < 8)
+            if (cur->drive_ >= 0 && cur->drive_ < BLKDEV_MAX)
                 drive_mask |= (1U << cur->drive_);
         }
         cur = cur->lru_next_;
     }
-    for (int d = 0; d < 8; d++)
+    for (int d = 0; d < BLKDEV_MAX; d++)
     {
         if (drive_mask & (1U << d))
-            ata__flush_cache(d);
+            blk__flush(d);
     }
     spin_unlock_irqrestore(&bcache_lock__, flags);
 }
