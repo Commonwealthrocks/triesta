@@ -1,5 +1,5 @@
 // ext2_dir.c
-// last updated: 25/11/2026
+// last updated: 03/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "custody.h"
@@ -395,6 +395,10 @@ int ext2__dir_add_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode 
     ext2__write_blk(fs, new_block, block_buf);
     dir_inode->i_size_ += fs->blk_sz_;
     ext2__write_inode(fs, dir_ino, dir_inode);
+    struct ext2_incore_inode *lic = ext2__find_incore__(fs, dir_ino);
+    if (lic)
+        lic->inode_ = *dir_inode;
+    custody__update_ino(fs, dir_ino, dir_inode);
     mfree_kern(block_buf);
     return 0;
 }
