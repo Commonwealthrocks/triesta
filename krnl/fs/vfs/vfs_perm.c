@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -72,6 +72,8 @@ int vfs__check_dac_write(const char *safe_path)
     }
     if (vfs__strncasecmp(safe_path, "/tmp/", 5) == 0 || vfs__strcasecmp(safe_path, "/tmp") == 0 ||
         vfs__strncasecmp(safe_path, "/temp/", 6) == 0 || vfs__strcasecmp(safe_path, "/temp") == 0)
+        return 0;
+    if (vfs__strncasecmp(safe_path, "/System/Drives/", 15) == 0)
         return 0;
     if (vfs__strncasecmp(safe_path, "/Users/", 7) == 0)
     {
