@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 02/12/2026
+// last updated: 03/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -7,7 +7,7 @@
 #include "../cmds/cmd_common.h"
 #define HISTORY_MAX 256
 #define SHELL_MAX_ALIASES 64
-#define SHELL_LINE_MAX 8192
+#define SHELL_LINE_MAX 32768
 extern char shell_history__[HISTORY_MAX][1024];
 extern int shell_history_cnt__;
 extern int shell_last_exit__;
