@@ -1,5 +1,5 @@
 // tcp_sock.c
-// last updated: 25/11/2026
+// last updated: 13/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 bool is_tcp_port_busy(u16 port)
@@ -45,11 +45,12 @@ int tcp__sock_connect(u32 dest_ip, u16 dest_port, u16 local_port)
     struct tcp_socket *sock = &tcp_sockets__[sock_idx];
     memset(sock, 0, sizeof(struct tcp_socket));
     sock->is_in_use_ = true;
+    sock->gen_ = tcp_next_gen__++;
     sock->state_ = _tcp_syn_sent;
     sock->owner_uid_ = caller_uid;
     sock->local_ip_ = ((dest_ip & 0xFFU) == 127U)
-        ? IP4(127, 0, 0, 1)
-        : net__fetch_ip();
+                          ? IP4(127, 0, 0, 1)
+                          : net__fetch_ip();
     sock->local_port_ = (local_port != 0) ? local_port : tcp__alloc_ephem_port__();
     sock->remote_ip_ = dest_ip;
     sock->remote_port_ = dest_port;
@@ -103,6 +104,7 @@ int tcp__sock_listen(u16 port)
     struct tcp_socket *sock = &tcp_sockets__[sock_idx];
     memset(sock, 0, sizeof(struct tcp_socket));
     sock->is_in_use_ = true;
+    sock->gen_ = tcp_next_gen__++;
     sock->state_ = _tcp_listen;
     sock->owner_uid_ = caller_uid;
     sock->local_ip_ = net__fetch_ip();
@@ -125,7 +127,9 @@ int tcp__sock_accept_nb(int listen_idx, u32 *out_client_ip, u16 *out_client_port
     }
     for (int i = 0; i < MAX_TCP_SOCKETS; i++)
     {
-        if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == listen_idx && tcp_sockets__[i].state_ == _tcp_established && !tcp_sockets__[i].is_accepted_)
+        if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == listen_idx &&
+            (tcp_sockets__[i].state_ == _tcp_established || tcp_sockets__[i].state_ == _tcp_close_wait) &&
+            !tcp_sockets__[i].is_accepted_)
         {
             tcp_sockets__[i].is_accepted_ = true;
             if (out_client_ip)
@@ -177,6 +181,7 @@ int tcp__sock_send_nb(int idx, const void *data, u16 len, bool is_nonblock)
         return 0;
     }
     const u8 *src = (const u8 *)data;
+    u32 gen = sock->gen_;
     int copied = 0;
     while (copied < (int)len)
     {
@@ -188,9 +193,11 @@ int tcp__sock_send_nb(int idx, const void *data, u16 len, bool is_nonblock)
             tcp__poll_sock__(sock);
             net__unlock(flags);
             net__poll();
+            if (cur_task && task__pending_unblocked(cur_task))
+                return -err_intr;
             task__yield();
             net__lock(&flags);
-            if (!sock->is_in_use_ || sock->is_shut_wr_ || sock->has_reset_rx_ || (sock->state_ != _tcp_established && sock->state_ != _tcp_close_wait))
+            if (!sock->is_in_use_ || sock->gen_ != gen || sock->is_shut_wr_ || sock->has_reset_rx_ || (sock->state_ != _tcp_established && sock->state_ != _tcp_close_wait))
                 break;
             continue;
         }
@@ -204,8 +211,8 @@ int tcp__sock_send_nb(int idx, const void *data, u16 len, bool is_nonblock)
         return copied;
     }
     int err = sock->has_reset_rx_
-        ? -err_connreset
-        : (sock->is_shut_wr_ ? -err_pipe : -err_again);
+                  ? -err_connreset
+                  : (sock->is_shut_wr_ ? -err_pipe : -err_again);
     net__unlock(flags);
     return err;
 }
@@ -281,15 +288,18 @@ int tcp__sock_shutdown(int idx, int how)
         if (!sock->is_shut_wr_)
         {
             sock->is_shut_wr_ = true;
-            if (sock->state_ == _tcp_established)
+            if (sock->state_ == _tcp_established || sock->state_ == _tcp_close_wait)
             {
-                sock->state_ = _tcp_fin_wait_1;
-                tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
-            }
-            else if (sock->state_ == _tcp_close_wait)
-            {
-                sock->state_ = _tcp_last_ack;
-                tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+                if (sock->tx_head_ == sock->tx_tail_)
+                {
+                    sock->state_ = (sock->state_ == _tcp_established) ? _tcp_fin_wait_1 : _tcp_last_ack;
+                    tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+                }
+                else
+                {
+                    sock->has_fin_pending_ = true;
+                    tcp__poll_sock__(sock);
+                }
             }
         }
     }
@@ -351,7 +361,7 @@ int tcp__sock_poll_state(int idx)
     {
         for (int i = 0; i < MAX_TCP_SOCKETS; i++)
         {
-            if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == idx && tcp_sockets__[i].state_ == _tcp_established && !tcp_sockets__[i].is_accepted_)
+            if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == idx && (tcp_sockets__[i].state_ == _tcp_established || tcp_sockets__[i].state_ == _tcp_close_wait) && !tcp_sockets__[i].is_accepted_)
             {
                 ev |= 0x001;
                 break;
