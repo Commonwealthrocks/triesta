@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 03/12/2026
+// last updated: 06/12/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -1439,6 +1439,39 @@ static int ramfs__utime(struct vfs_mount *mount, const char *path, u32 atime, u3
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
+static int ramfs__statvfs(struct vfs_mount *mount, u64 *out_bsize, u64 *out_blocks, u64 *out_bfree, u64 *out_bavail, u64 *out_files, u64 *out_ffree)
+{
+    (void)mount;
+    irq_flags_t irq_f;
+    spin_lock_irqsave(&ramfs_lock__, &irq_f);
+    ramfs__init__();
+    u64 total_blks = RAMFS_MAX_BYTES / PAGE_SIZE;
+    u64 used_blks = (ramfs_total_bytes__ + PAGE_SIZE - 1U) / PAGE_SIZE;
+    u64 free_blks = (total_blks > used_blks) ? (total_blks - used_blks) : 0;
+    u64 free_inodes = 0;
+    if (ramfs_inodes__)
+    {
+        for (int i = 0; i < RAMFS_MAX_NODES; i++)
+        {
+            if (!ramfs_inodes__[i].is_used_)
+                free_inodes++;
+        }
+    }
+    spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+    if (out_bsize)
+        *out_bsize = PAGE_SIZE;
+    if (out_blocks)
+        *out_blocks = total_blks;
+    if (out_bfree)
+        *out_bfree = free_blks;
+    if (out_bavail)
+        *out_bavail = free_blks;
+    if (out_files)
+        *out_files = RAMFS_MAX_NODES;
+    if (out_ffree)
+        *out_ffree = free_inodes;
+    return 0;
+}
 struct vfs_fs_ops ramfs_fs_ops__ =
     {
         .name_ = "ramfs",
@@ -1458,6 +1491,7 @@ struct vfs_fs_ops ramfs_fs_ops__ =
         .link_ = ramfs__link,
         .symlink_ = ramfs__symlink,
         .readlink_ = ramfs__readlink,
-        .lstat_ = ramfs__lstat};
+        .lstat_ = ramfs__lstat,
+        .statvfs_ = ramfs__statvfs};
 
 // end
