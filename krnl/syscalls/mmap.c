@@ -1,5 +1,5 @@
 // mmap.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -142,11 +142,23 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         if (kargs.offset_ < 0 || kargs.fd_ < 0 || kargs.fd_ >= MAX_FD)
             return (u64)MAP_FAILED;
         file_node = vfs__get_fd(kargs.fd_);
-        if (!file_node || (file_node->flags_ & 3U) == O_WRONLY || !file_node->read_)
+        if (!file_node || (file_node->flags_ & 3U) == O_WRONLY ||
+            (!file_node->read_ && !file_node->mmap_phys_))
         {
             if (file_node)
                 vfs__rel_node(file_node);
             return (u64)MAP_FAILED;
+        }
+        if (file_node->mmap_phys_)
+        {
+            u64 aligned_map = (kargs.length_ + 4095ULL) & ~4095ULL;
+            u64 max_map = ((u64)file_node->size_ + 4095ULL) & ~4095ULL;
+            if (!(kargs.flags_ & MAP_SHARED) || (kargs.offset_ & 0xFFFLL) != 0 ||
+                (u64)kargs.offset_ > max_map || aligned_map > max_map - (u64)kargs.offset_)
+            {
+                vfs__rel_node(file_node);
+                return (u64)MAP_FAILED;
+            }
         }
     }
     u64 vaddr = 0;
@@ -212,37 +224,17 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         vmm_flags |= PAGE_WRITE;
     if (!(kargs.prot_ & PROT_EXEC))
         vmm_flags |= PAGE_NX;
+    bool is_mmio_map = (is_file_backed && file_node && file_node->mmap_phys_);
+    if (is_mmio_map)
+        vmm_flags |= PAGE_MMIO | PAGE_PCD;
     for (u64 i = 0; i < num_pages; i++)
     {
-        void *phys = pmm__malloc_page();
-        if (!phys)
+        u64 map_phys = 0;
+        if (is_mmio_map)
         {
-            term__print("mmap: out of physical memory\n");
-            for (u64 j = 0; j < i; j++)
-                vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
-            if (bumped_mmap && cur_task->vm_)
+            map_phys = file_node->mmap_phys_(file_node, (u64)kargs.offset_ + i * 4096ULL);
+            if (!map_phys)
             {
-                spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
-                if (cur_task->vm_->mmap_end_ == vaddr + aligned_len)
-                {
-                    cur_task->mmap_end_ = prev_mmap_end;
-                    cur_task->vm_->mmap_end_ = prev_mmap_end;
-                }
-                spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
-            }
-            if (file_node)
-                vfs__rel_node(file_node);
-            return (u64)MAP_FAILED;
-        }
-        memset(phys, 0, 4096);
-        if (is_file_backed)
-        {
-            u64 remaining = kargs.length_ - i * 4096ULL;
-            u32 to_read = (remaining > 4096ULL) ? 4096U : (u32)remaining;
-            int r = file_node->read_(file_node, (u64)kargs.offset_ + i * 4096ULL, to_read, (u8 *)phys);
-            if (r < 0)
-            {
-                pmm__mfree_page(phys);
                 for (u64 j = 0; j < i; j++)
                     vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
                 if (bumped_mmap && cur_task->vm_)
@@ -259,15 +251,65 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                 return (u64)MAP_FAILED;
             }
         }
+        else
+        {
+            void *phys = pmm__malloc_page();
+            if (!phys)
+            {
+                term__print("mmap: out of physical memory\n");
+                for (u64 j = 0; j < i; j++)
+                    vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
+                if (bumped_mmap && cur_task->vm_)
+                {
+                    spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+                    if (cur_task->vm_->mmap_end_ == vaddr + aligned_len)
+                    {
+                        cur_task->mmap_end_ = prev_mmap_end;
+                        cur_task->vm_->mmap_end_ = prev_mmap_end;
+                    }
+                    spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+                }
+                if (file_node)
+                    vfs__rel_node(file_node);
+                return (u64)MAP_FAILED;
+            }
+            memset(phys, 0, 4096);
+            if (is_file_backed)
+            {
+                u64 remaining = kargs.length_ - i * 4096ULL;
+                u32 to_read = (remaining > 4096ULL) ? 4096U : (u32)remaining;
+                int r = file_node->read_(file_node, (u64)kargs.offset_ + i * 4096ULL, to_read, (u8 *)phys);
+                if (r < 0)
+                {
+                    pmm__mfree_page(phys);
+                    for (u64 j = 0; j < i; j++)
+                        vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
+                    if (bumped_mmap && cur_task->vm_)
+                    {
+                        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+                        if (cur_task->vm_->mmap_end_ == vaddr + aligned_len)
+                        {
+                            cur_task->mmap_end_ = prev_mmap_end;
+                            cur_task->vm_->mmap_end_ = prev_mmap_end;
+                        }
+                        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+                    }
+                    vfs__rel_node(file_node);
+                    return (u64)MAP_FAILED;
+                }
+            }
+            map_phys = (u64)phys;
+        }
         if (kargs.flags_ & MAP_FIXED)
         {
             if (cur_task->vm_)
                 mmap__flush_vm_range(cur_task->vm_, (u64 *)cur_task->cr3_, vaddr + i * 4096ULL, 4096ULL, false);
             vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + i * 4096ULL);
         }
-        if (!vmm__map_page((u64 *)cur_task->cr3_, vaddr + i * 4096ULL, (u64)phys, vmm_flags))
+        if (!vmm__map_page((u64 *)cur_task->cr3_, vaddr + i * 4096ULL, map_phys, vmm_flags))
         {
-            pmm__mfree_page(phys);
+            if (!is_mmio_map)
+                pmm__mfree_page((void *)map_phys);
             for (u64 j = 0; j < i; j++)
                 vmm__unmap_page((u64 *)cur_task->cr3_, vaddr + j * 4096ULL);
             if (bumped_mmap && cur_task->vm_)
@@ -285,7 +327,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             return (u64)MAP_FAILED;
         }
     }
-    if (is_file_backed && (kargs.flags_ & MAP_SHARED) &&
+    if (is_file_backed && !is_mmio_map && (kargs.flags_ & MAP_SHARED) &&
         (kargs.prot_ & PROT_WRITE) && file_node && file_node->write_ && cur_task->vm_)
     {
         struct mmap_shared_region *reg = (struct mmap_shared_region *)malloc_kern(sizeof(struct mmap_shared_region));
