@@ -1,5 +1,5 @@
 // virtio_net.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "virtio_net.h"
 #include "netdev.h"
 #include "pci.h"
@@ -59,6 +59,7 @@ struct vnet_hdr
 struct vnet_queue
 {
     u16 size_;
+    u16 hw_size_;
     u16 last_used_;
     u16 avail_idx_;
     struct vring_desc *desc_;
@@ -95,6 +96,7 @@ static bool vnet__setup_queue(u16 io_base, u16 q_idx, struct vnet_queue *q, bool
         return false;
     memset(mem, 0, total_pages * 4096ULL);
     q->size_ = active_cnt;
+    q->hw_size_ = hw_sz;
     q->last_used_ = 0;
     q->avail_idx_ = 0;
     q->desc_ = (struct vring_desc *)mem;
@@ -104,7 +106,12 @@ static bool vnet__setup_queue(u16 io_base, u16 q_idx, struct vnet_queue *q, bool
     {
         u8 *buf = (u8 *)pmm__malloc_page();
         if (!buf)
+        {
+            for (u16 j = 0; j < i; j++)
+                pmm__mfree_page(q->bufs_[j]);
+            pmm__mfree_pages(mem, (int)total_pages);
             return false;
+        }
         memset(buf, 0, PAGE_SIZE);
         q->bufs_[i] = buf;
         q->desc_[i].addr_ = (u64)buf;
@@ -140,7 +147,7 @@ static int vnet__send(void *ctx, const void *data, u16 len)
     c->txq_.desc_[idx].addr_ = (u64)buf;
     c->txq_.desc_[idx].len_ = (u32)(sizeof(struct vnet_hdr) + len);
     c->txq_.desc_[idx].flags_ = 0;
-    u16 slot = (u16)(c->txq_.avail_idx_ % c->txq_.size_);
+    u16 slot = (u16)(c->txq_.avail_idx_ % c->txq_.hw_size_);
     c->txq_.avail_->ring_[slot] = idx;
     __asm__ __volatile__("mfence" ::: "memory");
     c->txq_.avail_idx_++;
@@ -181,7 +188,7 @@ static int vnet__poll(void *ctx, void *out_buf)
         spin_unlock_irqrestore(&c->lock_, flags);
         return 0;
     }
-    u16 u_slot = (u16)(c->rxq_.last_used_ % c->rxq_.size_);
+    u16 u_slot = (u16)(c->rxq_.last_used_ % c->rxq_.hw_size_);
     u16 desc_id = (u16)c->rxq_.used_->ring_[u_slot].id_;
     u32 tot_len = c->rxq_.used_->ring_[u_slot].len_;
     c->rxq_.last_used_++;
@@ -199,7 +206,7 @@ static int vnet__poll(void *ctx, void *out_buf)
     {
         c->rxq_.desc_[desc_id].len_ = 2048U;
         c->rxq_.desc_[desc_id].flags_ = VRING_DESC_F_WRITE;
-        u16 a_slot = (u16)(c->rxq_.avail_idx_ % c->rxq_.size_);
+        u16 a_slot = (u16)(c->rxq_.avail_idx_ % c->rxq_.hw_size_);
         c->rxq_.avail_->ring_[a_slot] = desc_id;
         __asm__ __volatile__("mfence" ::: "memory");
         c->rxq_.avail_idx_++;
