@@ -1,5 +1,5 @@
 // cmd_common.h
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #pragma once
 #include <ini.h>
 #include <pwd.h>
@@ -414,7 +414,7 @@ static inline void cmd__print_help(const struct cmd_help_spec *spec)
     if (!spec)
         return;
     char cwd_buf[256];
-    if (!getcwd(cwd_buf, sizeof(cwd_buf)) || cwd_buf[0] == '\0')
+    if (!__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)) || cwd_buf[0] == '\0')
     {
         cwd_buf[0] = '?';
         cwd_buf[1] = '\0';
