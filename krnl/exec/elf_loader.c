@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "drivers/terminal.h"
@@ -9,31 +9,40 @@ static int write_user_virt(u64 *pml4, u64 vaddr, const void *src, u64 len)
     if (!is_elf_user_range_valid(vaddr, len))
         return -err_fault;
     const u8 *s = (const u8 *)src;
+    u64 cached_pd_tag = ~0ULL;
+    u64 *cached_pt = 0;
     while (len > 0)
     {
         u64 page_off = vaddr & 0xFFFULL;
         u64 chunk = 4096ULL - page_off;
         if (chunk > len)
             chunk = len;
-        u64 *pte = vmm__fetch_pte(pml4, vaddr);
+        u64 pd_tag = vaddr >> 21;
+        u64 *pte = (pd_tag == cached_pd_tag && cached_pt) ?
+            &cached_pt[(vaddr >> 12) & 0x1FFULL] : 0;
         if (!pte || !(*pte & PAGE_PRESENT))
         {
-            u64 page_vaddr = vaddr & ~0xFFFULL;
-            if (page_vaddr >= (ELF_USER_STACK_TOP - ELF_USER_STACK_MAX) &&
-                page_vaddr < ELF_USER_STACK_TOP)
-            {
-                u64 p = (u64)pmm__malloc_page();
-                if (!p || !vmm__map_page(pml4, page_vaddr, p, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
-                {
-                    if (p)
-                        pmm__mfree_page((void *)p);
-                    return -err_nomem;
-                }
-                memset((void *)p, 0, 4096);
-                pte = vmm__fetch_pte(pml4, vaddr);
-            }
+            pte = vmm__fetch_pte(pml4, vaddr);
             if (!pte || !(*pte & PAGE_PRESENT))
-                return -err_fault;
+            {
+                u64 page_vaddr = vaddr & ~0xFFFULL;
+                if (page_vaddr >= (ELF_USER_STACK_TOP - ELF_USER_STACK_MAX) &&
+                    page_vaddr < ELF_USER_STACK_TOP)
+                {
+                    u64 p = (u64)pmm__malloc_page();
+                    if (!p || !vmm__map_page(pml4, page_vaddr, p, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
+                    {
+                        if (p)
+                            pmm__mfree_page((void *)p);
+                        return -err_nomem;
+                    }
+                    pte = vmm__fetch_pte(pml4, vaddr);
+                }
+                if (!pte || !(*pte & PAGE_PRESENT))
+                    return -err_fault;
+            }
+            cached_pd_tag = pd_tag;
+            cached_pt = (u64 *)((u64)pte & ~0xFFFULL);
         }
         if (!(*pte & PAGE_USER))
             return -err_fault;
@@ -79,7 +88,6 @@ static int map_pt_tls(u64 *pml4, int fd, const struct elf64_phdr *tls_phdr, u64 
                 pmm__mfree_page((void *)phys);
             return -err_nomem;
         }
-        memset((void *)phys, 0, 4096);
     }
     if (tls_phdr->p_filesz_ > 0)
     {
@@ -246,7 +254,10 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
                 }
                 else
                 {
-                    u64 phys = (u64)pmm__malloc_page();
+                    bool full_file_pg = (file_size > 0 &&
+                                         curr_vaddr >= seg_vaddr &&
+                                         curr_vaddr + 4096ULL <= seg_vaddr + file_size);
+                    u64 phys = full_file_pg ? (u64)pmm__malloc_page_raw() : (u64)pmm__malloc_page();
                     if (!phys || !vmm__map_page(new_pml4, curr_vaddr, phys, page_flags))
                     {
                         if (phys)
@@ -256,7 +267,6 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
                         rm_pml4(new_pml4);
                         return -err_nomem;
                     }
-                    memset((void *)phys, 0, 4096);
                 }
             }
             if (file_size > 0)
@@ -270,19 +280,28 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
                 u8 *chunk_buf = heap_chunk ? heap_chunk : stack_chunk;
                 if (!heap_chunk)
                     chunk_cap = sizeof(stack_chunk);
+                bool load_err = false;
                 while (remaining > 0)
                 {
                     u64 chunk = remaining > chunk_cap ? chunk_cap : remaining;
                     int r = vfs__read(fd, chunk_buf, (int)chunk);
-                    if (r <= 0)
+                    if (r <= 0 || write_user_virt(new_pml4, cur_dest, chunk_buf, (u64)r) != 0)
+                    {
+                        load_err = true;
                         break;
-                    if (write_user_virt(new_pml4, cur_dest, chunk_buf, (u64)r) != 0)
-                        break;
+                    }
                     cur_dest += (u64)r;
                     remaining -= (u64)r;
                 }
                 if (heap_chunk)
                     mfree_kern(heap_chunk);
+                if (load_err)
+                {
+                    mfree_kern(phdrs);
+                    vfs__close(fd);
+                    rm_pml4(new_pml4);
+                    return -err_io;
+                }
             }
         }
         if (has_stat)
@@ -344,7 +363,6 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
             rm_pml4(new_pml4);
             return -err_nomem;
         }
-        memset((void *)p, 0, 4096);
     }
     *out_pml4 = new_pml4;
     *out_entry = header.e_entry_;
