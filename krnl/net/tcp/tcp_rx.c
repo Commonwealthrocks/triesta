@@ -1,5 +1,5 @@
 // tcp_rx.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "tcp_internal.h"
 #include "drivers/terminal.h"
 #include "dlib/string.h"
@@ -107,16 +107,13 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         if (sock->state_ == _tcp_syn_sent)
             rst_valid = ((tcp->flags_ & TCP_ACK) != 0 && ack == sock->seq_num_);
         else
-            rst_valid = (seq == sock->ack_num_) ||
-                        ((u32)(seq - sock->ack_num_) <= 65536U);
+            rst_valid = (seq == sock->ack_num_) || ((u32)(seq - sock->ack_num_) <= 16383U);
         if (!rst_valid)
         {
             net__unlock(flags);
             return;
         }
-        sock->so_error_ = (sock->state_ == _tcp_syn_sent)
-                              ? err_connrefused
-                              : err_connreset;
+        sock->so_error_ = (sock->state_ == _tcp_syn_sent) ? err_connrefused : err_connreset;
         sock->has_reset_rx_ = true;
         sock->state_ = _tcp_closed;
         net__unlock(flags);
@@ -128,8 +125,7 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
          sock->state_ == _tcp_last_ack))
     {
         sock->remote_window_ = win;
-        int unacked = (sock->tx_nxt_ - sock->tx_head_ + TCP_TX_BUF_SIZE) %
-                      TCP_TX_BUF_SIZE;
+        int unacked = (sock->tx_nxt_ - sock->tx_head_ + TCP_TX_BUF_SIZE) % TCP_TX_BUF_SIZE;
         if (unacked > 0)
         {
             u32 head_seq = sock->seq_num_ - (u32)unacked;
