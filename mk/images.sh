@@ -504,6 +504,9 @@ mk_rootfs() {
         fi
         [ -d "$gcc_pkg/include" ] && cp -a "$gcc_pkg/include/"* "$stg/System/Libraries/gcc/include/"
         [ -d "$gcc_pkg/lib" ] && cp -a "$gcc_pkg/lib/"* "$stg/System/Libraries/gcc/lib/"
+        if [ -f "$stg/System/Libraries/gcc/lib/libstdc++.so" ]; then
+            ln -f "$stg/System/Libraries/gcc/lib/libstdc++.so" "$stg/System/Libraries/libstdc++.so"
+        fi
         [ -d "$gcc_pkg/libexec" ] && cp -a "$gcc_pkg/libexec/"* "$stg/System/Libraries/gcc/libexec/"
         cp -alf "$stg/System/Libraries/gcc/include/"* "$stg/System/POSIX/Include/"
         cp -alf "$stg/System/Libraries/gcc/lib/"* "$stg/System/POSIX/Lib/"
