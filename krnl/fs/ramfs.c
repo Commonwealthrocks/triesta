@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -325,7 +325,7 @@ static int ramfs__alloc_inode__(int parent_dir_ino, bool is_dir, bool is_symlink
             ramfs_inodes__[i].is_dir_ = is_dir;
             ramfs_inodes__[i].is_symlink_ = is_symlink;
             ramfs_inodes__[i].parent_dir_ino_ = is_dir ? parent_dir_ino : -1;
-            ramfs_inodes__[i].mode_ = mode ? mode : (is_symlink ? 0777U : (is_dir ? 0777U : 0666U));
+            ramfs_inodes__[i].mode_ = mode;
             ramfs_inodes__[i].uid_ = cur_task ? (u32)cur_task->euid_ : 0;
             ramfs_inodes__[i].gid_ = cur_task ? (u32)cur_task->gid_ : 0;
             ramfs_inodes__[i].mtime_ = ext2__fetch_unix_time();
@@ -427,6 +427,8 @@ static int ramfs__resolve_path_ex__(struct vfs_mount *mount, const char *path, i
             int tlen = 0;
             while (*p && *p != '/' && tlen < 255)
                 token[tlen++] = *p++;
+            if (*p && *p != '/')
+                return -err_nametoolong;
             token[tlen] = '\0';
             while (*p == '/')
                 p++;
@@ -928,7 +930,7 @@ static int ramfs__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode
         return -err_perm;
     }
     u32 um = (cur_task && cur_task->is_ring3_) ? (u32)(cur_task->umask_ & 0777U) : 022U;
-    u32 dir_mode = ((mode ? (mode & 0777U) : 0777U) & ~um) & 0777U;
+    u32 dir_mode = ((mode & 0777U) & ~um) & 0777U;
     int new_idx = ramfs__alloc_entry__(parent_idx, leaf, true, false, dir_mode, 0);
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return (new_idx >= 0) ? 0 : -err_nospc;
