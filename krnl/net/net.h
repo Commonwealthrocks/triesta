@@ -1,5 +1,5 @@
 // net.h
-// last updated: 01/12/2026
+// last updated: 22/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
@@ -25,6 +25,7 @@ void net__loopback_enq(const void *ipv4_pkt, u16 len);
 void net__send_eth(const u8 *dest_mac, u16 type, const void *payload, u16 payload_len);
 void net__lock(irq_flags_t *out_flags);
 bool net__try_lock(irq_flags_t *out_flags);
+bool net__is_locked_by_me(void);
 void net__unlock(irq_flags_t saved_flags);
 u32 net__fetch_ip(void);
 u32 net__fetch_subnet(void);
