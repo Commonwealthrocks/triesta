@@ -1,5 +1,5 @@
 // path_handler.c
-// last updated: 01/12/2026
+// last updated: 06/12/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
@@ -147,7 +147,7 @@ static bool is_reserved_dev_token(const char *token, char *out_canon)
             path__copy(out_canon, "ZERO", 32);
         return true;
     }
-    if (is_str_case_eq(clean, "CON") || is_str_case_eq(clean, "console") || is_str_case_eq(clean, "tty"))
+    if (is_str_case_eq(clean, "CON") || is_str_case_eq(clean, "console"))
     {
         if (out_canon)
             path__copy(out_canon, "CON", 32);
@@ -175,8 +175,7 @@ static bool is_reserved_dev_token(const char *token, char *out_canon)
             path__copy(out_canon, "AUDIO", 32);
         return true;
     }
-    if (is_str_case_eq(clean, "CLOCK$") || is_str_case_eq(clean, "CLOCK") ||
-        is_str_case_eq(clean, "RTC"))
+    if (is_str_case_eq(clean, "CLOCK$") || is_str_case_eq(clean, "CLOCK"))
     {
         if (out_canon)
             path__copy(out_canon, "CLOCK$", 32);
@@ -202,51 +201,36 @@ static bool is_dos_dev_token(const char *token, char *out_canon)
 {
     if (!token || !token[0])
         return false;
-    const char *dot = 0;
-    int i = 0;
-    while (token[i])
+    for (int i = 0; token[i]; i++)
     {
-        if (token[i] == '.')
-            dot = &token[i];
-        i++;
+        if (token[i] == '.' || token[i] == ':')
+            return false;
     }
-    if (dot && is_src_or_bin_ext(dot))
-        return false;
-    char clean[32];
-    int len = 0;
-    while (token[len] && token[len] != '.' && token[len] != ':' && len < 30)
-    {
-        clean[len] = token[len];
-        len++;
-    }
-    clean[len] = '\0';
-    if (len == 0)
-        return false;
-    if (is_str_case_eq(clean, "NUL"))
+    if (is_str_case_eq(token, "NUL"))
     {
         if (out_canon)
             path__copy(out_canon, "null", 32);
         return true;
     }
-    if (is_str_case_eq(clean, "CON"))
+    if (is_str_case_eq(token, "CON"))
     {
         if (out_canon)
             path__copy(out_canon, "console", 32);
         return true;
     }
-    if (is_str_case_eq(clean, "AUX") || is_str_case_eq(clean, "COM1"))
+    if (is_str_case_eq(token, "AUX") || is_str_case_eq(token, "COM1"))
     {
         if (out_canon)
             path__copy(out_canon, "ttyS0", 32);
         return true;
     }
-    if (is_str_case_eq(clean, "PRN") || is_str_case_eq(clean, "LPT1") || is_str_case_eq(clean, "LPT"))
+    if (is_str_case_eq(token, "PRN") || is_str_case_eq(token, "LPT1") || is_str_case_eq(token, "LPT"))
     {
         if (out_canon)
             path__copy(out_canon, "lp0", 32);
         return true;
     }
-    if (is_str_case_eq(clean, "CLOCK$"))
+    if (is_str_case_eq(token, "CLOCK$"))
     {
         if (out_canon)
             path__copy(out_canon, "clock", 32);
@@ -537,9 +521,14 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
         }
     }
     const char *dev_prefix = has_drv ? (in_path + pfx_len) : in_path;
-    while (*dev_prefix == '/' || *dev_prefix == '\\')
-        dev_prefix++;
-    if ((dev_prefix[0] == 'd' || dev_prefix[0] == 'D') &&
+    bool is_abs_dev = is_sep(dev_prefix[0]);
+    if (is_abs_dev)
+    {
+        while (*dev_prefix == '/' || *dev_prefix == '\\')
+            dev_prefix++;
+    }
+    if (is_abs_dev &&
+        (dev_prefix[0] == 'd' || dev_prefix[0] == 'D') &&
         (dev_prefix[1] == 'e' || dev_prefix[1] == 'E') &&
         (dev_prefix[2] == 'v' || dev_prefix[2] == 'V') &&
         (dev_prefix[3] == '/' || dev_prefix[3] == '\\'))
