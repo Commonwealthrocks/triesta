@@ -1,5 +1,5 @@
 // pipe.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "pipe.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -7,6 +7,7 @@
 #include "core/wait.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
+#include "tin/tin_obj.h"
 #define PIPE_BUF_SIZE 65536
 #define PIPE_ATOMIC_MAX 4096
 struct pipe_buf
@@ -87,6 +88,8 @@ static int pipe__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
     if (p->write_wait_.head_)
         wq__wake_all(&p->write_wait_);
     pipe_put_locked(p, flags);
+    if (take > 0)
+        tin_wait__pulse(0);
     return take;
 }
 static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
@@ -164,6 +167,8 @@ static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
             wq__wake_all(&p->read_wait_);
     }
     pipe_put_locked(p, flags);
+    if (written > 0)
+        tin_wait__pulse(0);
     return written;
 }
 static void pipe__read_close(struct vfs_node *node)
@@ -176,6 +181,7 @@ static void pipe__read_close(struct vfs_node *node)
     p->readers_--;
     wq__wake_all(&p->write_wait_);
     pipe_put_locked(p, flags);
+    tin_wait__pulse(0);
 }
 static void pipe__write_close(struct vfs_node *node)
 {
@@ -187,6 +193,7 @@ static void pipe__write_close(struct vfs_node *node)
     p->writers_--;
     wq__wake_all(&p->read_wait_);
     pipe_put_locked(p, flags);
+    tin_wait__pulse(0);
 }
 int mk_pipe_flags(int out_fds[2], int pipe_flags)
 {
