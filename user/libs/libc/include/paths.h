@@ -1,5 +1,5 @@
 // paths.h
-// last updated: 17/11/2026
+// last updated: 04/12/2026
 #pragma once
 #define _PATH_DEFPATH "/System/Commands:/System/Utils:/System"
 #define _PATH_STDPATH "/System/Commands:/System/Utils:/System/Server:/System"
@@ -12,7 +12,7 @@
 #define _PATH_TMP "/tmp/"
 #define _PATH_VARDB "/System/Server/"
 #define _PATH_VARRUN "/System/Server/"
-#define _PATH_VI "/System/Commands/nano.elf"
+#define _PATH_VI "/System/Commands/nano"
 #define _PATH_SFTP_SERVER "/System/Server/sftp-server.elf"
 
 // end
