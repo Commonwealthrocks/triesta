@@ -1,5 +1,5 @@
 // stdio_file.c
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #include "stdio_internal.h"
 #include "../tcb.h"
 #include <errno.h>
@@ -10,9 +10,9 @@
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
-struct _FILE __stdio_stdin = {0, _F_READ | _F_STATIC, -1, 0, 0, _OP_NONE, 0, 0, 0, {0}};
-struct _FILE __stdio_stdout = {1, _F_WRITE | _F_STATIC, -1, 0, 0, _OP_NONE, 0, 0, 0, {0}};
-struct _FILE __stdio_stderr = {2, _F_WRITE | _F_STATIC | _F_UNBUF, -1, 0, 0, _OP_NONE, 0, 0, 0, {0}};
+struct _FILE __stdio_stdin = {0, _F_READ | _F_STATIC, -1, 0, 0, _OP_NONE, 0, 0, 0, 1, {0}};
+struct _FILE __stdio_stdout = {1, _F_WRITE | _F_STATIC, -1, 0, 0, _OP_NONE, 0, 0, 0, 1, {0}};
+struct _FILE __stdio_stderr = {2, _F_WRITE | _F_STATIC | _F_UNBUF, -1, 0, 0, _OP_NONE, 0, 0, 0, 1, {0}};
 static int stdout_buf_mode__ = -1;
 static unsigned long cur_owner_id(void)
 {
@@ -226,15 +226,20 @@ int fflush(FILE *stream)
         for (int i = 0; i < MAX_STREAM_TRACK; i++)
         {
             if (open_streams__[i])
+            {
+                __atomic_add_fetch(&open_streams__[i]->refcount_, 1, __ATOMIC_ACQ_REL);
                 snap[cnt++] = open_streams__[i];
+            }
         }
         unlock_streams();
         for (int i = 0; i < cnt; i++)
         {
             flockfile(snap[i]);
-            if (snap[i]->last_op_ == _OP_WRITE)
+            if (snap[i]->fd_ >= 0 && snap[i]->last_op_ == _OP_WRITE)
                 flush_stream(snap[i]);
             funlockfile(snap[i]);
+            if (__atomic_sub_fetch(&snap[i]->refcount_, 1, __ATOMIC_ACQ_REL) == 0)
+                free(snap[i]);
         }
         return 0;
     }
@@ -322,6 +327,7 @@ FILE *fdopen(int fd, const char *mode)
     f->lock_state_ = 0;
     f->lock_depth_ = 0;
     f->lock_owner_ = 0;
+    f->refcount_ = 1;
     track_stream(f);
     return f;
 }
@@ -401,14 +407,17 @@ int fclose(FILE *stream)
     struct _FILE *f = __stdio_resolve_file(stream);
     if (!f)
         return EOF;
+    if (!(f->flags_ & _F_STATIC))
+        untrack_stream(f);
     flockfile(f);
     int err = flush_write_buf(f);
     int r = (f->fd_ >= 0) ? close(f->fd_) : 0;
     if (!(f->flags_ & _F_STATIC))
     {
+        f->fd_ = -1;
         funlockfile(f);
-        untrack_stream(f);
-        free(f);
+        if (__atomic_sub_fetch(&f->refcount_, 1, __ATOMIC_ACQ_REL) == 0)
+            free(f);
     }
     else
     {
