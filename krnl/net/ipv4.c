@@ -1,19 +1,19 @@
 // ipv4.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "ipv4.h"
 #include "net.h"
 #include "arp.h"
 #include "icmp.h"
 #include "udp.h"
 #include "tcp.h"
+#include "drivers/netdev.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "drivers/terminal.h"
 static u16 ipv4_next_id__ = 1;
-u16 net__cksum(const void *data, int len)
+u32 net__cksum_part(u32 sum, const void *data, int len)
 {
     const u16 *p = (const u16 *)data;
-    u32 sum = 0;
     while (len > 1)
     {
         sum += *p++;
@@ -21,9 +21,17 @@ u16 net__cksum(const void *data, int len)
     }
     if (len > 0)
         sum += *(const u8 *)p;
+    return sum;
+}
+u16 net__cksum_fold(u32 sum)
+{
     while (sum >> 16)
         sum = (sum & 0xFFFFU) + (sum >> 16);
     return (u16)(~sum);
+}
+u16 net__cksum(const void *data, int len)
+{
+    return net__cksum_fold(net__cksum_part(0U, data, len));
 }
 void ipv4__recv(const void *payload, u16 len, bool is_loopback)
 {
@@ -83,9 +91,11 @@ void ipv4__send(u32 target_ip, u8 proto, const void *payload, u16 payload_len)
         }
     }
     u16 total_len = (u16)(sizeof(struct ipv4_hdr) + payload_len);
-    u8 *packet = (u8 *)malloc_kern(total_len);
-    if (!packet)
-        return;
+    u16 frame_len = (u16)(sizeof(struct eth_hdr) + total_len);
+    if (frame_len < 60)
+        frame_len = 60;
+    u8 frame[1536];
+    u8 *packet = frame + sizeof(struct eth_hdr);
     irq_flags_t flags;
     net__lock(&flags);
     struct ipv4_hdr *ip = (struct ipv4_hdr *)packet;
@@ -104,11 +114,22 @@ void ipv4__send(u32 target_ip, u8 proto, const void *payload, u16 payload_len)
     if (payload && payload_len > 0)
         memcpy(packet + sizeof(struct ipv4_hdr), payload, payload_len);
     if (is_loopback)
+    {
         net__loopback_enq(packet, total_len);
+    }
     else
-        net__send_eth(target_mac, ETH_TYPE_IPV4, packet, total_len);
+    {
+        struct eth_hdr *eh = (struct eth_hdr *)frame;
+        for (int i = 0; i < 6; i++)
+            eh->dest_[i] = target_mac[i];
+        netdev__fetch_mac(eh->src_);
+        eh->type_ = net__htons(ETH_TYPE_IPV4);
+        u16 used = (u16)(sizeof(struct eth_hdr) + total_len);
+        if (frame_len > used)
+            memset(frame + used, 0, frame_len - used);
+        netdev__send_pkt(frame, frame_len);
+    }
     net__unlock(flags);
-    mfree_kern(packet);
 }
 
 // end
