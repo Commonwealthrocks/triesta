@@ -1,5 +1,5 @@
 // fat32.h
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
@@ -84,7 +84,7 @@ struct fat32_path_cache_ent
     u32 size_;
     bool is_dir_;
 };
-#define FAT32_OPEN_CL_MAX 64
+#define FAT32_OPEN_CL_MAX 512
 struct fat32_open_cl
 {
     u32 start_cl_;
