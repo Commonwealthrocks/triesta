@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -95,22 +95,29 @@ static int ext2__node_truncate(struct vfs_node *node, u32 new_sz)
     }
     else if (new_sz > ic->inode_.i_size_)
     {
-        u8 zeros[512];
-        memset(zeros, 0, sizeof(zeros));
+        u8 *zeros = (u8 *)malloc_kern(4096);
+        if (!zeros)
+        {
+            spin_unlock_irqrestore(lk, flags);
+            return -err_nomem;
+        }
+        memset(zeros, 0, 4096);
         u32 cur = ic->inode_.i_size_;
         while (cur < new_sz)
         {
             u32 chunk = new_sz - cur;
-            if (chunk > sizeof(zeros))
-                chunk = sizeof(zeros);
+            if (chunk > 4096U)
+                chunk = 4096U;
             int w = ext2__inode_write_data(fh->fs_, fh->ino_, &ic->inode_, cur, chunk, zeros);
             if (w <= 0)
             {
+                mfree_kern(zeros);
                 spin_unlock_irqrestore(lk, flags);
                 return -err_nospc;
             }
             cur += (u32)w;
         }
+        mfree_kern(zeros);
     }
     ic->is_dirty_ = true;
     node->size_ = ic->inode_.i_size_;
@@ -130,7 +137,8 @@ static void ext2__node_close(struct vfs_node *node)
     struct ext2_incore_inode *ic = fh->ic_;
     if (ic)
     {
-        if (ic->is_dirty_ || (node->flags_ & (O_WRONLY | O_RDWR)))
+        bool was_dirty = ic->is_dirty_;
+        if (was_dirty)
         {
             ext2__write_inode(fh->fs_, fh->ino_, &ic->inode_);
             ic->is_dirty_ = false;
@@ -149,10 +157,13 @@ static void ext2__node_close(struct vfs_node *node)
         {
             ext2__inode_trunc(fh->fs_, fh->ino_, &ic->inode_);
             ext2__free_inode(fh->fs_, fh->ino_, (ic->inode_.i_mode_ & EXT2_S_IFDIR) != 0);
+            was_dirty = true;
             spin_lock_irqsave(&ext2_icache_lock__, &iflags);
             ic->is_used_ = false;
             spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
         }
+        if (was_dirty)
+            ext2__flush_meta_locked(fh->fs_);
     }
     mfree_kern(node->ptr_);
     node->ptr_ = 0;
@@ -209,6 +220,15 @@ static int ext2__mount(int drive, struct vfs_mount *mount)
         }
     }
     fs->bgd_ = (struct ext2_bgd *)bgd_buf;
+    fs->bgd_blocks_cnt_ = (u32)bgd_blocks_cnt;
+    fs->bgd_dirty_ = (u8 *)malloc_kern((usize)bgd_blocks_cnt);
+    if (!fs->bgd_dirty_)
+    {
+        mfree_kern(bgd_buf);
+        mfree_kern(fs);
+        return -err_nomem;
+    }
+    memset(fs->bgd_dirty_, 0, (usize)bgd_blocks_cnt);
     fs->dir_scratch_ = (u8 *)malloc_kern(fs->blk_sz_);
     mount->fs_data_ = fs;
     return 0;
@@ -541,6 +561,7 @@ static int ext2__mkdir__(struct vfs_mount *mount, const char *path, u32 mode)
     }
     parent_inode.i_links_count_++;
     ext2__write_inode(fs, parent_ino, &parent_inode);
+    ext2__flush_meta_locked(fs);
     custody__update_ino(fs, parent_ino, &parent_inode);
     custody__inval_prefix(fs, path);
     custody__insert(fs, path, new_ino, &new_inode);
@@ -626,6 +647,7 @@ static int ext2__unlink__(struct vfs_mount *mount, const char *path)
             live->inode_.i_links_count_ = target_inode.i_links_count_;
         ext2__write_inode(fs, target_ino, &target_inode);
     }
+    ext2__flush_meta_locked(fs);
     custody__inval_prefix(fs, path);
     if (target_type == EXT2_FT_SYMLINK)
         custody__clear();
@@ -834,6 +856,7 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
         ext2__write_inode(fs, p_new_ino, &p_new_inode);
         custody__update_ino(fs, p_new_ino, &p_new_inode);
     }
+    ext2__flush_meta_locked(fs);
     if (target_type == EXT2_FT_SYMLINK)
         custody__clear();
     else
@@ -1169,6 +1192,7 @@ static int ext2__symlink__(struct vfs_mount *mount, const char *target, const ch
         ext2__free_inode(fs, new_ino, false);
         return -err_nospc;
     }
+    ext2__flush_meta_locked(fs);
     custody__inval_prefix(fs, link_path);
     return 0;
 }
@@ -1247,10 +1271,39 @@ static int ext2__readlink(struct vfs_mount *mount, const char *path, char *out_b
     spin_unlock_irqrestore(lk, lflags);
     return res;
 }
+static void ext2__sync(struct vfs_mount *mount)
+{
+    if (!mount || !mount->fs_data_)
+        return;
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&fs->lock_, &lflags);
+    for (int i = 0; i < EXT2_INCORE_MAX; i++)
+    {
+        u32 ino = 0;
+        struct ext2_inode copy;
+        bool is_flush = false;
+        irq_flags_t iflags;
+        spin_lock_irqsave(&ext2_icache_lock__, &iflags);
+        if (ext2_icache__[i].is_used_ && ext2_icache__[i].fs_ == fs && ext2_icache__[i].is_dirty_)
+        {
+            ino = ext2_icache__[i].ino_;
+            copy = ext2_icache__[i].inode_;
+            ext2_icache__[i].is_dirty_ = false;
+            is_flush = true;
+        }
+        spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
+        if (is_flush)
+            ext2__write_inode(fs, ino, &copy);
+    }
+    ext2__flush_meta_locked(fs);
+    spin_unlock_irqrestore(&fs->lock_, lflags);
+}
 static void ext2__unmount(struct vfs_mount *mount)
 {
     if (!mount || !mount->fs_data_)
         return;
+    ext2__sync(mount);
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
     mount->fs_data_ = 0;
     custody__inval_prefix(fs, "/");
@@ -1264,6 +1317,8 @@ static void ext2__unmount(struct vfs_mount *mount)
     spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
     if (fs->dir_scratch_)
         mfree_kern(fs->dir_scratch_);
+    if (fs->bgd_dirty_)
+        mfree_kern(fs->bgd_dirty_);
     if (fs->bgd_)
         mfree_kern(fs->bgd_);
     mfree_kern(fs);
@@ -1298,6 +1353,7 @@ struct vfs_fs_ops ext2_fs_ops__ =
         .name_ = "ext2",
         .mount_ = ext2__mount,
         .unmount_ = ext2__unmount,
+        .sync_ = ext2__sync,
         .open_node_ = ext2__open_node,
         .readdir_ = ext2__readdir,
         .mkdir_ = ext2__mkdir,
