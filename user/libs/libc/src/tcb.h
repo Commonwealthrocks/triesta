@@ -23,6 +23,13 @@ struct __triesta_tcb
     int cancel_pending_;
     void *tls_keys_[TRIESTA_MAX_PTHREAD_KEYS];
     u32 tls_key_gen_[TRIESTA_MAX_PTHREAD_KEYS];
+    void **tls_dtv_;
+    void **tls_dtv_raw_;
+    u32 *tls_dtv_gen_;
+    u32 tls_dtv_cap_;
+    void **tls_retired_;
+    u32 tls_retired_cnt_;
+    u32 tls_retired_cap_;
     char dlerror_buf_[128];
     bool has_dlerror_;
     struct hostent dns_hostent_;
@@ -35,5 +42,6 @@ struct __triesta_tcb *__libc_cur_tcb(void);
 void __libc_init_main_tcb(const void *phdrs, u16 phnum);
 void __libc_set_tls_box(u64 *box, struct __triesta_tcb *tcb);
 usize __libc_pt_tls_info(u64 *out_img_addr, usize *out_filesz, usize *out_memsz, usize *out_align);
+void __libc_free_tls_dtv(struct __triesta_tcb *tcb);
 
 // end
