@@ -1,5 +1,5 @@
 // smp.h
-// last updated: 14/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include "types.h"
 #include "acpi.h"
@@ -73,6 +73,7 @@ void smp__ap_main(u64 cpu_id);
 void smp__send_ipi(int target_cpu_id, u8 vector);
 void smp__broadcast_ipi(u8 vector, int include_self);
 void smp__tlb_shootdown(u64 target_cr3, u64 vaddr);
+void smp__tlb_shootdown_range(u64 target_cr3, u64 vaddr, u64 num_pages);
 void smp__broadcast_tlb(u64 vaddr);
 void preempt__disable(void);
 void preempt__enable(void);
