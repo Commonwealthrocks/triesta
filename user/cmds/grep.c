@@ -1,5 +1,5 @@
 // grep.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -120,27 +120,27 @@ int main(int argc, char **argv)
         }
         if (!end_opts)
         {
-            if (strcmp(argv[i], "/i") == 0 || strcmp(argv[i], "/I") == 0)
+            if (cmd__match_slash_ci(argv[i], "i"))
             {
                 is_nocase = true;
                 continue;
             }
-            if (strcmp(argv[i], "/n") == 0 || strcmp(argv[i], "/N") == 0)
+            if (cmd__match_slash_ci(argv[i], "n"))
             {
                 show_line_num = true;
                 continue;
             }
-            if (strcmp(argv[i], "/v") == 0 || strcmp(argv[i], "/V") == 0)
+            if (cmd__match_slash_ci(argv[i], "v"))
             {
                 is_invert = true;
                 continue;
             }
-            if (strcmp(argv[i], "/c") == 0 || strcmp(argv[i], "/C") == 0)
+            if (cmd__match_slash_ci(argv[i], "c"))
             {
                 is_count_only = true;
                 continue;
             }
-            if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "/h") == 0)
+            if (strcmp(argv[i], "--help") == 0 || cmd__match_slash(argv[i], "?") || cmd__match_slash_ci(argv[i], "h"))
             {
                 static const char *const usage[] = {"grep [options] <pattern> [files...]"};
                 static const struct cmd_opt_doc opts[] = {
