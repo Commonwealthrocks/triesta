@@ -1,0 +1,10 @@
+NAME
+    touch - update file timestamps or create empty files
+
+SYNOPSIS
+    touch [options] <file...>
+
+OPTIONS
+    -c              Do not create files that do not exist
+    -h, /?, --help  Show this help message
+
