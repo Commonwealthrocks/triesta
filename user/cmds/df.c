@@ -1,5 +1,5 @@
 // df.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,6 +7,7 @@
 #include <strings.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 #define DF_MAX_ENTRIES 64
 struct fs_entry
 {
@@ -219,13 +220,17 @@ int main(int argc, char **argv)
             is_show_all = true;
         else if (strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "/help") == 0)
         {
-            printf("usage: df [options] [target]\n\n");
-            printf("  -h, /h          human readable sizes\n");
-            printf("  -k, /k          1024-byte blocks\n");
-            printf("  -m, /m          1048576-byte blocks\n");
-            printf("  -i, /i          inode usage\n");
-            printf("  -T, /t          show fs type\n");
-            printf("  -a, /a, --all   include virtual filesystems\n\n");
+            static const char *const usage[] = {"df [options] [target]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-h, /h", "show human readable sizes"},
+                {"-k, /k", "use 1024-byte blocks"},
+                {"-m, /m", "use 1048576-byte blocks"},
+                {"-i, /i", "show inode usage"},
+                {"-T, /t", "show filesystem type"},
+                {"-a, /a, --all", "include virtual filesystems"},
+                {"--help, /?, /help", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"df", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             return 0;
         }
         else if (!filter_target)
@@ -322,6 +327,7 @@ int main(int argc, char **argv)
                 printf("%-12s %10llu %10llu %10llu %5s %s\n", e->dev_, (unsigned long long)tot, (unsigned long long)use, (unsigned long long)av, pct, e->mount_);
         }
     }
+    printf("\n");
     return 0;
 }
 
