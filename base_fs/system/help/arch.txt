@@ -1,0 +1,5 @@
+NAME
+    arch - print machine hardware name
+
+SYNOPSIS
+    arch
