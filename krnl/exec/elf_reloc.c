@@ -1,5 +1,5 @@
 // elf_reloc.c
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -87,34 +87,39 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, u64 obj_end, u64 exec_tls
         if (obj_end > obj_base && (copy_size > obj_end - obj_base || dest_vaddr > obj_end - copy_size))
             return -err_noexec;
         if (sym_addr &&
+            copy_size <= 16ULL * 1024ULL * 1024ULL &&
             is_elf_user_range_valid(dest_vaddr, copy_size) &&
             is_elf_user_range_valid(sym_addr, copy_size))
         {
-            if (copy_size <= 256)
+            u8 stack_buf[256];
+            u8 *heap_buf = (copy_size > sizeof(stack_buf)) ? (u8 *)malloc_kern(4096ULL) : 0;
+            u8 *buf = heap_buf ? heap_buf : stack_buf;
+            u64 cap = heap_buf ? 4096ULL : (u64)sizeof(stack_buf);
+            u64 done = 0;
+            int wres = 0;
+            while (done < copy_size)
             {
-                u8 copy_buf[256];
-                if (elf__read_vmm_virt(pml4, sym_addr, copy_buf, copy_size) == 0)
-                    return elf__write_vmm_virt(pml4, dest_vaddr, copy_buf, copy_size);
-                return -err_noexec;
+                u64 chunk = copy_size - done;
+                if (chunk > cap)
+                    chunk = cap;
+                if (elf__read_vmm_virt(pml4, sym_addr + done, buf, chunk) != 0 ||
+                    elf__write_vmm_virt(pml4, dest_vaddr + done, buf, chunk) != 0)
+                {
+                    wres = -err_noexec;
+                    break;
+                }
+                done += chunk;
             }
-            else if (copy_size <= 16ULL * 1024ULL * 1024ULL)
-            {
-                u8 *big_buf = (u8 *)malloc_kern(copy_size);
-                if (!big_buf)
-                    return -err_nomem;
-                int wres = -err_noexec;
-                if (elf__read_vmm_virt(pml4, sym_addr, big_buf, copy_size) == 0)
-                    wres = elf__write_vmm_virt(pml4, dest_vaddr, big_buf, copy_size);
-                mfree_kern(big_buf);
-                return wres;
-            }
+            if (heap_buf)
+                mfree_kern(heap_buf);
+            return wres;
         }
+        return -err_noexec;
     }
     else if (sym_addr || sym_bind == 2)
     {
         i64 s_plus_a = (i64)sym_addr + rela->r_addend_;
-        if (type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT ||
-            type == R_X86_64_64)
+        if (type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT || type == R_X86_64_64)
         {
             u64 val = (u64)s_plus_a;
             return elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
@@ -154,6 +159,8 @@ int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 obj_end, u64 exec_tls_sz,
 {
     if ((!rela_vaddr && !cached_rela) || !total_sz)
         return 0;
+    if (total_sz > 16ULL * 1024ULL * 1024ULL)
+        return -err_noexec;
     if (!ent_sz)
         ent_sz = sizeof(struct elf64_rela);
     if (ent_sz != sizeof(struct elf64_rela))
