@@ -1,9 +1,10 @@
 // procfs_sys.c
-// last updated: 13/12/2026
+// last updated: 25/12/2026
 #include "procfs_internal.h"
 #include "arch/cpu.h"
 #include "dlib/string.h"
 #include "drivers/blkdev.h"
+#include "drivers/terminal.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "version.h"
@@ -399,6 +400,16 @@ char *proc__gen_mounts(u32 *out_len)
     if (out_len)
         *out_len = pb.len_;
     return pb.data_;
+}
+char *proc__gen_console(u32 *out_len)
+{
+    char *buf = (char *)malloc_kern(512);
+    if (!buf)
+        return 0;
+    int len = term__format_info(buf, 512);
+    if (out_len)
+        *out_len = (len > 0) ? (u32)len : 0U;
+    return buf;
 }
 
 // end
