@@ -1,5 +1,5 @@
 // cat.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -22,7 +22,7 @@ int main(int argc, char **argv)
         }
         if (!end_opts)
         {
-            if (strcmp(argv[i], "-n") == 0 || strcmp(argv[i], "/n") == 0 || strcmp(argv[i], "/N") == 0)
+            if (strcmp(argv[i], "-n") == 0 || cmd__match_slash_ci(argv[i], "n"))
             {
                 is_numbered = true;
                 continue;
