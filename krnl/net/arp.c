@@ -92,11 +92,10 @@ void arp__recv(const void *payload, u16 len)
     u16 op = net__ntohs(hdr->opcode_);
     if (op == 2)
     {
-        if (hdr->sender_ip_ != 0 && hdr->sender_ip_ != 0xFFFFFFFFU &&
-            hdr->sender_ip_ == arp_pending_ip__)
+        if (hdr->sender_ip_ != 0 && hdr->sender_ip_ != 0xFFFFFFFFU && hdr->sender_ip_ == arp_pending_ip__)
             add_arp_cache__(hdr->sender_ip_, hdr->sender_mac_, false);
     }
-    else if (op == 1 && hdr->target_ip_ == net__fetch_ip())
+    else if (op == 1 && hdr->target_ip_ == net__fetch_ip() && hdr->sender_ip_ != 0 && hdr->sender_ip_ != 0xFFFFFFFFU)
     {
         struct arp_hdr reply;
         reply.hw_type_ = net__htons(1);
@@ -134,18 +133,22 @@ int arp__resolve(u32 target_ip, u8 *out_mac)
     u8 bcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     arp_pending_ip__ = target_ip;
     net__send_eth(bcast_mac, ETH_TYPE_ARP, &req, sizeof(req));
-    for (int tries = 0; tries < 5000; tries++)
+    net__unlock(flags);
+    for (int tries = 0; tries < 2500; tries++)
     {
         net__poll();
+        net__lock(&flags);
         if (grp_arp_cache__(target_ip, out_mac))
         {
             arp_pending_ip__ = 0;
             net__unlock(flags);
             return 0;
         }
-        for (volatile int d = 0; d < 100; d++)
+        net__unlock(flags);
+        for (volatile int d = 0; d < 200; d++)
             __asm__ volatile("pause");
     }
+    net__lock(&flags);
     arp_pending_ip__ = 0;
     net__unlock(flags);
     return -err_timedout;
