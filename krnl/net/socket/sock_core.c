@@ -1,5 +1,5 @@
 // sock_core.c
-// last updated: 23/12/2026
+// last updated: 27/12/2026
 #include "sock_internal.h"
 #include "fs/devfs.h"
 #include "net/tcp.h"
@@ -637,7 +637,11 @@ u64 sys_setsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
     if (kargs.level_ == KRNL_SOL_SOCKET)
     {
         if (kargs.optname_ == KRNL_SO_REUSEADDR || kargs.optname_ == KRNL_SO_REUSEPORT)
+        {
             ks->is_reuseaddr_ = (val != 0);
+            if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_DGRAM && ks->net_idx_ >= 0)
+                udp__sock_set_reuse(ks->net_idx_, ks->net_gen_, ks->is_reuseaddr_);
+        }
         else if (kargs.optname_ == KRNL_SO_KEEPALIVE)
             ks->is_keepalive_ = (val != 0);
     }
@@ -709,6 +713,13 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
         case KRNL_SO_KEEPALIVE:
             val = ks->is_keepalive_ ? 1 : 0;
             break;
+        case KRNL_SO_ACCEPTCONN:
+            if (ks->domain_ == KRNL_AF_UNIX)
+                val = (ks->unix_listener_ && ks->unix_listener_->is_listening_) ? 1 : 0;
+            else
+                val = (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM &&
+                       ks->is_bound_ && !ks->is_connected_ && !ks->has_conn_in_prog_ && ks->net_idx_ >= 0) ? 1 : 0;
+            break;
         case KRNL_SO_SNDBUF:
         case KRNL_SO_RCVBUF:
             val = 16384;
@@ -773,6 +784,8 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     else if (kargs.level_ == KRNL_IPPROTO_TCP && kargs.optname_ == KRNL_TCP_NODELAY)
         val = ks->is_nodelay_ ? 1 : 0;
+    else if (kargs.level_ == KRNL_IPPROTO_TCP && kargs.optname_ == KRNL_TCP_MAXSEG)
+        val = 1460;
     vfs__rel_node(node);
     if (ulen >= sizeof(int))
     {
