@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -43,7 +43,7 @@ typedef int (*vfs_read_fn)(struct vfs_node *node, u64 off, u32 sz, u8 *buf);
 typedef int (*vfs_write_fn)(struct vfs_node *node, u64 off, u32 sz, const u8 *buf);
 typedef void (*vfs_close_fn)(struct vfs_node *node);
 typedef int (*vfs_ioctl_fn)(struct vfs_node *node, u64 req, void *arg);
-typedef int (*vfs_truncate_fn)(struct vfs_node *node, u32 new_sz);
+typedef int (*vfs_truncate_fn)(struct vfs_node *node, u64 new_sz);
 typedef int (*vfs_fchmod_fn)(struct vfs_node *node, u32 mode);
 typedef int (*vfs_fchown_fn)(struct vfs_node *node, u32 uid, u32 gid);
 typedef u64 (*vfs_mmap_phys_fn)(struct vfs_node *node, u64 off);
@@ -213,5 +213,6 @@ int vfs__match_drive_for_path(const char *canon_path, char *out_label, int label
 struct vfs_mount *vfs__find_mount_by_drive(const char *label_or_id);
 bool is_vfs_mount_alive(const struct vfs_mount *m, u32 mount_id);
 u32 poll__eval_node(struct vfs_node *node, int fd, u32 req_events);
+u32 vfs__fetch_unix_time(void);
 
 // end
