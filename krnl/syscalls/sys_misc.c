@@ -1,8 +1,9 @@
 // sys_misc.c
-// last updated: 17/11/2026
+// last updated: 21/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
+#include "dlib/ini.h"
 #include "crypto/random.h"
 #include "drivers/terminal.h"
 #include "drivers/video.h"
@@ -158,32 +159,34 @@ const char *kernel__fetch_hostname(void)
 {
     return os_hostname__;
 }
+static int sys_ini_cb(void *ctx, int line, const char *sec, const char *key, const char *val, struct ini_diag *diag)
+{
+    (void)ctx;
+    (void)line;
+    (void)diag;
+    if (ini__case_eq(sec, "System") && ini__case_eq(key, "hostname") && val[0] && strlen(val) < sizeof(os_hostname__))
+    {
+        strncpy(os_hostname__, val, sizeof(os_hostname__) - 1);
+        os_hostname__[sizeof(os_hostname__) - 1] = '\0';
+    }
+    return 0;
+}
 void kernel__init_os_info(void)
 {
+    extern void sys_time__init(void);
     int fd = vfs__open("/System/Configuration/system.ini", 0);
-    if (fd < 0)
-        return;
-    char buf[512];
-    int n = vfs__read(fd, (u8 *)buf, (int)sizeof(buf) - 1);
-    vfs__close(fd);
-    if (n <= 0)
-        return;
-    buf[n] = '\0';
-    char *p = strstr(buf, "hostname=");
-    if (!p)
-        return;
-    p += 9;
-    while (*p == ' ' || *p == '\t')
-        p++;
-    int i = 0;
-    while (p[i] && p[i] != '\r' && p[i] != '\n' &&
-           p[i] != ' ' && p[i] != '\t' && i < 64)
+    if (fd >= 0)
     {
-        os_hostname__[i] = p[i];
-        i++;
+        char buf[1024];
+        int n = vfs__read(fd, (u8 *)buf, (int)sizeof(buf) - 1);
+        vfs__close(fd);
+        if (n > 0)
+        {
+            buf[n] = '\0';
+            ini__parse(buf, false, sys_ini_cb, 0, 0);
+        }
     }
-    if (i > 0)
-        os_hostname__[i] = '\0';
+    sys_time__init();
 }
 u64 sys_uname_handler(u64 arg1, u64 arg2, u64 arg3)
 {
