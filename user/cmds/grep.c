@@ -60,6 +60,7 @@ static int grep_fd(int fd, const char *filename, const char *term, bool is_nocas
             return 0;
         }
     }
+    bool use_color = (isatty(1) != 0);
     char *line = buf;
     int line_num = 1;
     int term_len = (int)strlen(term);
@@ -84,10 +85,18 @@ static int grep_fd(int fd, const char *filename, const char *term, bool is_nocas
             if (!is_count_only)
             {
                 if (show_filename && filename)
-                    printf("%s:", filename);
+                    printf(use_color ? "\033[35m%s\033[0m:" : "%s:", filename);
                 if (show_line_num)
-                    printf("%4d: ", line_num);
-                printf("%s\n", line);
+                    printf(use_color ? "\033[36m%4d:\033[0m " : "%4d: ", line_num);
+                if (use_color && !is_invert && match && term_len > 0)
+                {
+                    fwrite(line, 1, (usize)(match - line), stdout);
+                    printf("\033[31m");
+                    fwrite(match, 1, (usize)term_len, stdout);
+                    printf("\033[0m%s\n", match + term_len);
+                }
+                else
+                    printf("%s\n", line);
             }
         }
         line = next_line;
