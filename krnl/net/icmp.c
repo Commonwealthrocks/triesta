@@ -1,5 +1,5 @@
 // icmp.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "icmp.h"
 #include "net.h"
 #include "posix/errno.h"
@@ -12,8 +12,12 @@ void icmp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
 {
     if (len < sizeof(struct icmp_hdr))
         return;
+    if (net__cksum(payload, (int)len) != 0)
+        return;
     const struct icmp_hdr *icmp = (const struct icmp_hdr *)payload;
-    if (icmp->type_ == 0 && ip->src_ip_ == icmp_reply_target__ && icmp->sequence_ == net__htons(icmp_reply_seq__))
+    if (icmp->type_ == 0 && ip->src_ip_ == icmp_reply_target__ &&
+        icmp->identifier_ == net__htons(0x1234) &&
+        icmp->sequence_ == net__htons(icmp_reply_seq__))
         is_icmp_reply_rx__ = true;
 }
 int icmp__send_echo_req(u32 target_ip, u16 seq, u32 *out_time_ms)
