@@ -1,5 +1,5 @@
 // tin_ipc.c
-// last updated: 25/11/2026
+// last updated: 30/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "core/wait.h"
@@ -756,6 +756,8 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
         entry.next_ = tin_wait_wq__.head_;
         tin_wait_wq__.head_ = &entry;
         cur_task->state_ = use_timer ? _task_sleeping : _task_waiting;
+        if (use_timer)
+            sched__arm_sleep_tick(cur_task->wake_tick_);
         spin_unlock_irqrestore(&tin_wait_wq__.lock__, wf);
         if (check_wait_ready(objs, req.count_, 0, &ready_idx, false) > 0)
             cur_task->state_ = _task_running;
