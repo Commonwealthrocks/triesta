@@ -1,5 +1,5 @@
 // autocomplete.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include "shell.h"
 #define AC_MAX_MATCHES 1024
 static int last_tab_pos__ = -1;
@@ -265,13 +265,22 @@ void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_r
     int last_slash = -1;
     for (int i = 0; i < plen; i++)
     {
-        if (prefix[i] == '/' || prefix[i] == '\\')
+        if (is_shell_path_sep(prefix[i]))
             last_slash = i;
     }
-    tab_dir_sep__ = (prefix[0] == '/' || strchr(prefix, '/') != NULL) ? '/' : '\\';
+    if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
+        tab_dir_sep__ = '/';
+    else if (shell_path_div__ == CMD_DIV_BACKSLASH)
+        tab_dir_sep__ = '\\';
+    else if (prefix[0] == '/' || strchr(prefix, '/') != NULL)
+        tab_dir_sep__ = '/';
+    else if (strchr(prefix, '\\') != NULL || strchr(prefix, ':') != NULL)
+        tab_dir_sep__ = '\\';
+    else
+        tab_dir_sep__ = (shell__eff_path_display() == CMD_DISP_POSIX) ? '/' : '\\';
     char dir_to_search[256];
     char match_prefix[256];
-    if (prefix[0] == '~' && (prefix[1] == '\0' || prefix[1] == '/' || prefix[1] == '\\'))
+    if (prefix[0] == '~' && (prefix[1] == '\0' || is_shell_path_sep(prefix[1])))
     {
         const char *home = getenv("HOME");
         if (!home || !home[0])
@@ -283,14 +292,17 @@ void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_r
         last_slash = -1;
         for (int i = 0; i < plen; i++)
         {
-            if (prefix[i] == '/' || prefix[i] == '\\')
+            if (is_shell_path_sep(prefix[i]) || prefix[i] == '/')
                 last_slash = i;
         }
-        tab_dir_sep__ = (strchr(home, '/') != NULL) ? '/' : '\\';
+        if (shell_path_div__ == CMD_DIV_BACKSLASH)
+            tab_dir_sep__ = '\\';
+        else
+            tab_dir_sep__ = (strchr(home, '/') != NULL) ? '/' : '\\';
     }
     if (last_slash == -1)
     {
-        const char *colon = strchr(prefix, ':');
+        const char *colon = (!shell_posix_mode__ && shell_path_div__ != CMD_DIV_SLASH) ? strchr(prefix, ':') : NULL;
         if (colon && colon > prefix && (colon - prefix) <= 6)
         {
             usize dlen = (usize)(colon - prefix + 1);
