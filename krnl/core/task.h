@@ -3,6 +3,7 @@
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
+#include "core/lock.h"
 enum task_state
 {
     _task_running = 0,
@@ -12,6 +13,18 @@ enum task_state
     _task_waiting = 4
 };
 #define KSTACK_SIZE 32768
+struct vfs_node;
+struct task_vm
+{
+    int refcount_;
+    int tgid_;
+    smp_spinlock_t vm_lock__;
+    u64 cr3_;
+    u64 heap_end_;
+    u64 mmap_end_;
+    struct vfs_node *fds_[256];
+    u8 fd_flags_[256];
+};
 struct task
 {
     u64 rsp_;
@@ -67,9 +80,33 @@ struct task
     u64 user_gs_base_;
     int assigned_cpu_;
     bool is_posix_oz_;
+    bool is_thread_;
+    int tgid_;
+    u64 clear_tid_ptr_;
+    struct task_vm *vm_;
     struct task *next_;
     struct task *global_next_;
 };
+static inline struct vfs_node **task__fds(struct task *t)
+{
+    return (t && t->vm_) ? t->vm_->fds_ : (t ? t->fds_ : 0);
+}
+static inline u8 *task__fd_flags(struct task *t)
+{
+    return (t && t->vm_) ? t->vm_->fd_flags_ : (t ? t->fd_flags_ : 0);
+}
+static inline u64 task__heap_end(const struct task *t)
+{
+    return (t && t->vm_) ? t->vm_->heap_end_ : (t ? t->heap_end_ : 0);
+}
+static inline u64 task__mmap_end(const struct task *t)
+{
+    return (t && t->vm_) ? t->vm_->mmap_end_ : (t ? t->mmap_end_ : 0);
+}
+struct task_vm *task_vm__create(u64 cr3, int tgid, u64 heap_end, u64 mmap_end);
+void task_vm__release(struct task *t);
+void task__reap_dead_threads(void);
+void task__kill_thread_group(int tgid, struct task *except);
 extern u64 cur_kern_stack__;
 #define cur_task (*smp__fetch_cur_task_ptr())
 extern struct task *fg_task__;
