@@ -1,5 +1,5 @@
 // flock.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "fs/flock.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -69,7 +69,7 @@ static void flock__build_key(struct vfs_node *node, struct flock_key *out_key)
         out_key->path_hash_ = 0;
         out_key->path_[0] = '\0';
     }
-    else if (node->vfs_path_[0] != '\0')
+    else if (node->vfs_path_ && node->vfs_path_[0] != '\0')
     {
         out_key->path_hash_ = flock__hash_path(node->vfs_path_);
         strncpy(out_key->path_, node->vfs_path_, sizeof(out_key->path_) - 1);
