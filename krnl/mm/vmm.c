@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "vmm.h"
 #include "page_cache.h"
 #include "pmm.h"
@@ -76,7 +76,7 @@ u64 *vmm__fetch_pte(u64 *pml4, u64 vaddr)
         return 0;
     return pte;
 }
-u64 *mk_pml4_cow(u64 *parent_pml4)
+u64 *mk_pml4_cow_no_flush(u64 *parent_pml4)
 {
     if (!parent_pml4)
         return 0;
@@ -177,7 +177,13 @@ u64 *mk_pml4_cow(u64 *parent_pml4)
     __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
     if ((cr3 & PTE_ADDR_MASK) == ((u64)parent_pml4 & PTE_ADDR_MASK))
         __asm__ __volatile__("mov %0, %%cr3" : : "r"(cr3));
-    smp__tlb_shootdown((u64)parent_pml4, 0);
+    return new_pml4;
+}
+u64 *mk_pml4_cow(u64 *parent_pml4)
+{
+    u64 *new_pml4 = mk_pml4_cow_no_flush(parent_pml4);
+    if (new_pml4)
+        smp__tlb_shootdown((u64)parent_pml4, 0);
     return new_pml4;
 }
 bool vmm__handle_cow(u64 *pml4, u64 fault_addr)
@@ -859,15 +865,18 @@ static void *vmm__map_mmio_flags(u64 phys_addr, u64 size, u64 mflags)
     mmio_next_va__ += map_len + PAGE_SIZE;
     u64 mapped_end = 0;
     bool is_failed = false;
+    irq_flags_t cflags;
+    spin_lock_irqsave(&cow_lock__, &cflags);
     for (u64 p = 0; p < map_len; p += PAGE_SIZE)
     {
-        if (!vmm__map_page(kern_pml4__, va_base + p, phys_base + p, mflags))
+        if (!vmm__map_page_locked(kern_pml4__, va_base + p, phys_base + p, mflags, 0, 0))
         {
             mapped_end = p;
             is_failed = true;
             break;
         }
     }
+    spin_unlock_irqrestore(&cow_lock__, cflags);
     if (is_failed)
     {
         mmio_next_va__ = old_next;
