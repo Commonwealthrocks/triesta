@@ -1,0 +1,6 @@
+NAME
+    shutdown, poweroff, reboot - power off or reboot TriestaOS (root required)
+
+SYNOPSIS
+    shutdown [-s | -r]
+
