@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 01/12/2026
+// last updated: 12/12/2026
 #pragma once
 #define SYS_PRINT 1
 #define SYS_EXIT 2
@@ -135,6 +135,16 @@ struct sys_mmap_args
 #define SYS_LSTAT 130
 #define SYS_POSIX_CTRL 131
 #define SYS_MSYNC 132
+#define SYS_TGKILL 133
+#define SYS_SIGPENDING 134
+#define SYS_FLOCK 135
+#define SYS_EVENTFD 136
+#define SYS_TIMERFD_CREATE 137
+#define SYS_TIMERFD_SETTIME 138
+#define SYS_TIMERFD_GETTIME 139
+#define SYS_EPOLL_CREATE 140
+#define SYS_EPOLL_CTL 141
+#define SYS_EPOLL_WAIT 142
 #define POSIX_CTRL_CHECK 1
 #define POSIX_CTRL_RELOAD 2
 #define POSIX_CTRL_STATUS 3
@@ -204,6 +214,7 @@ struct sys_recvmsg_args
     int *recv_fds;
     int max_fds;
     int *num_fds_out;
+    int *msg_flags_out;
 };
 struct sys_sockopt_args
 {
@@ -213,6 +224,27 @@ struct sys_sockopt_args
     void *optval;
     unsigned int optlen;
     unsigned int *optlen_ptr;
+};
+struct sys_timerfd_settime_args
+{
+    const void *new_val;
+    void *old_val;
+};
+struct sys_epoll_ctl_args
+{
+    int epfd;
+    int op;
+    int fd;
+    unsigned int events;
+    unsigned long long data;
+};
+struct sys_epoll_wait_args
+{
+    int epfd;
+    int maxevents;
+    int timeout_ms;
+    int pad;
+    void *events;
 };
 #ifndef __ASSEMBLER__
 long long syscall0(long long num);
