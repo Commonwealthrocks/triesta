@@ -1,5 +1,5 @@
 ;; boot.asm
-;; last updated: 16/11/2026
+;; last updated: 19/11/2026
 [org 0x7c00]
 [bits 16]
 start:
@@ -138,16 +138,19 @@ stage2_main:
     mov word [0x0908], ax
     mov ax, word [0x1014]
     mov word [0x090A], ax
+    mov dword [0x090C], 0
+    mov dword [0x0910], 0
+    mov dword [0x0914], 0
+    mov dword [0x0918], 0
+    mov dword [0x091C], 0
     mov ax, 0x4F02
     int 0x10
     cli                     
     lgdt [gdt32_descriptor] 
-    
     mov eax, cr0
     or eax, 1               
     mov cr0, eax
     jmp CODE32_SEG:init_pm32 
-
 ;; transition to 32-bit protected mode since tthat step is needed to
 ;; get into 64-bit mode
 [bits 32]
@@ -162,7 +165,6 @@ init_pm32:
     xor eax, eax
     mov ecx, 6144           
     rep stosd               
-
     mov edi, 0x1000
     mov dword [edi], 0x2007
     mov dword [edi + 0x1000], 0x3003
