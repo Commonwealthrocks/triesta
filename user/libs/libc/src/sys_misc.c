@@ -186,41 +186,98 @@ int getitimer(int which, struct itimerval *curr_value)
 {
     return (int)__syscall_ret(syscall2(SYS_GETITIMER, (i64)which, (i64)curr_value));
 }
-struct servent *getservbyname(const char *name, const char *proto)
+static const struct
 {
-    if (!name)
-        return NULL;
-    static const struct
-    {
-        const char *name_;
-        const char *proto_;
-        int port_;
-    } services__[] = {
-        {"ssh", "tcp", 22},
-        {"telnet", "tcp", 23},
-        {"ftp", "tcp", 21},
-        {"domain", "udp", 53},
-        {"domain", "tcp", 53},
-        {"http", "tcp", 80},
-        {"https", "tcp", 443}};
+    const char *name_;
+    const char *proto_;
+    int port_;
+} known_services__[] = {
+    {"ftp", "tcp", 21},
+    {"ssh", "tcp", 22},
+    {"telnet", "tcp", 23},
+    {"smtp", "tcp", 25},
+    {"domain", "udp", 53},
+    {"domain", "tcp", 53},
+    {"http", "tcp", 80},
+    {"ntp", "udp", 123},
+    {"https", "tcp", 443}};
+static struct servent *fill_servent(const char *name, const char *proto, int port)
+{
     static struct servent ent__;
     static char sname_buf__[32];
     static char sproto_buf__[8];
     static char *aliases__[1] = {NULL};
-    for (usize i = 0; i < sizeof(services__) / sizeof(services__[0]); i++)
+    strncpy(sname_buf__, name, sizeof(sname_buf__) - 1);
+    sname_buf__[sizeof(sname_buf__) - 1] = '\0';
+    strncpy(sproto_buf__, proto, sizeof(sproto_buf__) - 1);
+    sproto_buf__[sizeof(sproto_buf__) - 1] = '\0';
+    ent__.s_name = sname_buf__;
+    ent__.s_aliases = aliases__;
+    ent__.s_port = (int)htons((u16)port);
+    ent__.s_proto = sproto_buf__;
+    return &ent__;
+}
+struct servent *getservbyname(const char *name, const char *proto)
+{
+    if (!name)
+        return NULL;
+    for (usize i = 0; i < sizeof(known_services__) / sizeof(known_services__[0]); i++)
     {
-        if (strcmp(name, services__[i].name_) == 0 && (!proto || !proto[0] || strcmp(proto, services__[i].proto_) == 0))
-        {
-            strncpy(sname_buf__, services__[i].name_, sizeof(sname_buf__) - 1);
-            sname_buf__[sizeof(sname_buf__) - 1] = '\0';
-            strncpy(sproto_buf__, services__[i].proto_, sizeof(sproto_buf__) - 1);
-            sproto_buf__[sizeof(sproto_buf__) - 1] = '\0';
-            ent__.s_name = sname_buf__;
-            ent__.s_aliases = aliases__;
-            ent__.s_port = (int)htons((u16)services__[i].port_);
-            ent__.s_proto = sproto_buf__;
-            return &ent__;
-        }
+        if (strcmp(name, known_services__[i].name_) == 0 && (!proto || !proto[0] || strcmp(proto, known_services__[i].proto_) == 0))
+            return fill_servent(known_services__[i].name_, known_services__[i].proto_, known_services__[i].port_);
+    }
+    return NULL;
+}
+struct servent *getservbyport(int port, const char *proto)
+{
+    int hport = (int)ntohs((u16)port);
+    for (usize i = 0; i < sizeof(known_services__) / sizeof(known_services__[0]); i++)
+    {
+        if (known_services__[i].port_ == hport && (!proto || !proto[0] || strcmp(proto, known_services__[i].proto_) == 0))
+            return fill_servent(known_services__[i].name_, known_services__[i].proto_, known_services__[i].port_);
+    }
+    return NULL;
+}
+static const struct
+{
+    const char *name_;
+    int proto_;
+} known_protos__[] = {
+    {"ip", 0},
+    {"icmp", 1},
+    {"tcp", 6},
+    {"udp", 17},
+    {"ipv6", 41},
+    {"raw", 255}};
+static struct protoent *fill_protoent(const char *name, int proto)
+{
+    static struct protoent pent__;
+    static char pname_buf__[16];
+    static char *paliases__[1] = {NULL};
+    strncpy(pname_buf__, name, sizeof(pname_buf__) - 1);
+    pname_buf__[sizeof(pname_buf__) - 1] = '\0';
+    pent__.p_name = pname_buf__;
+    pent__.p_aliases = paliases__;
+    pent__.p_proto = proto;
+    return &pent__;
+}
+struct protoent *getprotobyname(const char *name)
+{
+    if (!name)
+        return NULL;
+    for (usize i = 0; i < sizeof(known_protos__) / sizeof(known_protos__[0]); i++)
+    {
+        if (strcmp(name, known_protos__[i].name_) == 0)
+            return fill_protoent(known_protos__[i].name_, known_protos__[i].proto_);
+    }
+    return NULL;
+}
+struct protoent *getprotobynumber(int proto)
+{
+    for (usize i = 0; i < sizeof(known_protos__) / sizeof(known_protos__[0]); i++)
+    {
+        if (known_protos__[i].proto_ == proto)
+            return fill_protoent(known_protos__[i].name_, known_protos__[i].proto_);
     }
     return NULL;
 }
