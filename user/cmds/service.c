@@ -1,5 +1,5 @@
 // service.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -15,6 +15,7 @@
 #define ASI_STATUS_FALLBACK "/System/Configuration/services.status"
 #define ASI_IPC_CTRL "/System/IPC/asi.ctrl"
 #define ASI_IPC_REPLY_FMT "/System/IPC/asi.reply.%d"
+#define SVC_MAX_LIST 128
 struct svc_info
 {
     char name_[32];
@@ -24,8 +25,8 @@ struct svc_info
     bool is_enabled_;
     char type_[16];
     char user_[32];
-    char desc_[64];
-    char cmd_[256];
+    char desc_[128];
+    char cmd_[1024];
 };
 static int fetch_term_width(void)
 {
@@ -74,9 +75,9 @@ static void parse_status_line(char *line, struct svc_info *out_svc)
         else if (strncmp(token, "USER=", 5) == 0)
             strncpy(out_svc->user_, token + 5, 31);
         else if (strncmp(token, "DESC=", 5) == 0)
-            strncpy(out_svc->desc_, token + 5, 63);
+            snprintf(out_svc->desc_, sizeof(out_svc->desc_), "%s", token + 5);
         else if (strncmp(token, "CMD=", 4) == 0)
-            strncpy(out_svc->cmd_, token + 4, 255);
+            snprintf(out_svc->cmd_, sizeof(out_svc->cmd_), "%s", token + 4);
     }
 }
 static int parse_status_file(struct svc_info *out_svcs, int max_svcs)
@@ -87,7 +88,7 @@ static int parse_status_file(struct svc_info *out_svcs, int max_svcs)
         fd = open(ASI_STATUS_FALLBACK, O_RDONLY);
     if (fd < 0)
         return -(errno ? errno : err_acces);
-    char line[512];
+    char line[2048];
     int pos = 0;
     char ch = 0;
     int count = 0;
@@ -105,7 +106,7 @@ static int parse_status_file(struct svc_info *out_svcs, int max_svcs)
                 count++;
             }
         }
-        else if (pos < 511)
+        else if (pos + 1 < (int)sizeof(line))
             line[pos++] = ch;
     }
     close(fd);
@@ -151,7 +152,7 @@ static int send_asi_cmd(const char *cmd, char *out_reply, usize reply_cap)
         cmd__err("service", "failed to open IPC channel (%s)", ASI_IPC_CTRL);
         return -err_io;
     }
-    char msg[320];
+    char msg[1024];
     int mlen = snprintf(msg, sizeof(msg), "%d:%s\n", my_pid, cmd);
     if (mlen <= 0 || mlen >= (int)sizeof(msg))
     {
@@ -271,15 +272,22 @@ static int handle_tz_reload(void)
 }
 static int show_svc_list(void)
 {
-    struct svc_info svcs[32];
-    int count = parse_status_file(svcs, 32);
+    struct svc_info *svcs = (struct svc_info *)calloc(SVC_MAX_LIST, sizeof(*svcs));
+    if (!svcs)
+    {
+        cmd__err("service", "out of memory");
+        return 1;
+    }
+    int count = parse_status_file(svcs, SVC_MAX_LIST);
     if (count < 0)
     {
+        free(svcs);
         cmd__err_errno("service", -count, "cannot read %s", ASI_STATUS_FILE);
         return 1;
     }
     if (count == 0)
     {
+        free(svcs);
         cmd__info("service", "no active services reported by init");
         return 0;
     }
@@ -289,6 +297,8 @@ static int show_svc_list(void)
     int max_desc = term_width - fixed_width;
     if (max_desc < 12)
         max_desc = 12;
+    if (max_desc >= 128)
+        max_desc = 127;
     for (int i = 0; i < count; i++)
     {
         char pid_str[16];
@@ -312,18 +322,25 @@ static int show_svc_list(void)
             }
         }
         else
-            strcpy(desc_buf, svcs[i].desc_);
+            snprintf(desc_buf, sizeof(desc_buf), "%s", svcs[i].desc_);
         printf("%-12s %-10s %-7s %-13s %s\n", svcs[i].name_, svcs[i].status_, pid_str, svcs[i].type_, desc_buf);
     }
+    free(svcs);
     printf("\n");
     return 0;
 }
 static int show_svc_status(const char *service_name)
 {
-    struct svc_info svcs[32];
-    int count = parse_status_file(svcs, 32);
+    struct svc_info *svcs = (struct svc_info *)calloc(SVC_MAX_LIST, sizeof(*svcs));
+    if (!svcs)
+    {
+        cmd__err("service", "out of memory");
+        return 1;
+    }
+    int count = parse_status_file(svcs, SVC_MAX_LIST);
     if (count < 0)
     {
+        free(svcs);
         cmd__err_errno("service", -count, "cannot read %s", ASI_STATUS_FILE);
         return 1;
     }
@@ -342,9 +359,11 @@ static int show_svc_status(const char *service_name)
                 printf("       user: %s\n", svcs[i].user_);
             printf("    command: %s\n", svcs[i].cmd_);
             printf("    restart: %s\n\n", svcs[i].restart_ ? "yes" : "no");
+            free(svcs);
             return 0;
         }
     }
+    free(svcs);
     cmd__err("service", "service '%s' was not found", service_name);
     return 1;
 }
