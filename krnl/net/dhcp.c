@@ -1,5 +1,5 @@
 // dhcp.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "net/dhcp.h"
 #include "net/net.h"
 #include "net/udp.h"
@@ -74,6 +74,15 @@ static int dhcp_build_req(struct dhcp_pkt *pkt, u8 msg_type, u32 req_ip, u32 srv
         pkt->options_[pos++] = 255;
     return 240 + pos;
 }
+static bool is_valid_dhcp_unicast(u32 ip)
+{
+    if (ip == 0 || ip == 0xFFFFFFFFU)
+        return false;
+    u8 first = (u8)(ip & 0xFFU);
+    if (first == 0 || first == 127 || first >= 224)
+        return false;
+    return true;
+}
 bool dhcp__rx_hook(const u8 *data, u16 len)
 {
     if (dhcp_state__ != DHCP_STATE_DISCOVER && dhcp_state__ != DHCP_STATE_REQUEST)
@@ -119,23 +128,25 @@ bool dhcp__rx_hook(const u8 *data, u16 len)
             memcpy(&dns, &p->options_[i], 4);
         i = (u16)(i + olen);
     }
-    if (msg_type == 2 && dhcp_state__ == DHCP_STATE_DISCOVER && p->yiaddr_ != 0)
+    if (msg_type == 2 && dhcp_state__ == DHCP_STATE_DISCOVER && is_valid_dhcp_unicast(p->yiaddr_))
     {
         dhcp_offer_ip__ = p->yiaddr_;
-        dhcp_server_id__ = srv_id;
+        dhcp_server_id__ = is_valid_dhcp_unicast(srv_id) ? srv_id : 0U;
         dhcp_mask__ = mask;
-        dhcp_gw__ = gw;
-        dhcp_dns__ = dns;
+        dhcp_gw__ = is_valid_dhcp_unicast(gw) ? gw : 0U;
+        dhcp_dns__ = is_valid_dhcp_unicast(dns) ? dns : 0U;
         dhcp_state__ = DHCP_STATE_REQUEST;
     }
-    else if (msg_type == 5 && dhcp_state__ == DHCP_STATE_REQUEST && p->yiaddr_ != 0)
+    else if (msg_type == 5 && dhcp_state__ == DHCP_STATE_REQUEST && is_valid_dhcp_unicast(p->yiaddr_))
     {
+        if (dhcp_server_id__ != 0 && srv_id != 0 && srv_id != dhcp_server_id__)
+            return true;
         dhcp_offer_ip__ = p->yiaddr_;
         if (mask != 0)
             dhcp_mask__ = mask;
-        if (gw != 0)
+        if (is_valid_dhcp_unicast(gw))
             dhcp_gw__ = gw;
-        if (dns != 0)
+        if (is_valid_dhcp_unicast(dns))
             dhcp_dns__ = dns;
         dhcp_state__ = DHCP_STATE_BOUND;
     }
