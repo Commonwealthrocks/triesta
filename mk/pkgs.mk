@@ -1,8 +1,8 @@
 ## pkgs.mk
 ## last updated: 27/12/2026
 PKG_LIBC_ISYSTEM = -isystem user/libs/libc/include -isystem user/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
-PKG_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(PKG_LIBC_ISYSTEM)
-PKG_PIC_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(PKG_LIBC_ISYSTEM)
+PKG_CFLAGS = $(COMMON_FLAGS) -MD $(STACK_PROT_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(PKG_LIBC_ISYSTEM)
+PKG_PIC_CFLAGS = $(COMMON_FLAGS) -MD $(STACK_PROT_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(PKG_LIBC_ISYSTEM)
 PKG_POSIX_CFLAGS = -U__linux__ -Ulinux -U__gnu_linux__ -D__unix__ -D__triesta__ -nostdinc -isystem $(GCC_INC)
 PKG_TRIPLET_FLAGS = -U__linux__ -Ulinux -U__gnu_linux__ -D__triesta__ -nostdinc -isystem $(GCC_INC)
 ZLIB_DIR = pkgs/zlib
