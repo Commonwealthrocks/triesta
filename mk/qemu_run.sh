@@ -1,6 +1,6 @@
 #!/bin/sh
 ## qemu_run.sh
-## last updated: 30/11/2026
+## last updated: 02/12/2026
 set -eu
 mode="${1:-bios}"
 accel_req="${QEMU_ACCEL:-auto}"
@@ -123,7 +123,7 @@ run_qemu_serial() {
 }
 smp_cores="${QEMU_SMP:-4}"
 mem_size="${QEMU_MEM:-1024M}"
-net_flags="-netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1"
+net_flags="-netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1 -device virtio-rng-pci"
 case "$mode" in
     bios)
         run_qemu_serial "$qemu_bin" $accel_flags -nographic -m "$mem_size" -smp "$smp_cores" \
