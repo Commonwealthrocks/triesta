@@ -1,5 +1,5 @@
 // net.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "net.h"
 #include "arp.h"
 #include "dhcp.h"
@@ -7,7 +7,9 @@
 #include "udp.h"
 #include "tcp.h"
 #include "arch/smp.h"
+#include "core/wait.h"
 #include "drivers/netdev.h"
+#include "fs/vfs.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "drivers/terminal.h"
@@ -34,6 +36,23 @@ static u32 cur_dns__ = 0;
 static smp_spinlock_t net_raw_lock__ = SMP_SPINLOCK_INIT;
 static volatile int net_owner_cpu__ = -1;
 static volatile int net_owner_depth__ = 0;
+static struct wait_queue net_wq__ = {SMP_SPINLOCK_INIT, 0};
+static volatile u64 net_gen__ = 0;
+void net__notify(void)
+{
+    __atomic_add_fetch(&net_gen__, 1ULL, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&net_wq__.head_, __ATOMIC_ACQUIRE))
+        wq__wake_all(&net_wq__);
+    poll__notify();
+}
+u64 net__fetch_gen(void)
+{
+    return __atomic_load_n(&net_gen__, __ATOMIC_ACQUIRE);
+}
+void net__wait_gen(u64 seen_gen, bool has_timeout, u64 wake_tick)
+{
+    wq__sleep_seq(&net_wq__, &net_gen__, seen_gen, has_timeout, wake_tick);
+}
 void net__lock(irq_flags_t *out_flags)
 {
     irq_flags_t f = irq_save();
@@ -126,13 +145,9 @@ void net__send_eth(const u8 *dest_mac, u16 type, const void *payload, u16 payloa
     u16 frame_len = (u16)(sizeof(struct eth_hdr) + payload_len);
     if (frame_len < 60)
         frame_len = 60;
-    if (frame_len > 2048)
+    if (frame_len > 1536)
         return;
-    u8 *frame = (u8 *)malloc_kern(frame_len);
-    if (!frame)
-        return;
-    // zero out padding to keep ethernet trailer deterministic
-    memset(frame, 0, frame_len);
+    u8 frame[1536];
     struct eth_hdr *hdr = (struct eth_hdr *)frame;
     for (int i = 0; i < 6; i++)
         hdr->dest_[i] = dest_mac[i];
@@ -140,8 +155,10 @@ void net__send_eth(const u8 *dest_mac, u16 type, const void *payload, u16 payloa
     hdr->type_ = net__htons(type);
     if (payload && payload_len > 0)
         memcpy(frame + sizeof(struct eth_hdr), payload, payload_len);
+    u16 used = (u16)(sizeof(struct eth_hdr) + payload_len);
+    if (frame_len > used)
+        memset(frame + used, 0, frame_len - used);
     netdev__send_pkt(frame, frame_len);
-    mfree_kern(frame);
 }
 static void recv_eth_frame(const void *frame, u16 len)
 {
@@ -214,6 +231,24 @@ static void net__poll_locked__(void)
         ipv4__recv(lb_scratch__[depth].data_, lb_scratch__[depth].len_, true);
     }
     poll_depth__--;
+}
+void net__drain_loopback(void)
+{
+    irq_flags_t flags;
+    net__lock(&flags);
+    if (poll_depth__ < NET_POLL_DEPTH_MAX && loopback_head__ != loopback_tail__)
+    {
+        int depth = poll_depth__++;
+        int lb_limit = LOOPBACK_Q_SIZE;
+        while (loopback_head__ != loopback_tail__ && lb_limit-- > 0)
+        {
+            lb_scratch__[depth] = loopback_q__[loopback_head__];
+            loopback_head__ = (loopback_head__ + 1) % LOOPBACK_Q_SIZE;
+            ipv4__recv(lb_scratch__[depth].data_, lb_scratch__[depth].len_, true);
+        }
+        poll_depth__--;
+    }
+    net__unlock(flags);
 }
 void net__poll(void)
 {
