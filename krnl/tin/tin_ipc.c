@@ -1,5 +1,5 @@
 // tin_ipc.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "core/wait.h"
@@ -206,7 +206,7 @@ u64 sys_tin__timer_set(u64 arg1, u64 arg2, u64 arg3)
     }
     else
     {
-        u64 ticks = (req.delay_ns_ + 3999999ULL) / 4000000ULL;
+        u64 ticks = (req.delay_ns_ / 4000000ULL) + ((req.delay_ns_ % 4000000ULL) ? 1ULL : 0ULL);
         if (ticks == 0)
             ticks = 1;
         tm->armed_ = true;
@@ -702,7 +702,7 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
     u64 user_deadline = 0;
     if (has_timeout && req.timeout_ns_ > 0)
     {
-        u64 ticks = (req.timeout_ns_ + 3999999ULL) / 4000000ULL;
+        u64 ticks = (req.timeout_ns_ / 4000000ULL) + ((req.timeout_ns_ % 4000000ULL) ? 1ULL : 0ULL);
         if (ticks == 0)
             ticks = 1;
         user_deadline = timer_ticks__ + ticks;
@@ -751,6 +751,7 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
         struct wait_queue_entry entry;
         entry.task_ = cur_task;
         entry.next_ = 0;
+        irq_flags_t orig_if = irq_save();
         irq_flags_t wf;
         spin_lock_irqsave(&tin_wait_wq__.lock__, &wf);
         entry.next_ = tin_wait_wq__.head_;
@@ -786,6 +787,7 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
             pp = &(*pp)->next_;
         }
         spin_unlock_irqrestore(&tin_wait_wq__.lock__, wf);
+        irq_restore(orig_if);
     }
     for (usize i = 0; i < req.count_; i++)
         tin_kobj__unref(objs[i]);
