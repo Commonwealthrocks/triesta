@@ -1,5 +1,5 @@
 // tee.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -7,14 +7,16 @@
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 #define MAX_OUT_FILES 16
 static void print_help(void)
 {
-    printf("Usage: tee [options] [file...]\n");
-    printf("Copy standard input to each FILE, and also to standard output.\n\n");
-    printf("Options (supports both UNIX; and DOS / flags):\n");
-    printf("  -a, /a, /append      append to the given FILEs, do not overwrite\n");
-    printf("  -h, --help, /?       display this help and exit\n\n");
+    static const char *const usage[] = {"tee [options] [file...]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-a, /a, /append", "append to files, do not overwrite"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"tee", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
@@ -23,7 +25,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++)
     {
         char *arg = argv[i];
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/help") == 0)
+        if (is_help_flag(arg))
         {
             print_help();
             return 0;
@@ -41,14 +43,20 @@ int main(int argc, char **argv)
     int open_flags = O_WRONLY | O_CREAT | (is_append ? O_APPEND : O_TRUNC);
     if (files_start > 0)
     {
+        bool had_err = false;
         for (int i = files_start; i < argc && num_fds < MAX_OUT_FILES; i++)
         {
             int fd = open(argv[i], open_flags, 0666);
             if (fd >= 0)
                 file_fds[num_fds++] = fd;
             else
-                printf("tee: '%s': %s\n", argv[i], strerror(errno));
+            {
+                cmd__err_errno_line("tee", errno, "'%s'", argv[i]);
+                had_err = true;
+            }
         }
+        if (had_err)
+            fprintf(stderr, "\n");
     }
     u8 buf[4096];
     int n;
