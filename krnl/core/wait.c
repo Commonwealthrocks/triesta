@@ -1,5 +1,5 @@
 // wait.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "wait.h"
 #include "core/lock.h"
 extern volatile u64 timer_ticks__;
@@ -270,6 +270,13 @@ void kmutex__lock(struct kmutex *m)
         smp__unlock(&m->wq_.lock__);
         irq_restore(lf);
     }
+}
+bool kmutex__trylock(struct kmutex *m)
+{
+    if (!m)
+        return false;
+    u32 exp = 0;
+    return __atomic_compare_exchange_n(&m->state_, &exp, 1U, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 }
 void kmutex__unlock(struct kmutex *m)
 {
