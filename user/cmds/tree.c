@@ -1,5 +1,5 @@
 // tree.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -150,7 +150,7 @@ int main(int argc, char **argv)
     char cwd_buf[256];
     if (!target_path)
     {
-        if (!getcwd(cwd_buf, sizeof(cwd_buf)))
+        if (!__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
             strcpy(cwd_buf, ".");
         target_path = cwd_buf;
     }
