@@ -1,0 +1,6 @@
+NAME
+    ps, tasklist - display active kernel and user processes
+
+SYNOPSIS
+    ps [options]
+
