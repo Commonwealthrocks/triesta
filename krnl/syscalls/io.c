@@ -1,5 +1,5 @@
 // io.c
-// last updated: 23/12/2026
+// last updated: 25/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -773,11 +773,21 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
         arg_size = sizeof(struct fb_fix_screeninfo);
         is_copy_out = true;
     }
+    else if (req == TIOCGCONSOLE)
+    {
+        arg_size = 512;
+        is_copy_out = true;
+    }
+    else if (req == TIOCSCONSOLE)
+    {
+        arg_size = sizeof(struct console_ctl_req);
+        is_copy_in = true;
+    }
     else
     {
         return (u64)-err_notty;
     }
-    u8 karg[384];
+    u8 karg[512];
     if (arg_size > sizeof(karg))
         return (u64)-err_inval;
     memset(karg, 0, sizeof(karg));
