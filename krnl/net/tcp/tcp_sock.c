@@ -1,5 +1,5 @@
 // tcp_sock.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 bool is_tcp_port_busy(u16 port)
@@ -296,6 +296,21 @@ int tcp__sock_shutdown(int idx, int how)
     net__unlock(flags);
     return 0;
 }
+void tcp__abort_listen_children_locked(int listener_idx)
+{
+    for (int i = 0; i < MAX_TCP_SOCKETS; i++)
+    {
+        struct tcp_socket *c = &tcp_sockets__[i];
+        if (c->is_in_use_ && c->parent_listener_ == listener_idx && !c->is_accepted_)
+        {
+            if (c->state_ == _tcp_syn_received || c->state_ == _tcp_established || c->state_ == _tcp_close_wait)
+                tcp__send_seg(c, TCP_RST | TCP_ACK, 0, 0);
+            c->is_in_use_ = false;
+            c->state_ = _tcp_closed;
+            c->parent_listener_ = -1;
+        }
+    }
+}
 void tcp__sock_close(int idx)
 {
     if (!tcp_sockets__ || idx < 0 || idx >= MAX_TCP_SOCKETS)
@@ -308,7 +323,9 @@ void tcp__sock_close(int idx)
         net__unlock(flags);
         return;
     }
-    if (sock->state_ == _tcp_established && !sock->is_shut_wr_)
+    if (sock->state_ == _tcp_listen)
+        tcp__abort_listen_children_locked(idx);
+    else if (sock->state_ == _tcp_established && !sock->is_shut_wr_)
         tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
     else if (sock->state_ == _tcp_close_wait && !sock->is_shut_wr_)
         tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
