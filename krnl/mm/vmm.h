@@ -1,5 +1,5 @@
 // vmm.h
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #pragma once
 #include "types.h"
 #define PAGE_PRESENT (1ULL << 0)
@@ -28,6 +28,7 @@ u64 *vmm__fetch_pte(u64 *pml4, u64 vaddr);
 bool vmm__handle_cow(u64 *pml4, u64 fault_addr);
 bool vmm__alloc_demand_page(u64 *pml4, u64 fault_addr);
 bool vmm__try_alloc_demand_page(u64 *pml4, u64 fault_addr, u64 page_flags);
+bool vmm__try_map_fault_page(u64 *pml4, u64 fault_addr, u64 phys_addr, u64 page_flags);
 u64 *vmm__fetch_pml4(void);
 void rm_pml4(u64 *pml4);
 bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write);
@@ -42,7 +43,7 @@ void mmap__clone_shared_regions(struct task_vm *dst_vm, struct task_vm *src_vm);
 void mmap__release_shared_regions(struct task_vm *vm);
 int mmap__alloc_va_locked(struct task_vm *vm, u64 aligned_len, u32 prot, u32 flags, u64 *out_va);
 void mmap__remove_vma_locked(struct task_vm *vm, u64 start, u64 len);
-bool has_mmap_lazy_vma(struct task_vm *vm, u64 page_addr, u64 *out_vmm_flags, bool is_write, bool is_exec);
+bool mmap__try_fault_vma(struct task_vm *vm, u64 *pml4, u64 fault_addr, bool is_write, bool is_exec);
 void mmap__clone_vmas_locked(struct task_vm *dst_vm, struct task_vm *src_vm);
 void mmap__release_vmas(struct task_vm *vm);
 
