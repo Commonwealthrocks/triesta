@@ -1,5 +1,5 @@
 // pthread.h
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #pragma once
 #include <stddef.h>
 #include <sched.h>
@@ -42,6 +42,7 @@ typedef struct
 } pthread_rwlockattr_t;
 #define PTHREAD_CREATE_JOINABLE 0
 #define PTHREAD_CREATE_DETACHED 1
+#define PTHREAD_STACK_MIN 16384
 #define PTHREAD_MUTEX_NORMAL 0
 #define PTHREAD_MUTEX_RECURSIVE 1
 #define PTHREAD_MUTEX_ERRORCHECK 2
@@ -68,6 +69,7 @@ extern "C"
     int pthread_mutex_unlock(pthread_mutex_t *mutex);
     int pthread_condattr_init(pthread_condattr_t *attr);
     int pthread_condattr_destroy(pthread_condattr_t *attr);
+    int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clock_id);
     int pthread_cond_init(pthread_cond_t *cond, const pthread_condattr_t *attr);
     int pthread_cond_destroy(pthread_cond_t *cond);
     int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex);
@@ -77,15 +79,27 @@ extern "C"
     int pthread_rwlock_init(pthread_rwlock_t *rwlock, const pthread_rwlockattr_t *attr);
     int pthread_rwlock_destroy(pthread_rwlock_t *rwlock);
     int pthread_rwlock_rdlock(pthread_rwlock_t *rwlock);
+    int pthread_rwlock_tryrdlock(pthread_rwlock_t *rwlock);
     int pthread_rwlock_wrlock(pthread_rwlock_t *rwlock);
+    int pthread_rwlock_trywrlock(pthread_rwlock_t *rwlock);
     int pthread_rwlock_unlock(pthread_rwlock_t *rwlock);
     int pthread_key_create(pthread_key_t *key, void (*destructor)(void *));
     int pthread_key_delete(pthread_key_t key);
     void *pthread_getspecific(pthread_key_t key);
     int pthread_setspecific(pthread_key_t key, const void *value);
+    int pthread_attr_init(pthread_attr_t *attr);
+    int pthread_attr_destroy(pthread_attr_t *attr);
+    int pthread_attr_setdetachstate(pthread_attr_t *attr, int detachstate);
+    int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *detachstate);
+    int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stacksize);
+    int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *stacksize);
     int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start_routine)(void *), void *arg);
     int pthread_join(pthread_t thread, void **retval);
     int pthread_detach(pthread_t thread);
+    int pthread_cancel(pthread_t thread);
+    int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(void));
+    int pthread_getschedparam(pthread_t thread, int *policy, struct sched_param *param);
+    int pthread_setschedparam(pthread_t thread, int policy, const struct sched_param *param);
     void pthread_exit(void *retval);
 #ifdef __cplusplus
 }
