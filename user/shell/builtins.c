@@ -50,6 +50,8 @@ static bool builtin__set_env_assign(char *arg)
         return false;
     }
     setenv(arg, val, 1);
+    if (strcmp(arg, "OPTIND") == 0)
+        shell__reset_getopts();
     return true;
 }
 static bool is_drive_switch_cmd(const char *s, char *out_canon, usize cap)
@@ -90,11 +92,13 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         return false;
     if (strcmp(input, "test") == 0 || has_prefix(input, "test ") || has_prefix(input, "test\t") ||
         strcmp(input, "[") == 0 || has_prefix(input, "[ ") || has_prefix(input, "[\t") ||
-        strcmp(input, "printf") == 0 || has_prefix(input, "printf ") || has_prefix(input, "printf\t"))
+        strcmp(input, "printf") == 0 || has_prefix(input, "printf ") || has_prefix(input, "printf\t") ||
+        strcmp(input, "getopts") == 0 || has_prefix(input, "getopts ") || has_prefix(input, "getopts\t") ||
+        strcmp(input, "ulimit") == 0 || has_prefix(input, "ulimit ") || has_prefix(input, "ulimit\t"))
     {
         usize cap = strlen(input) + 16;
         char *abuf = (char *)malloc(cap);
-        char **av = (char **)malloc(512 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         if (!abuf || !av)
         {
             free(abuf);
@@ -102,7 +106,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 1;
             return true;
         }
-        int ac = shell__split_argv(input, abuf, cap, av, 512);
+        int ac = shell__split_argv(input, abuf, cap, av, SHELL_MAX_ARGS);
         int rc = 1;
         bool was_handled = is_shell_posix_builtin_done(ac, av, &rc);
         free(abuf);
@@ -287,10 +291,10 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     if (has_prefix(input, "local "))
     {
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(128 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         if (abuf && av)
         {
-            int ac = shell__split_argv(input + 6, abuf, SHELL_LINE_MAX, av, 128);
+            int ac = shell__split_argv(input + 6, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
             for (int k = 0; k < ac; k++)
             {
                 if (strchr(av[k], '='))
@@ -400,7 +404,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     if (has_prefix(input, "exec ") || has_prefix(input, "exec\t") || strcmp(input, "exec") == 0)
     {
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(512 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         if (!abuf || !av)
         {
             free(abuf);
@@ -408,7 +412,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 1;
             return true;
         }
-        int ac = shell__split_argv(input, abuf, SHELL_LINE_MAX, av, 512);
+        int ac = shell__split_argv(input, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
         *out_exit_code = (ac > 1) ? shell__exec_replace(ac - 1, av + 1) : 0;
         free(abuf);
         free(av);
@@ -417,7 +421,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     if (has_prefix(input, "eval ") || has_prefix(input, "eval\t") || strcmp(input, "eval") == 0)
     {
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(256 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         char *joined = (char *)malloc(SHELL_LINE_MAX);
         if (!abuf || !av || !joined)
         {
@@ -427,7 +431,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 1;
             return true;
         }
-        int ac = shell__split_argv(input, abuf, SHELL_LINE_MAX, av, 256);
+        int ac = shell__split_argv(input, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
         int pos = 0;
         for (int i = 1; i < ac; i++)
         {
@@ -458,7 +462,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         char *arg_buf = (char *)malloc(SHELL_LINE_MAX);
-        char **argv = (char **)malloc(256 * sizeof(char *));
+        char **argv = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         if (!arg_buf || !argv)
         {
             free(arg_buf);
@@ -466,7 +470,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 1;
             return true;
         }
-        int argc = shell__split_argv(input, arg_buf, SHELL_LINE_MAX, argv, 256);
+        int argc = shell__split_argv(input, arg_buf, SHELL_LINE_MAX, argv, SHELL_MAX_ARGS);
         bool no_nl = false;
         bool interp = false;
         int start = 1;
@@ -574,12 +578,11 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(256 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         int assign_rc = 0;
         if (abuf && av)
         {
-            int ac = is_export ? shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 256)
-                               : shell__split_ifs(arg, abuf, SHELL_LINE_MAX, av, 256);
+            int ac = is_export ? shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS) : shell__split_ifs(arg, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
             for (int k = 0; k < ac; k++)
             {
                 if (!is_export && strcmp(av[k], "--") == 0)
@@ -587,20 +590,45 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                     shell__set_pos_args(ac - (k + 1), av + k + 1);
                     break;
                 }
-                if (!is_export && (strcmp(av[k], "-o") == 0 || strcmp(av[k], "+o") == 0) && k + 1 < ac)
+                if (!is_export && strcmp(av[k], "-") == 0)
                 {
-                    bool on = (av[k][0] == '-');
-                    const char *opt = av[++k];
-                    if (strcmp(opt, "errexit") == 0)
-                        shell_errexit__ = on;
+                    if (k + 1 < ac)
+                        shell__set_pos_args(ac - (k + 1), av + k + 1);
+                    break;
+                }
+                if (!is_export && (av[k][0] == '-' || av[k][0] == '+') && av[k][1] != '\0' && strchr(av[k], '=') == NULL)
+                {
+                    bool is_on = (av[k][0] == '-');
+                    for (int c = 1; av[k][c]; c++)
+                    {
+                        char f = av[k][c];
+                        if (f == 'e')
+                            shell_errexit__ = is_on;
+                        else if (f == 'u')
+                            is_shell_nounset__ = is_on;
+                        else if (f == 'x')
+                            is_shell_xtrace__ = is_on;
+                        else if (f == 'f')
+                            is_shell_noglob__ = is_on;
+                        else if (f == 'o')
+                        {
+                            const char *opt = NULL;
+                            if (av[k][c + 1] != '\0')
+                                opt = av[k] + c + 1;
+                            else if (k + 1 < ac)
+                                opt = av[++k];
+                            if (!opt)
+                                shell__print_opts(!is_on);
+                            else if (!shell__set_opt_by_name(opt, is_on))
+                            {
+                                fprintf(stderr, "sh: set: invalid option name: %s\n", opt);
+                                assign_rc = 1;
+                            }
+                            break;
+                        }
+                    }
                     continue;
                 }
-                if (!is_export && strcmp(av[k], "-e") == 0)
-                    shell_errexit__ = true;
-                else if (!is_export && strcmp(av[k], "+e") == 0)
-                    shell_errexit__ = false;
-                else if (!is_export && (av[k][0] == '-' || av[k][0] == '+') && strchr(av[k], '=') == NULL)
-                    continue;
                 else if ((is_export || !shell_posix_mode__) && is_ident_start(av[k][0]) && strchr(av[k], '=') != NULL)
                 {
                     if (!builtin__set_env_assign(av[k]))
@@ -630,11 +658,11 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(128 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         int ro_rc = 0;
         if (abuf && av)
         {
-            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 128);
+            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
             for (int k = 0; k < ac; k++)
             {
                 if (strcmp(av[k], "--") == 0 || strcmp(av[k], "-p") == 0)
@@ -822,7 +850,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         bool is_type = has_prefix(input, "type ");
         char *arg = input + (is_type ? 5 : 8);
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(128 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         if (!abuf || !av)
         {
             free(abuf);
@@ -830,7 +858,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 1;
             return true;
         }
-        int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 128);
+        int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
         bool opt_v = is_type;
         bool opt_V = is_type;
         int idx = 0;
@@ -961,10 +989,10 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(128 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         if (abuf && av)
         {
-            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 128);
+            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
             for (int k = 0; k < ac; k++)
             {
                 if (av[k][0] == '-')
