@@ -1,5 +1,5 @@
 // usb_hid.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "drivers/usb/usb_internal.h"
 #include "arch/tsc.h"
 #include "core/serial.h"
@@ -103,14 +103,15 @@ static void usb_hid__process_report(struct xhci_usb_dev *d, const u8 report[8])
             d->kbd_rep_mod_ = mod;
     }
 }
-void usb_hid__on_xfer(struct xhci_usb_dev *d, u8 cc)
+void usb_hid__on_xfer(struct xhci_usb_dev *d, u8 cc, u32 residual)
 {
     if (!d || !d->is_kbd_)
         return;
     if (cc == XHCI_CC_SUCCESS || cc == XHCI_CC_SHORT_PKT)
     {
         d->kbd_err_cnt_ = 0;
-        usb_hid__process_report(d, d->kbd_buf_);
+        if (residual == 0)
+            usb_hid__process_report(d, d->kbd_buf_);
         usb_hid__rearm(d);
         return;
     }
@@ -207,7 +208,13 @@ bool usb_hid__attach(struct xhci_usb_dev *d, u8 if_num, u8 dci, u16 mps, u8 inte
         d->kbd_ring_.trbs_ = 0;
         return false;
     }
-    xhci__ctrl_xfer(d, 0x21U, 0x0BU, 0U, (u16)if_num, 0U, 0, false);
+    if (!xhci__ctrl_xfer(d, 0x21U, 0x0BU, 0U, (u16)if_num, 0U, 0, false))
+    {
+        xhci__free_dma(kbd_buf, 1);
+        xhci__free_dma(d->kbd_ring_.trbs_, 1);
+        d->kbd_ring_.trbs_ = 0;
+        return false;
+    }
     xhci__ctrl_xfer(d, 0x21U, 0x0AU, 0U, (u16)if_num, 0U, 0, false);
     d->is_kbd_ = true;
     d->kbd_if_ = if_num;
