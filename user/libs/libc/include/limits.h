@@ -1,5 +1,5 @@
 // limits.h
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #pragma once
 #define CHAR_BIT 8
 #define MB_LEN_MAX 16
@@ -28,9 +28,9 @@
 #define ULLONG_MAX 18446744073709551615ULL
 #define _POSIX_PATH_MAX 256
 #define _POSIX_NAME_MAX 255
-#define PATH_MAX 256
+#define PATH_MAX 1024
 #define NAME_MAX 255
 #define PIPE_BUF 4096
-#define OPEN_MAX 64
+#define OPEN_MAX 256
 
 // end
