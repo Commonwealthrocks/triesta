@@ -81,7 +81,8 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
     struct per_cpu *my_cpu = smp__fetch_cur_cpu();
     if (is_timer_tick && cpu_id == 0)
     {
-        outb(0x20, 0x20);
+        if (!is_apic_enabled())
+            outb(0x20, 0x20);
         timer_ticks__++;
         if ((timer_ticks__ & 15ULL) == 0)
             csprng__add_entropy_u64(timer_ticks__);
