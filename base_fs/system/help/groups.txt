@@ -1,0 +1,5 @@
+NAME
+    groups - print the groups a user is in
+
+SYNOPSIS
+    groups [username...]
