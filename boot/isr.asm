@@ -1,5 +1,5 @@
 ;; isr.asm
-;; last updated: 21/12/2026
+;; last updated: 23/12/2026
 [bits 64]
 section .text
 global isr32
@@ -367,8 +367,6 @@ isr254:
     push r10
     push r11
     push rbp
-    mov rax, cr3
-    mov cr3, rax
     mov rbp, rsp
     and rsp, 0xFFFFFFFFFFFFFFF0
     sub rsp, 32
@@ -527,23 +525,30 @@ syscall_entry:
     pop rax
     pop rcx
     pop r11
+    and r11, ~0x77500
+    or r11, 0x202
     push rax
     mov rax, rcx
     shr rax, 39
     test rax, rax
-    jz .sysret_rip_ok
-    xor ecx, ecx
-.sysret_rip_ok:
+    jnz .sysret_bad_rip
     mov rax, [rsp + 8]
     shr rax, 39
     test rax, rax
-    jz .sysret_rsp_ok
+    jnz .sysret_bad_rsp
+    pop rax
+    cli
+    pop rsp
+    swapgs
+    o64 sysret
+.sysret_bad_rip:
+    xor ecx, ecx
+    jmp .sysret_iretq_fallback
+.sysret_bad_rsp:
     mov qword [rsp + 8], 0
     xor ecx, ecx
-.sysret_rsp_ok:
+.sysret_iretq_fallback:
     pop rax
-    and r11, ~0x77500
-    or r11, 0x202
     cli
     pop qword [gs:0x18]
     push qword 0x23
