@@ -332,6 +332,12 @@ SQLITE3_STAMP = $(OBJ_DIR)/pkgs/sqlite3.stamp
 READLINE_STAMP = $(OBJ_DIR)/pkgs/readline.stamp
 LUA_STAMP = $(OBJ_DIR)/pkgs/lua.stamp
 PYTHON_STAMP = $(OBJ_DIR)/pkgs/python.stamp
+LESS_STAMP = $(OBJ_DIR)/pkgs/less.stamp
+BC_STAMP = $(OBJ_DIR)/pkgs/bc.stamp
+JQ_STAMP = $(OBJ_DIR)/pkgs/jq.stamp
+FILE_STAMP = $(OBJ_DIR)/pkgs/file.stamp
+VIM_STAMP = $(OBJ_DIR)/pkgs/vim.stamp
+RSYNC_STAMP = $(OBJ_DIR)/pkgs/rsync.stamp
 $(MAKE_STAMP): pkgs/make/VERSION pkgs/make/build.sh
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/make/build.sh
@@ -439,6 +445,30 @@ $(LUA_STAMP): pkgs/lua/VERSION pkgs/lua/SHA256 pkgs/lua/build.sh | $(LIBC_SO)
 $(PYTHON_STAMP): pkgs/python/VERSION pkgs/python/SHA256 pkgs/python/build.sh | $(LIBZ_A) $(XZ_STAMP) $(BZIP2_STAMP) $(LIBFFI_STAMP) $(EXPAT_STAMP) $(SQLITE3_STAMP) $(READLINE_STAMP) $(LIBNCURSES_A) $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/python/build.sh
+	@touch $@
+$(LESS_STAMP): pkgs/less/VERSION pkgs/less/SHA256 pkgs/less/build.sh | $(LIBNCURSES_A) $(PCRE2_STAMP) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/less/build.sh
+	@touch $@
+$(BC_STAMP): pkgs/bc/VERSION pkgs/bc/SHA256 pkgs/bc/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/bc/build.sh
+	@touch $@
+$(JQ_STAMP): pkgs/jq/VERSION pkgs/jq/SHA256 pkgs/jq/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/jq/build.sh
+	@touch $@
+$(FILE_STAMP): pkgs/file/VERSION pkgs/file/SHA256 pkgs/file/build.sh | $(LIBZ_A) $(BZIP2_STAMP) $(XZ_STAMP) $(ZSTD_STAMP) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/file/build.sh
+	@touch $@
+$(VIM_STAMP): pkgs/vim/VERSION pkgs/vim/SHA256 pkgs/vim/build.sh | $(LIBNCURSES_A) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/vim/build.sh
+	@touch $@
+$(RSYNC_STAMP): pkgs/rsync/VERSION pkgs/rsync/SHA256 pkgs/rsync/build.sh | $(LIBZ_A) $(ZSTD_STAMP) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/rsync/build.sh
 	@touch $@
 
 ## end
