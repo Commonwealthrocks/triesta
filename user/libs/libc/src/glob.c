@@ -1,5 +1,5 @@
 // glob.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <dirent.h>
 #include <errno.h>
 #include <fnmatch.h>
@@ -10,8 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#define GLOB_MAX_DEPTH 32
-#define GLOB_MAX_MATCHES 8192U
+#define GLOB_MAX_DEPTH 128
+#define GLOB_MAX_MATCHES 131072U
 #define GLOB_MAX_OFFS 65536U
 static bool is_glob_magic(const char *s, int flags)
 {
@@ -107,7 +107,7 @@ static int glob_walk(const char *dir, const char *rem, int flags, int (*errfunc)
     }
     if (!is_glob_magic(comp, flags))
     {
-        char joined[512];
+        char joined[4096];
         int n = 0;
         if (!dir[0])
             n = snprintf(joined, sizeof(joined), "%s", comp);
@@ -152,7 +152,7 @@ static int glob_walk(const char *dir, const char *rem, int flags, int (*errfunc)
             continue;
         if (fnmatch(comp, de->d_name, fn_flags) != 0)
             continue;
-        char joined[512];
+        char joined[4096];
         int n = 0;
         if (!dir[0])
             n = snprintf(joined, sizeof(joined), "%s", de->d_name);
@@ -217,7 +217,7 @@ int glob(const char *pattern, int flags, int (*errfunc)(const char *epath, int e
         else if (pglob->gl_offs > GLOB_MAX_OFFS)
             return GLOB_NOSPACE;
     }
-    char pat_buf[512];
+    char pat_buf[4096];
     const char *use_pat = pattern;
     if ((flags & GLOB_TILDE) && pattern[0] == '~' && (pattern[1] == '\0' || pattern[1] == '/'))
     {
