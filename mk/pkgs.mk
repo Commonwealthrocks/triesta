@@ -329,6 +329,8 @@ LIBFFI_STAMP = $(OBJ_DIR)/pkgs/libffi.stamp
 EXPAT_STAMP = $(OBJ_DIR)/pkgs/expat.stamp
 PCRE2_STAMP = $(OBJ_DIR)/pkgs/pcre2.stamp
 SQLITE3_STAMP = $(OBJ_DIR)/pkgs/sqlite3.stamp
+LUA_STAMP = $(OBJ_DIR)/pkgs/lua.stamp
+PYTHON_STAMP = $(OBJ_DIR)/pkgs/python.stamp
 $(MAKE_STAMP): pkgs/make/VERSION pkgs/make/build.sh
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/make/build.sh
@@ -424,6 +426,14 @@ $(PCRE2_STAMP): pkgs/pcre2/VERSION pkgs/pcre2/SHA256 pkgs/pcre2/build.sh | $(LIB
 $(SQLITE3_STAMP): pkgs/sqlite3/VERSION pkgs/sqlite3/SHA256 pkgs/sqlite3/build.sh | $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/sqlite3/build.sh
+	@touch $@
+$(LUA_STAMP): pkgs/lua/VERSION pkgs/lua/SHA256 pkgs/lua/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/lua/build.sh
+	@touch $@
+$(PYTHON_STAMP): pkgs/python/VERSION pkgs/python/SHA256 pkgs/python/build.sh | $(LIBZ_A) $(XZ_STAMP) $(BZIP2_STAMP) $(LIBFFI_STAMP) $(EXPAT_STAMP) $(SQLITE3_STAMP) $(LIBNCURSES_A) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/python/build.sh
 	@touch $@
 
 ## end
