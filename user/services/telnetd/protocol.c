@@ -1,8 +1,23 @@
 // protocol.c
-// last updated: 17/11/2026
+// last updated: 22/12/2026
 #include "telnetd.h"
 static int lookahead_char__ = -1;
+// rfc 1143 option state tracking: 0=no, 1=want_yes / yes
+static u8 local_opt__[256];
+static u8 remote_opt__[256];
 struct winsize session_ws__ = {25, 80, 0, 0};
+static int recv_byte_tmo(int sock, u8 *out_b, int timeout_ms)
+{
+    struct pollfd pfd;
+    pfd.fd = sock;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int pr = poll(&pfd, 1, timeout_ms);
+    if (pr <= 0)
+        return -1;
+    i64 rx = recv(sock, out_b, 1, 0);
+    return (rx == 1) ? 0 : -1;
+}
 void telnet__send_iac(int sock, u8 cmd, u8 opt)
 {
     u8 seq[3] = {TELNET_IAC, cmd, opt};
@@ -11,7 +26,12 @@ void telnet__send_iac(int sock, u8 cmd, u8 opt)
 void telnet__init_session(int sock)
 {
     lookahead_char__ = -1;
-    // enable character mode and handle echo on server side
+    memset(local_opt__, 0, sizeof(local_opt__));
+    memset(remote_opt__, 0, sizeof(remote_opt__));
+    local_opt__[TELOPT_ECHO] = 1;
+    local_opt__[TELOPT_SGA] = 1;
+    remote_opt__[TELOPT_SGA] = 1;
+    remote_opt__[TELOPT_NAWS] = 1;
     telnet__send_iac(sock, TELNET_WILL, TELOPT_ECHO);
     telnet__send_iac(sock, TELNET_WILL, TELOPT_SGA);
     telnet__send_iac(sock, TELNET_DO, TELOPT_SGA);
@@ -40,52 +60,82 @@ int telnet__read_char(int sock)
     u8 ch = 0;
     for (;;)
     {
-        i64 rx = recv(sock, &ch, 1, 0);
-        if (rx <= 0)
+        if (recv_byte_tmo(sock, &ch, TELNET_AUTH_TMO_MS) != 0)
             return -1;
         if (ch == TELNET_IAC)
         {
             u8 cmd = 0;
-            if (recv(sock, &cmd, 1, 0) <= 0)
+            if (recv_byte_tmo(sock, &cmd, TELNET_AUTH_TMO_MS) != 0)
                 return -1;
             if (cmd == TELNET_IAC)
                 return 255;
             if (cmd == TELNET_DO || cmd == TELNET_DONT || cmd == TELNET_WILL || cmd == TELNET_WONT)
             {
                 u8 opt = 0;
-                if (recv(sock, &opt, 1, 0) <= 0)
+                if (recv_byte_tmo(sock, &opt, TELNET_AUTH_TMO_MS) != 0)
                     return -1;
                 if (cmd == TELNET_DO)
                 {
                     if (opt == TELOPT_ECHO || opt == TELOPT_SGA)
-                        telnet__send_iac(sock, TELNET_WILL, opt);
+                    {
+                        if (!local_opt__[opt])
+                        {
+                            local_opt__[opt] = 1;
+                            telnet__send_iac(sock, TELNET_WILL, opt);
+                        }
+                    }
                     else
+                    {
+                        local_opt__[opt] = 0;
                         telnet__send_iac(sock, TELNET_WONT, opt);
+                    }
+                }
+                else if (cmd == TELNET_DONT)
+                {
+                    if (local_opt__[opt])
+                    {
+                        local_opt__[opt] = 0;
+                        telnet__send_iac(sock, TELNET_WONT, opt);
+                    }
                 }
                 else if (cmd == TELNET_WILL)
                 {
                     if (opt == TELOPT_SGA || opt == TELOPT_NAWS)
-                        telnet__send_iac(sock, TELNET_DO, opt);
+                    {
+                        if (!remote_opt__[opt])
+                        {
+                            remote_opt__[opt] = 1;
+                            telnet__send_iac(sock, TELNET_DO, opt);
+                        }
+                    }
                     else
+                    {
+                        remote_opt__[opt] = 0;
                         telnet__send_iac(sock, TELNET_DONT, opt);
+                    }
+                }
+                else if (cmd == TELNET_WONT)
+                {
+                    if (remote_opt__[opt])
+                    {
+                        remote_opt__[opt] = 0;
+                        telnet__send_iac(sock, TELNET_DONT, opt);
+                    }
                 }
                 continue;
             }
             if (cmd == TELNET_SB)
             {
                 u8 sub_opt = 0;
-                if (recv(sock, &sub_opt, 1, 0) <= 0)
+                if (recv_byte_tmo(sock, &sub_opt, TELNET_AUTH_TMO_MS) != 0)
                     return -1;
                 if (sub_opt == TELOPT_NAWS)
                 {
                     u8 naws_buf[4];
-                    int r_naws = 0;
-                    while (r_naws < 4)
+                    for (int r_naws = 0; r_naws < 4; r_naws++)
                     {
-                        i64 r = recv(sock, naws_buf + r_naws, (unsigned long)(4 - r_naws), 0);
-                        if (r <= 0)
+                        if (recv_byte_tmo(sock, &naws_buf[r_naws], TELNET_AUTH_TMO_MS) != 0)
                             return -1;
-                        r_naws += (int)r;
                     }
                     u16 cols = ((u16)naws_buf[0] << 8) | naws_buf[1];
                     u16 rows = ((u16)naws_buf[2] << 8) | naws_buf[3];
@@ -95,12 +145,13 @@ int telnet__read_char(int sock)
                         session_ws__.ws_row = rows;
                     }
                 }
+                int sub_guard = 0;
                 for (;;)
                 {
                     u8 sub_ch = 0;
-                    if (recv(sock, &sub_ch, 1, 0) <= 0)
+                    if (recv_byte_tmo(sock, &sub_ch, TELNET_AUTH_TMO_MS) != 0)
                         return -1;
-                    if (sub_ch == TELNET_SE)
+                    if (sub_ch == TELNET_SE || ++sub_guard > 256)
                         break;
                 }
                 continue;
