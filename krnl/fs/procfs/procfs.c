@@ -1,5 +1,5 @@
 // procfs.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/klog.h"
@@ -221,13 +221,13 @@ static int proc__open_node(struct vfs_mount *mount, const char *path, int flags,
     (void)mount;
     if (!path || !out_node)
         return -err_inval;
-    if (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND))
-        return -err_acces;
     const char *name = path;
     while (name[0] == '/')
         name++;
     if (name[0] == '\0')
     {
+        if (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND))
+            return -err_isdir;
         struct vfs_node *dnode = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
         if (!dnode)
             return -err_nomem;
@@ -238,6 +238,8 @@ static int proc__open_node(struct vfs_mount *mount, const char *path, int flags,
         *out_node = dnode;
         return 0;
     }
+    if (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND))
+        return -err_acces;
     char *content = 0;
     u32 len = 0;
     u32 mode = 0100444;
