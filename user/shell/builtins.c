@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 12/12/2026
+// last updated: 16/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -14,7 +14,25 @@ static int builtin__chdir(const char *target)
     bool has_old = (getcwd(old_cwd, sizeof(old_cwd)) != NULL);
     if (chdir(target) != 0)
     {
-        fprintf(stderr, "cd: %s: %s\n", target, strerror(errno));
+        int saved_err = errno;
+        if (is_shell_interactive__ && saved_err == ENOENT)
+        {
+            char resolved[256];
+            int rrc = shell__resolve_ci_dir(target, resolved, sizeof(resolved));
+            if (rrc == 0 && chdir(resolved) == 0)
+            {
+                if (has_old)
+                    setenv("OLDPWD", old_cwd, 1);
+                shell__sync_cwd();
+                return 0;
+            }
+            if (rrc == 1)
+            {
+                fprintf(stderr, "cd: %s: ambiguous case match\n", target);
+                return 1;
+            }
+        }
+        fprintf(stderr, "cd: %s: %s\n", target, strerror(saved_err));
         return 1;
     }
     if (has_old)
