@@ -1,5 +1,5 @@
 // mkdir.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -10,8 +10,13 @@
 static bool has_illegal_chars(const char *path)
 {
     const char *p = path;
-    if (((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':')
+    while (*p == '/' || *p == '\\')
+        p++;
+    if (((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' &&
+        (p[2] == '\0' || p[2] == '/' || p[2] == '\\'))
         p += 2;
+    else
+        p = path;
     while (*p)
     {
         u8 c = (u8)*p;
