@@ -1,5 +1,5 @@
 // env.c
-// last updated: 24/11/2026
+// last updated: 02/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,12 +21,12 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++)
     {
         char *arg = argv[i];
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/help") == 0)
+        if (is_help_flag(arg))
         {
             print_help();
             return 0;
         }
-        if ((strcmp(arg, "-u") == 0 || strcmp(arg, "/u") == 0 || strcmp(arg, "/unset") == 0) && i + 1 < argc)
+        if ((strcmp(arg, "-u") == 0 || cmd__match_slash_ci(arg, "u") || cmd__match_slash_ci(arg, "unset")) && i + 1 < argc)
             unsetenv(argv[++i]);
         else if (strchr(arg, '='))
         {
