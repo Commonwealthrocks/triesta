@@ -1,5 +1,5 @@
 // main.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
@@ -332,6 +332,7 @@ int main(int argc, char **argv)
         if (has_shell_exit__ || shell_last_exit__ == 999)
             break;
     }
+    jobs__hup_stopped();
     shell__run_exit_trap();
     hist__save();
     return has_shell_exit__ ? shell_exit_code__ : 0;
