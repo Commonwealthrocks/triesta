@@ -1,14 +1,14 @@
 #!/bin/sh
 ## pkgs/gcc/build.sh
-## last updated: 18/11/2026
+## last updated: 12/12/2026
 set -eu
 PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$PKG_DIR/../.." && pwd)"
 OBJ_DIR="${OBJ_DIR:-$ROOT_DIR/binary_files}"
 OUT_DIR="$OBJ_DIR/pkgs/gcc/usr"
-SRC_PKG="${TRIESTA_TOOLCHAIN_PKG:-$HOME/triesta-toolchain/target-pkg/usr}"
+SRC_PKG="${TRIESTA_TOOLCHAIN_PKG:-$HOME/triesta-toolchain/target-root/usr}"
 TC_SRC="${TRIESTA_TOOLCHAIN_SRC:-$HOME/triesta-toolchain/src}"
-TC_CROSS="${TRIESTA_TOOLCHAIN_CROSS:-$HOME/triesta-toolchain/opt/bin}"
+TC_CROSS="${TRIESTA_TOOLCHAIN_CROSS:-$HOME/triesta-toolchain/opt/cross/bin}"
 VER="$(tr -d ' \r\n' < "$PKG_DIR/VERSION")"
 GCC_TOOLS="c++ cpp g++ gcc gcc-ar gcc-nm gcc-ranlib x86_64-pc-triesta-c++ x86_64-pc-triesta-g++ x86_64-pc-triesta-gcc x86_64-pc-triesta-gcc-$VER x86_64-pc-triesta-gcc-ar x86_64-pc-triesta-gcc-nm x86_64-pc-triesta-gcc-ranlib"
 sfp_() {
@@ -44,6 +44,7 @@ mk_from_src() {
     )
     (
         cd "$BLD"
+        export ac_cv_c_bigendian=no
         PATH="$TC_CROSS:$PATH" \
         "$WORK/gcc-$VER/configure" \
             --build=x86_64-linux-gnu \
@@ -59,7 +60,7 @@ mk_from_src() {
             --disable-bootstrap \
             --disable-lto \
             --disable-plugin \
-            --enable-threads=single \
+            --enable-threads=posix \
             --enable-initfini-array=yes \
             --disable-libsanitizer \
             --disable-libvtv \
