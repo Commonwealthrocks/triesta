@@ -1,5 +1,5 @@
 // uaccess.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -64,6 +64,11 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
             out_kdst[i] = user_src[i];
             i++;
         }
+        if (i == max_len - 1 && user_src[i] != '\0')
+        {
+            out_kdst[0] = '\0';
+            return -err_nametoolong;
+        }
         out_kdst[i] = '\0';
         return (isize)i;
     }
@@ -92,8 +97,24 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
             return (isize)i;
         i++;
     }
-    out_kdst[i] = '\0';
-    return (isize)i;
+    u64 end_addr = addr + i;
+    if (end_addr >= 0x8000000000ULL)
+        return -err_fault;
+    if ((end_addr & 0xFFFULL) == 0 || i == 0)
+    {
+        if (!is_user_mem_ok(pml4, end_addr, 1, false))
+            return -err_fault;
+    }
+    uaccess_begin();
+    char tail = user_src[i];
+    uaccess_end();
+    if (tail == '\0')
+    {
+        out_kdst[i] = '\0';
+        return (isize)i;
+    }
+    out_kdst[0] = '\0';
+    return -err_nametoolong;
 }
 
 // end
