@@ -1,7 +1,8 @@
 // slab.h
-// last updated: 17/11/2026
+// last updated: 23/12/2026
 #pragma once
 #include "types.h"
+#include "core/lock.h"
 #define SLAB_MAGIC 0x51A8C00151A8C001ULL
 #define LARGE_PAGE_MAGIC 0x1A86E0011A86E001ULL
 #define SLAB_MIN_SIZE 32
@@ -17,7 +18,7 @@ struct slab_hdr
     u32 cap_;
     struct slab_hdr *next_;
     struct slab_hdr *prev_;
-    u8 pad_[16];
+    u64 free_bitmap_[2];
 };
 struct large_alloc_hdr
 {
@@ -29,6 +30,7 @@ struct large_alloc_hdr
 };
 struct slab_cache
 {
+    smp_spinlock_t lock__;
     u32 obj_sz_;
     u32 cap_per_page_;
     const char *name_;
