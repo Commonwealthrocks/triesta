@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -324,6 +324,23 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
     int builtin_exit = 0;
     if (shell__try_builtin(input, &builtin_exit))
         return builtin_exit;
+    {
+        char *abuf = (char *)malloc(SHELL_LINE_MAX);
+        char **av = (char **)malloc(256 * sizeof(char *));
+        if (abuf && av)
+        {
+            int ac = shell__split_argv(input, abuf, SHELL_LINE_MAX, av, 256);
+            int fn_rc = 0;
+            if (ac > 0 && shell__try_call_func(av[0], ac, av, &fn_rc))
+            {
+                free(abuf);
+                free(av);
+                return fn_rc;
+            }
+        }
+        free(abuf);
+        free(av);
+    }
     char cmd[256];
     int i = 0;
     if (input[0] == '"' || input[0] == '\'')
