@@ -1,5 +1,5 @@
 // task.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -16,6 +16,7 @@
 #include "arch/cpu.h"
 #include "posix/errno.h"
 #include "syscalls/uaccess.h"
+extern volatile u64 timer_ticks__;
 u64 cur_kern_stack__ = 0;
 struct task *fg_task__ = 0;
 struct task *task_queue__ = 0;
@@ -613,7 +614,7 @@ void task__terminate_cur(int exit_code, int exit_signal)
     while (1)
         __asm__ __volatile__("sti\n\thlt\n\tcli");
 }
-int task__send_sig(struct task *task, int signum)
+static int send_sig_core(struct task *task, int signum, bool holds_global_lock)
 {
     if (!task || signum <= 0 || signum >= 32)
         return -err_perm;
@@ -631,12 +632,16 @@ int task__send_sig(struct task *task, int signum)
             task->is_stopped_ = true;
             task->stop_sig_ = signum;
             task->stop_reported_ = false;
+            task->is_cont_pending_ = false;
             if (task->assigned_cpu_ != smp__fetch_cpu_id())
                 smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
             irq_restore(flags);
             extern struct wait_queue waitpid_wq;
             wq__wake_all(&waitpid_wq);
-            task__unblock_all();
+            if (holds_global_lock)
+                task__unblock_all_locked__();
+            else
+                task__unblock_all();
             if (task == cur_task)
             {
                 smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
@@ -650,14 +655,25 @@ int task__send_sig(struct task *task, int signum)
     }
     if (signum == 18)
     {
+        bool was_stopped = task->is_stopped_;
         task->is_stopped_ = false;
-        if (task->state_ == _task_blocked || task->state_ == _task_sleeping || task->state_ == _task_waiting)
+        if (was_stopped)
+            task->is_cont_pending_ = true;
+        bool has_handler = (h != 0 && h != (void (*)(int))1);
+        if (task->state_ == _task_blocked || task->state_ == _task_waiting ||
+            (task->state_ == _task_sleeping &&
+             (has_handler || timer_ticks__ >= task->wake_tick_)))
             task->state_ = _task_running;
         if (task->assigned_cpu_ != smp__fetch_cpu_id())
             smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
-        if (h == 0 || h == (void (*)(int))1)
+        if (!has_handler)
         {
             irq_restore(flags);
+            if (was_stopped)
+            {
+                extern struct wait_queue waitpid_wq;
+                wq__wake_all(&waitpid_wq);
+            }
             return 0;
         }
     }
@@ -700,6 +716,10 @@ int task__send_sig(struct task *task, int signum)
     irq_restore(flags);
     return 0;
 }
+int task__send_sig(struct task *task, int signum)
+{
+    return send_sig_core(task, signum, false);
+}
 int task__kill(struct task *task)
 {
     return task__send_sig(task, 2);
@@ -733,7 +753,7 @@ static int send_sig_pgrp_internal(int pgid, int signum, bool check_uid)
                         if (curr == cur_task)
                             hit_cur = true;
                         else
-                            task__send_sig(curr, signum);
+                            send_sig_core(curr, signum, true);
                     }
                 }
             }
@@ -833,7 +853,7 @@ int task__send_sig_pid(int pid, int signum)
         spin_unlock_irqrestore(&global_task_lock__, flags);
         return task__send_sig(cur_task, signum);
     }
-    int sig_res = task__send_sig(target, signum);
+    int sig_res = send_sig_core(target, signum, true);
     spin_unlock_irqrestore(&global_task_lock__, flags);
     return sig_res;
 }
