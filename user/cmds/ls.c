@@ -18,6 +18,9 @@ struct ls_opts
     bool is_numeric_;
     bool is_one_per_line_;
     bool is_classify_;
+    bool is_dir_only_;
+    bool is_show_inode_;
+    bool is_sort_time_;
 };
 static int fetch_term_cols(void)
 {
@@ -69,6 +72,19 @@ static int cmp_str_ptr(const void *a, const void *b)
     const char *const *sb = (const char *const *)b;
     return strcmp(*sa, *sb);
 }
+static int cmp_str_mtime(const void *a, const void *b)
+{
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    struct stat sta, stb;
+    memset(&sta, 0, sizeof(sta));
+    memset(&stb, 0, sizeof(stb));
+    stat(sa, &sta);
+    stat(sb, &stb);
+    if (stb.st_mtime != sta.st_mtime)
+        return (stb.st_mtime > sta.st_mtime) ? 1 : -1;
+    return strcmp(sa, sb);
+}
 static u32 resolve_entry_mode(const char *dir_path, const char *name, bool is_dir)
 {
     u32 mode = is_dir ? 0755U : 0644U;
@@ -95,6 +111,7 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
     u32 mode = is_dir ? 0755U : 0644U;
     u32 uid = 0, gid = 0;
     bool entry_is_dir = is_dir;
+    u64 ino = 0;
     if (lstat(full_path, &st) == 0)
     {
         if (st.mode)
@@ -105,6 +122,7 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
         uid = st.uid;
         gid = st.gid;
         size = st.size;
+        ino = (u64)st.st_ino;
     }
     u32 raw_fl = 0;
     if (getflags(full_path, &raw_fl) != 0)
@@ -129,6 +147,8 @@ static void print_long_entry(const char *dir_path, const char *name, u32 size, b
     const char *col = fetch_entry_color(entry_is_dir, mode, use_color);
     const char *rst = (col[0] != '\0') ? "\033[0m" : "";
     const char *suf = fetch_classify_suffix(entry_is_dir, mode, opts->is_classify_);
+    if (opts->is_show_inode_)
+        printf("%llu ", (unsigned long long)ino);
     if (S_ISLNK(mode))
     {
         char target[256];
@@ -161,7 +181,19 @@ static void print_name_grid(const char *dir_path, const struct tin_dirent *entri
         u32 mode = (opts->is_classify_ || use_color) ? resolve_entry_mode(dir_path, entries[i].name, is_d) : (is_d ? 0755U : 0644U);
         modes[i] = mode;
         const char *suf = fetch_classify_suffix(is_d, mode, opts->is_classify_);
-        snprintf(items[i], sizeof(items[i]), "%s%s", entries[i].name, suf);
+        if (opts->is_show_inode_)
+        {
+            char fp[256];
+            struct stat ist;
+            if (dir_path && dir_path[0] != '\0')
+                cmd__join_path(fp, sizeof(fp), dir_path, entries[i].name);
+            else
+                snprintf(fp, sizeof(fp), "%s", entries[i].name);
+            unsigned long long ino = (lstat(fp, &ist) == 0) ? (unsigned long long)ist.st_ino : 0ULL;
+            snprintf(items[i], sizeof(items[i]), "%llu %s%s", ino, entries[i].name, suf);
+        }
+        else
+            snprintf(items[i], sizeof(items[i]), "%s%s", entries[i].name, suf);
         usize len = strlen(items[i]);
         if (len > max_w)
             max_w = len;
@@ -317,46 +349,52 @@ int main(int argc, char **argv)
     int num_paths = 0;
     struct ls_opts opts;
     memset(&opts, 0, sizeof(opts));
+    bool is_end_opts = false;
     for (int i = 1; i < argc; i++)
     {
         const char *arg = argv[i];
-        if (is_help_flag(arg))
+        if (!is_end_opts && strcmp(arg, "--") == 0)
+        {
+            is_end_opts = true;
+            continue;
+        }
+        if (!is_end_opts && is_help_flag(arg))
         {
             print_usage();
             return 0;
         }
-        if (strcmp(arg, "--all") == 0)
+        if (!is_end_opts && strcmp(arg, "--all") == 0)
         {
             opts.is_show_all_ = true;
             continue;
         }
-        if (cmd__match_slash_ci(arg, "s") || cmd__match_slash_ci(arg, "r"))
+        if (!is_end_opts && (cmd__match_slash_ci(arg, "s") || cmd__match_slash_ci(arg, "r")))
         {
             opts.is_recursive_ = true;
             continue;
         }
-        if (cmd__match_slash_ci(arg, "a"))
+        if (!is_end_opts && cmd__match_slash_ci(arg, "a"))
         {
             opts.is_show_all_ = true;
             continue;
         }
-        if (cmd__match_slash_ci(arg, "l"))
+        if (!is_end_opts && cmd__match_slash_ci(arg, "l"))
         {
             opts.is_long_ = true;
             continue;
         }
-        if (cmd__match_slash_ci(arg, "n"))
+        if (!is_end_opts && cmd__match_slash_ci(arg, "n"))
         {
             opts.is_numeric_ = true;
             opts.is_long_ = true;
             continue;
         }
-        if (cmd__match_slash_ci(arg, "f"))
+        if (!is_end_opts && cmd__match_slash_ci(arg, "f"))
         {
             opts.is_classify_ = true;
             continue;
         }
-        if (arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
+        if (!is_end_opts && arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
         {
             bool is_unknown = false;
             for (int k = 1; arg[k]; k++)
@@ -369,9 +407,19 @@ int main(int argc, char **argv)
                 case 'A':
                     opts.is_almost_all_ = true;
                     break;
+                case 'd':
+                    opts.is_dir_only_ = true;
+                    break;
+                case 'i':
+                    opts.is_show_inode_ = true;
+                    break;
+                case 't':
+                    opts.is_sort_time_ = true;
+                    break;
                 case 'l':
-                case 'L':
                     opts.is_long_ = true;
+                    break;
+                case 'L':
                     break;
                 case 'n':
                     opts.is_numeric_ = true;
@@ -401,7 +449,7 @@ int main(int argc, char **argv)
     }
     if (num_paths == 0)
     {
-        if (!cmd__fmt_cwd(cwd_buf, sizeof(cwd_buf)))
+        if (opts.is_dir_only_ || !cmd__fmt_cwd(cwd_buf, sizeof(cwd_buf)))
         {
             cwd_buf[0] = '.';
             cwd_buf[1] = '\0';
@@ -417,7 +465,7 @@ int main(int argc, char **argv)
     for (int p = 0; p < num_paths; p++)
     {
         const char *path = paths[p];
-        if (path[0] == '.' && path[1] == '\0' && num_paths == 1 && !opts.is_recursive_)
+        if (!opts.is_dir_only_ && path[0] == '.' && path[1] == '\0' && num_paths == 1 && !opts.is_recursive_)
         {
             if (cmd__fmt_cwd(cwd_buf, sizeof(cwd_buf)))
                 path = cwd_buf;
@@ -425,7 +473,7 @@ int main(int argc, char **argv)
         struct stat st;
         if (stat(path, &st) == 0)
         {
-            if (st.is_dir)
+            if (st.is_dir && !opts.is_dir_only_)
                 dir_args[n_dirs++] = path;
             else
                 file_args[n_files++] = path;
@@ -434,7 +482,7 @@ int main(int argc, char **argv)
         {
             int saved_err = errno;
             struct tin_dirent test_entries[1];
-            if (triesta_readdir(path, test_entries, 1) >= 0)
+            if (!opts.is_dir_only_ && triesta_readdir(path, test_entries, 1) >= 0)
                 dir_args[n_dirs++] = path;
             else
             {
@@ -448,7 +496,7 @@ int main(int argc, char **argv)
     bool printed = false;
     if (n_files > 0)
     {
-        qsort(file_args, (usize)n_files, sizeof(file_args[0]), cmp_str_ptr);
+        qsort(file_args, (usize)n_files, sizeof(file_args[0]), opts.is_sort_time_ ? cmp_str_mtime : cmp_str_ptr);
         if (opts.is_long_)
         {
             for (int i = 0; i < n_files; i++)
