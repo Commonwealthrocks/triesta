@@ -1,5 +1,5 @@
 // expand.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -475,6 +475,8 @@ static void cmdsub__run(const char *subcmd, char *out_buf, int *out_o, int max_o
     if (pipe(pfd) != 0)
         return;
     fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+    fflush(stdout);
+    fflush(stderr);
     int pid = fork();
     if (pid < 0)
     {
@@ -484,6 +486,7 @@ static void cmdsub__run(const char *subcmd, char *out_buf, int *out_o, int max_o
     }
     if (pid == 0)
     {
+        is_shell_interactive__ = false;
         close(pfd[0]);
         dup2(pfd[1], 1);
         close(pfd[1]);
