@@ -1,11 +1,11 @@
 // pty.h
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 #include "fs/vfs.h"
 #include "core/wait.h"
 #include "posix/termios.h"
-#define MAX_PTYS 8
+#define MAX_PTYS 64
 #define PTY_BUFFER_SIZE 16384
 struct pty_pair
 {
