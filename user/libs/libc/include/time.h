@@ -1,5 +1,5 @@
 // time.h
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #pragma once
 #ifndef _TIME_T_DEFINED
 #define _TIME_T_DEFINED
@@ -72,6 +72,7 @@ extern "C"
 #endif
     int getdate(struct rtc_time *time);
     int clock_gettime(clockid_t clk_id, struct timespec *tp);
+    int clock_getres(clockid_t clk_id, struct timespec *res);
     int nanosleep(const struct timespec *req, struct timespec *rem);
     int usleep(useconds_t usec);
     time_t time(time_t *tloc);
