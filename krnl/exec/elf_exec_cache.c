@@ -1,5 +1,5 @@
 // elf_exec_cache.c
-// last updated: 09/12/2026
+// last updated: 13/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -131,7 +131,7 @@ void elf__exec_cache_inval_path(const char *path)
             if (*p == '/' || *p == '\\')
                 ebase = p + 1;
         }
-        if (strcmp(e->path_, path) == 0 || strcmp(ebase, base) == 0)
+        if (is_elf_case_eq(e->path_, path) || is_elf_case_eq(ebase, base))
             inval_exec_entry__(e);
     }
     spin_unlock_irqrestore(&exec_cache_lock__, flags);
@@ -193,7 +193,7 @@ struct exec_cache_entry *elf__grp_pin_exec_cache(const char *path, const struct 
             e->ehdr_.e_type_ == ehdr->e_type_ &&
             e->ehdr_.e_entry_ == ehdr->e_entry_ &&
             e->ehdr_.e_phnum_ == ehdr->e_phnum_ &&
-            strcmp(e->path_, path) == 0)
+            is_elf_case_eq(e->path_, path))
         {
             e->pin_count_++;
             e->last_use_ = ++exec_cache_seq__;
