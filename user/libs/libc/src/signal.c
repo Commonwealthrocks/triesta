@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 27/11/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <signal.h>
 #include <sys/syscall.h>
@@ -14,7 +14,7 @@ sighandler_t signal(int signum, sighandler_t handler)
 }
 int raise(int sig)
 {
-    return kill(getpid(), sig);
+    return (int)__syscall_ret(syscall3(SYS_TGKILL, (i64)getpid(), (i64)syscall0(SYS_GETTID), (i64)sig));
 }
 int sigemptyset(sigset_t *set)
 {
@@ -97,14 +97,14 @@ int sigpending(sigset_t *set)
         errno = EINVAL;
         return -1;
     }
-    *set = 0;
-    return 0;
+    return (int)__syscall_ret(syscall1(SYS_SIGPENDING, (i64)set));
 }
 int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset)
 {
-    if (sigprocmask(how, set, oldset) == 0)
-        return 0;
-    return errno;
+    int saved_errno = errno;
+    i64 rc = syscall3(SYS_SIGPROCMASK, (i64)how, (i64)set, (i64)oldset);
+    errno = saved_errno;
+    return (rc < 0) ? (int)(-rc) : 0;
 }
 char *strsignal(int sig)
 {
