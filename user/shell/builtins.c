@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -999,25 +999,12 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         bool is_reboot = has_prefix(input, "reboot") || strstr(input, "/r") != NULL || strstr(input, "-r") != NULL;
-        if (is_reboot)
+        printf(is_reboot ? "Restarting TriestaOS...\n" : "Shutting down TriestaOS...\n");
+        if (cmd__request_power_state(is_reboot) < 0)
         {
-            printf("Restarting TriestaOS...\n");
-            if (reboot() < 0)
-            {
-                fprintf(stderr, "reboot: Access is denied.\n\n");
-                *out_exit_code = 1;
-                return true;
-            }
-        }
-        else
-        {
-            printf("Shutting down TriestaOS...\n");
-            if (poweroff() < 0)
-            {
-                fprintf(stderr, "shutdown: Access is denied.\n\n");
-                *out_exit_code = 1;
-                return true;
-            }
+            fprintf(stderr, "%s: Access is denied.\n\n", is_reboot ? "reboot" : "shutdown");
+            *out_exit_code = 1;
+            return true;
         }
         *out_exit_code = 999;
         return true;
