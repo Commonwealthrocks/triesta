@@ -1,5 +1,5 @@
 // line_editor.c
-// last updated: 07/12/2026
+// last updated: 17/12/2026
 #include "shell.h"
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -30,8 +30,7 @@ void shell__restore_termios(void)
 static void fetch_term_winsize(int *out_rows, int *out_cols)
 {
     struct winsize ws = {0, 0, 0, 0};
-    if ((ioctl(1, TIOCGWINSZ, &ws) == 0 ||
-         ioctl(0, TIOCGWINSZ, &ws) == 0) &&
+    if ((ioctl(1, TIOCGWINSZ, &ws) == 0 || ioctl(0, TIOCGWINSZ, &ws) == 0) &&
         ws.ws_col > 0 && ws.ws_row > 0)
     {
         if (out_rows)
@@ -60,6 +59,11 @@ static int fetch_prompt_len(const char *cwd_buf)
 void shell__probe_winsize(void)
 {
     if (!isatty(0) || !isatty(1))
+        return;
+    // ptys get an exact size from their master, so a late cpr reply
+    // would only leak into the line editor as stray input?
+    unsigned int ptn = 0;
+    if (ioctl(0, TIOCGPTN, &ptn) == 0)
         return;
     struct termios orig_term;
     if (tcgetattr(0, &orig_term) != 0)
