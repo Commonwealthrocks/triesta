@@ -1,5 +1,5 @@
 // task.h
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -40,6 +40,7 @@ struct task_vm
     int refcount_;
     int tgid_;
     smp_spinlock_t vm_lock__;
+    smp_spinlock_t fd_lock__;
     smp_spinlock_t sig_lock__;
     smp_spinlock_t sandbox_lock__;
     u64 cr3_;
@@ -155,6 +156,7 @@ struct task
     u64 last_syscall_num_;
     bool syscall_restartable_;
     struct task *next_;
+    struct task *rq_prev_;
     struct task *global_next_;
 };
 static inline struct vfs_node **task__fds(struct task *t)
@@ -235,9 +237,6 @@ void sched__arm_sleep_tick(u64 wake_tick);
 void sched__arm_itimer_ns(u64 due_ns);
 int task__send_sig_group_locked_async(int tgid, int signum);
 void task__yield(void);
-void task__unblock_all(void);
-// locked: caller holds global_task_lock__ ->
-void task__unblock_all_locked__(void);
 void task__unlink_locked(struct task *t);
 void rm_task_unlinked(struct task *t);
 void rm_task(struct task *t);
