@@ -6,6 +6,7 @@
 #include "dlib/string.h"
 #include "drivers/bcache.h"
 #include "fs/ext2.h"
+#include "fs/ext4.h"
 #include "fs/path_handler.h"
 #include "mm/heap.h"
 #include "mm/page_cache.h"
@@ -111,7 +112,14 @@ int vfs__resolve_canon(const char *path, bool follow_last, char *out_safe, int s
         struct vfs_mount *fm = vfs__resolve_mount_ref(cur_safe, &fast_rel);
         if (fm)
         {
-            bool is_fast_hit = (fm->ops_ && fm->ops_->name_ && strcmp(fm->ops_->name_, "ext2") == 0 && is_ext2_canon_cached(fm, fast_rel, follow_last));
+            bool is_fast_hit = false;
+            if (fm->ops_ && fm->ops_->name_)
+            {
+                if (strcmp(fm->ops_->name_, "ext2") == 0)
+                    is_fast_hit = is_ext2_canon_cached(fm, fast_rel, follow_last);
+                else if (strcmp(fm->ops_->name_, "ext4") == 0)
+                    is_fast_hit = is_ext4_canon_cached(fm, fast_rel, follow_last);
+            }
             vfs__mount_dec_ref(fm);
             if (is_fast_hit)
             {
