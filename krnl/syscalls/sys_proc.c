@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -166,18 +166,26 @@ u64 sys_brk_handler(u64 arg1, u64 arg2, u64 arg3)
             spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
         return cur_heap;
     }
-    if (new_brk < cur_heap && cur_task->cr3_)
+    u64 unmap_start = 0;
+    u64 unmap_pages = 0;
+    u64 cr3_val = cur_task->cr3_;
+    if (new_brk < cur_heap && cr3_val)
     {
         u64 old_top = (cur_heap + 4095ULL) & ~4095ULL;
         u64 new_top = (new_brk + 4095ULL) & ~4095ULL;
-        for (u64 pg = new_top; pg < old_top; pg += 4096ULL)
-            vmm__unmap_page((u64 *)cur_task->cr3_, pg);
+        if (old_top > new_top)
+        {
+            unmap_start = new_top;
+            unmap_pages = (old_top - new_top) / PAGE_SIZE;
+        }
     }
     cur_task->heap_end_ = new_brk;
     if (cur_task->vm_)
         cur_task->vm_->heap_end_ = new_brk;
     if (cur_task->vm_)
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+    if (unmap_pages > 0)
+        vmm__unmap_range((u64 *)cr3_val, unmap_start, unmap_pages);
     return new_brk;
 }
 u64 sys_getpid_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -239,7 +247,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
                 bool is_match = !curr->is_thread_ && is_pid_ok;
                 if (is_match && curr != cur_task)
                 {
-                    if (curr->state_ == _task_dead && curr->is_auto_reap_)
+                    if (curr->state_ == _task_dead && (curr->is_auto_reap_ || curr->is_being_reaped_))
                     {
                         curr = curr->global_next_;
                         continue;
@@ -248,6 +256,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
                     if (!is_nocldwait && curr->state_ == _task_dead)
                     {
                         dead_child = curr;
+                        dead_child->is_being_reaped_ = true;
                         break;
                     }
                     if ((options & 2) && curr->is_stopped_ && !curr->stop_reported_)
@@ -326,6 +335,21 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
             spin_unlock_irqrestore(&global_task_lock__, flags);
             if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
             {
+                spin_lock_irqsave(&global_task_lock__, &flags);
+                if (task_queue__)
+                {
+                    struct task *curr = task_queue__;
+                    do
+                    {
+                        if (curr == dead_child && curr->pid_ == child_pid)
+                        {
+                            curr->is_being_reaped_ = false;
+                            break;
+                        }
+                        curr = curr->global_next_;
+                    } while (curr != task_queue__);
+                }
+                spin_unlock_irqrestore(&global_task_lock__, flags);
                 if (is_took_fg)
                     task__restore_fg_pid(prev_fg_pid, 0);
                 return (u64)-err_fault;
@@ -515,7 +539,8 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         mfree_kern(child);
         return (u64)-err_nomem;
     }
-    child->cr3_ = (u64)mk_pml4_cow((u64 *)cur_task->cr3_);
+    u64 parent_cr3 = cur_task->cr3_;
+    child->cr3_ = (u64)mk_pml4_cow_no_flush((u64 *)parent_cr3);
     if (cur_task->vm_)
     {
         if (child->cr3_)
@@ -525,6 +550,8 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         }
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
     }
+    if (child->cr3_)
+        smp__tlb_shootdown(parent_cr3, 0);
     child_vm->cr3_ = child->cr3_;
     child->vm_ = child_vm;
     if (!child->cr3_)
