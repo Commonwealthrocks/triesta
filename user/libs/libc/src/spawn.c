@@ -1,5 +1,5 @@
 // spawn.c
-// last updated: 28/11/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
@@ -90,29 +90,55 @@ int posix_spawn_file_actions_init(posix_spawn_file_actions_t *fa)
 }
 int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *fa)
 {
-    return fa ? 0 : EINVAL;
+    if (!fa)
+        return EINVAL;
+    if (fa->acts_)
+    {
+        for (int i = 0; i < fa->count_; i++)
+            free(fa->acts_[i].path_);
+        free(fa->acts_);
+        fa->acts_ = NULL;
+    }
+    fa->count_ = 0;
+    fa->cap_ = 0;
+    return 0;
 }
 static int spawn__add_act(posix_spawn_file_actions_t *fa, const struct __spawn_action *act)
 {
     if (!fa)
         return EINVAL;
-    if (fa->count_ >= POSIX_SPAWN_MAX_ACTIONS)
-        return ENOMEM;
+    if (fa->count_ >= fa->cap_)
+    {
+        int ncap = fa->cap_ ? (fa->cap_ * 2) : 16;
+        struct __spawn_action *na = (struct __spawn_action *)realloc(fa->acts_, (size_t)ncap * sizeof(struct __spawn_action));
+        if (!na)
+            return ENOMEM;
+        fa->acts_ = na;
+        fa->cap_ = ncap;
+    }
     fa->acts_[fa->count_++] = *act;
     return 0;
 }
 int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *fa, int fildes, const char *path, int oflag, mode_t mode)
 {
-    if (!fa || !path || fildes < 0 || strlen(path) >= 256)
+    if (!fa || !path || fildes < 0)
         return EINVAL;
+    size_t plen = strlen(path) + 1;
+    char *pdup = (char *)malloc(plen);
+    if (!pdup)
+        return ENOMEM;
+    memcpy(pdup, path, plen);
     struct __spawn_action a;
     memset(&a, 0, sizeof(a));
     a.type_ = _act_open;
     a.fd_ = fildes;
     a.oflag_ = oflag;
     a.mode_ = mode;
-    strcpy(a.path_, path);
-    return spawn__add_act(fa, &a);
+    a.path_ = pdup;
+    int rc = spawn__add_act(fa, &a);
+    if (rc != 0)
+        free(pdup);
+    return rc;
 }
 int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fa, int fildes)
 {
@@ -137,13 +163,21 @@ int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fa, int fildes,
 }
 int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *fa, const char *path)
 {
-    if (!fa || !path || strlen(path) >= 256)
+    if (!fa || !path)
         return EINVAL;
+    size_t plen = strlen(path) + 1;
+    char *pdup = (char *)malloc(plen);
+    if (!pdup)
+        return ENOMEM;
+    memcpy(pdup, path, plen);
     struct __spawn_action a;
     memset(&a, 0, sizeof(a));
     a.type_ = _act_chdir;
-    strcpy(a.path_, path);
-    return spawn__add_act(fa, &a);
+    a.path_ = pdup;
+    int rc = spawn__add_act(fa, &a);
+    if (rc != 0)
+        free(pdup);
+    return rc;
 }
 static int spawn_common(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attrp, char *const argv[], char *const envp[], bool use_path)
 {
