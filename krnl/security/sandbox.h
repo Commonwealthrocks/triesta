@@ -1,5 +1,5 @@
 // sandbox.h
-// last updated: 04/12/2026
+// last updated: 05/12/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -11,6 +11,11 @@
 #define PLEDGE_UNIX (1U << 5)
 #define PLEDGE_PROC (1U << 6)
 #define PLEDGE_CONFIG (1U << 7)
+#define PLEDGE_EXEC (1U << 8)
+#define PLEDGE_FATTR (1U << 9)
+#define PLEDGE_TTY (1U << 10)
+#define PLEDGE_ID (1U << 11)
+#define PLEDGE_ERROR (1U << 12)
 #define UNVEIL_READ (1U << 0)
 #define UNVEIL_WRITE (1U << 1)
 #define UNVEIL_EXEC (1U << 2)
@@ -21,6 +26,8 @@ struct unveil_entry
     char path_[128];
     u32 perms_;
 };
+u32 sandbox__expand_legacy_mask(u32 mask);
+int sandbox__parse_pledge_tokens(const char *promises, bool is_ini_mode, u32 *out_flags);
 u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3);
 u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3);
 bool is_pledge_ok(struct task *task, u64 sys_num);
