@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -20,33 +20,7 @@ static void kthreadd_main(void)
     while (1)
         task__sleep(1000);
 }
-static void sched__deliver_signals(struct task *task)
-{
-    if (!task || !task->is_ring3_)
-        return;
-    if (!(task->pending_signals_ & ~task->blocked_signals_))
-        return;
-    u64 *reg_stack = (u64 *)task->rsp_;
-    if (!reg_stack || (reg_stack[16] & 3) == 0)
-        return;
-    for (int s = 1; s < 32; s++)
-    {
-        if ((task->pending_signals_ & (1U << s)) && !(task->blocked_signals_ & (1U << s)))
-        {
-            void (*handler)(int) = task->sig_handlers_[s];
-            u64 h_addr = (u64)handler;
-            if (h_addr >= 0x400000000ULL && h_addr < 0x0000800000000000ULL)
-            {
-                task->pending_signals_ &= ~(1U << s);
-                sig__deliver_frame(task, reg_stack, 1, s, handler);
-                break;
-            }
-            if (handler == (void (*)(int))1)
-                task->pending_signals_ &= ~(1U << s);
-        }
-    }
-}
-void sched__finish(void)
+void sched__finish(u64 *reg_stack)
 {
     struct per_cpu *my_cpu = smp__fetch_cur_cpu();
     if (my_cpu && my_cpu->has_pend_qlock__)
@@ -54,6 +28,31 @@ void sched__finish(void)
         irq_flags_t f = my_cpu->pend_qlock_flags__;
         my_cpu->has_pend_qlock__ = 0;
         spin_unlock_irqrestore(&my_cpu->queue_lock__, f);
+    }
+    if (cur_task && cur_task->is_ring3_ &&
+        cur_task->state_ == _task_running &&
+        (cur_task->pending_signals_ & ~cur_task->blocked_signals_) &&
+        reg_stack && (reg_stack[16] & 3) == 3)
+    {
+        for (int s = 1; s < 32; s++)
+        {
+            u32 mask = 1U << s;
+            if (!((cur_task->pending_signals_ & mask) &&
+                  !(cur_task->blocked_signals_ & mask)))
+                continue;
+            void (*handler)(int) = cur_task->sig_handlers_[s];
+            cur_task->pending_signals_ &= ~mask;
+            if (s != 9 && handler == (void (*)(int))1)
+                continue;
+            if (s == 9 || (handler == 0 && is_sig_fatal_default(s)))
+                task__terminate_cur(128 + s, s);
+            u64 h_addr = (u64)handler;
+            if (h_addr >= 0x400000000ULL && h_addr < 0x0000800000000000ULL)
+            {
+                sig__deliver_frame(cur_task, reg_stack, 1, s, handler);
+                break;
+            }
+        }
     }
 }
 static u64 sched__common(u64 current_rsp, bool is_timer_tick)
@@ -262,7 +261,6 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
     if (next == prev_task)
     {
         spin_unlock_irqrestore(&my_cpu->queue_lock__, qlock_flags);
-        sched__deliver_signals(prev_task);
         return current_rsp;
     }
     // claim next on my_cpu before queue_lock__ release in schedule_finish
@@ -302,7 +300,6 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         if (current_cr3 != next->cr3_)
             __asm__ __volatile__("mov %0, %%cr3" : : "r"(next->cr3_));
     }
-    sched__deliver_signals(next);
     my_cpu->pend_qlock_flags__ = qlock_flags;
     my_cpu->has_pend_qlock__ = 1;
     return next->rsp_;
@@ -431,63 +428,54 @@ void task__block(void)
     if (!cur_task)
         return;
     if (cur_task->state_ == _task_dead)
-    {
-        while (1)
-            __asm__ __volatile__("sti\n\thlt\n\tcli");
-    }
+        task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
+    irq_flags_t flags = irq_save();
     if (cur_task->state_ == _task_running)
         cur_task->state_ = _task_blocked;
     smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
     while (cur_task->state_ == _task_blocked)
         __asm__ __volatile__("sti\n\thlt\n\tcli");
     if (cur_task->state_ == _task_dead)
-    {
-        while (1)
-            __asm__ __volatile__("sti\n\thlt\n\tcli");
-    }
+        task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
+    irq_restore(flags);
 }
 void task__sleep(u32 ms)
 {
     if (!cur_task)
         return;
     if (cur_task->state_ == _task_dead)
-    {
-        while (1)
-            __asm__ __volatile__("sti\n\thlt\n\tcli");
-    }
+        task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
     irq_flags_t flags = irq_save();
     if (cur_task->state_ == _task_dead)
     {
         irq_restore(flags);
-        while (1)
-            __asm__ __volatile__("sti\n\thlt\n\tcli");
+        task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
     }
     // 250Hz tick = 4ms
     // this'll be important later i swear
-    u32 ticks = (ms + 3) / 4;
-    cur_task->wake_tick_ = timer_ticks__ + (ticks ? ticks : 1);
+    u64 ticks = ((u64)ms + 3ULL) / 4ULL;
+    cur_task->wake_tick_ = timer_ticks__ + (ticks ? ticks : 1ULL);
     cur_task->state_ = _task_sleeping;
-    irq_restore(flags);
     smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
     while (cur_task->state_ == _task_sleeping)
         __asm__ __volatile__("sti\n\thlt\n\tcli");
     if (cur_task->state_ == _task_dead)
     {
-        while (1)
-            __asm__ __volatile__("sti\n\thlt\n\tcli");
+        irq_restore(flags);
+        task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
     }
+    irq_restore(flags);
 }
 void task__yield(void)
 {
     if (!cur_task)
         return;
     if (cur_task->state_ == _task_dead)
-    {
-        while (1)
-            __asm__ __volatile__("sti\n\thlt\n\tcli");
-    }
+        task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
+    irq_flags_t flags = irq_save();
     smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
     __asm__ __volatile__("sti\n\thlt\n\tcli");
+    irq_restore(flags);
 }
 void task__unblock_all(void)
 {
