@@ -1,9 +1,65 @@
 // elf_loader.c
 // last updated: 20/11/2026
 #include "elf_internal.h"
+#include "crypto/random.h"
 #include "mm/heap.h"
 #include "drivers/terminal.h"
 #include "dlib/string.h"
+static void parse_triesta_notes(int fd, const struct elf64_phdr *phdrs, u16 phnum, struct elf_init_fini_info *out_initfini)
+{
+    if (!phdrs || !out_initfini)
+        return;
+    for (u16 i = 0; i < phnum; i++)
+    {
+        if (phdrs[i].p_type_ != PT_NOTE || phdrs[i].p_filesz_ == 0 || phdrs[i].p_filesz_ > 4096ULL)
+            continue;
+        usize sz = (usize)phdrs[i].p_filesz_;
+        u8 *nbuf = (u8 *)malloc_kern(sz);
+        if (!nbuf)
+            return;
+        vfs__seek2(fd, (i64)phdrs[i].p_offset_, SEEK_SET);
+        int r = vfs__read(fd, nbuf, (int)sz);
+        if (r > 0)
+        {
+            usize off = 0;
+            usize rsz = (usize)r;
+            while (off + 12U <= rsz)
+            {
+                u32 namesz = *(const u32 *)(nbuf + off);
+                u32 descsz = *(const u32 *)(nbuf + off + 4);
+                u32 ntype = *(const u32 *)(nbuf + off + 8);
+                off += 12U;
+                usize name_pad = (namesz + 3U) & ~3U;
+                usize desc_pad = (descsz + 3U) & ~3U;
+                if (name_pad > rsz - off)
+                    break;
+                const char *nname = (const char *)(nbuf + off);
+                off += name_pad;
+                if (desc_pad > rsz - off)
+                    break;
+                const u8 *ndesc = nbuf + off;
+                off += desc_pad;
+                if (namesz == 8U && ntype == 1U && descsz == 8U &&
+                    memcmp(nname, "TRIESTA", 8) == 0)
+                {
+                    u32 ver = *(const u32 *)ndesc;
+                    u32 mask = *(const u32 *)(ndesc + 4) & 0xFFU;
+                    if (ver == 1U)
+                    {
+                        if (out_initfini->has_note_profile_)
+                            out_initfini->note_profile_ &= mask;
+                        else
+                        {
+                            out_initfini->has_note_profile_ = true;
+                            out_initfini->note_profile_ = mask;
+                        }
+                    }
+                }
+            }
+        }
+        mfree_kern(nbuf);
+    }
+}
 static int write_user_virt(u64 *pml4, u64 vaddr, const void *src, u64 len)
 {
     if (!is_elf_user_range_valid(vaddr, len))
@@ -159,14 +215,22 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, u64 **
         header.e_ident_[4] != 2 || header.e_phnum_ == 0 ||
         header.e_phnum_ > 128 ||
         header.e_phentsize_ != sizeof(struct elf64_phdr) ||
-        !is_elf_user_range_valid(header.e_entry_, 1))
+        (header.e_type_ != 2U && header.e_type_ != 3U))
+    {
+        vfs__close(fd);
+        return -err_noexec;
+    }
+    bool is_et_dyn = (header.e_type_ == 3U);
+    if (!is_et_dyn && !is_elf_user_range_valid(header.e_entry_, 1))
     {
         vfs__close(fd);
         return -err_noexec;
     }
     struct stat st;
     bool has_stat = (vfs__fstat(fd, &st) == 0 && st.size_ > 0);
-    struct exec_cache_entry *cached = has_stat ? elf__grp_pin_exec_cache(path, &st, &header) : 0;
+    struct exec_cache_entry *cached = (!is_et_dyn && has_stat) ? elf__grp_pin_exec_cache(path, &st, &header) : 0;
+    u64 pie_bias = 0;
+    bool is_static_pie = false;
     u64 *new_pml4 = mk_pml4();
     if (!new_pml4)
     {
@@ -209,6 +273,36 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, u64 **
             rm_pml4(new_pml4);
             return -err_noexec;
         }
+        bool has_interp = false;
+        for (int i = 0; i < header.e_phnum_; i++)
+        {
+            if (phdrs[i].p_type_ == PT_INTERP)
+            {
+                has_interp = true;
+                break;
+            }
+        }
+        if (is_et_dyn)
+        {
+            if (has_interp)
+            {
+                mfree_kern(phdrs);
+                vfs__close(fd);
+                rm_pml4(new_pml4);
+                return -err_noexec;
+            }
+            u64 rpage = 0;
+            csprng__fetch_bytes(&rpage, sizeof(rpage));
+            pie_bias = ELF_USER_VADDR_MIN + ((rpage & 0x3FFFULL) << 12);
+            is_static_pie = true;
+            if (!is_elf_user_range_valid(pie_bias + header.e_entry_, 1))
+            {
+                mfree_kern(phdrs);
+                vfs__close(fd);
+                rm_pml4(new_pml4);
+                return -err_noexec;
+            }
+        }
         for (int i = 0; i < header.e_phnum_; i++)
         {
             struct elf64_phdr *phdr = &phdrs[i];
@@ -225,7 +319,7 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, u64 **
                 continue;
             if (file_size > mem_size)
                 file_size = mem_size;
-            u64 seg_vaddr = phdr->p_vaddr_;
+            u64 seg_vaddr = pie_bias + phdr->p_vaddr_;
             u64 page_offset = seg_vaddr & 0xFFFULL;
             if (!is_elf_user_range_valid(seg_vaddr, mem_size) ||
                 mem_size > (256ULL * 1024ULL * 1024ULL) ||
@@ -321,8 +415,13 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, u64 **
                 }
             }
         }
-        if (has_stat)
+        if (has_stat && !is_static_pie)
             elf__add_exec_cache(path, &st, &header, phdrs, new_pml4);
+    }
+    if (out_initfini)
+    {
+        csprng__fetch_bytes(out_initfini->rand_bytes_, 16);
+        parse_triesta_notes(fd, phdrs, header.e_phnum_, out_initfini);
     }
     if (tls_phdr)
     {
@@ -343,12 +442,12 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, u64 **
         struct elf_dl_obj_info *dobj =
             &out_initfini->dl_objs_[out_initfini->num_dl_objs_++];
         memset(dobj, 0, sizeof(*dobj));
-        dobj->base_vaddr_ = 0;
+        dobj->base_vaddr_ = pie_bias;
         u16 cnt = (header.e_phnum_ > MAX_DL_OBJ_PHDRS) ? MAX_DL_OBJ_PHDRS : header.e_phnum_;
         dobj->phnum_ = cnt;
         memcpy(dobj->phdrs_, phdrs, cnt * sizeof(struct elf64_phdr));
     }
-    if (is_elf_dynamic(phdrs, header.e_phnum_))
+    if (!is_static_pie && is_elf_dynamic(phdrs, header.e_phnum_))
     {
         int dres = elf__load_dyn_deps(new_pml4, fd, &header, phdrs, out_initfini);
         if (dres != 0)
@@ -384,7 +483,7 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, u64 **
         }
     }
     *out_pml4 = new_pml4;
-    *out_entry = header.e_entry_;
+    *out_entry = pie_bias + header.e_entry_;
     *out_stack_top = user_stack_top;
     return 0;
 }
@@ -496,7 +595,14 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const a
             arg_ptrs[i] = sp;
     }
     sp &= ~0xFULL;
-    int aux_pairs = 7;
+    sp -= 16ULL;
+    u64 rand_ptr = sp;
+    if (initfini)
+        write_user_virt(pml4, rand_ptr, initfini->rand_bytes_, 16);
+    u64 base_addr = (initfini && initfini->num_dl_objs_ > 0) ? initfini->dl_objs_[0].base_vaddr_ : 0;
+    int aux_pairs = 8;
+    if (base_addr != 0)
+        aux_pairs++;
     if (init_list_ptr)
         aux_pairs++;
     if (fini_list_ptr)
@@ -592,6 +698,17 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const a
     aux[1] = 4096;
     write_user_virt(pml4, cur, aux, 16);
     cur += 16;
+    aux[0] = 25;
+    aux[1] = rand_ptr;
+    write_user_virt(pml4, cur, aux, 16);
+    cur += 16;
+    if (base_addr != 0)
+    {
+        aux[0] = AT_BASE;
+        aux[1] = base_addr;
+        write_user_virt(pml4, cur, aux, 16);
+        cur += 16;
+    }
     aux[0] = AT_NULL;
     aux[1] = 0;
     write_user_virt(pml4, cur, aux, 16);
@@ -621,6 +738,8 @@ struct task *elf__load_exec(const char *path, const char *args)
     bool sp_secure = false;
     elf__check_setuid(path, cur_task, &sp_euid, &sp_suid, &sp_secure);
     u64 initial_rsp = build_initial_stack(new_pml4, stack_top, 0, 0, 0, 0, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, sp_secure);
+    bool has_note = initfini->has_note_profile_;
+    u32 note_prof = initfini->note_profile_;
     mfree_kern(initfini);
     struct task *t = mk_task((void (*)())entry, 1, initial_rsp, (u64)new_pml4);
     if (!t)
@@ -671,6 +790,11 @@ struct task *elf__load_exec(const char *path, const char *args)
         }
     }
     elf__apply_setuid_and_posix(t, cur_task, path);
+    if (has_note)
+    {
+        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & note_prof) : note_prof;
+        t->is_pledge_active_ = true;
+    }
     const char *effective_cmd = (args && args[0]) ? args : path;
     strncpy(t->cmdline_, effective_cmd, sizeof(t->cmdline_) - 1);
     t->cmdline_[sizeof(t->cmdline_) - 1] = '\0';
@@ -702,6 +826,8 @@ int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int a
     bool sp_secure = false;
     elf__check_setuid(eff_label, cur_task, &sp_euid, &sp_suid, &sp_secure);
     u64 initial_rsp = build_initial_stack(new_pml4, stack_top, argc, argv, envc, envp, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, sp_secure);
+    bool has_note = initfini->has_note_profile_;
+    u32 note_prof = initfini->note_profile_;
     mfree_kern(initfini);
     struct task *t = mk_task((void (*)())entry, 1, initial_rsp, (u64)new_pml4);
     if (!t)
@@ -734,6 +860,11 @@ int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int a
     if (cur_task && cur_task->is_pledge_active_)
     {
         t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & cur_task->pledge_flags_) : cur_task->pledge_flags_;
+        t->is_pledge_active_ = true;
+    }
+    if (has_note)
+    {
+        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & note_prof) : note_prof;
         t->is_pledge_active_ = true;
     }
     if (profile_mask != 0)
