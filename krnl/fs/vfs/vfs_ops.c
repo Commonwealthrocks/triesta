@@ -561,7 +561,7 @@ i64 vfs__seek2(int fd, i64 off, int whence)
     struct vfs_node *node = vfs__get_fd(fd);
     if (!node)
         return -err_badf;
-    if (node->is_pty_ || node->is_socket_ || (node->mode_ & 0170000) == 0010000)
+    if (node->is_pty_ || node->is_socket_ || node->poll_ != 0 || (node->mode_ & 0170000) == 0010000)
     {
         vfs__rel_node(node);
         return -err_spipe;
