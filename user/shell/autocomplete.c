@@ -1,5 +1,5 @@
 // autocomplete.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include "shell.h"
 #define AC_MAX_MATCHES 1024
 static int last_tab_pos__ = -1;
@@ -8,10 +8,31 @@ static struct tin_dirent tab_matches__[AC_MAX_MATCHES];
 static int tab_match_cnt__ = 0;
 static int tab_token_start__ = -1;
 static char tab_path_prefix__[256];
-static char tab_dir_sep__ = '\\';
 static char tab_tail__[1024];
 static int tab_tail_len__ = 0;
 static bool tab_quoted__ = false;
+static bool is_ac_drive_prefix(const char *s, usize *out_len)
+{
+    if (!s || !s[0])
+        return false;
+    if (((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':')
+    {
+        *out_len = 2;
+        return true;
+    }
+    if (s[0] == '_' && s[1] >= '2' && s[1] <= '9')
+    {
+        usize i = 1;
+        while (s[i] >= '0' && s[i] <= '9' && i < 8)
+            i++;
+        if (((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')) && s[i + 1] == ':')
+        {
+            *out_len = i + 2;
+            return true;
+        }
+    }
+    return false;
+}
 void ac__reset(void)
 {
     last_tab_pos__ = -1;
@@ -19,7 +40,6 @@ void ac__reset(void)
     tab_match_cnt__ = 0;
     tab_token_start__ = -1;
     tab_path_prefix__[0] = '\0';
-    tab_dir_sep__ = '\\';
     tab_tail__[0] = '\0';
     tab_tail_len__ = 0;
     tab_quoted__ = false;
@@ -74,8 +94,7 @@ static void ac__apply_match(char *buf, int *out_len, int *out_cursor, int max_le
     bool is_dir = tab_matches__[idx].is_dir != 0;
     const char *name = tab_matches__[idx].name;
     char full_cand[256];
-    char sep_str[2] = {tab_dir_sep__, '\0'};
-    snprintf(full_cand, sizeof(full_cand), "%s%s%s", tab_path_prefix__, name, is_dir ? sep_str : "");
+    snprintf(full_cand, sizeof(full_cand), "%s%s%s", tab_path_prefix__, name, is_dir ? "/" : "");
     char completed[300];
     if (strchr(full_cand, ' ') || force_quote)
         snprintf(completed, sizeof(completed), "\"%s\"", full_cand);
@@ -109,7 +128,7 @@ static bool ac__detect_cmd_context(const char *buf, int token_start, const char 
     {
         for (int k = 0; prefix[k]; k++)
         {
-            if (prefix[k] == '/' || prefix[k] == '\\' || prefix[k] == ':')
+            if (prefix[k] == '/' || prefix[k] == ':')
                 return false;
         }
         return true;
@@ -155,7 +174,7 @@ static void ac__scan_path_cmds(const char *match_prefix)
     }
     const char *path_env = getenv("PATH");
     if (!path_env || !path_env[0])
-        path_env = "/System/Commands;/usr/bin;/bin";
+        path_env = "/System/Commands:/usr/bin:/bin";
     char pbuf[512];
     snprintf(pbuf, sizeof(pbuf), "%s", path_env);
     struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * AC_MAX_MATCHES);
@@ -173,7 +192,7 @@ static void ac__scan_path_cmds(const char *match_prefix)
         {
             if (*next == ':')
             {
-                bool is_drv = (next == dir + 1) && (((dir[0] >= 'a' && dir[0] <= 'z') || (dir[0] >= 'A' && dir[0] <= 'Z'))) && (next[1] == '\\' || next[1] == '/');
+                bool is_drv = (next == dir + 1) && (((dir[0] >= 'a' && dir[0] <= 'z') || (dir[0] >= 'A' && dir[0] <= 'Z'))) && next[1] == '/';
                 if (!is_drv)
                     break;
             }
@@ -268,16 +287,6 @@ void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_r
         if (is_shell_path_sep(prefix[i]))
             last_slash = i;
     }
-    if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
-        tab_dir_sep__ = '/';
-    else if (shell_path_div__ == CMD_DIV_BACKSLASH)
-        tab_dir_sep__ = '\\';
-    else if (prefix[0] == '/' || strchr(prefix, '/') != NULL)
-        tab_dir_sep__ = '/';
-    else if (strchr(prefix, '\\') != NULL || strchr(prefix, ':') != NULL)
-        tab_dir_sep__ = '\\';
-    else
-        tab_dir_sep__ = (shell__eff_path_display() == CMD_DISP_POSIX) ? '/' : '\\';
     char dir_to_search[256];
     char match_prefix[256];
     if (prefix[0] == '~' && (prefix[1] == '\0' || is_shell_path_sep(prefix[1])))
@@ -292,26 +301,21 @@ void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_r
         last_slash = -1;
         for (int i = 0; i < plen; i++)
         {
-            if (is_shell_path_sep(prefix[i]) || prefix[i] == '/')
+            if (is_shell_path_sep(prefix[i]))
                 last_slash = i;
         }
-        if (shell_path_div__ == CMD_DIV_BACKSLASH)
-            tab_dir_sep__ = '\\';
-        else
-            tab_dir_sep__ = (strchr(home, '/') != NULL) ? '/' : '\\';
     }
     if (last_slash == -1)
     {
-        const char *colon = (!shell_posix_mode__ && shell_path_div__ != CMD_DIV_SLASH) ? strchr(prefix, ':') : NULL;
-        if (colon && colon > prefix && (colon - prefix) <= 6)
+        usize dlen = 0;
+        if (is_ac_drive_prefix(prefix, &dlen))
         {
-            usize dlen = (usize)(colon - prefix + 1);
             memcpy(dir_to_search, prefix, dlen);
-            dir_to_search[dlen] = '\\';
+            dir_to_search[dlen] = '/';
             dir_to_search[dlen + 1] = '\0';
             memcpy(tab_path_prefix__, prefix, dlen);
             tab_path_prefix__[dlen] = '\0';
-            snprintf(match_prefix, sizeof(match_prefix), "%s", colon + 1);
+            snprintf(match_prefix, sizeof(match_prefix), "%s", prefix + dlen);
         }
         else
         {
