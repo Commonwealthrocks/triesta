@@ -1,9 +1,10 @@
 // fat32.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "fs/fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
 #include "core/lock.h"
+#include "core/task.h"
 #include "dlib/string.h"
 #include "drivers/blkdev.h"
 #include "mm/heap.h"
@@ -14,6 +15,7 @@ struct fat32_file_handle
     struct fat32_fs_info *fs_;
     u32 p_cluster_;
     u32 start_cluster_;
+    char name_[256];
 };
 // locked fat32_lock__ ->
 static void fat32__inval_cache__(struct fat32_fs_info *fs)
@@ -184,10 +186,12 @@ static bool is_fat32_grp_dir_ex__(struct fat32_fs_info *fs, u32 dir_cluster, con
     u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
     while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U && hops++ < max_hops)
     {
-        u32 lba = fat32__cluster_to_lba(fs, current_cluster);
+        u64 lba = fat32__cluster_to_lba(fs, current_cluster);
+        if (lba == 0)
+            break;
         for (int s = 0; s < fs->bpb_.sectors_per_cluster_; s++)
         {
-            if (blk__read_sects(fs->drive_, lba + (u32)s, 1, sector_buf, false) != 0)
+            if (blk__read_sects(fs->drive_, lba + (u64)s, 1, sector_buf, false) != 0)
             {
                 mfree_kern(sector_buf);
                 return false;
@@ -431,10 +435,13 @@ static int fat32__list_dir__(struct fat32_fs_info *fs, const char *path, struct 
     u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
     while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U && entry_count < max_entries && hops++ < max_hops)
     {
-        u32 lba = fat32__cluster_to_lba(fs, current_cluster);
+        u64 lba = fat32__cluster_to_lba(fs, current_cluster);
+        if (lba == 0)
+            break;
         for (int s = 0; s < fs->bpb_.sectors_per_cluster_; s++)
         {
-            blk__read_sects(fs->drive_, lba + (u32)s, 1, sector_buf, false);
+            if (blk__read_sects(fs->drive_, lba + (u64)s, 1, sector_buf, false) != 0)
+                goto done;
             for (int i = 0; i < fs->bpb_.bytes_per_sector_; i += 32)
             {
                 struct fat32_dir_entry *entry = (struct fat32_dir_entry *)(sector_buf + i);
