@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -124,12 +124,6 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     {
         argv[0] = (char *)path;
         argv[1] = NULL;
-    }
-    if (!is_bg && isatty(0) && isatty(1) && shell__has_cpr_terminal() >= 0)
-    {
-        struct pollfd pre = {0, POLLIN, 0};
-        if (poll(&pre, 1, 0) == 0)
-            shell__probe_winsize();
     }
     int pid = fork();
     if (pid < 0)
