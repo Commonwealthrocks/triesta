@@ -1,11 +1,10 @@
 // posix_ctrl.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
-bool shell_posix_mode__ = false;
 bool is_shell_interactive__ = false;
 bool shell_errexit__ = false;
 bool is_shell_nounset__ = false;
@@ -854,12 +853,6 @@ int shell__exec_posix_block(const char *src)
         if (i >= len)
             break;
         if (clean[i] == '#')
-        {
-            while (i < len && clean[i] != '\n')
-                i++;
-            continue;
-        }
-        if (!shell_posix_mode__ && (strncmp(clean + i, "REM ", 4) == 0 || strncmp(clean + i, "rem ", 4) == 0))
         {
             while (i < len && clean[i] != '\n')
                 i++;
