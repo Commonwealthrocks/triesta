@@ -67,8 +67,9 @@ void exception_handler(struct exc_regs *regs)
             if (vmm__handle_cow((u64 *)cur_task->cr3_, cr2))
                 return;
         }
+        u64 cur_heap = task__heap_end(cur_task);
         bool is_stack = (cr2 >= (0x8000000000ULL - 0x800000ULL) && cr2 < 0x8000000000ULL);
-        bool is_heap = (cur_task->heap_end_ > 0x800000000ULL && cr2 >= 0x800000000ULL && cr2 < cur_task->heap_end_);
+        bool is_heap = (cur_heap > 0x800000000ULL && cr2 >= 0x800000000ULL && cr2 < cur_heap);
         if ((is_stack || is_heap) && (regs->err_code_ & 1) == 0)
         {
             if (vmm__alloc_demand_page((u64 *)cur_task->cr3_, cr2))
