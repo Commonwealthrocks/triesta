@@ -1,5 +1,5 @@
 // dlfcn.c
-// last updated: 20/11/2026
+// last updated: 25/11/2026
 #include <dlfcn.h>
 #include <elf.h>
 #include <errno.h>
@@ -147,6 +147,15 @@ static u64 compute_sym_count(const struct dl_obj *obj)
         u32 nbuckets = obj->gnu_hash_[0];
         u32 symoffset = obj->gnu_hash_[1];
         u32 bloom_size = obj->gnu_hash_[2];
+        u64 span_start = (u64)(uintptr_t)obj->map_base_;
+        u64 span_end = span_start + (u64)obj->map_span_;
+        bool bounded = (!obj->is_boot_pinned_ && obj->map_base_ && obj->map_span_ > 0 && span_end > span_start);
+        u64 gaddr = (u64)(uintptr_t)obj->gnu_hash_;
+        if (bounded && (gaddr < span_start || gaddr + 16 > span_end))
+            return 0;
+        u64 hdr_bytes = 16ULL + ((u64)bloom_size * 8ULL) + ((u64)nbuckets * 4ULL);
+        if (bounded && hdr_bytes > span_end - gaddr)
+            return 0;
         const u32 *buckets = (const u32 *)((const u8 *)obj->gnu_hash_ + 16 + ((u64)bloom_size * 8ULL));
         const u32 *chains = buckets + nbuckets;
         u32 max_sym = 0;
@@ -157,13 +166,15 @@ static u64 compute_sym_count(const struct dl_obj *obj)
         }
         if (max_sym < symoffset)
             return (u64)symoffset;
-        while (true)
+        u64 max_steps = bounded ? ((span_end - (u64)(uintptr_t)chains) / sizeof(u32)) : 65536ULL;
+        while ((u64)(max_sym - symoffset) < max_steps)
         {
             u32 cval = chains[max_sym - symoffset];
             if (cval & 1U)
                 return (u64)max_sym + 1ULL;
             max_sym++;
         }
+        return bounded ? (u64)symoffset : ((u64)max_sym + 1ULL);
     }
     if (obj->symtab_ && obj->strtab_ && obj->strsz_ > 0 &&
         (uintptr_t)obj->strtab_ > (uintptr_t)obj->symtab_)
@@ -417,17 +428,30 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
         return 0;
     if (ent_sz < sizeof(Elf64_Rela))
         ent_sz = sizeof(Elf64_Rela);
+    u64 span_start = (u64)(uintptr_t)obj->map_base_;
+    u64 span_end = span_start + (u64)obj->map_span_;
+    bool check_bounds = (!obj->is_boot_pinned_ && obj->map_base_ && obj->map_span_ > 0 && span_end > span_start);
     u64 count = total_sz / ent_sz;
     for (u64 i = 0; i < count; i++)
     {
         const Elf64_Rela *r = (const Elf64_Rela *)(const void *)((const u8 *)relas + (i * ent_sz));
         u32 type = ELF64_R_TYPE(r->r_info);
         u32 sym_idx = ELF64_R_SYM(r->r_info);
-        u64 dest = obj->base_bias_ + r->r_offset;
         if (type == R_X86_64_NONE)
             continue;
+        if (r->r_offset > UINT64_MAX - obj->base_bias_)
+        {
+            dl__set_error("dlopen: relocation overflow", obj->name_);
+            return -1;
+        }
+        u64 dest = obj->base_bias_ + r->r_offset;
         if (type == R_X86_64_RELATIVE)
         {
+            if (check_bounds && (dest < span_start || dest > span_end - sizeof(u64)))
+            {
+                dl__set_error("dlopen: relocation out of bounds", obj->name_);
+                return -1;
+            }
             *(u64 *)(uintptr_t)dest = obj->base_bias_ + (u64)r->r_addend;
             continue;
         }
@@ -455,11 +479,22 @@ static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u
         if (type == R_X86_64_COPY)
         {
             u64 csz = (sym && sym->st_size) ? sym->st_size : 8;
+            if (check_bounds && (csz > obj->map_span_ || dest < span_start || dest > span_end - csz))
+            {
+                dl__set_error("dlopen: copy relocation out of bounds", obj->name_);
+                return -1;
+            }
             if (sym_addr)
                 memcpy((void *)(uintptr_t)dest, (const void *)(uintptr_t)sym_addr, (usize)csz);
         }
         else if (sym_addr || bind == STB_WEAK)
         {
+            u64 wsz = (type == R_X86_64_PC32 || type == R_X86_64_PLT32 || type == R_X86_64_32 || type == R_X86_64_32S) ? 4ULL : 8ULL;
+            if (check_bounds && (dest < span_start || dest > span_end - wsz))
+            {
+                dl__set_error("dlopen: relocation out of bounds", obj->name_);
+                return -1;
+            }
             i64 s_plus_a = (i64)sym_addr + r->r_addend;
             if (type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT || type == R_X86_64_64)
                 *(u64 *)(uintptr_t)dest = (u64)s_plus_a;
@@ -486,7 +521,8 @@ static int open_so_file(const char *lib_name, char *out_path, usize cap)
     }
     if (strlen(lib_name) >= 200 || strstr(lib_name, "..") != NULL)
         return -1;
-    const char *ld_path = getenv("LD_LIBRARY_PATH");
+    bool is_priv = (getuid() != geteuid()) || (getgid() != getegid());
+    const char *ld_path = is_priv ? NULL : getenv("LD_LIBRARY_PATH");
     if (ld_path && ld_path[0])
     {
         const char *p = ld_path;
@@ -720,6 +756,15 @@ static int dl__load_locked(const char *lib_name, int flags, struct dl_obj **out_
     {
         if (phdrs[i].p_type != PT_LOAD || phdrs[i].p_memsz == 0)
             continue;
+        if (phdrs[i].p_filesz > phdrs[i].p_memsz ||
+            phdrs[i].p_vaddr > UINT64_MAX - phdrs[i].p_memsz ||
+            phdrs[i].p_vaddr + phdrs[i].p_memsz > UINT64_MAX - DL_PAGE_SIZE)
+        {
+            free(phdrs);
+            close(fd);
+            dl__set_error("dlopen: invalid PT_LOAD bounds", found_path);
+            return -1;
+        }
         u64 seg_lo = phdrs[i].p_vaddr & ~(DL_PAGE_SIZE - 1ULL);
         u64 seg_hi = (phdrs[i].p_vaddr + phdrs[i].p_memsz + DL_PAGE_SIZE - 1ULL) & ~(DL_PAGE_SIZE - 1ULL);
         if (seg_lo < min_vaddr)
@@ -727,11 +772,11 @@ static int dl__load_locked(const char *lib_name, int flags, struct dl_obj **out_
         if (seg_hi > max_vaddr)
             max_vaddr = seg_hi;
     }
-    if (min_vaddr == UINT64_MAX || max_vaddr <= min_vaddr)
+    if (min_vaddr == UINT64_MAX || max_vaddr <= min_vaddr || (max_vaddr - min_vaddr) > 0x40000000ULL)
     {
         free(phdrs);
         close(fd);
-        dl__set_error("dlopen: no PT_LOAD segments", found_path);
+        dl__set_error("dlopen: invalid PT_LOAD span", found_path);
         return -1;
     }
     usize span = (usize)(max_vaddr - min_vaddr);
