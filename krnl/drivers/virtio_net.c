@@ -5,6 +5,8 @@
 #include "pci.h"
 #include "core/io.h"
 #include "core/lock.h"
+#include "core/serial.h"
+#include "net/net.h"
 #include "crypto/random.h"
 #include "dlib/string.h"
 #include "mm/pmm.h"
@@ -16,6 +18,7 @@
 #define VIO_REG_Q_SEL 0x0E
 #define VIO_REG_Q_NOTIFY 0x10
 #define VIO_REG_STATUS 0x12
+#define VIO_REG_ISR 0x13
 #define VIO_REG_MAC 0x14
 #define VIO_NET_F_MAC (1U << 5)
 #define VRING_DESC_F_WRITE 2U
@@ -160,8 +163,12 @@ static int vnet__poll(void *ctx, void *out_buf)
     struct vnet_ctx *c = (struct vnet_ctx *)ctx;
     if (!c || !c->io_base_ || !out_buf)
         return 0;
-    irq_flags_t flags;
-    spin_lock_irqsave(&c->lock_, &flags);
+    irq_flags_t flags = irq_save();
+    if (!smp__trylock(&c->lock_))
+    {
+        irq_restore(flags);
+        return 0;
+    }
     if (c->rxq_.last_used_ == c->rxq_.used_->idx_)
     {
         spin_unlock_irqrestore(&c->lock_, flags);
@@ -202,6 +209,17 @@ static bool vnet__link(void *ctx)
     struct vnet_ctx *c = (struct vnet_ctx *)ctx;
     return c && c->io_base_ != 0;
 }
+static void vnet__irq_fn(void *ctx)
+{
+    struct vnet_ctx *c = (struct vnet_ctx *)ctx;
+    if (!c || !c->io_base_)
+        return;
+    u8 isr = inb(c->io_base_ + VIO_REG_ISR);
+    if (isr == 0)
+        return;
+    csprng__add_entropy_u64(isr);
+    net__poll_try();
+}
 void vnet__init_dev(u8 bus, u8 slot, u8 func)
 {
     if (vnet_init_done__)
@@ -230,6 +248,14 @@ void vnet__init_dev(u8 bus, u8 slot, u8 func)
     {
         outb(io_base + VIO_REG_STATUS, 0x80U);
         return;
+    }
+    u8 vec = 0;
+    bool is_msi = false;
+    if (pci__setup_irq(bus, slot, func, vnet__irq_fn, &vnet_ctx__, &vec, &is_msi))
+    {
+        serial__puts(is_msi ? "virtio-net: enabled MSI IRQ vector " : "virtio-net: enabled IOAPIC IRQ vector ");
+        serial__put_dec(vec);
+        serial__puts("\n");
     }
     outb(io_base + VIO_REG_STATUS, 7);
     vnet_init_done__ = true;
