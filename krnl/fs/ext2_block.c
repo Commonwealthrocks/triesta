@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -232,9 +232,13 @@ int ext2__read_inode(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *out_in
     u32 index = (ino - 1) % fs->sb_.s_inodes_per_group_;
     if (group >= fs->num_groups_)
         return -err_inval;
-    u32 table_blk = fs->bgd_[group].bg_inode_table_ + ((index * fs->inode_sz_) / fs->blk_sz_);
-    u32 off = (index * fs->inode_sz_) % fs->blk_sz_;
-    if (table_blk == 0 || off + sizeof(struct ext2_inode) > fs->blk_sz_)
+    u64 byte_off = (u64)index * (u64)fs->inode_sz_;
+    u64 table_blk64 = (u64)fs->bgd_[group].bg_inode_table_ + (byte_off / (u64)fs->blk_sz_);
+    if (table_blk64 == 0 || table_blk64 >= (u64)fs->sb_.s_blocks_count_)
+        return -err_inval;
+    u32 table_blk = (u32)table_blk64;
+    u32 off = (u32)(byte_off % (u64)fs->blk_sz_);
+    if (off + sizeof(struct ext2_inode) > fs->blk_sz_)
         return -err_inval;
     u32 lba = table_blk * fs->sects_per_blk_;
     if (bcache__read_bytes(fs->drive_, lba, off, sizeof(struct ext2_inode), (u8 *)out_inode) != 0)
@@ -249,9 +253,13 @@ int ext2__write_inode(struct ext2_fs_info *fs, u32 ino, const struct ext2_inode 
     u32 index = (ino - 1) % fs->sb_.s_inodes_per_group_;
     if (group >= fs->num_groups_)
         return -err_inval;
-    u32 table_blk = fs->bgd_[group].bg_inode_table_ + ((index * fs->inode_sz_) / fs->blk_sz_);
-    u32 off = (index * fs->inode_sz_) % fs->blk_sz_;
-    if (table_blk == 0 || off + sizeof(struct ext2_inode) > fs->blk_sz_)
+    u64 byte_off = (u64)index * (u64)fs->inode_sz_;
+    u64 table_blk64 = (u64)fs->bgd_[group].bg_inode_table_ + (byte_off / (u64)fs->blk_sz_);
+    if (table_blk64 == 0 || table_blk64 >= (u64)fs->sb_.s_blocks_count_)
+        return -err_inval;
+    u32 table_blk = (u32)table_blk64;
+    u32 off = (u32)(byte_off % (u64)fs->blk_sz_);
+    if (off + sizeof(struct ext2_inode) > fs->blk_sz_)
         return -err_inval;
     u32 lba = table_blk * fs->sects_per_blk_;
     if (bcache__write_bytes(fs->drive_, lba, off, sizeof(struct ext2_inode), (const u8 *)in_inode) != 0)
