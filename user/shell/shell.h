@@ -1,15 +1,16 @@
 // shell.h
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include "../cmds/cmd_common.h"
 #define HISTORY_MAX 256
-#define SHELL_MAX_ALIASES 64
-#define SHELL_LINE_MAX 131072
-#define SHELL_MAX_ARGS 4096
+#define SHELL_MAX_ALIASES 512
+#define SHELL_LINE_MAX 524288
+#define SHELL_MAX_ARGS 16384
 #define SHELL_VARNAME_MAX 512
+#define SHELL_MAX_TAIL_REDIRS 64
 #define SHELL_CTL_ESC '\x01'
 #define SHELL_CTL_DELIM '\x02'
 extern char shell_history__[HISTORY_MAX][1024];
@@ -70,8 +71,8 @@ void shell__poll_signal_traps(void);
 int shell__exec_external(char *input, bool is_bg);
 int shell__save_fd(int target_fd);
 void shell__restore_fd(int saved_fd, int target_fd);
-int shell__apply_tail_redirs(char *tail_str, int saved_fds[16], int target_fds[16], int *out_cnt, char **out_rest);
-void shell__restore_tail_redirs(const int saved_fds[16], const int target_fds[16], int cnt);
+int shell__apply_tail_redirs(char *tail_str, int saved_fds[SHELL_MAX_TAIL_REDIRS], int target_fds[SHELL_MAX_TAIL_REDIRS], int *out_cnt, char **out_rest);
+void shell__restore_tail_redirs(const int saved_fds[SHELL_MAX_TAIL_REDIRS], const int target_fds[SHELL_MAX_TAIL_REDIRS], int cnt);
 bool is_shell_heredoc_path(const char *path);
 int shell__open_heredoc_fd(const char *path);
 char *ctrl__rewrite_heredocs(const char *src, int **out_hd_ids, int *out_hd_cnt);
