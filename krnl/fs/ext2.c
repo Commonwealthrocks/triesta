@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -1086,10 +1086,30 @@ static int ext2__readlink(struct vfs_mount *mount, const char *path, char *out_b
     spin_unlock_irqrestore(&ext2_lock__, lflags);
     return res;
 }
+static void ext2__unmount(struct vfs_mount *mount)
+{
+    if (!mount || !mount->fs_data_)
+        return;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ext2_lock__, &lflags);
+    struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    custody__inval_prefix(fs, "/");
+    for (int i = 0; i < EXT2_INCORE_MAX; i++)
+    {
+        if (ext2_icache__[i].is_used_ && ext2_icache__[i].fs_ == fs)
+            ext2_icache__[i].is_used_ = false;
+    }
+    if (fs->bgd_)
+        mfree_kern(fs->bgd_);
+    mfree_kern(fs);
+    mount->fs_data_ = 0;
+    spin_unlock_irqrestore(&ext2_lock__, lflags);
+}
 struct vfs_fs_ops ext2_fs_ops__ =
     {
         .name_ = "ext2",
         .mount_ = ext2__mount,
+        .unmount_ = ext2__unmount,
         .open_node_ = ext2__open_node,
         .readdir_ = ext2__readdir,
         .mkdir_ = ext2__mkdir,
