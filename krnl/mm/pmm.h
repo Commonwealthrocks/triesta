@@ -1,11 +1,13 @@
 // pmm.h
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #pragma once
 #include "types.h"
 #define PAGE_SIZE 4096
 void pmm__init(void);
 void *pmm__malloc_page(void);
 void *pmm__malloc_pages(int count);
+void *pmm__malloc_page_raw(void);
+void *pmm__malloc_pages_raw(int count);
 void pmm__mfree_page(void *ptr);
 void pmm__mfree_pages(void *ptr, int count);
 void pmm__inc_ref(u64 paddr);
