@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 02/12/2026
+// last updated: 04/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -50,8 +50,9 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         kargs[0] = '\0';
     }
-    if (!is_unveil_ok(cur_task, kpath, UNVEIL_READ | UNVEIL_EXEC))
-        return (u64)-err_acces;
+    int uerr = -err_acces;
+    if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
+        return (u64)uerr;
     struct task *child = elf__load_exec(kpath, kargs);
     if (!child)
         return (u64)-err_noexec;
@@ -535,8 +536,9 @@ u64 sys_execve_handler(u64 arg1, u64 arg2, u64 arg3)
     char kpath[256];
     if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
         return (u64)-err_fault;
-    if (!is_unveil_ok(cur_task, kpath, UNVEIL_READ | UNVEIL_EXEC))
-        return (u64)-err_acces;
+    int uerr = -err_acces;
+    if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
+        return (u64)uerr;
     char *str_pool = (char *)malloc_kern(EXECVE_ARG_MAX_BYTES);
     char **kargv = (char **)malloc_kern(sizeof(char *) * EXECVE_MAX_VEC);
     char **kenvp = (char **)malloc_kern(sizeof(char *) * EXECVE_MAX_VEC);
