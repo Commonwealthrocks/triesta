@@ -2,6 +2,7 @@
 // last updated: 19/11/2026
 #include "net.h"
 #include "arp.h"
+#include "dhcp.h"
 #include "ipv4.h"
 #include "udp.h"
 #include "tcp.h"
@@ -209,17 +210,42 @@ void net__poll_try(void)
     net__poll_locked__();
     net__unlock(flags);
 }
+static void net__ip_to_str(u32 ip, char *out)
+{
+    u8 b[4] = {(u8)(ip & 0xFFU), (u8)((ip >> 8) & 0xFFU), (u8)((ip >> 16) & 0xFFU), (u8)((ip >> 24) & 0xFFU)};
+    int p = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        if (b[i] >= 100U)
+            out[p++] = (char)('0' + (b[i] / 100U));
+        if (b[i] >= 10U)
+            out[p++] = (char)('0' + ((b[i] / 10U) % 10U));
+        out[p++] = (char)('0' + (b[i] % 10U));
+        if (i < 3)
+            out[p++] = '.';
+    }
+    out[p] = '\0';
+}
 void net__init(void)
 {
     arp__init();
     udp__init();
     tcp__init();
-    // qemu slirp default network config
+    if (dhcp__acquire())
+    {
+        char ip_s[20];
+        net__ip_to_str(net__fetch_ip(), ip_s);
+        term__print("[ OK ] network stack initialized (dhcp: ");
+        term__print(ip_s);
+        term__print(")\n");
+        return;
+    }
+    // fallback to qemu slirp default network config
     net__set_ip(IP4(10, 0, 2, 15));
     net__set_subnet(IP4(255, 255, 255, 0));
     net__set_gw(IP4(10, 0, 2, 2));
     net__set_dns(IP4(10, 0, 2, 3));
-    term__print("[ OK ] network stack initialized (10.0.2.15)\n");
+    term__print("[ OK ] network stack initialized (static: 10.0.2.15)\n");
 }
 
 // end
