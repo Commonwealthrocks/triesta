@@ -632,7 +632,8 @@ int task__send_sig(struct task *task, int signum)
         return 0;
     }
     bool is_fatal_dfl = (signum == 9) || (h == 0 && is_sig_fatal_default(signum));
-    if (task == cur_task && is_fatal_dfl)
+    bool is_blocked = (signum != 9) && ((task->blocked_signals_ & (1U << signum)) != 0);
+    if (task == cur_task && is_fatal_dfl && !is_blocked)
     {
         irq_restore(flags);
         task__terminate_cur(128 + signum, signum);
@@ -642,12 +643,13 @@ int task__send_sig(struct task *task, int signum)
     if (signum == 9)
         task->blocked_signals_ &= ~(1U << 9);
     __asm__ __volatile__("mfence" ::: "memory");
-    if (task->state_ == _task_blocked ||
-        task->state_ == _task_sleeping ||
-        task->state_ == _task_waiting)
-        task->state_ = _task_running;
-    if (task->assigned_cpu_ != smp__fetch_cpu_id())
-        smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
+    if (!is_blocked)
+    {
+        if (task->state_ == _task_blocked || task->state_ == _task_sleeping || task->state_ == _task_waiting)
+            task->state_ = _task_running;
+        if (task->assigned_cpu_ != smp__fetch_cpu_id())
+            smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
+    }
     irq_restore(flags);
     return 0;
 }
