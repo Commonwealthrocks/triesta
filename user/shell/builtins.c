@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include "shell.h"
 #include <errno.h>
 extern char **environ;
@@ -120,33 +120,55 @@ static void builtin__set_env_assign(char *arg)
     }
     setenv(arg, val, 1);
 }
+static bool is_drive_switch_cmd(const char *s, char *out_canon, usize cap)
+{
+    if (!s || !out_canon || cap < 4)
+        return false;
+    usize len = strlen(s);
+    if (len < 2 || len > 10 || s[len - 1] != ':')
+        return false;
+    if (len == 2 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')))
+    {
+        char d = (s[0] >= 'a' && s[0] <= 'z') ? (char)(s[0] - 32) : s[0];
+        out_canon[0] = d;
+        out_canon[1] = ':';
+        out_canon[2] = '\0';
+        return true;
+    }
+    if (s[0] == '_' && s[1] >= '2' && s[1] <= '9')
+    {
+        usize i = 1;
+        while (i < len - 2 && s[i] >= '0' && s[i] <= '9')
+            i++;
+        if (i == len - 2 && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')))
+        {
+            for (usize k = 0; k < i; k++)
+                out_canon[k] = s[k];
+            out_canon[i] = (s[i] >= 'a' && s[i] <= 'z') ? (char)(s[i] - 32) : s[i];
+            out_canon[i + 1] = ':';
+            out_canon[i + 2] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
 bool shell__try_builtin(char *input, int *out_exit_code)
 {
     if (!input || !out_exit_code)
         return false;
-    if (((input[0] >= 'a' && input[0] <= 'z') ||
-         (input[0] >= 'A' && input[0] <= 'Z')) &&
-        input[1] == ':' && input[2] == '\0')
+    char drv_label[12];
+    if (is_drive_switch_cmd(input, drv_label, sizeof(drv_label)))
     {
-        char d = input[0];
-        if (d >= 'a' && d <= 'z')
-            d -= 32;
-        if (d == 'C')
+        char target[16];
+        snprintf(target, sizeof(target), "%s\\", drv_label);
+        if (chdir(target) != 0)
         {
-            if (chdir("C:\\") != 0)
-            {
-                printf("\033[31merr:\033[0m drive C: is not mounted\n");
-                *out_exit_code = 1;
-            }
-            else
-            {
-                *out_exit_code = 0;
-            }
+            printf("\033[31merr:\033[0m drive %s is not mounted\n", drv_label);
+            *out_exit_code = 1;
         }
         else
         {
-            printf("\033[31merr:\033[0m drive %c: is not mounted\n", d);
-            *out_exit_code = 1;
+            *out_exit_code = 0;
         }
         return true;
     }
@@ -186,7 +208,20 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         }
         return true;
     }
-    if (strcmp(input, "cd\\") == 0 || strcmp(input, "cd/") == 0)
+    if (strcmp(input, "cd\\") == 0)
+    {
+        if (chdir("\\") != 0)
+        {
+            printf("\033[31merr:\033[0m cd: '\\': %s.\n\n", strerror(errno));
+            *out_exit_code = 1;
+        }
+        else
+        {
+            *out_exit_code = 0;
+        }
+        return true;
+    }
+    if (strcmp(input, "cd/") == 0)
     {
         if (chdir("/") != 0)
         {
