@@ -1,5 +1,5 @@
 // line_editor.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "shell.h"
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -80,7 +80,7 @@ void shell__probe_winsize(void)
         pfd.fd = 0;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        int wait_ms = (rlen == 0) ? 45 : (has_cpr_end ? 20 : 35);
+        int wait_ms = (rlen == 0) ? 120 : (has_cpr_end ? 20 : 35);
         int pr = poll(&pfd, 1, wait_ms);
         if (pr <= 0 || !(pfd.revents & POLLIN))
             break;
