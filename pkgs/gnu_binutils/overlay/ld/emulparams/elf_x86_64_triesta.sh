@@ -1,0 +1,6 @@
+source_sh ${srcdir}/emulparams/elf_x86_64.sh
+TEXT_START_ADDR=0x400000000
+MAXPAGESIZE=0x1000
+COMMONPAGESIZE=0x1000
+ELF_INTERPRETER_NAME=\"/System/Libraries/ld.so\"
+LIBPATH_SUFFIX=
