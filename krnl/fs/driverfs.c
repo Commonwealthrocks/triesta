@@ -1,9 +1,10 @@
 // driverfs.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "driverfs.h"
 #include "posix/errno.h"
 #include "crypto/random.h"
 #include "dlib/string.h"
+#include "drivers/blkdev.h"
 #include "drivers/e1000.h"
 #include "drivers/sound.h"
 #include "drivers/video.h"
@@ -171,7 +172,26 @@ static char *drv__gen_screen(u32 *out_len)
 static char *drv__gen_storage(u32 *out_len)
 {
     struct drv_buf db = {0, 0, 0};
-    drv__append(&db, "driver: ata pio + block lru cache\n");
+    drv__append(&db, "driver: ata/ahci/nvme + block lru cache\n");
+    for (int d = 0; d < BLKDEV_MAX; d++)
+    {
+        const struct blk_dev *bd = blk__fetch_dev(d);
+        if (!bd)
+            continue;
+        drv__append(&db, "[blkdev #");
+        drv__append_u64(&db, (u64)d, 10, 0, false);
+        drv__append(&db, "] ");
+        drv__append(&db, bd->name_);
+        if (bd->ctrl_[0])
+        {
+            drv__append(&db, " (");
+            drv__append(&db, bd->ctrl_);
+            drv__append(&db, ")");
+        }
+        drv__append(&db, " ");
+        drv__append_u64(&db, (bd->total_sects_ * (u64)bd->sect_sz_) / (1024ULL * 1024ULL), 10, 0, false);
+        drv__append(&db, " MiB\n");
+    }
     struct vfs_mount *root_m = vfs__fetch_root_mount();
     if (root_m && root_m->fs_data_ && root_m->ops_ && root_m->ops_->name_ && strcmp(root_m->ops_->name_, "ext2") == 0)
     {
@@ -179,7 +199,10 @@ static char *drv__gen_storage(u32 *out_len)
         u64 total_bytes = (u64)fs->sb_.s_blocks_count_ * fs->blk_sz_;
         u32 used_blks = fs->sb_.s_blocks_count_ - fs->sb_.s_free_blocks_count_;
         u32 used_inodes = fs->sb_.s_inodes_count_ - fs->sb_.s_free_inodes_count_;
-        drv__append(&db, "\n[drive: c:]\nmount:        /\ndev:          ata0 (0x1f0)\nfs:           ext2\n");
+        const struct blk_dev *root_bd = blk__fetch_dev(root_m->drive_);
+        drv__append(&db, "\n[drive: c:]\nmount:        /\ndev:          ");
+        drv__append(&db, root_bd ? root_bd->name_ : "ata");
+        drv__append(&db, "\nfs:           ext2\n");
         drv__append_kv_u64(&db, "blk_sz:       ", fs->blk_sz_);
         drv__append_kv_u64(&db, "total_blks:   ", fs->sb_.s_blocks_count_);
         drv__append_kv_u64(&db, "free_blks:    ", fs->sb_.s_free_blocks_count_);
