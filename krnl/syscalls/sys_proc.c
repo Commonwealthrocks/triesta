@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -38,13 +38,15 @@ u64 sys_exit_handler(u64 arg1, u64 arg2, u64 arg3)
 u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     char kargs[1024];
     if (arg2)
     {
-        if (uaccess__str_from_user(kargs, (const char *)arg2, sizeof(kargs)) < 0)
-            return (u64)-err_fault;
+        isize alen = uaccess__str_from_user(kargs, (const char *)arg2, sizeof(kargs));
+        if (alen < 0)
+            return (u64)((alen == -err_nametoolong) ? -err_2big : alen);
     }
     else
     {
@@ -54,15 +56,24 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
         return (u64)uerr;
     char safe_exec[256];
-    if (vfs__resolve_canon(kpath, true, safe_exec, (int)sizeof(safe_exec)) == 0 && is_vfs_path_noexec(safe_exec))
+    int crc = vfs__resolve_canon(kpath, true, safe_exec, (int)sizeof(safe_exec));
+    if (crc < 0)
+        return (u64)crc;
+    if (is_vfs_path_noexec(safe_exec))
         return (u64)-err_acces;
     struct task *child = elf__load_exec(kpath, kargs);
     if (!child)
         return (u64)-err_noexec;
     if (arg3 == 1)
         return (u64)child->pid_;
-    struct task *prev_fg = fg_task__;
-    fg_task__ = child;
+    int prev_fg_pid = 0;
+    {
+        irq_flags_t fgf;
+        spin_lock_irqsave(&global_task_lock__, &fgf);
+        prev_fg_pid = fg_task__ ? fg_task__->pid_ : 0;
+        fg_task__ = child;
+        spin_unlock_irqrestore(&global_task_lock__, fgf);
+    }
     int child_exit_code = 0;
     while (1)
     {
@@ -103,15 +114,16 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
                 }
                 if (is_still_running)
                 {
+                    int child_cpu = child->assigned_cpu_;
                     spin_unlock_irqrestore(&global_task_lock__, flags);
-                    smp__send_ipi(child->assigned_cpu_, IPI_RESCHEDULE);
+                    smp__send_ipi(child_cpu, IPI_RESCHEDULE);
                     task__sleep(5);
                     continue;
                 }
                 task__unlink_locked(child);
                 child_exit_code = child->exit_code_ & 0xFF;
                 spin_unlock_irqrestore(&global_task_lock__, flags);
-                fg_task__ = (prev_fg && prev_fg != child) ? prev_fg : 0;
+                task__restore_fg_pid(prev_fg_pid, child);
                 rm_task_unlinked(child);
                 return (u64)child_exit_code;
             }
@@ -121,7 +133,7 @@ u64 sys_exec_handler(u64 arg1, u64 arg2, u64 arg3)
         wq__sleep_unlock(&waitpid_wq, &global_task_lock__, &flags);
         spin_unlock_irqrestore(&global_task_lock__, flags);
     }
-    fg_task__ = (prev_fg && prev_fg != child) ? prev_fg : 0;
+    task__restore_fg_pid(prev_fg_pid, child);
     return 0;
 }
 u64 sys_kill_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -179,14 +191,23 @@ u64 sys_getpid_handler(u64 arg1, u64 arg2, u64 arg3)
 }
 u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
 {
-    int target_pid = (int)arg1;
+    i64 raw_pid = (i64)arg1;
+    if (raw_pid <= -2147483648LL || raw_pid > 2147483647LL)
+        return (u64)-err_inval;
+    int target_pid = (int)raw_pid;
     int *user_status = (int *)arg2;
     int options = (int)arg3;
     if (!cur_task)
         return (u64)-err_child;
     if (user_status && (!is_user_ptr_valid(user_status, sizeof(int)) || (cur_task->is_ring3_ && !is_user_mem_ok((u64 *)cur_task->cr3_, (u64)user_status, sizeof(int), true))))
         return (u64)-err_fault;
-    struct task *prev_fg = fg_task__;
+    int prev_fg_pid = 0;
+    {
+        irq_flags_t fgf;
+        spin_lock_irqsave(&global_task_lock__, &fgf);
+        prev_fg_pid = fg_task__ ? fg_task__->pid_ : 0;
+        spin_unlock_irqrestore(&global_task_lock__, fgf);
+    }
     bool is_took_fg = false;
     while (1)
     {
@@ -247,57 +268,103 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
         }
         if (stopped_child)
         {
-            stopped_child->stop_reported_ = true;
             int child_pid = stopped_child->pid_;
             int st_val = ((stopped_child->stop_sig_ & 0xFF) << 8) | 0x7F;
             spin_unlock_irqrestore(&global_task_lock__, flags);
             if (is_took_fg)
-                fg_task__ = (prev_fg && prev_fg != stopped_child) ? prev_fg : 0;
+                task__restore_fg_pid(prev_fg_pid, stopped_child);
             if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
                 return (u64)-err_fault;
+            spin_lock_irqsave(&global_task_lock__, &flags);
+            if (task_queue__)
+            {
+                struct task *curr = task_queue__;
+                do
+                {
+                    if (curr->pid_ == child_pid)
+                    {
+                        curr->stop_reported_ = true;
+                        break;
+                    }
+                    curr = curr->global_next_;
+                } while (curr != task_queue__);
+            }
+            spin_unlock_irqrestore(&global_task_lock__, flags);
             return (u64)child_pid;
         }
         if (cont_child)
         {
-            cont_child->is_cont_pending_ = false;
             int child_pid = cont_child->pid_;
             int st_val = 0xffff;
             spin_unlock_irqrestore(&global_task_lock__, flags);
             if (is_took_fg)
-                fg_task__ = prev_fg;
+                task__restore_fg_pid(prev_fg_pid, 0);
             if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
                 return (u64)-err_fault;
+            spin_lock_irqsave(&global_task_lock__, &flags);
+            if (task_queue__)
+            {
+                struct task *curr = task_queue__;
+                do
+                {
+                    if (curr->pid_ == child_pid)
+                    {
+                        curr->is_cont_pending_ = false;
+                        break;
+                    }
+                    curr = curr->global_next_;
+                } while (curr != task_queue__);
+            }
+            spin_unlock_irqrestore(&global_task_lock__, flags);
             return (u64)child_pid;
         }
         if (dead_child)
         {
-            task__unlink_locked(dead_child);
-            spin_unlock_irqrestore(&global_task_lock__, flags);
-            if (is_took_fg)
-                fg_task__ = (prev_fg && prev_fg != dead_child) ? prev_fg : 0;
             int child_pid = dead_child->pid_;
             int child_exit_code = dead_child->exit_code_ & 0xFF;
             int st_val = dead_child->exit_signal_ ? (dead_child->exit_signal_ & 0x7F) : (child_exit_code << 8);
-            rm_task_unlinked(dead_child);
-            if (user_status)
+            spin_unlock_irqrestore(&global_task_lock__, flags);
+            if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
             {
-                if (uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
-                    return (u64)-err_fault;
+                if (is_took_fg)
+                    task__restore_fg_pid(prev_fg_pid, 0);
+                return (u64)-err_fault;
             }
+            spin_lock_irqsave(&global_task_lock__, &flags);
+            struct task *reap = 0;
+            if (task_queue__)
+            {
+                struct task *curr = task_queue__;
+                do
+                {
+                    if (curr == dead_child && curr->pid_ == child_pid && curr->state_ == _task_dead)
+                    {
+                        reap = curr;
+                        task__unlink_locked(reap);
+                        break;
+                    }
+                    curr = curr->global_next_;
+                } while (curr != task_queue__);
+            }
+            spin_unlock_irqrestore(&global_task_lock__, flags);
+            if (is_took_fg)
+                task__restore_fg_pid(prev_fg_pid, reap);
+            if (reap)
+                rm_task_unlinked(reap);
             return (u64)child_pid;
         }
         if (!has_match)
         {
             spin_unlock_irqrestore(&global_task_lock__, flags);
             if (is_took_fg)
-                fg_task__ = prev_fg;
+                task__restore_fg_pid(prev_fg_pid, 0);
             return (u64)-err_child;
         }
         if (options & WNOHANG)
         {
             spin_unlock_irqrestore(&global_task_lock__, flags);
             if (is_took_fg)
-                fg_task__ = prev_fg;
+                task__restore_fg_pid(prev_fg_pid, 0);
             return 0;
         }
         if (!is_took_fg && live_target &&
@@ -310,7 +377,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
         {
             spin_unlock_irqrestore(&global_task_lock__, flags);
             if (is_took_fg)
-                fg_task__ = (prev_fg && prev_fg != cur_task) ? prev_fg : 0;
+                task__restore_fg_pid(prev_fg_pid, cur_task);
             return (u64)-err_intr;
         }
         wq__sleep_unlock(&waitpid_wq, &global_task_lock__, &flags);
@@ -562,8 +629,9 @@ u64 sys_execve_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!cur_task || !cur_task->is_ring3_)
         return (u64)-err_perm;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int uerr = -err_acces;
     if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
         return (u64)uerr;
@@ -795,7 +863,7 @@ u64 sys_thread_exit_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
-    if (cur_task)
+    if (cur_task && cur_task->tgid_ && cur_task->pid_ != cur_task->tgid_)
         cur_task->is_thread_ = 1;
     task__terminate_cur((int)arg1, 0);
     return 0;
