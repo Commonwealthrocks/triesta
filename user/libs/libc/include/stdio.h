@@ -1,14 +1,19 @@
 // stdio.h
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #pragma once
+#define _STDIO_H 1
+#define __DEFINED_FILE 1
 #include <stdarg.h>
 #include <stddef.h>
 #include <sys/types.h>
 typedef struct _FILE FILE;
 typedef long long fpos_t;
-#define stdin ((FILE *)0)
-#define stdout ((FILE *)1)
-#define stderr ((FILE *)2)
+extern FILE __stdio_stdin;
+extern FILE __stdio_stdout;
+extern FILE __stdio_stderr;
+#define stdin (&__stdio_stdin)
+#define stdout (&__stdio_stdout)
+#define stderr (&__stdio_stderr)
 #define EOF (-1)
 #ifndef SEEK_SET
 #define SEEK_SET 0
