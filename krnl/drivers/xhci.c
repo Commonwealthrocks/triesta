@@ -1,5 +1,5 @@
 // xhci.c
-// last updated: 19/11/2026
+// last updated: 25/11/2026
 #include "xhci.h"
 #include "blkdev.h"
 #include "keyboard.h"
@@ -680,6 +680,10 @@ void xhci__init_dev(u8 bus, u8 slot, u8 func)
     u32 hcc1 = xh_r32(mmio, 0x10U);
     u32 dboff = xh_r32(mmio, 0x14U) & ~0x3U;
     u32 rtsoff = xh_r32(mmio, 0x18U) & ~0x1FU;
+    if (caplen < 0x20U || (u32)caplen + 0x40U > 0x10000U ||
+        dboff < (u32)caplen || dboff + 64U > 0x10000U ||
+        rtsoff < (u32)caplen || rtsoff + 0x40U > 0x10000U)
+        return;
     c->op_ = mmio + caplen;
     c->db_ = (volatile u32 *)(mmio + dboff);
     c->rt_ = mmio + rtsoff;
@@ -689,8 +693,10 @@ void xhci__init_dev(u8 bus, u8 slot, u8 func)
         c->max_slots_ = XHCI_MAX_DEVS;
     c->max_ports_ = (u8)((hcs1 >> 24) & 0xFFU);
     u32 xecp = ((hcc1 >> 16) & 0xFFFFU) * 4U;
-    while (xecp)
+    for (int hop = 0; xecp != 0 && hop < 256; hop++)
     {
+        if (xecp + 4U > 0x10000U)
+            break;
         u32 cap = xh_r32(mmio, xecp);
         if ((cap & 0xFFU) == 1U && (cap & (1U << 16)))
         {
