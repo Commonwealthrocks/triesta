@@ -1,11 +1,12 @@
 // dns.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <netdb.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "tcb.h"
 #define DNS_SERVER_IP ((3 << 24) | (2 << 16) | (0 << 8) | 10)
 #define DNS_FALLBACK_IP ((8 << 24) | (8 << 16) | (8 << 8) | 8)
 struct dns_header
@@ -17,9 +18,10 @@ struct dns_header
     u16 auth_count_;
     u16 add_count_;
 };
-static struct hostent static_hostent__;
-static char *static_h_addr_list__[2];
-static u32 static_ipv4_addr__;
+static struct hostent fallback_hostent__;
+static char *fallback_addr_list__[2];
+static u32 fallback_ipv4_addr__;
+static char fallback_name__[256];
 static void *dns__memset(void *s, int c, usize n)
 {
     u8 *p = s;
@@ -83,14 +85,26 @@ static bool dns__try_parse_ipv4(const char *name, u32 *out_net_ip)
 }
 static struct hostent *dns__fill_hostent(const char *name, u32 net_ip)
 {
-    static_ipv4_addr__ = net_ip;
-    static_hostent__.h_name = (char *)name;
-    static_hostent__.h_addrtype = AF_INET;
-    static_hostent__.h_length = 4;
-    static_h_addr_list__[0] = (char *)&static_ipv4_addr__;
-    static_h_addr_list__[1] = NULL;
-    static_hostent__.h_addr_list = static_h_addr_list__;
-    return &static_hostent__;
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    struct hostent *he = tcb ? &tcb->dns_hostent_ : &fallback_hostent__;
+    char **alist = tcb ? tcb->dns_addr_list_ : fallback_addr_list__;
+    u32 *ip_slot = tcb ? &tcb->dns_ipv4_addr_ : &fallback_ipv4_addr__;
+    char *nbuf = tcb ? tcb->dns_name_ : fallback_name__;
+    usize nlen = 0;
+    while (name && name[nlen] && nlen + 1 < 256)
+    {
+        nbuf[nlen] = name[nlen];
+        nlen++;
+    }
+    nbuf[nlen] = '\0';
+    *ip_slot = net_ip;
+    he->h_name = nbuf;
+    he->h_addrtype = AF_INET;
+    he->h_length = 4;
+    alist[0] = (char *)ip_slot;
+    alist[1] = NULL;
+    he->h_addr_list = alist;
+    return he;
 }
 struct hostent *gethostbyname(const char *name)
 {
