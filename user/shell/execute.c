@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 18/11/2026
+// last updated: 25/11/2026
 #include "shell.h"
 #include <errno.h>
 #include <poll.h>
@@ -157,7 +157,6 @@ static const char *exec__map_alias(const char *cmd)
         const char *target_;
     } aliases__[] =
         {
-            {"dir", "ls"},
             {"type", "cat"},
             {"copy", "cp"},
             {"del", "rm"},
