@@ -1,5 +1,5 @@
 // mkdir.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,7 +76,7 @@ int main(int argc, char **argv)
             cmd__print_help(&spec);
             return 0;
         }
-        if (!end_opts && (strcmp(a, "/p") == 0 || strcmp(a, "/P") == 0 || strcmp(a, "--parents") == 0))
+        if (!end_opts && (cmd__match_slash_ci(a, "p") || strcmp(a, "--parents") == 0))
         {
             is_parents = true;
             continue;
