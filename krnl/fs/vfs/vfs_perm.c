@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -30,7 +30,7 @@ static bool is_users_home_owner(const char *sub)
         home_path[pos++] = target_owner[j++];
     home_path[pos] = '\0';
     struct stat st;
-    if (vfs__stat(home_path, &st) == 0 && st.is_dir_ && st.uid_ == (u32)cur_task->euid_)
+    if (vfs__stat_abs(home_path, &st) == 0 && st.is_dir_ && st.uid_ == (u32)cur_task->euid_)
         return true;
     return false;
 }
@@ -91,10 +91,8 @@ int vfs__access(const char *path, int mode)
 {
     if (!path)
         return -err_inval;
-    char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
     struct stat st;
-    int res = vfs__stat(safe_path, &st);
+    int res = vfs__stat(path, &st);
     if (res != 0)
         return res;
     if (mode == 0)
