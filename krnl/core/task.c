@@ -339,6 +339,7 @@ void task_vm__release(struct task *t)
         t->cr3_ = 0;
         if (__sync_sub_and_fetch(&vm->refcount_, 1) <= 0)
         {
+            tin_mem__release_vm(vm);
             if (vm->handles_)
             {
                 hnd__table_destroy(vm->handles_);
