@@ -1,6 +1,6 @@
 #!/bin/sh
 ## qemu_run.sh
-## last updated: 02/12/2026
+## last updated: 13/12/2026
 set -eu
 mode="${1:-bios}"
 accel_req="${QEMU_ACCEL:-auto}"
@@ -123,13 +123,23 @@ run_qemu_serial() {
 }
 smp_cores="${QEMU_SMP:-4}"
 mem_size="${QEMU_MEM:-1024M}"
+storage_mode="${QEMU_STORAGE:-ide}"
 net_flags="-netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1 -device virtio-rng-pci"
+case "$storage_mode" in
+    virtio)
+        bios_disk_flags="-drive format=raw,file=$(to_host_path os.bin) -drive format=raw,file=$(to_host_path rootfs.ext2),if=none,id=vd0 -device virtio-blk-pci,drive=vd0 -drive format=raw,file=$(to_host_path fat32.img),if=none,id=vd1 -device virtio-blk-pci,drive=vd1"
+        ;;
+    ahci)
+        bios_disk_flags="-drive format=raw,file=$(to_host_path os.bin) -device ahci,id=ahci -drive format=raw,file=$(to_host_path rootfs.ext2),if=none,id=d0 -device ide-hd,drive=d0,bus=ahci.0 -drive format=raw,file=$(to_host_path fat32.img),if=none,id=d1 -device ide-hd,drive=d1,bus=ahci.1"
+        ;;
+    ide|*)
+        bios_disk_flags="-drive format=raw,file=$(to_host_path os.bin) -drive format=raw,file=$(to_host_path rootfs.ext2),index=1 -drive format=raw,file=$(to_host_path fat32.img),index=2"
+        ;;
+esac
 case "$mode" in
     bios)
         run_qemu_serial "$qemu_bin" $accel_flags -nographic -m "$mem_size" -smp "$smp_cores" \
-            -drive "format=raw,file=$(to_host_path os.bin)" \
-            -drive "format=raw,file=$(to_host_path rootfs.ext2),index=1" \
-            -drive "format=raw,file=$(to_host_path fat32.img),index=2" \
+            $bios_disk_flags \
             -no-reboot -serial mon:stdio $net_flags
         ;;
     uefi)
