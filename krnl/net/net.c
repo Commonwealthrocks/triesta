@@ -1,12 +1,12 @@
 // net.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "net.h"
 #include "arp.h"
 #include "ipv4.h"
 #include "udp.h"
 #include "tcp.h"
 #include "arch/smp.h"
-#include "drivers/e1000.h"
+#include "drivers/netdev.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "drivers/terminal.h"
@@ -128,11 +128,11 @@ void net__send_eth(const u8 *dest_mac, u16 type, const void *payload, u16 payloa
     struct eth_hdr *hdr = (struct eth_hdr *)frame;
     for (int i = 0; i < 6; i++)
         hdr->dest_[i] = dest_mac[i];
-    e1000__fetch_mac(hdr->src_);
+    netdev__fetch_mac(hdr->src_);
     hdr->type_ = net__htons(type);
     if (payload && payload_len > 0)
         memcpy(frame + sizeof(struct eth_hdr), payload, payload_len);
-    e1000__send_pkt(frame, frame_len);
+    netdev__send_pkt(frame, frame_len);
     mfree_kern(frame);
 }
 static void recv_eth_frame(const void *frame, u16 len)
@@ -182,7 +182,7 @@ static void net__poll_locked__(void)
         return;
     u8 *buf = poll_buffers__[poll_depth__++];
     int len;
-    while ((len = e1000__poll_pkt(buf)) > 0)
+    while ((len = netdev__poll_pkt(buf)) > 0)
         recv_eth_frame(buf, (u16)len);
     int lb_limit = LOOPBACK_Q_SIZE;
     while (loopback_head__ != loopback_tail__ && lb_limit-- > 0)
