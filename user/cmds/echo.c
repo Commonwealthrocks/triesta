@@ -1,9 +1,10 @@
 // echo.c
-// last updated: 29/11/2026
+// last updated: 04/12/2026
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#define CMD_NO_FS_PROBE 1
 #include "cmd_common.h"
 static void echo_print_escaped(const char *s)
 {
