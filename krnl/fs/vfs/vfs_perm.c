@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 07/12/2026
+// last updated: 13/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -111,14 +111,10 @@ int vfs__check_dac_write(const char *safe_path)
     }
     return -err_acces;
 }
-int vfs__access(const char *path, int mode)
+int vfs__access_abs(const char *safe_path, int mode)
 {
-    if (!path)
+    if (!safe_path || safe_path[0] != '/')
         return -err_inval;
-    char safe_path[256];
-    int cres = vfs__resolve_canon(path, true, safe_path, (int)sizeof(safe_path));
-    if (cres < 0)
-        return cres;
     const char *rel = 0;
     struct vfs_mount *m = vfs__resolve_mount_ref(safe_path, &rel);
     if (!m || !m->ops_ || !m->ops_->stat_)
@@ -154,6 +150,16 @@ int vfs__access(const char *path, int mode)
     if (mode & 1)
         req |= 1;
     return has_stat_perm(&st, req) ? 0 : -err_acces;
+}
+int vfs__access(const char *path, int mode)
+{
+    if (!path)
+        return -err_inval;
+    char safe_path[256];
+    int cres = vfs__resolve_canon(path, true, safe_path, (int)sizeof(safe_path));
+    if (cres < 0)
+        return cres;
+    return vfs__access_abs(safe_path, mode);
 }
 
 // end
