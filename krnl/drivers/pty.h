@@ -1,5 +1,5 @@
 // pty.h
-// last updated: 07/12/2026
+// last updated: 20/12/2026
 #pragma once
 #include "types.h"
 #include "fs/vfs.h"
@@ -22,6 +22,7 @@ struct pty_pair
     struct termios term_;
     int master_refs_;
     int slave_refs_;
+    bool has_slave_opened_;
     bool is_locked_;
     bool is_output_paused_;
     int fg_pid_;
