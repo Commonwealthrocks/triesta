@@ -5,7 +5,7 @@ SYNOPSIS
     rm [options] <target...>
 
 OPTIONS
-    -r, -R, /s      Remove directories recursively
-    -f, /f          Ignore missing files
-    -h, /?, --help  Show usage information
+    -r, -R          Remove directories recursively
+    -f              Ignore missing files
+    -h, --help      Show usage information
 
