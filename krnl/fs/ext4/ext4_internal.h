@@ -1,5 +1,5 @@
 // ext4_internal.h
-// last updated: 16/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include "fs/ext4.h"
 #include "core/task.h"
@@ -68,7 +68,7 @@ struct ext4_file_handle
     u32 ino_;
     struct ext4_incore_inode *ic_;
 };
-extern smp_spinlock_t ext4_lock__;
+extern struct kmutex ext4_lock__;
 extern smp_spinlock_t ext4_icache_lock__;
 extern struct ext4_incore_inode ext4_icache__[EXT4_INCORE_MAX];
 static inline u64 ext4__inode_size(const struct ext4_inode *in)
