@@ -1,5 +1,5 @@
 // futex.c
-// last updated: 13/12/2026
+// last updated: 20/12/2026
 #include "core/futex.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -154,8 +154,9 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
         }
         else if (!__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE) && !has_timeout)
         {
+            cur_task->state_ = _task_waiting;
+            sent_resched = false;
             irq_restore(wf);
-            break;
         }
         else if (!__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE) && has_timeout && timer_ticks__ < deadline)
         {
@@ -200,6 +201,9 @@ int futex__wake(u64 uaddr, i32 max_wake)
         return -err_fault;
     if (max_wake <= 0)
         return 0;
+    i32 dummy = 0;
+    if (uaccess__from_user(&dummy, (const void *)uaddr, sizeof(i32)) != 0)
+        return -err_fault;
     u64 cr3 = cur_task->cr3_;
     u64 key_space = 0;
     u64 key_off = 0;
