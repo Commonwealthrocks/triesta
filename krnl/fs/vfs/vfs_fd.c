@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 27/11/2026
+// last updated: 30/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -7,6 +7,7 @@
 #include "fs/devfs.h"
 #include "mm/heap.h"
 #include "core/lock.h"
+#define FD_STD_CLOSED 0x80U
 static struct vfs_node *fd_table__[MAX_FD];
 static u8 fd_flags_table__[MAX_FD];
 static smp_spinlock_t fd_lock__ = SMP_SPINLOCK_INIT;
@@ -101,14 +102,14 @@ int vfs__install_fd(struct vfs_node *node, u8 fd_flags_val)
     spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
     u8 *fd_flags = vfs__fetch_cur_fd_flags();
-    for (int i = 3; i < MAX_FD; i++)
+    for (int i = 0; i < MAX_FD; i++)
     {
-        if (fds[i] == 0)
+        if (fds[i] == 0 && (i >= 3 || (fd_flags[i] & FD_STD_CLOSED)))
         {
             if (node->refcount_ == 0)
                 node->refcount_ = 1;
             fds[i] = node;
-            fd_flags[i] = fd_flags_val;
+            fd_flags[i] = (u8)(fd_flags_val & ~FD_STD_CLOSED);
             spin_unlock_irqrestore(&fd_lock__, flags);
             return i;
         }
@@ -147,11 +148,13 @@ void vfs__close(int fd)
     struct vfs_node *node = fds[fd];
     if (!node)
     {
+        if (fd <= 2 && fd_flags)
+            fd_flags[fd] = FD_STD_CLOSED;
         spin_unlock_irqrestore(&fd_lock__, flags);
         return;
     }
     fds[fd] = 0;
-    fd_flags[fd] = 0;
+    fd_flags[fd] = (fd <= 2) ? (u8)FD_STD_CLOSED : 0;
     spin_unlock_irqrestore(&fd_lock__, flags);
     vfs__rel_node(node);
 }
@@ -235,7 +238,7 @@ int vfs__dup_min(int oldfd, int minfd, int cloexec)
     struct vfs_node *src_node = fds[oldfd] ? fds[oldfd] : con_fallback;
     for (int i = minfd; i < MAX_FD; i++)
     {
-        if (fds[i] == 0)
+        if (fds[i] == 0 && (i >= 3 || (fd_flags[i] & FD_STD_CLOSED)))
         {
             if (src_node != con_fallback)
                 __sync_add_and_fetch(&src_node->refcount_, 1);
@@ -265,7 +268,7 @@ int vfs__fcntl(int fd, int cmd, i64 arg)
     struct vfs_node *node = fds ? fds[fd] : 0;
     if (!node)
     {
-        if (fd >= 0 && fd <= 2 && fd_flags)
+        if (fd >= 0 && fd <= 2 && fd_flags && !(fd_flags[fd] & FD_STD_CLOSED))
         {
             int res = -err_inval;
             switch (cmd)
@@ -344,7 +347,8 @@ bool is_vfs_redirected(int fd)
     irq_flags_t flags;
     spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
-    bool redir = (fds && fds[fd] != 0);
+    u8 *fd_flags = vfs__fetch_cur_fd_flags();
+    bool redir = (fds && fds[fd] != 0) || (fd <= 2 && fd_flags && (fd_flags[fd] & FD_STD_CLOSED));
     spin_unlock_irqrestore(&fd_lock__, flags);
     return redir;
 }
