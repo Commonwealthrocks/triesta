@@ -1,5 +1,5 @@
 // limits.h
-// last updated: 29/11/2026
+// last updated: 16/12/2026
 #pragma once
 #define CHAR_BIT 8
 #define MB_LEN_MAX 16
@@ -32,5 +32,6 @@
 #define NAME_MAX 255
 #define PIPE_BUF 4096
 #define OPEN_MAX 256
+#define IOV_MAX 1024
 
 // end
