@@ -47,19 +47,16 @@ static void flush_shared_snap_range(const struct mmap_flush_snap *reg, u64 *pml4
     bool has_written = false;
     for (u64 pg = r_start; pg < r_end; pg += 4096ULL)
     {
-        u64 *pte = vmm__fetch_pte(pml4, pg);
-        if (!pte || !(*pte & PAGE_PRESENT) || !(*pte & PAGE_WRITE))
-            continue;
-        if (!is_force && !(*pte & PAGE_DIRTY_BIT))
-            continue;
         u64 off_in_map = pg - reg->vaddr_;
         if (off_in_map >= reg->file_len_)
             continue;
+        u64 paddr = vmm__pin_shared_dirty_page(pml4, pg, is_force);
+        if (!paddr)
+            continue;
         u64 rem = reg->file_len_ - off_in_map;
         u32 chunk = (rem > 4096ULL) ? 4096U : (u32)rem;
-        u64 paddr = (*pte) & PTE_ADDR_MASK;
         reg->node_->write_(reg->node_, (u64)reg->offset_ + off_in_map, chunk, (const u8 *)paddr);
-        *pte &= ~PAGE_DIRTY_BIT;
+        pmm__mfree_page((void *)paddr);
         has_written = true;
     }
     if (has_written && reg->node_->inode_)
@@ -68,7 +65,7 @@ static void flush_shared_snap_range(const struct mmap_flush_snap *reg, u64 *pml4
         elf__dyn_cache_inval_ino(reg->node_->dev_, reg->node_->inode_);
     }
 }
-static void mmap__flush_vm_range_ex(struct task_vm *vm, u64 *pml4, u64 addr, u64 len, bool is_clear_regions, bool is_force)
+static void mmap__flush_vm_range_ex(struct task_vm *vm, u64 *pml4, u64 addr, u64 len, bool is_clear_regions, bool is_force, bool is_trim_regions)
 {
     if (!vm)
         return;
@@ -76,54 +73,122 @@ static void mmap__flush_vm_range_ex(struct task_vm *vm, u64 *pml4, u64 addr, u64
         return;
     u64 q_start = (len == 0) ? 0ULL : (addr & ~0xFFFULL);
     u64 q_end = (len == 0) ? 0ULL : ((addr + len + 4095ULL) & ~0xFFFULL);
-    struct mmap_flush_snap snaps[64];
-    int nsnaps = 0;
-    struct mmap_shared_region *dropped = 0;
-    irq_flags_t f;
-    spin_lock_irqsave(&mmap_shared_lock__, &f);
-    struct mmap_shared_region **pp = &vm->mmap_shared_;
-    while (*pp)
+    int skip = 0;
+    for (;;)
     {
-        struct mmap_shared_region *cur = *pp;
-        bool is_overlap = (len == 0) || (cur->vaddr_ < q_end && (cur->vaddr_ + cur->aligned_len_) > q_start);
-        if (is_overlap && pml4 && cur->can_write_ && cur->node_ && cur->node_->write_ && nsnaps < 64)
+        struct mmap_flush_snap snaps[64];
+        int nsnaps = 0;
+        bool has_more = false;
+        struct mmap_shared_region *dropped = 0;
+        irq_flags_t f;
+        spin_lock_irqsave(&mmap_shared_lock__, &f);
+        struct mmap_shared_region **pp = &vm->mmap_shared_;
+        int seen = 0;
+        while (*pp)
         {
-            snaps[nsnaps].vaddr_ = cur->vaddr_;
-            snaps[nsnaps].aligned_len_ = cur->aligned_len_;
-            snaps[nsnaps].file_len_ = cur->file_len_;
-            snaps[nsnaps].offset_ = cur->offset_;
-            snaps[nsnaps].node_ = cur->node_;
-            __sync_add_and_fetch(&cur->node_->refcount_, 1);
-            nsnaps++;
+            struct mmap_shared_region *cur = *pp;
+            u64 cur_end = cur->vaddr_ + cur->aligned_len_;
+            bool is_overlap = (len == 0) || (cur->vaddr_ < q_end && cur_end > q_start);
+            if (!is_overlap)
+            {
+                pp = &cur->next_;
+                continue;
+            }
+            if (!is_clear_regions && !is_trim_regions && seen < skip)
+            {
+                seen++;
+                pp = &cur->next_;
+                continue;
+            }
+            if (nsnaps >= 64)
+            {
+                has_more = true;
+                break;
+            }
+            if (pml4 && cur->can_write_ && cur->node_ && cur->node_->write_)
+            {
+                snaps[nsnaps].vaddr_ = cur->vaddr_;
+                snaps[nsnaps].aligned_len_ = cur->aligned_len_;
+                snaps[nsnaps].file_len_ = cur->file_len_;
+                snaps[nsnaps].offset_ = cur->offset_;
+                snaps[nsnaps].node_ = cur->node_;
+                __sync_add_and_fetch(&cur->node_->refcount_, 1);
+                nsnaps++;
+            }
+            seen++;
+            if (is_clear_regions || (is_trim_regions && len != 0 && cur->vaddr_ >= q_start && cur_end <= q_end))
+            {
+                *pp = cur->next_;
+                cur->next_ = dropped;
+                dropped = cur;
+                continue;
+            }
+            if (is_trim_regions && len != 0)
+            {
+                if (cur->vaddr_ < q_start && cur_end > q_end)
+                {
+                    struct mmap_shared_region *right = (struct mmap_shared_region *)malloc_kern(sizeof(struct mmap_shared_region));
+                    u64 left_span = q_start - cur->vaddr_;
+                    u64 right_delta = q_end - cur->vaddr_;
+                    if (right)
+                    {
+                        right->vaddr_ = q_end;
+                        right->aligned_len_ = cur_end - q_end;
+                        right->file_len_ = (cur->file_len_ > right_delta) ? (cur->file_len_ - right_delta) : 0ULL;
+                        right->offset_ = cur->offset_ + (i64)right_delta;
+                        right->can_write_ = cur->can_write_;
+                        right->node_ = cur->node_;
+                        if (right->node_)
+                            __sync_add_and_fetch(&right->node_->refcount_, 1);
+                        right->next_ = cur->next_;
+                        cur->next_ = right;
+                    }
+                    cur->aligned_len_ = left_span;
+                    if (cur->file_len_ > left_span)
+                        cur->file_len_ = left_span;
+                    pp = &cur->next_;
+                    continue;
+                }
+                if (cur->vaddr_ < q_start)
+                {
+                    u64 left_span = q_start - cur->vaddr_;
+                    cur->aligned_len_ = left_span;
+                    if (cur->file_len_ > left_span)
+                        cur->file_len_ = left_span;
+                    pp = &cur->next_;
+                    continue;
+                }
+                u64 delta = q_end - cur->vaddr_;
+                cur->vaddr_ = q_end;
+                cur->aligned_len_ = cur_end - q_end;
+                cur->offset_ += (i64)delta;
+                cur->file_len_ = (cur->file_len_ > delta) ? (cur->file_len_ - delta) : 0ULL;
+            }
+            pp = &cur->next_;
         }
-        bool is_drop = is_clear_regions || (len != 0 && cur->vaddr_ >= q_start && (cur->vaddr_ + cur->aligned_len_) <= q_end);
-        if (is_drop)
+        spin_unlock_irqrestore(&mmap_shared_lock__, f);
+        for (int i = 0; i < nsnaps; i++)
         {
-            *pp = cur->next_;
-            cur->next_ = dropped;
-            dropped = cur;
-            continue;
+            flush_shared_snap_range(&snaps[i], pml4, q_start, q_end, is_force);
+            vfs__rel_node(snaps[i].node_);
         }
-        pp = &cur->next_;
-    }
-    spin_unlock_irqrestore(&mmap_shared_lock__, f);
-    for (int i = 0; i < nsnaps; i++)
-    {
-        flush_shared_snap_range(&snaps[i], pml4, q_start, q_end, is_force);
-        vfs__rel_node(snaps[i].node_);
-    }
-    while (dropped)
-    {
-        struct mmap_shared_region *nxt = dropped->next_;
-        if (dropped->node_)
-            vfs__rel_node(dropped->node_);
-        mfree_kern(dropped);
-        dropped = nxt;
+        while (dropped)
+        {
+            struct mmap_shared_region *nxt = dropped->next_;
+            if (dropped->node_)
+                vfs__rel_node(dropped->node_);
+            mfree_kern(dropped);
+            dropped = nxt;
+        }
+        if (!has_more)
+            break;
+        if (!is_clear_regions && !is_trim_regions)
+            skip += nsnaps;
     }
 }
 void mmap__flush_vm_range(struct task_vm *vm, u64 *pml4, u64 addr, u64 len, bool is_clear_regions)
 {
-    mmap__flush_vm_range_ex(vm, pml4, addr, len, is_clear_regions, false);
+    mmap__flush_vm_range_ex(vm, pml4, addr, len, is_clear_regions, false, len != 0);
 }
 void mmap__release_shared_regions(struct task_vm *vm)
 {
@@ -189,10 +254,10 @@ static void vma__free_list(struct vm_area *head)
     }
 }
 // locked: caller must hold vm->vm_lock__ ->
-static void vma__rm_range_locked(struct task_vm *vm, u64 start, u64 end, struct vm_area **out_dropped)
+static int vma__rm_range_locked(struct task_vm *vm, u64 start, u64 end, struct vm_area **out_dropped)
 {
     if (!vm || start >= end)
-        return;
+        return 0;
     struct vm_area **pp = &vm->vmas_;
     while (*pp)
     {
@@ -214,6 +279,8 @@ static void vma__rm_range_locked(struct task_vm *vm, u64 start, u64 end, struct 
             }
             else
             {
+                if (cur->file_node_)
+                    vfs__rel_node(cur->file_node_);
                 mfree_kern(cur);
             }
             continue;
@@ -221,37 +288,31 @@ static void vma__rm_range_locked(struct task_vm *vm, u64 start, u64 end, struct 
         if (cur->start_ < start && cur->end_ > end)
         {
             struct vm_area *right = (struct vm_area *)malloc_kern(sizeof(struct vm_area));
-            if (right)
-            {
-                u64 delta = end - cur->start_;
-                u64 left_span = start - cur->start_;
-                right->start_ = end;
-                right->end_ = cur->end_;
-                right->prot_ = cur->prot_;
-                right->flags_ = cur->flags_;
-                right->file_node_ = cur->file_node_;
-                if (right->file_node_)
-                {
-                    __sync_add_and_fetch(&right->file_node_->refcount_, 1);
-                    right->file_off_ = cur->file_off_ + delta;
-                    right->file_len_ = (cur->file_len_ > delta) ? (cur->file_len_ - delta) : 0ULL;
-                    if (cur->file_len_ > left_span)
-                        cur->file_len_ = left_span;
-                }
-                else
-                {
-                    right->file_off_ = 0;
-                    right->file_len_ = 0;
-                }
-                right->next_ = cur->next_;
-                cur->end_ = start;
-                cur->next_ = right;
-                break;
-            }
+            if (!right)
+                return -err_nomem;
+            u64 delta = end - cur->start_;
             u64 left_span = start - cur->start_;
+            right->start_ = end;
+            right->end_ = cur->end_;
+            right->prot_ = cur->prot_;
+            right->flags_ = cur->flags_;
+            right->file_node_ = cur->file_node_;
+            if (right->file_node_)
+            {
+                __sync_add_and_fetch(&right->file_node_->refcount_, 1);
+                right->file_off_ = cur->file_off_ + delta;
+                right->file_len_ = (cur->file_len_ > delta) ? (cur->file_len_ - delta) : 0ULL;
+                if (cur->file_len_ > left_span)
+                    cur->file_len_ = left_span;
+            }
+            else
+            {
+                right->file_off_ = 0;
+                right->file_len_ = 0;
+            }
+            right->next_ = cur->next_;
             cur->end_ = start;
-            if (cur->file_node_ && cur->file_len_ > left_span)
-                cur->file_len_ = left_span;
+            cur->next_ = right;
             break;
         }
         if (cur->start_ < start)
@@ -275,6 +336,7 @@ static void vma__rm_range_locked(struct task_vm *vm, u64 start, u64 end, struct 
         }
     }
     vma__sync_high_locked(vm);
+    return 0;
 }
 // locked: caller must hold vm->vm_lock__ ->
 static int vma__ins_file_locked(struct task_vm *vm, u64 start, u64 end, u32 prot, u32 flags, struct vfs_node *file_node, u64 file_off, u64 file_len, struct vm_area **out_dropped)
@@ -284,7 +346,12 @@ static int vma__ins_file_locked(struct task_vm *vm, u64 start, u64 end, u32 prot
     struct vm_area *node = (struct vm_area *)malloc_kern(sizeof(struct vm_area));
     if (!node)
         return -err_nomem;
-    vma__rm_range_locked(vm, start, end, out_dropped);
+    int rm_rc = vma__rm_range_locked(vm, start, end, out_dropped);
+    if (rm_rc != 0)
+    {
+        mfree_kern(node);
+        return rm_rc;
+    }
     node->start_ = start;
     node->end_ = end;
     node->prot_ = prot;
@@ -388,9 +455,7 @@ bool mmap__try_fault_vma(struct task_vm *vm, u64 *pml4, u64 fault_addr, bool is_
     spin_unlock_irqrestore(&vm->vm_lock__, f);
     if (!(flags_vma & (VMA_FLAG_LAZY_ANON | VMA_FLAG_LAZY_FILE)))
         return false;
-    if ((prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) == 0 ||
-        (is_write && !(prot & PROT_WRITE)) ||
-        (is_exec && !(prot & PROT_EXEC)))
+    if ((prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) == 0 || (is_write && !(prot & PROT_WRITE)) || (is_exec && !(prot & PROT_EXEC)))
     {
         if (fnode)
             vfs__rel_node(fnode);
@@ -633,8 +698,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         file_node = vfs__get_fd(kargs.fd_);
         if (!file_node)
             return (u64)-err_badf;
-        if ((file_node->flags_ & 3U) == O_WRONLY ||
-            (!file_node->read_ && !file_node->mmap_phys_))
+        if ((file_node->flags_ & 3U) == O_WRONLY || (!file_node->read_ && !file_node->mmap_phys_))
         {
             vfs__rel_node(file_node);
             return (u64)-err_acces;
@@ -679,8 +743,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         if (kargs.flags_ & MAP_FIXED)
         {
             vaddr = (u64)kargs.addr_;
-            if (vaddr < MMAP_MIN_ADDR || vaddr > MMAP_MAX_ADDR - aligned_len ||
-                (vaddr & 0xFFFULL) != 0)
+            if (vaddr < MMAP_MIN_ADDR || vaddr > MMAP_MAX_ADDR - aligned_len || (vaddr & 0xFFFULL) != 0)
             {
                 spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
                 if (file_node)
@@ -721,8 +784,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         if (kargs.flags_ & MAP_FIXED)
         {
             vaddr = (u64)kargs.addr_;
-            if (vaddr < MMAP_MIN_ADDR || vaddr > MMAP_MAX_ADDR - aligned_len ||
-                (vaddr & 0xFFFULL) != 0)
+            if (vaddr < MMAP_MIN_ADDR || vaddr > MMAP_MAX_ADDR - aligned_len || (vaddr & 0xFFFULL) != 0)
             {
                 if (file_node)
                     vfs__rel_node(file_node);
@@ -755,7 +817,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         return vaddr;
     }
     bool allow_access = (kargs.prot_ & (PROT_READ | PROT_WRITE | PROT_EXEC)) != 0;
-    u64 vmm_flags = PAGE_PRESENT | (allow_access ? PAGE_USER : PAGE_PROT_NONE);
+    u64 vmm_flags = allow_access ? (PAGE_PRESENT | PAGE_USER) : PAGE_PROT_NONE;
     if (kargs.flags_ & MAP_SHARED)
         vmm_flags |= PAGE_SHARED;
     if (kargs.prot_ & PROT_WRITE)
@@ -882,28 +944,38 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         bool can_wr = ((file_node->flags_ & 3U) == O_RDWR) && (is_mmio_map || file_node->write_ != 0);
         struct mmap_shared_region *reg = (struct mmap_shared_region *)malloc_kern(sizeof(struct mmap_shared_region));
-        if (reg)
+        if (!reg)
         {
-            reg->vaddr_ = vaddr;
-            reg->aligned_len_ = aligned_len;
-            reg->file_len_ = kargs.length_;
-            reg->offset_ = kargs.offset_;
-            reg->can_write_ = can_wr;
-            if (!is_mmio_map && can_wr)
-            {
-                reg->node_ = file_node;
-                file_node = 0;
-            }
-            else
-            {
-                reg->node_ = 0;
-            }
-            irq_flags_t sf;
-            spin_lock_irqsave(&mmap_shared_lock__, &sf);
-            reg->next_ = cur_task->vm_->mmap_shared_;
-            cur_task->vm_->mmap_shared_ = reg;
-            spin_unlock_irqrestore(&mmap_shared_lock__, sf);
+            vmm__unmap_range((u64 *)cur_task->cr3_, vaddr, num_pages);
+            if (is_cached_shared)
+                page_cache__reap_unused();
+            struct vm_area *err_drop = 0;
+            spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+            vma__rm_range_locked(cur_task->vm_, vaddr, vaddr + aligned_len, &err_drop);
+            spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+            vma__free_list(err_drop);
+            vfs__rel_node(file_node);
+            return (u64)-err_nomem;
         }
+        reg->vaddr_ = vaddr;
+        reg->aligned_len_ = aligned_len;
+        reg->file_len_ = kargs.length_;
+        reg->offset_ = kargs.offset_;
+        reg->can_write_ = can_wr;
+        if (!is_mmio_map && can_wr)
+        {
+            reg->node_ = file_node;
+            file_node = 0;
+        }
+        else
+        {
+            reg->node_ = 0;
+        }
+        irq_flags_t sf;
+        spin_lock_irqsave(&mmap_shared_lock__, &sf);
+        reg->next_ = cur_task->vm_->mmap_shared_;
+        cur_task->vm_->mmap_shared_ = reg;
+        spin_unlock_irqrestore(&mmap_shared_lock__, sf);
     }
     if (file_node)
         vfs__rel_node(file_node);
@@ -927,17 +999,21 @@ u64 sys_munmap_handler(u64 arg1, u64 arg2, u64 arg3)
     if (cur_task->vm_)
     {
         mmap__flush_vm_range(cur_task->vm_, (u64 *)cur_task->cr3_, addr, aligned_len, false);
-        struct vm_area *dropped = 0;
         irq_flags_t vm_flags = 0;
         spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
         int mrc = tin_mem__on_munmap(cur_task->vm_, addr, aligned_len);
-        if (mrc == 0)
-            vma__rm_range_locked(cur_task->vm_, addr, addr + aligned_len, &dropped);
+        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+        if (mrc != 0)
+            return (u64)mrc;
+        vmm__unmap_range((u64 *)cur_task->cr3_, addr, num_pages);
+        struct vm_area *dropped = 0;
+        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
+        int rm_rc = vma__rm_range_locked(cur_task->vm_, addr, addr + aligned_len, &dropped);
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
         if (dropped)
             vma__free_list(dropped);
-        if (mrc != 0)
-            return (u64)mrc;
+        page_cache__reap_unused();
+        return (u64)rm_rc;
     }
     vmm__unmap_range((u64 *)cur_task->cr3_, addr, num_pages);
     page_cache__reap_unused();
@@ -955,7 +1031,7 @@ u64 sys_msync_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!cur_task || !cur_task->cr3_)
         return (u64)-err_inval;
     if (cur_task->vm_)
-        mmap__flush_vm_range_ex(cur_task->vm_, (u64 *)cur_task->cr3_, addr, length, false, true);
+        mmap__flush_vm_range_ex(cur_task->vm_, (u64 *)cur_task->cr3_, addr, length, false, true, false);
     vfs__sync();
     return 0;
 }
