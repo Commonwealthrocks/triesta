@@ -1,5 +1,5 @@
 // elf.h
-// last updated: 09/12/2026
+// last updated: 13/12/2026
 #pragma once
 #include "types.h"
 #define EI_NIDENT 16
@@ -152,5 +152,7 @@ void elf__exec_cache_inval_dev(u32 dev);
 void elf__dyn_cache_inval_path(const char *path);
 void elf__dyn_cache_inval_ino(u32 dev, u32 ino);
 void elf__dyn_cache_inval_dev(u32 dev);
+void posix__hash_cache_inval_ino(u32 dev, u32 ino);
+void posix__hash_cache_inval_dev(u32 dev);
 
 // end
