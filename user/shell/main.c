@@ -12,10 +12,10 @@ static const char *main__basename(const char *p)
     const char *s = strrchr(p, '/');
     return s ? (s + 1) : p;
 }
-static bool is_line_continued(const char *line)
+static int check_line_cont_mode(const char *line)
 {
     if (!line || !line[0])
-        return false;
+        return 0;
     char q = 0;
     usize len = strlen(line);
     usize i = 0;
@@ -24,7 +24,7 @@ static bool is_line_continued(const char *line)
         if (q != '\'' && line[i] == '\\')
         {
             if (i + 1 == len)
-                return true;
+                return 1;
             i += 2;
             continue;
         }
@@ -37,7 +37,7 @@ static bool is_line_continued(const char *line)
         }
         i++;
     }
-    return false;
+    return (q != 0) ? 2 : 0;
 }
 static bool scan_heredoc_delim(const char *line, char *out_delim, usize cap, bool *out_strip_tabs)
 {
@@ -378,20 +378,25 @@ int main(int argc, char **argv)
         printf("\033[32m%s>\033[0m ", prompt_buf);
         fflush(stdout);
         shell__readline(input, SHELL_LINE_MAX, prompt_buf);
-        while (is_line_continued(input))
+        int cont_mode = 0;
+        while ((cont_mode = check_line_cont_mode(input)) != 0)
         {
             usize cur_len = strlen(input);
-            if (cur_len > 0)
+            if (cont_mode == 1 && cur_len > 0)
                 input[--cur_len] = '\0';
-            if (cur_len + 2 >= SHELL_LINE_MAX)
+            if (cur_len + 4 >= SHELL_LINE_MAX)
                 break;
             char *cont = (char *)malloc(SHELL_LINE_MAX - cur_len);
             if (!cont)
                 break;
             printf("> ");
             fflush(stdout);
-            shell__readline(cont, (int)(SHELL_LINE_MAX - cur_len), "");
-            snprintf(input + cur_len, SHELL_LINE_MAX - cur_len, "%s", cont);
+            cont[0] = '\0';
+            shell__readline(cont, (int)(SHELL_LINE_MAX - cur_len - 2), "");
+            if (cont_mode == 2)
+                snprintf(input + cur_len, SHELL_LINE_MAX - cur_len, "\n%s", cont);
+            else
+                snprintf(input + cur_len, SHELL_LINE_MAX - cur_len, "%s", cont);
             free(cont);
         }
         char *exp_buf = (char *)malloc(SHELL_LINE_MAX);
