@@ -1,5 +1,5 @@
 // cp.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,14 +66,20 @@ static int copy_file(const char *src, const char *dst, bool is_verbose)
         cmd__info_line("cp", "copied '%s' -> '%s' (%d bytes)", src, dst, total_copied);
     return total_copied;
 }
+static struct cmd_dir_guard cp_guard__;
+static u32 cp_dst_root_dev__ = 0;
+static u32 cp_dst_root_ino__ = 0;
 static int copy_entry(const char *src, const char *dst, bool is_recursive, bool is_verbose)
 {
     struct stat st;
-    if (stat(src, &st) != 0)
+    int sres = (cp_guard__.depth_ > 0) ? lstat(src, &st) : stat(src, &st);
+    if (sres != 0)
     {
         cmd__err_errno_line("cp", errno, "cannot stat '%s'", src);
         return 1;
     }
+    if (cp_guard__.depth_ > 0 && S_ISLNK(st.mode))
+        return 0;
     if (!st.is_dir)
         return (copy_file(src, dst, is_verbose) >= 0) ? 0 : 1;
     if (!is_recursive)
@@ -81,12 +87,38 @@ static int copy_entry(const char *src, const char *dst, bool is_recursive, bool 
         cmd__err_line("cp", "omitting directory '%s' (use -r or /s for recursive copy)", src);
         return 1;
     }
+    if (cp_guard__.depth_ > 0 && cp_dst_root_ino__ != 0 &&
+        st.st_dev == cp_dst_root_dev__ && st.st_ino == cp_dst_root_ino__)
+    {
+        cmd__err_line("cp", "cannot copy directory '%s' into itself '%s'", src, dst);
+        return 1;
+    }
+    if (!cmd__walk_enter(&cp_guard__, src, cp_guard__.depth_ == 0))
+        return 0;
     if (stat(dst, &st) == 0)
     {
         if (!st.is_dir)
         {
             cmd__err_line("cp", "cannot overwrite non-directory '%s' with directory '%s'", dst, src);
+            cmd__walk_leave(&cp_guard__);
             return 1;
+        }
+        if (cp_guard__.depth_ == 1)
+        {
+            cp_dst_root_dev__ = st.st_dev;
+            cp_dst_root_ino__ = st.st_ino;
+        }
+        if (st.st_dev != 0 && st.st_ino != 0)
+        {
+            for (int i = 0; i < cp_guard__.depth_; i++)
+            {
+                if (cp_guard__.dev_[i] == st.st_dev && cp_guard__.ino_[i] == st.st_ino)
+                {
+                    cmd__err_line("cp", "cannot copy directory '%s' into itself '%s'", src, dst);
+                    cmd__walk_leave(&cp_guard__);
+                    return 1;
+                }
+            }
         }
     }
     else
@@ -94,21 +126,34 @@ static int copy_entry(const char *src, const char *dst, bool is_recursive, bool 
         if (mkdir(dst, 0755) != 0)
         {
             cmd__err_errno_line("cp", errno, "failed to create directory '%s'", dst);
+            cmd__walk_leave(&cp_guard__);
             return 1;
+        }
+        if (cp_guard__.depth_ == 1 && stat(dst, &st) == 0)
+        {
+            cp_dst_root_dev__ = st.st_dev;
+            cp_dst_root_ino__ = st.st_ino;
         }
         if (is_verbose)
             cmd__info_line("cp", "created directory '%s'", dst);
+    }
+    if (cmd__is_drives_root_dir(src))
+    {
+        cmd__walk_leave(&cp_guard__);
+        return 0;
     }
     struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
     if (!entries)
     {
         cmd__err_errno_line("cp", ENOMEM, "failed to allocate directory buffer for '%s'", src);
+        cmd__walk_leave(&cp_guard__);
         return 1;
     }
     int count = triesta_readdir(src, entries, 1024);
     if (count < 0)
     {
         free(entries);
+        cmd__walk_leave(&cp_guard__);
         cmd__err_errno_line("cp", errno, "failed to read directory '%s'", src);
         return 1;
     }
@@ -125,6 +170,7 @@ static int copy_entry(const char *src, const char *dst, bool is_recursive, bool 
             errs++;
     }
     free(entries);
+    cmd__walk_leave(&cp_guard__);
     return errs > 0 ? 1 : 0;
 }
 static const char *fetch_basename(const char *path)
