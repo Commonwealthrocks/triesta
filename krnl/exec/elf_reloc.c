@@ -1,9 +1,9 @@
 // elf_reloc.c
-// last updated: 04/12/2026
+// last updated: 13/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
-static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *rela, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, char *sname_scratch, const char *ctx_tag)
+static int elf_apply_one_rela(u64 *pml4, u64 obj_base, u64 obj_end, u64 exec_tls_sz, const struct elf64_rela *rela, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, char *sname_scratch, const char *ctx_tag)
 {
     u32 type = (u32)ELF64_R_TYPE(rela->r_info_);
     u32 sym_idx = (u32)ELF64_R_SYM(rela->r_info_);
@@ -12,7 +12,10 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *
     if (rela->r_offset_ > ELF_USER_VADDR_MAX - obj_base)
         return -err_noexec;
     u64 dest_vaddr = obj_base + rela->r_offset_;
-    if (!is_elf_user_range_valid(dest_vaddr, 8))
+    u64 rel_sz = (type == R_X86_64_32 || type == R_X86_64_32S || type == R_X86_64_PC32) ? 4ULL : ((type == R_X86_64_COPY) ? 1ULL : 8ULL);
+    if (!is_elf_user_range_valid(dest_vaddr, rel_sz))
+        return -err_noexec;
+    if (obj_end > obj_base && (dest_vaddr < obj_base || rel_sz > obj_end - obj_base || dest_vaddr > obj_end - rel_sz))
         return -err_noexec;
     if (type == R_X86_64_RELATIVE)
     {
@@ -81,6 +84,8 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *
     if (type == R_X86_64_COPY)
     {
         u64 copy_size = sym.st_size_ ? sym.st_size_ : 8;
+        if (obj_end > obj_base && (copy_size > obj_end - obj_base || dest_vaddr > obj_end - copy_size))
+            return -err_noexec;
         if (sym_addr &&
             is_elf_user_range_valid(dest_vaddr, copy_size) &&
             is_elf_user_range_valid(sym_addr, copy_size))
@@ -137,7 +142,7 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *
         }
         else if (type == R_X86_64_TPOFF64)
         {
-            u64 blk_sz = (all_libs && num_libs > 0) ? all_libs[0].tls_block_sz_ : 0ULL;
+            u64 blk_sz = exec_tls_sz;
             i64 tp_off = (i64)sym.st_value_ + rela->r_addend_ - (i64)blk_sz;
             u64 val = (u64)tp_off;
             return elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
@@ -145,7 +150,7 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *
     }
     return 0;
 }
-int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz, u64 ent_sz, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const u8 *cached_rela, u64 cached_rela_sz, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, const char *ctx_tag)
+int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 obj_end, u64 exec_tls_sz, u64 rela_vaddr, u64 total_sz, u64 ent_sz, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const u8 *cached_rela, u64 cached_rela_sz, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, const char *ctx_tag)
 {
     if ((!rela_vaddr && !cached_rela) || !total_sz)
         return 0;
@@ -170,7 +175,7 @@ int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz,
         {
             const struct elf64_rela *rela =
                 (const struct elf64_rela *)(cached_rela + (i * ent_sz));
-            int r = elf_apply_one_rela(pml4, obj_base, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+            int r = elf_apply_one_rela(pml4, obj_base, obj_end, exec_tls_sz, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
             if (r != 0 && first_err == 0)
                 first_err = r;
         }
@@ -204,7 +209,7 @@ int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz,
             {
                 const struct elf64_rela *rela =
                     (const struct elf64_rela *)(batch_buf + (b * ent_sz));
-                int r = elf_apply_one_rela(pml4, obj_base, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+                int r = elf_apply_one_rela(pml4, obj_base, obj_end, exec_tls_sz, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
                 if (r != 0 && first_err == 0)
                     first_err = r;
             }
@@ -223,7 +228,7 @@ int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz,
                     first_err = -err_noexec;
                 break;
             }
-            int r = elf_apply_one_rela(pml4, obj_base, &rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+            int r = elf_apply_one_rela(pml4, obj_base, obj_end, exec_tls_sz, &rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
             if (r != 0 && first_err == 0)
                 first_err = r;
         }
@@ -232,26 +237,31 @@ int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz,
         mfree_kern(sname_scratch);
     return first_err;
 }
+static inline u64 elf_reloc_bias_addr(u64 base, u64 off)
+{
+    if (!off || off > ELF_USER_VADDR_MAX - base)
+        return 0;
+    return base + off;
+}
 int elf__reloc_shared_lib(u64 *pml4, const struct loaded_shared_lib *lib, const struct dyn_sym_cache *obj_cache, const struct shared_lib_cache_entry *cached_entry, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs)
 {
+    u64 exec_tls_sz = (all_libs && num_libs > 0) ? all_libs[0].tls_block_sz_ : 0ULL;
+    u64 symtab = elf_reloc_bias_addr(lib->base_vaddr_, lib->dt_symtab_);
+    u64 strtab = elf_reloc_bias_addr(lib->base_vaddr_, lib->dt_strtab_);
     int r1 = elf__apply_rela_table(
-        pml4, lib->base_vaddr_,
-        lib->dt_rela_ ? (lib->base_vaddr_ + lib->dt_rela_) : 0,
+        pml4, lib->base_vaddr_, lib->end_vaddr_, exec_tls_sz,
+        elf_reloc_bias_addr(lib->base_vaddr_, lib->dt_rela_),
         lib->dt_relasz_, lib->dt_relaent_,
-        lib->dt_symtab_ ? (lib->base_vaddr_ + lib->dt_symtab_) : 0,
-        lib->dt_syment_,
-        lib->dt_strtab_ ? (lib->base_vaddr_ + lib->dt_strtab_) : 0,
+        symtab, lib->dt_syment_, strtab,
         lib->dt_strsz_, obj_cache,
         cached_entry ? cached_entry->rela_buf_ : 0,
         cached_entry ? cached_entry->rela_sz_ : 0,
         all_libs, lib_caches, num_libs, lib->name_);
     int r2 = elf__apply_rela_table(
-        pml4, lib->base_vaddr_,
-        lib->dt_jmprel_ ? (lib->base_vaddr_ + lib->dt_jmprel_) : 0,
+        pml4, lib->base_vaddr_, lib->end_vaddr_, exec_tls_sz,
+        elf_reloc_bias_addr(lib->base_vaddr_, lib->dt_jmprel_),
         lib->dt_pltrelsz_, sizeof(struct elf64_rela),
-        lib->dt_symtab_ ? (lib->base_vaddr_ + lib->dt_symtab_) : 0,
-        lib->dt_syment_,
-        lib->dt_strtab_ ? (lib->base_vaddr_ + lib->dt_strtab_) : 0,
+        symtab, lib->dt_syment_, strtab,
         lib->dt_strsz_, obj_cache,
         cached_entry ? cached_entry->jmprel_buf_ : 0,
         cached_entry ? cached_entry->jmprel_sz_ : 0,
@@ -262,7 +272,7 @@ void elf__fetch_obj_init(u64 *pml4, u64 base, u64 dt_init, u64 dt_init_array, u6
 {
     if (!out)
         return;
-    if (dt_init && out->num_inits_ < MAX_INIT_FINI_FNS)
+    if (dt_init && dt_init <= ELF_USER_VADDR_MAX - base && out->num_inits_ < MAX_INIT_FINI_FNS)
         out->init_fns_[out->num_inits_++] = base + dt_init;
     if (dt_init_array && dt_init_arraysz >= 8)
     {
@@ -303,7 +313,7 @@ void elf__fetch_obj_fini(u64 *pml4, u64 base, u64 dt_fini, u64 dt_fini_array, u6
                 out->fini_fns_[out->num_finis_++] = fn;
         }
     }
-    if (dt_fini && out->num_finis_ < MAX_INIT_FINI_FNS)
+    if (dt_fini && dt_fini <= ELF_USER_VADDR_MAX - base && out->num_finis_ < MAX_INIT_FINI_FNS)
         out->fini_fns_[out->num_finis_++] = base + dt_fini;
 }
 void elf__parse_dyn_entries(const struct elf64_dyn *dyns, int num_dyn, struct loaded_shared_lib *out_lib, u64 *out_needed_offsets, int *out_num_needed, bool *out_has_textrel)
