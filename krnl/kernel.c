@@ -1,8 +1,7 @@
 // kernel.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
-#include "fs/fat32.h"
 #include "mm/pmm.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
@@ -100,6 +99,7 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     extern void custody__init(void);
     custody__init();
     int fs_ok = -1;
+    extern struct vfs_fs_ops ext4_fs_ops__;
     extern struct vfs_fs_ops ext2_fs_ops__;
     extern struct vfs_fs_ops fat32_fs_ops__;
     extern struct vfs_fs_ops proc_fs_ops__;
@@ -111,10 +111,10 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     {
         const struct blk_dev *bd = blk__fetch_dev(d);
         if (bd && bd->is_part_ && bd->is_triesta_root_ && !bd->is_efi_esp_ &&
-            vfs__mount("/", d, &ext2_fs_ops__) == 0)
+            (vfs__mount("/", d, &ext4_fs_ops__) == 0 || vfs__mount("/", d, &ext2_fs_ops__) == 0))
         {
             fs_ok = 0;
-            serial__puts("kernel: mounted ext2 on / (");
+            serial__puts("kernel: mounted rootfs on / (");
             serial__puts(bd->name_);
             serial__puts(")\n");
         }
@@ -123,28 +123,28 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     {
         const struct blk_dev *bd = blk__fetch_dev(d);
         if (bd && bd->is_part_ && !bd->is_efi_esp_ &&
-            vfs__mount("/", d, &ext2_fs_ops__) == 0)
+            (vfs__mount("/", d, &ext4_fs_ops__) == 0 || vfs__mount("/", d, &ext2_fs_ops__) == 0))
         {
             fs_ok = 0;
-            serial__puts("kernel: mounted ext2 on / (");
+            serial__puts("kernel: mounted rootfs on / (");
             serial__puts(bd->name_);
             serial__puts(")\n");
         }
     }
     if (fs_ok != 0 && blk__fetch_dev(1) && !blk__fetch_dev(1)->is_efi_esp_ &&
-        vfs__mount("/", 1, &ext2_fs_ops__) == 0)
+        (vfs__mount("/", 1, &ext4_fs_ops__) == 0 || vfs__mount("/", 1, &ext2_fs_ops__) == 0))
     {
         fs_ok = 0;
-        serial__puts("kernel: mounted ext2 on / (drive 1)\n");
+        serial__puts("kernel: mounted rootfs on / (drive 1)\n");
     }
     for (int d = 0; d < BLKDEV_MAX && fs_ok != 0; d++)
     {
         const struct blk_dev *bd = blk__fetch_dev(d);
         if (bd && !bd->is_part_ && !bd->is_efi_esp_ &&
-            vfs__mount("/", d, &ext2_fs_ops__) == 0)
+            (vfs__mount("/", d, &ext4_fs_ops__) == 0 || vfs__mount("/", d, &ext2_fs_ops__) == 0))
         {
             fs_ok = 0;
-            serial__puts("kernel: mounted ext2 on / (");
+            serial__puts("kernel: mounted rootfs on / (");
             serial__puts(bd->name_);
             serial__puts(")\n");
         }
