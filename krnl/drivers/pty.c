@@ -138,6 +138,12 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
             return -err_fault;
         }
         pty->term_ = *(struct termios *)arg;
+        if ((pty->term_.c_iflag & IXON) == 0 && pty->is_output_paused_)
+        {
+            pty->is_output_paused_ = false;
+            wq__wake_all(&pty->slave_wait_);
+            wq__wake_all(&pty->master_wait_);
+        }
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
     case TCXONC:

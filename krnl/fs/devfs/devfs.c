@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 17/12/2026
+// last updated: 20/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -648,6 +648,15 @@ static int dev__node_ioctl(struct vfs_node *node, u64 req, void *arg)
         int sel = (int)(u64)arg;
         if (sel == TCIFLUSH || sel == TCIOFLUSH)
             console__flush_input();
+        return 0;
+    }
+    if (req == TCXONC)
+    {
+        int act = (int)(u64)arg;
+        if (act == 0)
+            console__set_output_paused(true);
+        else if (act == 1)
+            console__set_output_paused(false);
         return 0;
     }
     if (req == FIONREAD)
