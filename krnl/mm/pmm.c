@@ -6,7 +6,7 @@
 #include "core/serial.h"
 #include "dlib/string.h"
 static u8 *pmm_bitmap__ = 0;
-static u16 *pmm_refcnt__ = 0;
+static u32 *pmm_refcnt__ = 0;
 static u64 pmm_total_pages__ = 0;
 static u64 pmm_usable_mem__ = 0;
 static u64 pmm_last_page__ = 0;
@@ -53,7 +53,7 @@ void pmm__init(void)
     }
     pmm_total_pages__ = max_addr / PAGE_SIZE;
     u64 bitmap_size = (pmm_total_pages__ + 7) / 8;
-    u64 refcnt_bytes = pmm_total_pages__ * sizeof(u16);
+    u64 refcnt_bytes = pmm_total_pages__ * sizeof(u32);
     extern char kernel_end[];
     u64 kernel_end_addr = (u64)kernel_end;
     u64 bitmap_addr = (kernel_end_addr + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
@@ -61,7 +61,7 @@ void pmm__init(void)
         bitmap_addr = 0x200000ULL;
     pmm_bitmap__ = (u8 *)bitmap_addr;
     u64 refcnt_addr = (bitmap_addr + bitmap_size + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
-    pmm_refcnt__ = (u16 *)refcnt_addr;
+    pmm_refcnt__ = (u32 *)refcnt_addr;
     u64 meta_end = (refcnt_addr + refcnt_bytes + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
     for (u64 i = 0; i < bitmap_size; i++)
         pmm_bitmap__[i] = 0xFF;
@@ -180,17 +180,17 @@ void pmm__inc_ref(u64 paddr)
     u64 page = paddr / PAGE_SIZE;
     if (page >= pmm_prot_pages__ && page < pmm_total_pages__ && is_pmm_bit_set(page))
     {
-        if (pmm_refcnt__[page] < 0xFFFFU)
+        if (pmm_refcnt__[page] < 0xFFFFFFFFU)
             pmm_refcnt__[page]++;
     }
     spin_unlock_irqrestore(&pmm_lock__, flags);
 }
-u16 pmm__dec_ref(u64 paddr)
+u32 pmm__dec_ref(u64 paddr)
 {
     irq_flags_t flags;
     spin_lock_irqsave(&pmm_lock__, &flags);
     u64 page = paddr / PAGE_SIZE;
-    u16 ret = 0;
+    u32 ret = 0;
     if (page >= pmm_prot_pages__ && page < pmm_total_pages__ && is_pmm_bit_set(page) && pmm_refcnt__[page] > 0)
     {
         ret = --pmm_refcnt__[page];
@@ -203,7 +203,7 @@ u16 pmm__dec_ref(u64 paddr)
     spin_unlock_irqrestore(&pmm_lock__, flags);
     return ret;
 }
-u16 pmm__fetch_ref(u64 paddr)
+u32 pmm__fetch_ref(u64 paddr)
 {
     u64 page = paddr / PAGE_SIZE;
     if (page < pmm_total_pages__)
