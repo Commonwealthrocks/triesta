@@ -1,5 +1,5 @@
 // io.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -1156,13 +1156,15 @@ struct triesta_utimbuf
 };
 u64 sys_utime_handler(u64 arg1, u64 arg2, u64 arg3)
 {
-    (void)arg3;
+    if ((arg3 & ~0x100ULL) != 0)
+        return (u64)-err_inval;
+    bool is_follow = ((arg3 & 0x100ULL) == 0);
     char *kpath = 0;
     isize plen = io_copy_user_path(arg1, &kpath);
     if (plen < 0)
         return (u64)plen;
     int uerr = -err_acces;
-    if (!is_io_unveil_ok(kpath, true, UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(kpath, is_follow, UNVEIL_WRITE, &uerr))
     {
         vfs__path_free(kpath);
         return (u64)uerr;
@@ -1180,7 +1182,7 @@ u64 sys_utime_handler(u64 arg1, u64 arg2, u64 arg3)
         at = (kt.actime_ <= 0) ? 0U : ((kt.actime_ > 0xFFFFFFFFLL) ? 0xFFFFFFFFU : (u32)kt.actime_);
         mt = (kt.modtime_ <= 0) ? 0U : ((kt.modtime_ > 0xFFFFFFFFLL) ? 0xFFFFFFFFU : (u32)kt.modtime_);
     }
-    int res = vfs__utime(kpath, at, mt);
+    int res = vfs__utime_ex(kpath, at, mt, is_follow);
     vfs__path_free(kpath);
     return (u64)res;
 }
