@@ -1,5 +1,5 @@
 // blkdev.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "blkdev.h"
 #include "ata.h"
 #include "core/lock.h"
@@ -33,14 +33,36 @@ static int part__read(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig)
     struct blk_part_ctx *p = (struct blk_part_ctx *)ctx;
     if (!p || !buf || lba + (u64)cnt < lba || lba + (u64)cnt > p->sect_cnt_)
         return -err_inval;
-    return blk__read_sects(p->parent_drive_, p->start_lba_ + lba, (u8)cnt, buf, is_contig);
+    u32 done = 0;
+    while (done < cnt)
+    {
+        u32 chunk = cnt - done;
+        if (chunk > 255U)
+            chunk = 255U;
+        int res = blk__read_sects(p->parent_drive_, p->start_lba_ + lba + done, (u8)chunk, buf + ((u64)done * 512ULL), is_contig);
+        if (res != 0)
+            return res;
+        done += chunk;
+    }
+    return 0;
 }
 static int part__write(void *ctx, u64 lba, u32 cnt, const u8 *buf)
 {
     struct blk_part_ctx *p = (struct blk_part_ctx *)ctx;
     if (!p || !buf || lba + (u64)cnt < lba || lba + (u64)cnt > p->sect_cnt_)
         return -err_inval;
-    return blk__write_sects(p->parent_drive_, p->start_lba_ + lba, (u8)cnt, buf);
+    u32 done = 0;
+    while (done < cnt)
+    {
+        u32 chunk = cnt - done;
+        if (chunk > 255U)
+            chunk = 255U;
+        int res = blk__write_sects(p->parent_drive_, p->start_lba_ + lba + done, (u8)chunk, buf + ((u64)done * 512ULL));
+        if (res != 0)
+            return res;
+        done += chunk;
+    }
+    return 0;
 }
 static void part__flush(void *ctx)
 {
