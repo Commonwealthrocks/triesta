@@ -1,5 +1,5 @@
 ;; isr.asm
-;; last updated: 20/11/2026
+;; last updated: 25/11/2026
 [bits 64]
 section .text
 global isr32
@@ -289,13 +289,15 @@ isr254:
     push r9
     push r10
     push r11
+    push rbp
     mov rax, cr3
     mov cr3, rax
-    mov rdi, rsp
+    mov rbp, rsp
     and rsp, 0xFFFFFFFFFFFFFFF0
     sub rsp, 32
     call smp__tlb_ack
-    mov rsp, rdi
+    mov rsp, rbp
+    pop rbp
     pop r11
     pop r10
     pop r9
