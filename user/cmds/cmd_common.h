@@ -1,8 +1,11 @@
 // cmd_common.h
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #pragma once
+#include <fcntl.h>
 #include <ini.h>
+#include <poll.h>
 #include <pwd.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -319,6 +322,12 @@ static inline int cmd__read_password(char *out_buf, usize max_len)
         if (uc == '\033')
         {
             u8 next = 0;
+            if (has_tty)
+            {
+                struct pollfd pfd = {0, POLLIN, 0};
+                if (poll(&pfd, 1, 25) <= 0 || !(pfd.revents & POLLIN))
+                    continue;
+            }
             if (read(0, &next, 1) > 0)
             {
                 if (next == '[')
@@ -326,6 +335,12 @@ static inline int cmd__read_password(char *out_buf, usize max_len)
                     while (true)
                     {
                         u8 ch = 0;
+                        if (has_tty)
+                        {
+                            struct pollfd pfd = {0, POLLIN, 0};
+                            if (poll(&pfd, 1, 25) <= 0 || !(pfd.revents & POLLIN))
+                                break;
+                        }
                         if (read(0, &ch, 1) <= 0)
                         {
                             break;
@@ -339,6 +354,12 @@ static inline int cmd__read_password(char *out_buf, usize max_len)
                 else if (next == 'O')
                 {
                     u8 ch = 0;
+                    if (has_tty)
+                    {
+                        struct pollfd pfd = {0, POLLIN, 0};
+                        if (poll(&pfd, 1, 25) <= 0 || !(pfd.revents & POLLIN))
+                            continue;
+                    }
                     read(0, &ch, 1);
                 }
             }
@@ -595,6 +616,52 @@ static inline void cmd__walk_leave(struct cmd_dir_guard *g)
 {
     if (g && g->depth_ > 0)
         g->depth_--;
+}
+static inline int cmd__request_power_state(bool is_reboot)
+{
+    if (geteuid() != 0)
+    {
+        errno = EPERM;
+        return -1;
+    }
+    int my_pid = getpid();
+    char reply_path[96];
+    snprintf(reply_path, sizeof(reply_path), "/System/IPC/asi.reply.%d", my_pid);
+    unlink(reply_path);
+    int fd = open("/System/IPC/asi.ctrl", O_WRONLY | O_APPEND, 0600);
+    if (fd >= 0)
+    {
+        char msg[64];
+        int mlen = snprintf(msg, sizeof(msg), "%d:%s\n", my_pid, is_reboot ? "REBOOT" : "SHUTDOWN");
+        if (mlen > 0 && write(fd, msg, (usize)mlen) == mlen)
+        {
+            close(fd);
+            kill(1, SIGHUP);
+            bool got_ack = false;
+            for (int i = 0; i < 60; i++)
+            {
+                usleep(20000);
+                int rfd = open(reply_path, O_RDONLY);
+                if (rfd >= 0)
+                {
+                    close(rfd);
+                    unlink(reply_path);
+                    got_ack = true;
+                    break;
+                }
+            }
+            if (got_ack)
+            {
+                usleep(3500000);
+                return is_reboot ? reboot() : poweroff();
+            }
+        }
+        else
+        {
+            close(fd);
+        }
+    }
+    return is_reboot ? reboot() : poweroff();
 }
 
 // end
