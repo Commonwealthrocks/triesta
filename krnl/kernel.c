@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "mm/pmm.h"
@@ -99,6 +99,10 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     syscall__init();
     extern void kbd__init(void);
     kbd__init();
+    extern void pci__init_ecam(void);
+    pci__init_ecam();
+    extern void uacpi_bridge__init(void);
+    uacpi_bridge__init();
     extern void pci__init(void);
     pci__init();
     extern void bcache__init(void);
