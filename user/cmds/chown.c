@@ -1,5 +1,5 @@
 // chown.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -94,11 +94,11 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(arg, "/r") == 0 || strcmp(arg, "/R") == 0 || strcmp(arg, "/s") == 0 || strcmp(arg, "/S") == 0)
+        if (cmd__match_slash_ci(arg, "r") || cmd__match_slash_ci(arg, "s"))
             is_recursive = true;
-        else if (strcmp(arg, "/v") == 0 || strcmp(arg, "/V") == 0)
+        else if (cmd__match_slash_ci(arg, "v"))
             is_verbose = true;
-        else if (strcmp(arg, "/c") == 0)
+        else if (cmd__match_slash_ci(arg, "c"))
             is_changes = true;
         else if (arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
         {
