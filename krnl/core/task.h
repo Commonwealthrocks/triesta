@@ -1,5 +1,5 @@
 // task.h
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -13,6 +13,10 @@ enum task_state
     _task_waiting = 4
 };
 #define KSTACK_SIZE 32768
+#define TASK_MAX_FD 1024
+#define TASK_PATH_MAX 4096
+#define TASK_MAX_GROUPS 64
+#define TASK_MAX_UNVEIL 128
 struct vfs_node;
 struct hnd_table;
 struct tin_proc_obj;
@@ -46,8 +50,8 @@ struct task_vm
     u64 cr3_;
     u64 heap_end_;
     u64 mmap_end_;
-    struct vfs_node *fds_[256];
-    u8 fd_flags_[256];
+    struct vfs_node *fds_[TASK_MAX_FD];
+    u8 fd_flags_[TASK_MAX_FD];
     struct hnd_table *handles_;
     struct tin_vm_region *tin_regions_;
     struct mmap_shared_region *mmap_shared_;
@@ -56,8 +60,8 @@ struct task_vm
     bool is_unveil_active_;
     bool is_unveil_locked_;
     int unveil_count_;
-    char (*unveil_paths_)[256];
-    u32 unveil_perms_[16];
+    char **unveil_paths_;
+    u32 unveil_perms_[TASK_MAX_UNVEIL];
     bool is_exec_in_progress_;
     void (*sig_handlers_[32])(int);
     void (*sig_restorers_[32])(void);
@@ -80,12 +84,12 @@ struct task
     u64 cr3_;
     u64 heap_end_;
     char cmdline_[1024];
-    char exe_path_[256];
+    char exe_path_[TASK_PATH_MAX];
     int state_;
     u64 wake_tick_;
-    struct vfs_node *fds_[256];
-    u8 fd_flags_[256];
-    char cwd_[256];
+    struct vfs_node *fds_[TASK_MAX_FD];
+    u8 fd_flags_[TASK_MAX_FD];
+    char cwd_[TASK_PATH_MAX];
     int exit_code_;
     int exit_signal_;
     int uid_;
@@ -98,8 +102,8 @@ struct task
     int pgid_;
     int ctty_pty_id_;
     int ngroups_;
-    u32 groups_[16];
-    char root_dir_[256];
+    u32 groups_[TASK_MAX_GROUPS];
+    char root_dir_[TASK_PATH_MAX];
     char username_[32];
     bool is_posix_allowed_;
     u32 umask_;
@@ -122,8 +126,8 @@ struct task
     bool is_unveil_active_;
     bool is_unveil_locked_;
     int unveil_count_;
-    char (*unveil_paths_)[256];
-    u32 unveil_perms_[16];
+    char **unveil_paths_;
+    u32 unveil_perms_[TASK_MAX_UNVEIL];
     u8 fpu_state_[1024] __attribute__((aligned(64)));
     u64 user_fs_base_;
     u64 user_gs_base_;
