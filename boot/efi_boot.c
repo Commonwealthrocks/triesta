@@ -1,5 +1,5 @@
 // efi_boot.c
-// last updated: 15/12/2026
+// last updated: 25/12/2026
 #include "../krnl/types.h"
 #include "../krnl/mm/e820.h"
 #define EFIAPI __attribute__((ms_abi))
@@ -353,26 +353,33 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     {
         u32 best_mode = gop->mode_->mode_;
         bool has_best = is_gop_mode_usable(gop->mode_->info_);
-        for (u32 m = 0; m < gop->mode_->max_mode_; m++)
+        bool keep_native = false;
+        if (has_best && gop->mode_->info_->horiz_res_ >= 1024U && gop->mode_->info_->vert_res_ >= 768U &&
+            gop->mode_->info_->horiz_res_ <= 3840U && gop->mode_->info_->vert_res_ <= 2160U)
         {
-            u64 msz = 0;
-            struct efi_gop_mode_info *mi = 0;
-            if (gop->query_mode_(gop, m, &msz, &mi) != EFI_SUCCESS || !mi)
-                continue;
-            if (!is_gop_mode_usable(mi))
-                continue;
-            if (!has_best)
+            keep_native = true;
+        }
+        u64 best_pixels = 0;
+        if (!keep_native)
+        {
+            for (u32 m = 0; m < gop->mode_->max_mode_; m++)
             {
-                best_mode = m;
-                has_best = true;
+                u64 msz = 0;
+                struct efi_gop_mode_info *mi = 0;
+                if (gop->query_mode_(gop, m, &msz, &mi) != EFI_SUCCESS || !mi)
+                    continue;
+                if (!is_gop_mode_usable(mi))
+                    continue;
+                if (mi->horiz_res_ > 3840U || mi->vert_res_ > 2160U)
+                    continue;
+                u64 px = (u64)mi->horiz_res_ * (u64)mi->vert_res_;
+                if (!has_best || (px > best_pixels && mi->horiz_res_ <= 1920U && mi->vert_res_ <= 1080U))
+                {
+                    best_mode = m;
+                    best_pixels = px;
+                    has_best = true;
+                }
             }
-            if (mi->horiz_res_ == 1024U && mi->vert_res_ == 768U)
-            {
-                best_mode = m;
-                break;
-            }
-            if (mi->horiz_res_ == 1280U && mi->vert_res_ == 800U)
-                best_mode = m;
         }
         if (has_best && best_mode != gop->mode_->mode_)
             gop->set_mode_(gop, best_mode);
@@ -447,7 +454,6 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     if (!is_exited)
         return 1;
     __asm__ __volatile__("cli");
-    // build full e820 table while uefi cr3 still maps map_buf
     u32 ext_cnt = build_e820_into((const u8 *)map_buf, map_sz, desc_sz, (struct e820_entry *)ext_e820_buf, BOOT_E820_EXT_MAX);
     efi_zero((void *)0x1000ULL, 0x6000ULL);
     volatile u64 *pml4 = (volatile u64 *)0x1000ULL;
@@ -460,7 +466,6 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     volatile u64 *pd = (volatile u64 *)0x3000ULL;
     for (u64 i = 0; i < 2048ULL; i++)
         pd[i] = (i * 0x200000ULL) | 0x83ULL;
-    // keep current rip and rsp mapped across cr3 switch if >= 4 gib
     u64 cur_rip = 0;
     u64 cur_rsp = 0;
     __asm__ __volatile__("leaq (%%rip), %0" : "=r"(cur_rip));
