@@ -1,0 +1,9 @@
+## .gitattributes
+## last updated: 24/11/2026
+* text=auto eol=lf
+*.ext2 binary
+*.img binary
+*.bin binary
+*.o binary
+
+## end
