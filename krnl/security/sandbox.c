@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 02/12/2026
+// last updated: 04/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -146,6 +146,7 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_perm;
     if (!path && !perms_str)
     {
+        cur_task->is_unveil_active_ = 1;
         cur_task->is_unveil_locked_ = 1;
         return 0;
     }
@@ -513,6 +514,32 @@ bool is_unveil_ok(struct task *task, const char *path, u32 req_perms)
     char norm[256];
     sandbox__norm_path(path, task->cwd_, norm, sizeof(norm));
     return is_unveil_safe_ok(task, norm, req_perms);
+}
+bool is_unveil_canon_ok(struct task *task, const char *path, bool is_follow_last, u32 req_perms, int *out_err)
+{
+    if (!task || !task->is_ring3_ || !task->is_unveil_active_ || !path)
+        return true;
+    if (!is_unveil_ok(task, path, req_perms))
+    {
+        if (out_err)
+            *out_err = -err_acces;
+        return false;
+    }
+    char canon[256];
+    int rc = vfs__resolve_canon(path, is_follow_last, canon, (int)sizeof(canon));
+    if (rc < 0)
+    {
+        if (out_err)
+            *out_err = rc;
+        return false;
+    }
+    if (!is_unveil_safe_ok(task, canon, req_perms))
+    {
+        if (out_err)
+            *out_err = -err_acces;
+        return false;
+    }
+    return true;
 }
 
 // end
