@@ -75,14 +75,12 @@ void exception_handler(struct exc_regs *regs)
             if (phys)
             {
                 u64 fault_page = cr2 & ~4095ULL;
-                memset(phys, 0, 4096);
                 if (!vmm__map_page((u64 *)cur_task->cr3_, fault_page, (u64)phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
                 {
                     pmm__mfree_page(phys);
                 }
                 else
                 {
-                    __asm__ __volatile__("invlpg (%0)" : : "r"(fault_page) : "memory");
                     return;
                 }
             }
