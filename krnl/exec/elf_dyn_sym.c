@@ -1,5 +1,5 @@
 // elf_dyn_sym.c
-// last updated: 18/11/2026
+// last updated: 29/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "core/serial.h"
@@ -393,6 +393,10 @@ static u64 elf_match_sym_addr(const struct elf64_sym *sym, const struct dyn_sym_
 {
     if (sym->st_shndx_ == 0 || sym->st_name_ == 0 || sym->st_name_ >= cache->strsz_)
         return 0;
+    u8 bind = ELF64_ST_BIND(sym->st_info_);
+    u8 vis = (u8)(sym->st_other_ & 0x3U);
+    if (bind == 0 || vis >= 2)
+        return 0;
     if (strcmp(cache->strtab_ + sym->st_name_, name) != 0)
         return 0;
     return (sym->st_shndx_ == 0xFFF1U) ? sym->st_value_ : (base_vaddr + sym->st_value_);
@@ -500,6 +504,8 @@ static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, co
             sym.st_value_ == 0 && sym.st_shndx_ == 0)
             break;
         if (sym.st_shndx_ == 0 || sym.st_name_ == 0)
+            continue;
+        if (ELF64_ST_BIND(sym.st_info_) == 0 || (sym.st_other_ & 0x3U) >= 2)
             continue;
         if (lib->dt_strsz_ && sym.st_name_ >= lib->dt_strsz_)
             continue;
