@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 21/11/2026
+// last updated: 24/11/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "fs/fat32.h"
@@ -97,10 +97,14 @@ __attribute__((section(".text.entry"))) void kernel_main(void)
         if (fs_ok != 0)
             serial__puts("kernel: failed to mount /\n");
     }
+    if (fs_ok == 0)
+        vfs__bind_drive(vfs__fetch_root_mount(), "C:");
     vfs__mount("/System/Process", 0, &proc_fs_ops__);
     vfs__mount("/proc", 0, &proc_fs_ops__);
     vfs__mount("/dev", 0, &dev_fs_ops__);
     vfs__mount("/System/Drivers", 0, &driver_fs_ops__);
+    extern struct vfs_fs_ops drive_fs_ops__;
+    vfs__mount("/System/Drives", 0, &drive_fs_ops__);
     extern struct vfs_fs_ops ipc_fs_ops__;
     vfs__mount("/System/IPC", 0, &ipc_fs_ops__);
     extern void pty__init(void);
@@ -110,6 +114,44 @@ __attribute__((section(".text.entry"))) void kernel_main(void)
     vfs__mount("/temp", 0, &ramfs_fs_ops__);
     extern struct vfs_fs_ops devpts_fs_ops__;
     vfs__mount("/dev/pts", 0, &devpts_fs_ops__);
+    if (fs_ok == 0)
+    {
+        struct vfs_mount *root_m = vfs__fetch_root_mount();
+        int root_drv = root_m ? root_m->drive_ : -1;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int d = 0; d < BLKDEV_MAX; d++)
+            {
+                if (d == root_drv)
+                    continue;
+                const struct blk_dev *bd = blk__fetch_dev(d);
+                if (!bd || bd->is_part_ != (pass == 0))
+                    continue;
+                if (pass == 1)
+                {
+                    bool has_child_part = false;
+                    usize nlen = strlen(bd->name_);
+                    for (int k = 0; k < BLKDEV_MAX; k++)
+                    {
+                        const struct blk_dev *cbd = blk__fetch_dev(k);
+                        if (cbd && cbd->is_part_ && strncmp(cbd->name_, bd->name_, nlen) == 0 && cbd->name_[nlen] == 'p')
+                        {
+                            has_child_part = true;
+                            break;
+                        }
+                    }
+                    if (has_child_part)
+                        continue;
+                }
+                if (vfs__mount_blkdev(bd->name_, "auto", "auto") == 0)
+                {
+                    serial__puts("kernel: auto mounted ");
+                    serial__puts(bd->name_);
+                    serial__puts("\n");
+                }
+            }
+        }
+    }
     extern void sound__init(void);
     sound__init();
     serial__puts("kernel: initializing terminal n' network...\n");
