@@ -1,8 +1,10 @@
 // acpi.h
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #pragma once
 #include "types.h"
 #define MAX_CPUS 16
+#define ACPI_MAX_IOAPICS 8
+#define ACPI_MAX_MCFG 8
 struct acpi_rsdp
 {
     char sig_[8];
@@ -61,6 +63,34 @@ struct acpi_madt_iso
     u32 gsi_;
     u16 flags_;
 } __attribute__((packed));
+struct acpi_madt_lapic_ovr
+{
+    struct acpi_madt_rec hdr_;
+    u16 rsv_;
+    u64 lapic_addr_;
+} __attribute__((packed));
+struct acpi_madt_x2apic
+{
+    struct acpi_madt_rec hdr_;
+    u16 rsv_;
+    u32 x2apic_id_;
+    u32 flags_;
+    u32 acpi_uid_;
+} __attribute__((packed));
+struct acpi_mcfg_alloc
+{
+    u64 base_addr_;
+    u16 seg_group_;
+    u8 start_bus_;
+    u8 end_bus_;
+    u32 rsv_;
+} __attribute__((packed));
+struct acpi_ioapic_info
+{
+    u8 id_;
+    u32 gsi_base_;
+    u64 phys_addr_;
+};
 struct acpi_gas
 {
     u8 addr_space_id_;
@@ -134,8 +164,8 @@ struct acpi_fadt
 } __attribute__((packed));
 struct smp_cpu_info
 {
-    u8 acpi_id_;
-    u8 apic_id_;
+    u32 acpi_id_;
+    u32 apic_id_;
     u32 flags_;
     i32 is_bsp_;
     i32 is_online_;
@@ -145,11 +175,16 @@ int acpi__fetch_cpu_cnt(void);
 struct smp_cpu_info *acpi__fetch_cpu(int idx);
 u64 acpi__fetch_lapic_addr(void);
 u64 acpi__fetch_ioapic_addr(void);
+int acpi__fetch_ioapic_cnt(void);
+const struct acpi_ioapic_info *acpi__fetch_ioapic(int idx);
+int acpi__fetch_mcfg_cnt(void);
+const struct acpi_mcfg_alloc *acpi__fetch_mcfg(int idx);
 u64 acpi__fetch_hpet_addr(void);
 bool acpi__fetch_pm_tmr(u16 *out_port, bool *out_is_32bit);
 u64 acpi__fetch_vmgenid_phys(void);
 bool acpi__shutdown(void);
 bool acpi__reboot(void);
 u32 acpi__map_isa_irq(u8 isa_irq);
+u32 acpi__map_isa_irq_flags(u8 isa_irq, u16 *out_flags);
 
 // end
