@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -146,21 +146,35 @@ static int ext2__mount(int drive, struct vfs_mount *mount)
     if (bcache__read_sects(drive, 2, 2, sb_buf) != 0)
         return -err_io;
     struct ext2_superblock *sb = (struct ext2_superblock *)sb_buf;
-    if (sb->s_magic_ != EXT2_MAGIC)
+    if (sb->s_magic_ != EXT2_MAGIC || sb->s_log_block_size_ > 6 ||
+        sb->s_blocks_per_group_ == 0 || sb->s_inodes_per_group_ == 0 ||
+        sb->s_blocks_count_ == 0)
+        return -err_inval;
+    u32 blk_sz = 1024U << sb->s_log_block_size_;
+    u16 inode_sz = (sb->s_rev_level_ >= 1 && sb->s_inode_size_ > 0) ? sb->s_inode_size_ : 128U;
+    if (inode_sz < sizeof(struct ext2_inode) || inode_sz > blk_sz)
+        return -err_inval;
+    u64 ng_u64 = ((u64)sb->s_blocks_count_ + (u64)sb->s_blocks_per_group_ - 1ULL) / (u64)sb->s_blocks_per_group_;
+    if (ng_u64 == 0 || ng_u64 > 65536ULL)
         return -err_inval;
     struct ext2_fs_info *fs = (struct ext2_fs_info *)malloc_kern(sizeof(struct ext2_fs_info));
     if (!fs)
         return -err_nomem;
     memcpy(&fs->sb_, sb, sizeof(struct ext2_superblock));
     fs->drive_ = drive;
-    fs->blk_sz_ = 1024U << sb->s_log_block_size_;
+    fs->blk_sz_ = blk_sz;
     fs->sects_per_blk_ = fs->blk_sz_ / 512U;
-    fs->num_groups_ = (sb->s_blocks_count_ + sb->s_blocks_per_group_ - 1) / sb->s_blocks_per_group_;
-    fs->inode_sz_ = (sb->s_rev_level_ >= 1 && sb->s_inode_size_ > 0) ? sb->s_inode_size_ : 128;
+    fs->num_groups_ = (u32)ng_u64;
+    fs->inode_sz_ = inode_sz;
     u32 bgd_block = (fs->blk_sz_ == 1024) ? 2 : 1;
-    u32 bgd_bytes = fs->num_groups_ * (u32)sizeof(struct ext2_bgd);
-    u32 bgd_blocks_cnt = (bgd_bytes + fs->blk_sz_ - 1) / fs->blk_sz_;
-    u8 *bgd_buf = (u8 *)malloc_kern(bgd_blocks_cnt * fs->blk_sz_);
+    u64 bgd_bytes = ng_u64 * (u64)sizeof(struct ext2_bgd);
+    u64 bgd_blocks_cnt = (bgd_bytes + fs->blk_sz_ - 1ULL) / fs->blk_sz_;
+    if (bgd_blocks_cnt == 0 || (bgd_blocks_cnt * fs->blk_sz_) > (16ULL * 1024ULL * 1024ULL))
+    {
+        mfree_kern(fs);
+        return -err_inval;
+    }
+    u8 *bgd_buf = (u8 *)malloc_kern((usize)(bgd_blocks_cnt * fs->blk_sz_));
     if (!bgd_buf)
     {
         mfree_kern(fs);
@@ -344,12 +358,12 @@ static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs
             return count;
         }
         u32 in_block = 0;
-        while (in_block < fs->blk_sz_ && (off + in_block) < dir_sz && count < max_entries)
+        while (in_block + 8U <= fs->blk_sz_ && (off + in_block) < dir_sz && count < max_entries)
         {
             struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
-            if (entry->rec_len_ == 0)
+            if (entry->rec_len_ < 8U || in_block + entry->rec_len_ > fs->blk_sz_)
                 break;
-            if (entry->inode_ != 0)
+            if (entry->inode_ != 0 && (u32)entry->name_len_ + 8U <= entry->rec_len_)
             {
                 int nlen = entry->name_len_ < 63 ? entry->name_len_ : 63;
                 memcpy(entries[count].name_, entry->name_, (usize)nlen);
