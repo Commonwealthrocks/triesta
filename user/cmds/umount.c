@@ -1,5 +1,5 @@
 // umount.c
-// last updated: 24/11/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -10,7 +10,7 @@ static void print_help(void)
 {
     static const char *const usage[] = {"umount <mountpoint | drive:>"};
     static const struct cmd_opt_doc opts[] = {
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"umount", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
