@@ -68,12 +68,14 @@ void *shm__map(int shm_id)
     }
     void *phys = shm_tbl__[idx].phys_addr_;
     int pages = shm_tbl__[idx].page_cnt_;
-    spin_unlock_irqrestore(&shm_lock__, flags);
     u64 vaddr = SHM_BASE_VADDR + (u64)shm_id * SHM_SLOT_SIZE;
     u64 *pml4 = (u64 *)cur_task->cr3_;
     u64 *first_pte = vmm__fetch_pte(pml4, vaddr);
     if (first_pte && (*first_pte & PAGE_PRESENT))
+    {
+        spin_unlock_irqrestore(&shm_lock__, flags);
         return (void *)vaddr;
+    }
     int mapped = 0;
     for (int i = 0; i < pages; i++)
     {
@@ -81,12 +83,17 @@ void *shm__map(int shm_id)
         if (!vmm__map_page(pml4, vaddr + (u64)i * 4096, paddr, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX | PAGE_SHARED))
         {
             for (int j = 0; j < mapped; j++)
+            {
                 vmm__unmap_page(pml4, vaddr + (u64)j * 4096);
+                pmm__dec_ref((u64)phys + (u64)j * 4096);
+            }
+            spin_unlock_irqrestore(&shm_lock__, flags);
             return 0;
         }
         pmm__inc_ref(paddr);
         mapped++;
     }
+    spin_unlock_irqrestore(&shm_lock__, flags);
     return (void *)vaddr;
 }
 int rm_shm(int shm_id)
