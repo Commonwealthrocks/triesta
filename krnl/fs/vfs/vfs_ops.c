@@ -188,6 +188,26 @@ int vfs__open(const char *path, int flags)
         vfs__mount_dec_ref(m);
         return -err_nosys;
     }
+    if (flags & O_DIRECTORY)
+    {
+        struct stat st;
+        if (!m->ops_->stat_)
+        {
+            vfs__mount_dec_ref(m);
+            return -err_notdir;
+        }
+        int sres = m->ops_->stat_(m, rel_path, &st);
+        if (sres < 0)
+        {
+            vfs__mount_dec_ref(m);
+            return sres;
+        }
+        if (!st.is_dir_)
+        {
+            vfs__mount_dec_ref(m);
+            return -err_notdir;
+        }
+    }
     struct vfs_node *node = 0;
     int res = m->ops_->open_node_(m, rel_path, flags, &node);
     if (res < 0 || !node)
