@@ -235,7 +235,7 @@ int vfs__read(int fd, u8 *buf, int count)
     }
     int read_bytes = node->read_(node, node->position_, (u32)count, buf);
     if (read_bytes > 0 && !node->is_socket_ && !node->is_pty_)
-        node->position_ += (u32)read_bytes;
+        node->position_ += (u64)read_bytes;
     vfs__rel_node(node);
     return read_bytes;
 }
@@ -264,7 +264,7 @@ int vfs__write(int fd, const u8 *buf, int count)
     int written_bytes = node->write_(node, node->position_, (u32)count, buf);
     if (written_bytes > 0 && !node->is_socket_ && !node->is_pty_)
     {
-        node->position_ += (u32)written_bytes;
+        node->position_ += (u64)written_bytes;
         if (node->position_ > node->size_)
             node->size_ = node->position_;
     }
@@ -293,13 +293,18 @@ i64 vfs__seek2(int fd, i64 off, int whence)
         vfs__rel_node(node);
         return -err_inval;
     }
-    i64 target = base + off;
-    if (target < 0 || target > 0x7FFFFFFFLL)
+    if (off > 0 && base > 0x7FFFFFFFFFFFFFFFLL - off)
     {
         vfs__rel_node(node);
         return -err_inval;
     }
-    node->position_ = (u32)target;
+    i64 target = base + off;
+    if (target < 0)
+    {
+        vfs__rel_node(node);
+        return -err_inval;
+    }
+    node->position_ = (u64)target;
     vfs__rel_node(node);
     return target;
 }
@@ -310,9 +315,9 @@ int vfs__seek(int fd, int off)
         return -err_badf;
     if (off < 0)
         off = 0;
-    if (off > (int)node->size_)
-        off = (int)node->size_;
-    node->position_ = (u32)off;
+    if ((u64)off > node->size_)
+        off = (node->size_ > 0x7FFFFFFFULL) ? 0x7FFFFFFF : (int)node->size_;
+    node->position_ = (u64)off;
     vfs__rel_node(node);
     return off;
 }
@@ -800,7 +805,7 @@ int vfs__fstat(int fd, struct stat *out_st)
         }
         return -err_badf;
     }
-    out_st->size_ = node->size_;
+    out_st->size_ = (node->size_ > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)node->size_;
     out_st->mode_ = node->mode_ ? node->mode_ : (node->is_socket_ ? 0140600U : (node->is_pty_ ? 0020620U : 0100644U));
     out_st->is_dir_ = ((out_st->mode_ & 0170000U) == 0040000U) ? 1 : 0;
     out_st->uid_ = node->uid_;
