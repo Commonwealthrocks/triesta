@@ -1,0 +1,419 @@
+// tcp_sock.c
+// last updated: 17/11/2026
+#include "tcp_internal.h"
+#include "dlib/string.h"
+bool is_tcp_port_busy(u16 port)
+{
+    if (!tcp_sockets__ || port == 0)
+        return false;
+    irq_flags_t flags;
+    net__lock(&flags);
+    bool is_busy = false;
+    for (int i = 0; i < MAX_TCP_SOCKETS; i++)
+    {
+        if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].state_ == _tcp_listen && tcp_sockets__[i].local_port_ == port)
+        {
+            is_busy = true;
+            break;
+        }
+    }
+    net__unlock(flags);
+    return is_busy;
+}
+int tcp__sock_connect(u32 dest_ip, u16 dest_port, u16 local_port)
+{
+    if (!tcp_sockets__)
+        return -err_inval;
+    struct task *t = cur_task;
+    u32 caller_uid = t ? (u32)t->euid_ : 0;
+    irq_flags_t flags;
+    net__lock(&flags);
+    int sock_idx = -1;
+    for (int i = 0; i < MAX_TCP_SOCKETS; i++)
+    {
+        if (!tcp_sockets__[i].is_in_use_)
+        {
+            sock_idx = i;
+            break;
+        }
+    }
+    if (sock_idx < 0)
+    {
+        net__unlock(flags);
+        return -err_mfile;
+    }
+    struct tcp_socket *sock = &tcp_sockets__[sock_idx];
+    memset(sock, 0, sizeof(struct tcp_socket));
+    sock->is_in_use_ = true;
+    sock->state_ = _tcp_syn_sent;
+    sock->owner_uid_ = caller_uid;
+    sock->local_ip_ = ((dest_ip & 0xFFU) == 127U)
+        ? IP4(127, 0, 0, 1)
+        : net__fetch_ip();
+    sock->local_port_ = (local_port != 0) ? local_port : tcp__alloc_ephem_port__();
+    sock->remote_ip_ = dest_ip;
+    sock->remote_port_ = dest_port;
+    sock->seq_num_ = tcp__mk_isn();
+    sock->ack_num_ = 0;
+    sock->remote_window_ = 1460;
+    sock->parent_listener_ = -1;
+    sock->is_accepted_ = false;
+    tcp__send_seg(sock, TCP_SYN, 0, 0);
+    sock->last_tx_time_ = timer_ticks__;
+    net__unlock(flags);
+    return sock_idx;
+}
+int tcp__sock_listen(u16 port)
+{
+    if (!tcp_sockets__)
+        return -err_inval;
+    struct task *t = cur_task;
+    if (port > 0 && port < 1024 && t && t->is_ring3_ && t->euid_ != 0)
+        return -err_acces;
+    u32 caller_uid = t ? (u32)t->euid_ : 0;
+    irq_flags_t flags;
+    net__lock(&flags);
+    if (port == 0)
+        port = tcp__alloc_ephem_port__();
+    else
+    {
+        for (int i = 0; i < MAX_TCP_SOCKETS; i++)
+        {
+            if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].local_port_ == port && tcp_sockets__[i].state_ == _tcp_listen)
+            {
+                net__unlock(flags);
+                return -err_addrinuse;
+            }
+        }
+    }
+    int sock_idx = -1;
+    for (int i = 0; i < MAX_TCP_SOCKETS; i++)
+    {
+        if (!tcp_sockets__[i].is_in_use_)
+        {
+            sock_idx = i;
+            break;
+        }
+    }
+    if (sock_idx < 0)
+    {
+        net__unlock(flags);
+        return -err_mfile;
+    }
+    struct tcp_socket *sock = &tcp_sockets__[sock_idx];
+    memset(sock, 0, sizeof(struct tcp_socket));
+    sock->is_in_use_ = true;
+    sock->state_ = _tcp_listen;
+    sock->owner_uid_ = caller_uid;
+    sock->local_ip_ = net__fetch_ip();
+    sock->local_port_ = port;
+    sock->parent_listener_ = -1;
+    net__unlock(flags);
+    return sock_idx;
+}
+int tcp__sock_accept_nb(int listen_idx, u32 *out_client_ip, u16 *out_client_port)
+{
+    if (!tcp_sockets__ || listen_idx < 0 || listen_idx >= MAX_TCP_SOCKETS)
+        return -err_badf;
+    net__poll();
+    irq_flags_t flags;
+    net__lock(&flags);
+    if (!tcp_sockets__[listen_idx].is_in_use_ || tcp_sockets__[listen_idx].state_ != _tcp_listen)
+    {
+        net__unlock(flags);
+        return -err_inval;
+    }
+    for (int i = 0; i < MAX_TCP_SOCKETS; i++)
+    {
+        if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == listen_idx && tcp_sockets__[i].state_ == _tcp_established && !tcp_sockets__[i].is_accepted_)
+        {
+            tcp_sockets__[i].is_accepted_ = true;
+            if (out_client_ip)
+                *out_client_ip = tcp_sockets__[i].remote_ip_;
+            if (out_client_port)
+                *out_client_port = tcp_sockets__[i].remote_port_;
+            net__unlock(flags);
+            return i;
+        }
+    }
+    net__unlock(flags);
+    return -err_again;
+}
+int tcp__sock_send_nb(int idx, const void *data, u16 len, bool is_nonblock)
+{
+    if (!tcp_sockets__ || idx < 0 || idx >= MAX_TCP_SOCKETS)
+        return -err_badf;
+    irq_flags_t flags;
+    net__lock(&flags);
+    struct tcp_socket *sock = &tcp_sockets__[idx];
+    if (!sock->is_in_use_)
+    {
+        net__unlock(flags);
+        return -err_badf;
+    }
+    if (sock->is_shut_wr_)
+    {
+        net__unlock(flags);
+        return -err_pipe;
+    }
+    if (sock->has_reset_rx_)
+    {
+        net__unlock(flags);
+        return -err_connreset;
+    }
+    if (sock->state_ == _tcp_syn_sent || sock->state_ == _tcp_syn_received)
+    {
+        net__unlock(flags);
+        return -err_again;
+    }
+    if (sock->state_ != _tcp_established && sock->state_ != _tcp_close_wait)
+    {
+        net__unlock(flags);
+        return -err_pipe;
+    }
+    if (len == 0)
+    {
+        net__unlock(flags);
+        return 0;
+    }
+    const u8 *src = (const u8 *)data;
+    int copied = 0;
+    while (copied < (int)len)
+    {
+        int next_tail = (sock->tx_tail_ + 1) % TCP_TX_BUF_SIZE;
+        if (next_tail == sock->tx_head_)
+        {
+            if (copied > 0 || is_nonblock)
+                break;
+            tcp__poll_sock__(sock);
+            net__unlock(flags);
+            net__poll();
+            task__yield();
+            net__lock(&flags);
+            if (!sock->is_in_use_ || sock->is_shut_wr_ || sock->has_reset_rx_ || (sock->state_ != _tcp_established && sock->state_ != _tcp_close_wait))
+                break;
+            continue;
+        }
+        sock->tx_buf_[sock->tx_tail_] = src[copied++];
+        sock->tx_tail_ = next_tail;
+    }
+    if (copied > 0)
+    {
+        tcp__poll_sock__(sock);
+        net__unlock(flags);
+        return copied;
+    }
+    int err = sock->has_reset_rx_
+        ? -err_connreset
+        : (sock->is_shut_wr_ ? -err_pipe : -err_again);
+    net__unlock(flags);
+    return err;
+}
+int tcp__sock_recv_nb(int idx, void *out_buf, u16 max_len, bool is_peek)
+{
+    if (!tcp_sockets__ || idx < 0 || idx >= MAX_TCP_SOCKETS)
+        return -err_badf;
+    net__poll();
+    irq_flags_t flags;
+    net__lock(&flags);
+    struct tcp_socket *sock = &tcp_sockets__[idx];
+    if (!sock->is_in_use_)
+    {
+        net__unlock(flags);
+        return -err_badf;
+    }
+    if (sock->is_shut_rd_)
+    {
+        net__unlock(flags);
+        return 0;
+    }
+    if (sock->rx_head_ == sock->rx_tail_)
+    {
+        if (sock->has_reset_rx_)
+        {
+            int e = sock->so_error_ ? -sock->so_error_ : -err_connreset;
+            sock->so_error_ = 0;
+            net__unlock(flags);
+            return e;
+        }
+        if (sock->state_ == _tcp_close_wait || sock->state_ == _tcp_closed || sock->state_ == _tcp_time_wait || sock->state_ == _tcp_last_ack)
+        {
+            net__unlock(flags);
+            return 0;
+        }
+        net__unlock(flags);
+        return -err_again;
+    }
+    int copied = 0;
+    u8 *dst = (u8 *)out_buf;
+    int pos = sock->rx_head_;
+    while (pos != sock->rx_tail_ && copied < (int)max_len)
+    {
+        if (dst)
+            dst[copied] = sock->rx_buf_[pos];
+        copied++;
+        pos = (pos + 1) % TCP_RX_BUF_SIZE;
+    }
+    if (!is_peek && copied > 0)
+    {
+        sock->rx_head_ = pos;
+        tcp__send_seg(sock, TCP_ACK, 0, 0);
+    }
+    net__unlock(flags);
+    return copied;
+}
+int tcp__sock_shutdown(int idx, int how)
+{
+    if (!tcp_sockets__ || idx < 0 || idx >= MAX_TCP_SOCKETS)
+        return -err_badf;
+    irq_flags_t flags;
+    net__lock(&flags);
+    struct tcp_socket *sock = &tcp_sockets__[idx];
+    if (!sock->is_in_use_)
+    {
+        net__unlock(flags);
+        return -err_badf;
+    }
+    if (how == 0 || how == 2)
+        sock->is_shut_rd_ = true;
+    if (how == 1 || how == 2)
+    {
+        if (!sock->is_shut_wr_)
+        {
+            sock->is_shut_wr_ = true;
+            if (sock->state_ == _tcp_established)
+            {
+                sock->state_ = _tcp_fin_wait_1;
+                tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+            }
+            else if (sock->state_ == _tcp_close_wait)
+            {
+                sock->state_ = _tcp_last_ack;
+                tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+            }
+        }
+    }
+    net__unlock(flags);
+    return 0;
+}
+void tcp__sock_close(int idx)
+{
+    if (!tcp_sockets__ || idx < 0 || idx >= MAX_TCP_SOCKETS)
+        return;
+    irq_flags_t flags;
+    net__lock(&flags);
+    struct tcp_socket *sock = &tcp_sockets__[idx];
+    if (!sock->is_in_use_)
+    {
+        net__unlock(flags);
+        return;
+    }
+    if (sock->state_ == _tcp_established && !sock->is_shut_wr_)
+        tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+    else if (sock->state_ == _tcp_close_wait && !sock->is_shut_wr_)
+        tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+    sock->is_in_use_ = false;
+    sock->state_ = _tcp_closed;
+    net__unlock(flags);
+}
+int tcp__sock_poll_state(int idx)
+{
+    if (!tcp_sockets__ || idx < 0 || idx >= MAX_TCP_SOCKETS)
+        return 0x008;
+    net__poll();
+    irq_flags_t flags;
+    net__lock(&flags);
+    struct tcp_socket *sock = &tcp_sockets__[idx];
+    if (!sock->is_in_use_)
+    {
+        net__unlock(flags);
+        return 0x010 | 0x008;
+    }
+    int ev = 0;
+    if (sock->state_ == _tcp_listen)
+    {
+        for (int i = 0; i < MAX_TCP_SOCKETS; i++)
+        {
+            if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == idx && tcp_sockets__[i].state_ == _tcp_established && !tcp_sockets__[i].is_accepted_)
+            {
+                ev |= 0x001;
+                break;
+            }
+        }
+        net__unlock(flags);
+        return ev;
+    }
+    if (sock->rx_head_ != sock->rx_tail_)
+        ev |= 0x001;
+    if (sock->state_ == _tcp_established || sock->state_ == _tcp_close_wait)
+    {
+        int next_tail = (sock->tx_tail_ + 1) % TCP_TX_BUF_SIZE;
+        if (next_tail != sock->tx_head_ && !sock->is_shut_wr_)
+            ev |= 0x004;
+    }
+    if (sock->state_ == _tcp_close_wait || sock->state_ == _tcp_closed || sock->state_ == _tcp_time_wait || sock->state_ == _tcp_last_ack)
+        ev |= 0x001 | 0x010;
+    if (sock->has_reset_rx_ || sock->so_error_ != 0)
+        ev |= 0x008 | 0x001 | 0x004;
+    net__unlock(flags);
+    return ev;
+}
+int tcp__sock_fetch_addr(int idx, bool is_peer, u32 *out_ip, u16 *out_port)
+{
+    if (!tcp_sockets__ || idx < 0 || idx >= MAX_TCP_SOCKETS)
+        return -err_badf;
+    irq_flags_t flags;
+    net__lock(&flags);
+    if (!tcp_sockets__[idx].is_in_use_)
+    {
+        net__unlock(flags);
+        return -err_badf;
+    }
+    if (is_peer)
+    {
+        if (tcp_sockets__[idx].state_ == _tcp_listen || tcp_sockets__[idx].remote_ip_ == 0)
+        {
+            net__unlock(flags);
+            return -err_notconn;
+        }
+        if (out_ip)
+            *out_ip = tcp_sockets__[idx].remote_ip_;
+        if (out_port)
+            *out_port = tcp_sockets__[idx].remote_port_;
+    }
+    else
+    {
+        if (out_ip)
+            *out_ip = tcp_sockets__[idx].local_ip_;
+        if (out_port)
+            *out_port = tcp_sockets__[idx].local_port_;
+    }
+    net__unlock(flags);
+    return 0;
+}
+int tcp__sock_fetch_so_error(int idx, bool should_clear)
+{
+    if (!tcp_sockets__ || idx < 0 || idx >= MAX_TCP_SOCKETS)
+        return err_badf;
+    irq_flags_t flags;
+    net__lock(&flags);
+    int e = tcp_sockets__[idx].so_error_;
+    if (should_clear)
+        tcp_sockets__[idx].so_error_ = 0;
+    net__unlock(flags);
+    return e;
+}
+int tcp__sock_rx_avail(int idx)
+{
+    if (!tcp_sockets__ || idx < 0 || idx >= MAX_TCP_SOCKETS)
+        return 0;
+    irq_flags_t flags;
+    net__lock(&flags);
+    int avail = 0;
+    if (tcp_sockets__[idx].is_in_use_)
+        avail = (tcp_sockets__[idx].rx_tail_ - tcp_sockets__[idx].rx_head_ + TCP_RX_BUF_SIZE) % TCP_RX_BUF_SIZE;
+    net__unlock(flags);
+    return avail;
+}
+
+// end
