@@ -1,5 +1,5 @@
 // procfs.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -388,13 +388,16 @@ static int proc__readdir(struct vfs_mount *mount, const char *path, struct vfs_d
         {
             if (count >= max_entries)
                 break;
-            char pbuf[16];
-            proc__itoa((u64)t->pid_, pbuf, 10);
-            strncpy(entries[count].name_, pbuf, 63);
-            entries[count].name_[63] = '\0';
-            entries[count].size_ = 0;
-            entries[count].is_dir_ = true;
-            count++;
+            if (t->pid_ > 0)
+            {
+                char pbuf[32];
+                proc__itoa((u64)t->pid_, pbuf, 10);
+                strncpy(entries[count].name_, pbuf, 63);
+                entries[count].name_[63] = '\0';
+                entries[count].size_ = 0;
+                entries[count].is_dir_ = true;
+                count++;
+            }
             t = t->global_next_;
         } while (t && t != task_queue__);
     }
