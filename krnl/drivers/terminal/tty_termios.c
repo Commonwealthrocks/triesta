@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -29,10 +29,13 @@ static smp_spinlock_t canon_lock__ = SMP_SPINLOCK_INIT;
 static bool is_canon_busy__ = false;
 static int canon_owner_pid__ = 0;
 static volatile int console_fg_pgrp__ = 0;
+static volatile int console_sid__ = 0;
 static volatile bool is_console_paused__ = false;
 void console__set_fg_pgrp(int pgid)
 {
     __atomic_store_n(&console_fg_pgrp__, pgid, __ATOMIC_RELEASE);
+    if (cur_task && cur_task->sid_ > 1)
+        __atomic_store_n(&console_sid__, cur_task->sid_, __ATOMIC_RELEASE);
 }
 int console__fetch_fg_pgrp(void)
 {
@@ -67,7 +70,10 @@ int console__check_bg_read(void)
     for (;;)
     {
         int fg = console__fetch_fg_pgrp();
+        int csid = __atomic_load_n(&console_sid__, __ATOMIC_ACQUIRE);
         if (fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
+            return 0;
+        if (csid > 1 && cur_task->sid_ != csid)
             return 0;
         bool is_ign = (task__sig_handlers(cur_task)[21] == (void (*)(int))1);
         bool is_blk = ((cur_task->blocked_signals_ & (1U << 21)) != 0);
@@ -85,7 +91,10 @@ int console__check_bg_write(void)
     for (;;)
     {
         int fg = console__fetch_fg_pgrp();
+        int csid = __atomic_load_n(&console_sid__, __ATOMIC_ACQUIRE);
         if (fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
+            return 0;
+        if (csid > 1 && cur_task->sid_ != csid)
             return 0;
         bool is_ign = (task__sig_handlers(cur_task)[22] == (void (*)(int))1);
         bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
@@ -103,7 +112,10 @@ int console__check_bg_tcset(void)
     for (;;)
     {
         int fg = console__fetch_fg_pgrp();
+        int csid = __atomic_load_n(&console_sid__, __ATOMIC_ACQUIRE);
         if (fg <= 1 || cur_task->pgid_ <= 1 || cur_task->pgid_ == fg)
+            return 0;
+        if (csid > 1 && cur_task->sid_ != csid)
             return 0;
         bool is_ign = (task__sig_handlers(cur_task)[22] == (void (*)(int))1);
         bool is_blk = ((cur_task->blocked_signals_ & (1U << 22)) != 0);
