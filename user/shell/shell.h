@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 26/11/2026
+// last updated: 29/11/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -7,11 +7,18 @@
 #include "../cmds/cmd_common.h"
 #define HISTORY_MAX 256
 #define SHELL_MAX_ALIASES 64
+#define SHELL_LINE_MAX 8192
 extern char shell_history__[HISTORY_MAX][1024];
 extern int shell_history_cnt__;
 extern int shell_last_exit__;
 extern bool has_shell_exit__;
 extern int shell_exit_code__;
+extern bool shell_posix_mode__;
+extern bool shell_errexit__;
+extern int shell_loop_ctrl__;
+extern const char *shell_arg0__;
+extern char **shell_pos_argv__;
+extern int shell_pos_argc__;
 bool has_prefix_ci(const char *str, const char *prefix);
 bool has_prefix(const char *str, const char *prefix);
 bool is_glob_match(const char *pat, const char *str);
@@ -33,6 +40,11 @@ void shell__redraw_line(char *buf, int len, int cursor, const char *cwd_buf);
 void shell__readline(char *out_buf, int max_len, const char *cwd_buf);
 void shell__expand_vars(const char *in, char *out_buf, int max_out);
 void shell__expand_cmdsub(const char *in, char *out_buf, int max_out);
+i64 shell__eval_arith(const char *expr);
+int shell__split_argv(const char *input, char *out_storage, usize storage_sz, char **out_argv, int max_args);
+int shell__normalize_exit(int rc);
+bool shell__try_posix_ctrl(char *input, int *out_rc);
+int shell__exec_posix_block(const char *src);
 void shell__sync_cwd(void);
 void shell__source_rc(bool include_user);
 bool alias__set(const char *name, const char *val);
@@ -47,9 +59,10 @@ int shell__exec_one_ex(char *input, bool is_bg);
 int shell__exec_script(const char *path);
 int shell__exec_cmd(char *input);
 #include "jobs.h"
-// backslash escapes metacharacters so DOS-style paths still work
 static inline bool is_shell_escape_char(char c)
 {
+    if (shell_posix_mode__ && c != '\0')
+        return true;
     return c == '"' || c == '\'' || c == '\\' || c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '(' || c == ')' || c == '$' || c == '*' || c == '?';
 }
 static inline const char *shell__win_err_msg(int err, bool is_path)
@@ -58,21 +71,21 @@ static inline const char *shell__win_err_msg(int err, bool is_path)
     switch (e)
     {
     case ENOENT:
-        return is_path ? "The system cannot find the path specified." : "The system cannot find the file specified.";
+        return is_path ? "the system cannot find the path specified" : "the system cannot find the file specified";
     case ENOTDIR:
-        return "The directory name is invalid.";
+        return "the directory name is invalid";
     case EACCES:
     case EPERM:
     case EISDIR:
-        return "Access is denied.";
+        return "access is denied";
     case EEXIST:
-        return "The file exists.";
+        return "the file exists";
     case ENOSPC:
-        return "There is not enough space on the disk.";
+        return "there is not enough space on the disk";
     case EROFS:
-        return "The media is write protected.";
+        return "the media is write protected";
     case ENAMETOOLONG:
-        return "The filename or extension is too long.";
+        return "the filename or extension is too long";
     default:
         return strerror(e);
     }
