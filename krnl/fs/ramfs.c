@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -399,10 +399,6 @@ static int ramfs__resolve_path_ex__(struct vfs_mount *mount, const char *path, i
             break;
     }
     return -err_loop;
-}
-static int ramfs__resolve_path__(const char *path, int *out_ino, int *out_parent_ino, char *out_leaf)
-{
-    return ramfs__resolve_path_ex__(0, path, out_ino, 0, out_parent_ino, out_leaf, true);
 }
 static int ramfs__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
 {
