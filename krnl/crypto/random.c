@@ -1,5 +1,5 @@
 // random.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "random.h"
 #include "arch/acpi.h"
 #include "arch/smp.h"
@@ -12,6 +12,7 @@
 #define ENTROPY_POOL_SIZE 128
 #define ENTROPY_RING_SIZE 64
 #define RESEED_INTERVAL 65536ULL
+extern volatile u64 timer_ticks__;
 static smp_spinlock_t csprng_lock__ = SMP_SPINLOCK_INIT;
 static volatile u64 entropy_ring__[ENTROPY_RING_SIZE];
 static u32 entropy_ring_idx__ = 0;
@@ -21,6 +22,7 @@ static struct
     u8 keystream_[CHACHA20_BLOCK_SIZE];
     u32 keystream_pos_;
     u64 bytes_generated_;
+    u64 last_reseed_tick_;
     u64 call_counter_;
     u64 last_vmgen_[2];
     bool is_init_;
@@ -245,7 +247,22 @@ static bool is_vmgenid(u64 out_id[2])
     out_id[1] = vg[1];
     return true;
 }
-#define CHACHA_QR(a, b, c, d) do                        {                         a += b;               d ^= a;               d = rotl32(d, 16);    c += d;               b ^= c;               b = rotl32(b, 12);    a += b;               d ^= a;               d = rotl32(d, 8);     c += d;               b ^= c;               b = rotl32(b, 7);     } while (0)
+#define CHACHA_QR(a, b, c, d) \
+    do                        \
+    {                         \
+        a += b;               \
+        d ^= a;               \
+        d = rotl32(d, 16);    \
+        c += d;               \
+        b ^= c;               \
+        b = rotl32(b, 12);    \
+        a += b;               \
+        d ^= a;               \
+        d = rotl32(d, 8);     \
+        c += d;               \
+        b ^= c;               \
+        b = rotl32(b, 7);     \
+    } while (0)
 static void chacha20_block(const u32 in[16], u8 out_block[64])
 {
     u32 x[16];
@@ -366,6 +383,7 @@ static void reseed_csprng__(bool is_full_collect)
             csprng__.state_[15]++;
     }
     csprng__.keystream_pos_ = CHACHA20_BLOCK_SIZE;
+    csprng__.last_reseed_tick_ = timer_ticks__;
     csprng__.is_init_ = true;
     memzero_sec(ring_snap, sizeof(ring_snap));
     memzero_sec(old_key, sizeof(old_key));
@@ -435,8 +453,7 @@ void csprng__fetch_bytes(void *buf, u64 len)
     spin_lock_irqsave(&csprng_lock__, &flags);
     if (!csprng__.is_init_)
         init_csprng__();
-    else
-        // re-stir every call so vm snapshots diverge on first output
+    else if ((timer_ticks__ - csprng__.last_reseed_tick_) >= 250ULL)
         reseed_csprng__(false);
     u64 produced = 0;
     while (produced < len)
