@@ -1,5 +1,5 @@
 // usb_msc.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "drivers/usb/usb_internal.h"
 #include "arch/tsc.h"
 #include "core/serial.h"
@@ -294,6 +294,7 @@ void usb_msc__detach(struct xhci_usb_dev *d)
 {
     if (!d || !d->ctrl_)
         return;
+    d->gen_++;
     d->is_msc_ = false;
     if (d->blk_drive_ >= 0)
     {
@@ -301,6 +302,25 @@ void usb_msc__detach(struct xhci_usb_dev *d)
         if (c->deferred_unreg_cnt_ < XHCI_MAX_DEVS)
             c->deferred_unreg_[c->deferred_unreg_cnt_++] = d->blk_drive_;
         d->blk_drive_ = -1;
+    }
+}
+static void usb_msc__cleanup_allocs(struct xhci_usb_dev *d)
+{
+    d->is_msc_ = false;
+    if (d->msc_dma_)
+    {
+        xhci__free_dma(d->msc_dma_, 9);
+        d->msc_dma_ = 0;
+    }
+    if (d->bulk_in_ring_.trbs_)
+    {
+        xhci__free_dma(d->bulk_in_ring_.trbs_, 1);
+        d->bulk_in_ring_.trbs_ = 0;
+    }
+    if (d->bulk_out_ring_.trbs_)
+    {
+        xhci__free_dma(d->bulk_out_ring_.trbs_, 1);
+        d->bulk_out_ring_.trbs_ = 0;
     }
 }
 static void usb_msc__fmt_name(int idx, char *out, usize cap)
@@ -404,7 +424,7 @@ bool usb_msc__attach(struct xhci_usb_dev *d, u8 if_num, u8 in_ep, u8 in_dci, u16
     cdb[0] = 0x25U;
     if (msc__scsi(d, cdb, 10U, msc_dma + 4096U, 8U, true, true) != 0)
     {
-        d->is_msc_ = false;
+        usb_msc__cleanup_allocs(d);
         return false;
     }
     u32 last_lba32 = msc__be32(msc_dma + 4096U);
@@ -425,27 +445,35 @@ bool usb_msc__attach(struct xhci_usb_dev *d, u8 if_num, u8 in_ep, u8 in_dci, u16
     }
     if ((blksz != 512U && blksz != 4096U) || last_lba >= 0xFFFFFFFFFFFFFFFEULL)
     {
-        d->is_msc_ = false;
+        usb_msc__cleanup_allocs(d);
         return false;
     }
     u64 sectors = last_lba + 1ULL;
     u64 mult = (u64)(blksz / 512U);
     if (sectors == 0 || sectors > (0xFFFFFFFFFFFFFFFFULL / mult))
     {
-        d->is_msc_ = false;
+        usb_msc__cleanup_allocs(d);
         return false;
     }
     d->sectors_ = sectors;
     d->sect_sz_ = blksz;
     d->sectors_512_ = sectors * mult;
+    u32 saved_gen = ++d->gen_;
+    u64 reg_sects = d->sectors_512_;
     char uname[16];
     usb_msc__fmt_name(usb_blk_idx__++, uname, sizeof(uname));
     smp__unlock(&c->lock_);
-    int drv = blk__register(-1, uname, "usb-xhci", d->sectors_512_, 512U, usb__blk_read, usb__blk_write, usb__blk_flush, d);
+    int drv = blk__register(-1, uname, "usb-xhci", reg_sects, 512U, usb__blk_read, usb__blk_write, usb__blk_flush, d);
     smp__lock(&c->lock_);
+    if (!d->is_used_ || !d->is_msc_ || d->gen_ != saved_gen)
+    {
+        if (drv >= 0 && c->deferred_unreg_cnt_ < XHCI_MAX_DEVS)
+            c->deferred_unreg_[c->deferred_unreg_cnt_++] = drv;
+        return false;
+    }
     if (drv < 0)
     {
-        d->is_msc_ = false;
+        usb_msc__cleanup_allocs(d);
         return false;
     }
     d->blk_drive_ = drv;
