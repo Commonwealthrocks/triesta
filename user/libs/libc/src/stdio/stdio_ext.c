@@ -1,7 +1,9 @@
 // stdio_ext.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include "stdio_internal.h"
+#include <errno.h>
 #include <stdio_ext.h>
+#include <stdlib.h>
 int __freading(FILE *stream)
 {
     struct _FILE *f = __stdio_resolve_file(stream);
@@ -55,6 +57,60 @@ size_t __fpending(FILE *stream)
     if (!f || f->last_op_ != _OP_WRITE)
         return 0;
     return (size_t)f->buf_pos_;
+}
+ssize_t getdelim(char **lineptr, size_t *n, int delim, FILE *stream)
+{
+    if (!lineptr || !n || !stream)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!*lineptr || *n == 0)
+    {
+        size_t init_cap = 128;
+        char *buf = (char *)malloc(init_cap);
+        if (!buf)
+        {
+            errno = ENOMEM;
+            return -1;
+        }
+        *lineptr = buf;
+        *n = init_cap;
+    }
+    size_t pos = 0;
+    for (;;)
+    {
+        int ch = fgetc(stream);
+        if (ch == EOF)
+        {
+            if (pos == 0)
+                return -1;
+            break;
+        }
+        if (pos + 2 > *n)
+        {
+            size_t new_cap = (*n) * 2;
+            if (new_cap < pos + 2)
+                new_cap = pos + 2;
+            char *nb = (char *)realloc(*lineptr, new_cap);
+            if (!nb)
+            {
+                errno = ENOMEM;
+                return -1;
+            }
+            *lineptr = nb;
+            *n = new_cap;
+        }
+        (*lineptr)[pos++] = (char)ch;
+        if (ch == delim)
+            break;
+    }
+    (*lineptr)[pos] = '\0';
+    return (ssize_t)pos;
+}
+ssize_t getline(char **lineptr, size_t *n, FILE *stream)
+{
+    return getdelim(lineptr, n, '\n', stream);
 }
 
 // end
