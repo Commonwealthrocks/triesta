@@ -1,9 +1,10 @@
 // cmd_common.h
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
 #include <ini.h>
+#include <limits.h>
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
@@ -460,7 +461,7 @@ static inline void cmd__print_help(const struct cmd_help_spec *spec)
 {
     if (!spec)
         return;
-    char cwd_buf[256];
+    char cwd_buf[PATH_MAX];
     if (!cmd__fmt_cwd(cwd_buf, sizeof(cwd_buf)) || cwd_buf[0] == '\0')
     {
         cwd_buf[0] = '?';
@@ -589,7 +590,7 @@ static inline void cmd__info_line(const char *cmd, const char *fmt, ...)
     cmd__vprint_msg(stdout, cmd, fmt, ap, false);
     va_end(ap);
 }
-#define CMD_MAX_WALK_DEPTH 64
+#define CMD_MAX_WALK_DEPTH 512
 struct cmd_dir_guard
 {
     u32 dev_[CMD_MAX_WALK_DEPTH];
@@ -605,9 +606,9 @@ static inline bool cmd__is_drives_root_dir(const char *path)
 {
     if (!path || !path[0])
         return false;
-    char rp[256];
-    const char *src = realpath(path, rp) ? rp : path;
-    char norm[256];
+    char *rp = realpath(path, NULL);
+    const char *src = rp ? rp : path;
+    char norm[64];
     int n = 0;
     for (int i = 0; src[i] && n < (int)sizeof(norm) - 1; i++)
     {
@@ -621,7 +622,9 @@ static inline bool cmd__is_drives_root_dir(const char *path)
     while (n > 1 && norm[n - 1] == '/')
         n--;
     norm[n] = '\0';
-    return strcmp(norm, "/system/drives") == 0 || strcmp(norm, "c:/system/drives") == 0 || strcmp(norm, "/mnt") == 0;
+    bool is_root = (strcmp(norm, "/system/drives") == 0 || strcmp(norm, "c:/system/drives") == 0 || strcmp(norm, "/mnt") == 0);
+    free(rp);
+    return is_root;
 }
 static inline bool cmd__walk_enter(struct cmd_dir_guard *g, const char *path, bool allow_symlink_root)
 {
@@ -652,8 +655,54 @@ static inline void cmd__walk_leave(struct cmd_dir_guard *g)
     if (g && g->depth_ > 0)
         g->depth_--;
 }
-static inline struct tin_dirent *cmd__alloc_readdir(const char *cmd, const char *path, int cap, int *out_count, int *out_err)
+static inline char *cmd__read_all_fd(int fd, usize *out_len)
 {
+    usize cap = 4096;
+    usize len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf)
+        return NULL;
+    for (;;)
+    {
+        if (len + 4096 + 1 > cap)
+        {
+            usize ncap = cap * 2;
+            if (ncap <= cap)
+            {
+                free(buf);
+                errno = ENOMEM;
+                return NULL;
+            }
+            char *nb = (char *)realloc(buf, ncap);
+            if (!nb)
+            {
+                free(buf);
+                errno = ENOMEM;
+                return NULL;
+            }
+            buf = nb;
+            cap = ncap;
+        }
+        isize r = read(fd, buf + len, cap - len - 1);
+        if (r < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            free(buf);
+            return NULL;
+        }
+        if (r == 0)
+            break;
+        len += (usize)r;
+    }
+    buf[len] = '\0';
+    if (out_len)
+        *out_len = len;
+    return buf;
+}
+static inline struct tin_dirent *cmd__alloc_readdir(const char *cmd, const char *path, int init_cap, int *out_count, int *out_err)
+{
+    int cap = (init_cap > 0 && init_cap < 256) ? init_cap : 256;
     struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * (usize)cap);
     if (!entries)
     {
@@ -664,19 +713,47 @@ static inline struct tin_dirent *cmd__alloc_readdir(const char *cmd, const char 
             *out_count = -1;
         return NULL;
     }
-    int count = triesta_readdir(path, entries, cap);
-    if (count < 0)
+    int total = 0;
+    unsigned long long off = 0;
+    for (;;)
     {
-        cmd__err_errno_line(cmd, errno, "cannot read directory '%s'", path);
-        free(entries);
-        if (out_err)
-            *out_err = 1;
-        if (out_count)
-            *out_count = -1;
-        return NULL;
+        if (total + 256 > cap)
+        {
+            int ncap = cap * 2;
+            if (ncap < total + 256)
+                ncap = total + 256;
+            struct tin_dirent *nb = (struct tin_dirent *)realloc(entries, sizeof(struct tin_dirent) * (usize)ncap);
+            if (!nb)
+            {
+                cmd__err_errno_line(cmd, ENOMEM, "cannot read directory '%s'", path);
+                free(entries);
+                if (out_err)
+                    *out_err = 1;
+                if (out_count)
+                    *out_count = -1;
+                return NULL;
+            }
+            entries = nb;
+            cap = ncap;
+        }
+        int got = triesta_readdir_off(path, off, entries + total, 256);
+        if (got < 0)
+        {
+            cmd__err_errno_line(cmd, errno, "cannot read directory '%s'", path);
+            free(entries);
+            if (out_err)
+                *out_err = 1;
+            if (out_count)
+                *out_count = -1;
+            return NULL;
+        }
+        total += got;
+        off += (unsigned long long)got;
+        if (got < 256)
+            break;
     }
     if (out_count)
-        *out_count = count;
+        *out_count = total;
     return entries;
 }
 static inline int cmd__request_power_state(bool is_reboot)
