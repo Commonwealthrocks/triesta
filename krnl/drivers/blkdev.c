@@ -1,5 +1,5 @@
 // blkdev.c
-// last updated: 06/12/2026
+// last updated: 09/12/2026
 #include "blkdev.h"
 #include "ata.h"
 #include "core/lock.h"
@@ -113,6 +113,7 @@ static int blk__register_ent(int slot, bool is_part, const char *name, const cha
     strncpy(bd->name_, name, sizeof(bd->name_) - 1);
     if (ctrl)
         strncpy(bd->ctrl_, ctrl, sizeof(bd->ctrl_) - 1);
+    bd->is_bcache_bypass_ = (ctrl && strcmp(ctrl, "loop") == 0);
     bd->total_sects_ = total_sects;
     bd->sect_sz_ = sect_sz;
     bd->read_fn_ = read_fn;
