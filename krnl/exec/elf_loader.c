@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 18/11/2026
+// last updated: 20/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "drivers/terminal.h"
@@ -18,8 +18,7 @@ static int write_user_virt(u64 *pml4, u64 vaddr, const void *src, u64 len)
         if (chunk > len)
             chunk = len;
         u64 pd_tag = vaddr >> 21;
-        u64 *pte = (pd_tag == cached_pd_tag && cached_pt) ?
-            &cached_pt[(vaddr >> 12) & 0x1FFULL] : 0;
+        u64 *pte = (pd_tag == cached_pd_tag && cached_pt) ? &cached_pt[(vaddr >> 12) & 0x1FFULL] : 0;
         if (!pte || !(*pte & PAGE_PRESENT))
         {
             pte = vmm__fetch_pte(pml4, vaddr);
@@ -605,7 +604,15 @@ struct task *elf__load_exec(const char *path, const char *args)
         rm_pml4(new_pml4);
         return 0;
     }
+    struct task_vm *vm = task_vm__create((u64)new_pml4, t->pid_, 0x800000000ULL, 0x1000000000ULL);
+    if (!vm)
+    {
+        rm_task(t);
+        return 0;
+    }
+    t->vm_ = vm;
     t->heap_end_ = 0x800000000ULL;
+    t->mmap_end_ = 0x1000000000ULL;
     t->user_fs_base_ = fs_base;
     const char *parent_cwd = vfs__getcwd();
     if (parent_cwd && parent_cwd[0])
@@ -618,21 +625,24 @@ struct task *elf__load_exec(const char *path, const char *args)
         strcpy(t->cwd_, "/Users/Common");
     }
     struct vfs_node **parent_fds = vfs__fetch_cur_fds();
-    if (parent_fds)
+    u8 *parent_fd_flags = cur_task ? task__fd_flags(cur_task) : 0;
+    struct vfs_node **child_fds = task__fds(t);
+    u8 *child_fd_flags = task__fd_flags(t);
+    if (parent_fds && child_fds)
     {
         for (int i = 0; i < MAX_FD; i++)
         {
-            u8 fflags = cur_task ? cur_task->fd_flags_[i] : 0;
+            u8 fflags = parent_fd_flags ? parent_fd_flags[i] : 0;
             if (parent_fds[i] && !(fflags & FD_CLOEXEC))
             {
-                t->fds_[i] = parent_fds[i];
-                t->fd_flags_[i] = fflags;
-                __sync_add_and_fetch(&t->fds_[i]->refcount_, 1);
+                child_fds[i] = parent_fds[i];
+                child_fd_flags[i] = fflags;
+                __sync_add_and_fetch(&child_fds[i]->refcount_, 1);
             }
             else
             {
-                t->fds_[i] = 0;
-                t->fd_flags_[i] = 0;
+                child_fds[i] = 0;
+                child_fd_flags[i] = 0;
             }
         }
     }
@@ -647,6 +657,8 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
 {
     if (!cur_task || !cur_task->is_ring3_)
         return -err_perm;
+    if (cur_task->vm_ && __atomic_load_n(&cur_task->vm_->refcount_, __ATOMIC_ACQUIRE) > 1)
+        return -err_inval;
     if (argc <= 0 || !argv || !argv[0])
         return -err_inval;
     u64 *new_pml4 = 0;
@@ -691,9 +703,11 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     if (clean_envp)
         mfree_kern(clean_envp);
     mfree_kern(initfini);
-    for (int i = 0; i < MAX_FD; i++)
+    struct vfs_node **cur_fds = task__fds(cur_task);
+    u8 *cur_fd_flags = task__fd_flags(cur_task);
+    for (int i = 0; cur_fds && i < MAX_FD; i++)
     {
-        if (cur_task->fds_[i] && (cur_task->fd_flags_[i] & FD_CLOEXEC))
+        if (cur_fds[i] && (cur_fd_flags[i] & FD_CLOEXEC))
             vfs__close(i);
     }
     for (int s = 0; s < 32; s++)
@@ -710,6 +724,12 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     cur_task->entry_ = (void (*)(void))entry;
     cur_task->heap_end_ = 0x800000000ULL;
     cur_task->mmap_end_ = 0x1000000000ULL;
+    if (cur_task->vm_)
+    {
+        cur_task->vm_->cr3_ = (u64)new_pml4;
+        cur_task->vm_->heap_end_ = 0x800000000ULL;
+        cur_task->vm_->mmap_end_ = 0x1000000000ULL;
+    }
     cur_task->user_fs_base_ = fs_base;
     elf_wrmsr(0xC0000100U, fs_base);
     const char *cmd = (flat_cmdline && flat_cmdline[0]) ? flat_cmdline : path;
