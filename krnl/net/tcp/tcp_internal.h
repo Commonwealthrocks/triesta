@@ -1,5 +1,5 @@
 // tcp_internal.h
-// last updated: 25/11/2026
+// last updated: 13/12/2026
 #pragma once
 #include "net/tcp.h"
 #include "net/net.h"
@@ -25,6 +25,7 @@ enum tcp_state
 struct tcp_socket
 {
     bool is_in_use_;
+    u32 gen_;
     enum tcp_state state_;
     u32 owner_uid_;
     u32 local_ip_;
@@ -48,11 +49,13 @@ struct tcp_socket
     bool is_accepted_;
     bool is_shut_rd_;
     bool is_shut_wr_;
+    bool has_fin_pending_;
     int so_error_;
     bool has_reset_rx_;
 };
 // locked: protected by net__lock ->
 extern struct tcp_socket *tcp_sockets__;
+extern u32 tcp_next_gen__;
 extern volatile u64 timer_ticks__;
 bool is_tcp_owner(const struct tcp_socket *sock);
 u16 tcp__alloc_ephem_port__(void);
