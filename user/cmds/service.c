@@ -1,5 +1,5 @@
 // service.c
-// last updated: 12/12/2026
+// last updated: 21/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -11,7 +11,7 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
-#define ASI_STATUS_FILE "/tmp/services.status"
+#define ASI_STATUS_FILE "/System/Runtime/services.status"
 #define ASI_STATUS_FALLBACK "/System/Configuration/services.status"
 #define ASI_IPC_CTRL "/System/IPC/asi.ctrl"
 #define ASI_IPC_REPLY_FMT "/System/IPC/asi.reply.%d"
