@@ -1,23 +1,23 @@
 // builtins.c
-// last updated: 16/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#define DIR_STACK_MAX 32
-static char dir_stack__[DIR_STACK_MAX][256];
+#define DIR_STACK_MAX 256
+static char *dir_stack__[DIR_STACK_MAX];
 static int dir_stack_cnt__ = 0;
 static int builtin__chdir(const char *target)
 {
-    char old_cwd[256];
+    char old_cwd[PATH_MAX];
     bool has_old = (getcwd(old_cwd, sizeof(old_cwd)) != NULL);
     if (chdir(target) != 0)
     {
         int saved_err = errno;
         if (is_shell_interactive__ && saved_err == ENOENT)
         {
-            char resolved[256];
+            char resolved[PATH_MAX];
             int rrc = shell__resolve_ci_dir(target, resolved, sizeof(resolved));
             if (rrc == 0 && chdir(resolved) == 0)
             {
@@ -138,7 +138,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     char drv_label[12];
     if (is_drive_switch_cmd(input, drv_label, sizeof(drv_label)))
     {
-        char old_cwd[256];
+        char old_cwd[PATH_MAX];
         bool has_old = (getcwd(old_cwd, sizeof(old_cwd)) != NULL);
         char target[16];
         snprintf(target, sizeof(target), "%s/", drv_label);
@@ -209,12 +209,12 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                 *out_exit_code = 1;
                 return true;
             }
-            char target_old[256];
+            char target_old[PATH_MAX];
             snprintf(target_old, sizeof(target_old), "%s", old);
             *out_exit_code = builtin__chdir(target_old);
             if (*out_exit_code == 0)
             {
-                char now[256];
+                char now[PATH_MAX];
                 if (cmd__fmt_cwd(now, sizeof(now)))
                     printf("%s\n", now);
                 cmd__tty_gap();
@@ -229,7 +229,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             if (plen > 0 && path[plen - 1] == q)
                 path[plen - 1] = '\0';
         }
-        char target_buf[256];
+        char target_buf[PATH_MAX];
         if (path[0] == '~')
         {
             const char *home = getenv("HOME");
@@ -662,7 +662,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                 char *eq = strchr(av[k], '=');
                 if (eq)
                 {
-                    char vname[64];
+                    char vname[SHELL_VARNAME_MAX];
                     usize nlen = (usize)(eq - av[k]);
                     if (nlen >= sizeof(vname))
                         nlen = sizeof(vname) - 1;
@@ -694,11 +694,11 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(64 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         int trap_rc = 0;
         if (abuf && av)
         {
-            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 64);
+            int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
             int idx = 0;
             if (idx < ac && strcmp(av[idx], "--") == 0)
                 idx++;
@@ -738,7 +738,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     {
         char *arg = (strcmp(input, "read") == 0) ? (char *)"" : input + 5;
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(64 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         char *line = (char *)malloc(SHELL_LINE_MAX);
         if (!abuf || !av || !line)
         {
@@ -748,7 +748,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 1;
             return true;
         }
-        int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, 64);
+        int ac = shell__split_argv(arg, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
         bool raw_mode = false;
         const char *prompt = NULL;
         int var_start = 0;
@@ -886,7 +886,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             for (int k = idx; k < ac; k++)
             {
                 const char *nm = av[k];
-                char resolved[256];
+                char resolved[PATH_MAX];
                 if (shell__is_builtin_name(nm))
                 {
                     if (opt_V)
@@ -1324,11 +1324,16 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         }
         if (strcmp(arg, "-c") == 0)
         {
+            for (int i = 0; i < dir_stack_cnt__; i++)
+            {
+                free(dir_stack__[i]);
+                dir_stack__[i] = NULL;
+            }
             dir_stack_cnt__ = 0;
             *out_exit_code = 0;
             return true;
         }
-        char cwd[256];
+        char cwd[PATH_MAX];
         printf("%s", cmd__fmt_cwd(cwd, sizeof(cwd)) ? cwd : ".");
         for (int i = dir_stack_cnt__ - 1; i >= 0; i--)
             printf(" %s", dir_stack__[i]);
@@ -1352,7 +1357,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 0;
             return true;
         }
-        char cur[256];
+        char cur[PATH_MAX];
         if (!cmd__fmt_cwd(cur, sizeof(cur)))
             strcpy(cur, ".");
         if (*arg == '\0')
@@ -1363,14 +1368,18 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                 *out_exit_code = 1;
                 return true;
             }
-            char top[256];
-            snprintf(top, sizeof(top), "%s", dir_stack__[dir_stack_cnt__ - 1]);
+            char *top = dir_stack__[dir_stack_cnt__ - 1];
             if (builtin__chdir(top) != 0)
             {
                 *out_exit_code = 1;
                 return true;
             }
-            snprintf(dir_stack__[dir_stack_cnt__ - 1], sizeof(dir_stack__[0]), "%s", cur);
+            char *dup = strdup(cur);
+            if (dup)
+            {
+                free(top);
+                dir_stack__[dir_stack_cnt__ - 1] = dup;
+            }
         }
         else
         {
@@ -1395,9 +1404,15 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                 *out_exit_code = 1;
                 return true;
             }
-            snprintf(dir_stack__[dir_stack_cnt__++], sizeof(dir_stack__[0]), "%s", cur);
+            char *dup = strdup(cur);
+            if (!dup)
+            {
+                *out_exit_code = 1;
+                return true;
+            }
+            dir_stack__[dir_stack_cnt__++] = dup;
         }
-        char now[256];
+        char now[PATH_MAX];
         printf("%s", cmd__fmt_cwd(now, sizeof(now)) ? now : ".");
         for (int i = dir_stack_cnt__ - 1; i >= 0; i--)
             printf(" %s", dir_stack__[i]);
@@ -1427,14 +1442,15 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             *out_exit_code = 1;
             return true;
         }
-        const char *top = dir_stack__[dir_stack_cnt__ - 1];
+        char *top = dir_stack__[dir_stack_cnt__ - 1];
         if (builtin__chdir(top) != 0)
         {
             *out_exit_code = 1;
             return true;
         }
-        dir_stack_cnt__--;
-        char now[256];
+        free(top);
+        dir_stack__[--dir_stack_cnt__] = NULL;
+        char now[PATH_MAX];
         printf("%s", cmd__fmt_cwd(now, sizeof(now)) ? now : ".");
         for (int i = dir_stack_cnt__ - 1; i >= 0; i--)
             printf(" %s", dir_stack__[i]);
