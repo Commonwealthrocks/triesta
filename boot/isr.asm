@@ -1,5 +1,5 @@
 ;; isr.asm
-;; last updated: 16/11/2026
+;; last updated: 18/11/2026
 [bits 64]
 section .text
 global isr32
@@ -39,6 +39,8 @@ extern sched__finish
     call %2
     mov rsp, rax
     mov rbx, rsp
+    mov rcx, rbx
+    mov rdi, rbx
     and rsp, 0xFFFFFFFFFFFFFFF0
     sub rsp, 32
     call sched__finish
