@@ -1,5 +1,5 @@
 // mount.c
-// last updated: 01/12/2026
+// last updated: 06/12/2026
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +16,7 @@ struct blk_ent
 {
     char name_[32];
     bool is_part_;
+    bool is_efi_esp_;
     bool is_mounted_;
     u64 size_;
 };
@@ -24,9 +25,11 @@ static void print_help(void)
     static const char *const usage[] = {
         "mount",
         "mount -a",
-        "mount <device> <mountpoint | drive: | auto> [ext2 | fat32]"};
+        "mount [-t fstype] [-o opts] <device> <mountpoint | drive: | auto>"};
     static const struct cmd_opt_doc opts[] = {
         {"-a, --all", "mount filesystems configured in /System/Configuration/mounts.ini"},
+        {"-t <fstype>", "filesystem type (auto, ext2, fat32)"},
+        {"-o <opts>", "comma-separated options (ro, rw, nosuid, noexec, nodev, remount)"},
         {"-h, --help, /?, /h", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"mount", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
@@ -48,11 +51,104 @@ static int read_small_text(const char *path, char *out, usize cap)
     out[tot] = '\0';
     return 0;
 }
+static void trim_str(char *s)
+{
+    char *p = s;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        p++;
+    if (p != s)
+        memmove(s, p, strlen(p) + 1);
+    usize len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n'))
+        s[--len] = '\0';
+}
+static bool is_tok_eq_ci(const char *a, const char *b)
+{
+    while (*a && *b)
+    {
+        char ca = *a++;
+        char cb = *b++;
+        if (ca >= 'A' && ca <= 'Z')
+            ca += 32;
+        if (cb >= 'A' && cb <= 'Z')
+            cb += 32;
+        if (ca != cb)
+            return false;
+    }
+    return *a == '\0' && *b == '\0';
+}
+// perms ideally would just be like this
+//
+// perms=read|write|execute
+//
+// not much else to add onto it besides the ET
+static void perms_to_opts(const char *perms, bool is_force_safe, char *out_opts, usize cap)
+{
+    bool has_read = false;
+    bool has_write = false;
+    bool has_exec = false;
+    bool has_any = false;
+    if (perms && perms[0])
+    {
+        char tmp[64];
+        snprintf(tmp, sizeof(tmp), "%s", perms);
+        char *p = tmp;
+        while (*p)
+        {
+            char *sep = strchr(p, '|');
+            if (sep)
+                *sep = '\0';
+            trim_str(p);
+            if (p[0])
+            {
+                has_any = true;
+                if (is_tok_eq_ci(p, "read") || is_tok_eq_ci(p, "r"))
+                    has_read = true;
+                else if (is_tok_eq_ci(p, "write") || is_tok_eq_ci(p, "w"))
+                    has_write = true;
+                else if (is_tok_eq_ci(p, "execute") || is_tok_eq_ci(p, "exec") || is_tok_eq_ci(p, "x"))
+                    has_exec = true;
+            }
+            if (!sep)
+                break;
+            p = sep + 1;
+        }
+    }
+    if (!has_any)
+    {
+        has_read = true;
+        has_write = true;
+        has_exec = true;
+    }
+    (void)has_read;
+    out_opts[0] = '\0';
+    if (!has_write)
+        strncat(out_opts, "ro", cap - strlen(out_opts) - 1);
+    else
+        strncat(out_opts, "rw", cap - strlen(out_opts) - 1);
+    if (!has_exec)
+        strncat(out_opts, ",noexec", cap - strlen(out_opts) - 1);
+    if (is_force_safe)
+        strncat(out_opts, ",nosuid,nodev", cap - strlen(out_opts) - 1);
+}
+static void build_mount_spec(const char *fstype, const char *opts, char *out_spec, usize cap)
+{
+    const char *ft = (fstype && fstype[0]) ? fstype : "auto";
+    if (opts && opts[0])
+        snprintf(out_spec, cap, "%s,%s", ft, opts);
+    else
+        snprintf(out_spec, cap, "%s", ft);
+}
 static void mark_mounted_devs(struct blk_ent *devs, int n)
 {
-    char st_buf[4096];
-    if (read_small_text("/System/Drivers/storage", st_buf, sizeof(st_buf)) != 0)
+    char *st_buf = (char *)malloc(16384);
+    if (!st_buf)
         return;
+    if (read_small_text("/System/Drivers/storage", st_buf, 16384) != 0)
+    {
+        free(st_buf);
+        return;
+    }
     char *p = st_buf;
     while (*p)
     {
@@ -64,6 +160,7 @@ static void mark_mounted_devs(struct blk_ent *devs, int n)
             char *v = p + 4;
             while (*v == ' ' || *v == '\t')
                 v++;
+            trim_str(v);
             for (int i = 0; i < n; i++)
             {
                 if (strcmp(devs[i].name_, v) == 0)
@@ -74,6 +171,7 @@ static void mark_mounted_devs(struct blk_ent *devs, int n)
             break;
         p = nl + 1;
     }
+    free(st_buf);
 }
 static int scan_blk_devs(struct blk_ent *devs, int max_n)
 {
@@ -87,7 +185,7 @@ static int scan_blk_devs(struct blk_ent *devs, int max_n)
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
             continue;
         memset(&devs[n], 0, sizeof(devs[n]));
-        strncpy(devs[n].name_, de->d_name, sizeof(devs[n].name_) - 1);
+        snprintf(devs[n].name_, sizeof(devs[n].name_), "%s", de->d_name);
         char pbuf[128];
         char val[64];
         snprintf(pbuf, sizeof(pbuf), "/System/Hardware/block/%s/size", devs[n].name_);
@@ -96,35 +194,56 @@ static int scan_blk_devs(struct blk_ent *devs, int max_n)
         snprintf(pbuf, sizeof(pbuf), "/System/Hardware/block/%s/partition", devs[n].name_);
         if (read_small_text(pbuf, val, sizeof(val)) == 0)
             devs[n].is_part_ = (atoi(val) != 0);
+        snprintf(pbuf, sizeof(pbuf), "/System/Hardware/block/%s/efi_esp", devs[n].name_);
+        if (read_small_text(pbuf, val, sizeof(val)) == 0)
+            devs[n].is_efi_esp_ = (atoi(val) != 0);
         n++;
     }
     closedir(dir);
     mark_mounted_devs(devs, n);
     return n;
 }
-static void trim_str(char *s)
+static int mount_cfg_entry(const char *cur_dev, const char *target, const char *fstype, const char *opts, const char *perms, struct blk_ent *devs, int ndevs)
 {
-    char *p = s;
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
-        p++;
-    if (p != s)
-        memmove(s, p, strlen(p) + 1);
-    usize len = strlen(s);
-    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n'))
-        s[--len] = '\0';
+    char eff_opts[96] = "";
+    if (opts && opts[0])
+        snprintf(eff_opts, sizeof(eff_opts), "%s", opts);
+    else if (perms && perms[0])
+        perms_to_opts(perms, true, eff_opts, sizeof(eff_opts));
+    char spec[128];
+    build_mount_spec(fstype, eff_opts, spec, sizeof(spec));
+    i64 rc = syscall3(SYS_MOUNT, (i64)cur_dev, (i64)target, (i64)spec);
+    if (rc == 0)
+    {
+        for (int i = 0; i < ndevs; i++)
+        {
+            if (strcmp(devs[i].name_, cur_dev) == 0)
+                devs[i].is_mounted_ = true;
+        }
+        return 0;
+    }
+    cmd__err_errno("mount", (int)(-rc), "failed to mount %s on %s", cur_dev, target);
+    return 1;
 }
 static int mount_all_cfg(void)
 {
     struct blk_ent devs[MAX_BLK_LIST];
     int ndevs = scan_blk_devs(devs, MAX_BLK_LIST);
-    bool do_auto = true;
-    char ini_buf[4096];
-    if (read_small_text(MOUNTS_INI, ini_buf, sizeof(ini_buf)) == 0)
+    bool is_do_auto = true;
+    bool is_efi_auto = false;
+    char efi_perms[64] = "read";
+    char efi_target[128] = "auto";
+    int errs = 0;
+    char *ini_buf = (char *)malloc(16384);
+    if (ini_buf && read_small_text(MOUNTS_INI, ini_buf, 16384) == 0)
     {
         char cur_dev[32] = "";
         char target[128] = "auto";
         char fstype[32] = "auto";
-        bool in_auto = false;
+        char opts[64] = "";
+        char perms[64] = "";
+        bool is_in_auto = false;
+        bool is_in_efi = false;
         char *p = ini_buf;
         while (*p)
         {
@@ -136,32 +255,20 @@ static int mount_all_cfg(void)
             {
                 if (cur_dev[0])
                 {
-                    if (syscall3(SYS_MOUNT, (i64)cur_dev, (i64)target, (i64)fstype) == 0)
-                    {
-                        for (int i = 0; i < ndevs; i++)
-                        {
-                            if (strcmp(devs[i].name_, cur_dev) == 0)
-                                devs[i].is_mounted_ = true;
-                        }
-                    }
+                    errs += mount_cfg_entry(cur_dev, target, fstype, opts, perms, devs, ndevs);
                     cur_dev[0] = '\0';
                 }
                 p[strlen(p) - 1] = '\0';
                 const char *sec = p + 1;
-                if (strcmp(sec, "mount:auto") == 0)
+                is_in_auto = (strcmp(sec, "mount:auto") == 0);
+                is_in_efi = (strcmp(sec, "efi") == 0 || strcmp(sec, "mount:efi") == 0);
+                if (!is_in_auto && !is_in_efi && strncmp(sec, "mount:", 6) == 0)
                 {
-                    in_auto = true;
-                }
-                else if (strncmp(sec, "mount:", 6) == 0)
-                {
-                    in_auto = false;
-                    strncpy(cur_dev, sec + 6, sizeof(cur_dev) - 1);
-                    strcpy(target, "auto");
-                    strcpy(fstype, "auto");
-                }
-                else
-                {
-                    in_auto = false;
+                    snprintf(cur_dev, sizeof(cur_dev), "%s", sec + 6);
+                    snprintf(target, sizeof(target), "auto");
+                    snprintf(fstype, sizeof(fstype), "auto");
+                    opts[0] = '\0';
+                    perms[0] = '\0';
                 }
             }
             else if (p[0] && p[0] != '#' && p[0] != ';')
@@ -174,12 +281,22 @@ static int mount_all_cfg(void)
                     char *v = eq + 1;
                     trim_str(k);
                     trim_str(v);
-                    if (in_auto && strcmp(k, "mode") == 0)
-                        do_auto = (strcmp(v, "auto") == 0);
+                    if (is_in_auto && strcmp(k, "mode") == 0)
+                        is_do_auto = (strcmp(v, "auto") == 0);
+                    else if (is_in_efi && strcmp(k, "auto_mount") == 0)
+                        is_efi_auto = (atoi(v) != 0);
+                    else if (is_in_efi && strcmp(k, "perms") == 0)
+                        snprintf(efi_perms, sizeof(efi_perms), "%s", v);
+                    else if (is_in_efi && strcmp(k, "target") == 0)
+                        snprintf(efi_target, sizeof(efi_target), "%s", v);
                     else if (cur_dev[0] && strcmp(k, "target") == 0)
-                        strncpy(target, v, sizeof(target) - 1);
+                        snprintf(target, sizeof(target), "%s", v);
                     else if (cur_dev[0] && strcmp(k, "fstype") == 0)
-                        strncpy(fstype, v, sizeof(fstype) - 1);
+                        snprintf(fstype, sizeof(fstype), "%s", v);
+                    else if (cur_dev[0] && strcmp(k, "options") == 0)
+                        snprintf(opts, sizeof(opts), "%s", v);
+                    else if (cur_dev[0] && strcmp(k, "perms") == 0)
+                        snprintf(perms, sizeof(perms), "%s", v);
                 }
             }
             if (!nl)
@@ -187,11 +304,12 @@ static int mount_all_cfg(void)
             p = nl + 1;
         }
         if (cur_dev[0])
-            syscall3(SYS_MOUNT, (i64)cur_dev, (i64)target, (i64)fstype);
+            errs += mount_cfg_entry(cur_dev, target, fstype, opts, perms, devs, ndevs);
         mark_mounted_devs(devs, ndevs);
     }
-    if (!do_auto)
-        return 0;
+    free(ini_buf);
+    if (!is_do_auto)
+        return (errs > 0) ? 1 : 0;
     for (int pass = 0; pass < 2; pass++)
     {
         for (int i = 0; i < ndevs; i++)
@@ -215,52 +333,126 @@ static int mount_all_cfg(void)
                 if (has_part)
                     continue;
             }
-            syscall3(SYS_MOUNT, (i64)devs[i].name_, (i64) "auto", (i64) "auto");
+            if (devs[i].is_efi_esp_)
+            {
+                if (!is_efi_auto)
+                    continue;
+                char eopts[96];
+                perms_to_opts(efi_perms, true, eopts, sizeof(eopts));
+                char espec[128];
+                build_mount_spec("auto", eopts, espec, sizeof(espec));
+                syscall3(SYS_MOUNT, (i64)devs[i].name_, (i64)efi_target, (i64)espec);
+                continue;
+            }
+            syscall3(SYS_MOUNT, (i64)devs[i].name_, (i64) "auto", (i64) "auto,nosuid,nodev");
         }
     }
-    return 0;
+    return (errs > 0) ? 1 : 0;
 }
 int main(int argc, char **argv)
 {
     if (argc == 1)
     {
-        int fd = open("/System/Drivers/storage", O_RDONLY);
-        if (fd < 0)
+        char *buf = (char *)malloc(16384);
+        if (!buf)
         {
-            cmd__err("mount", "failed to open /System/Drivers/storage");
+            cmd__err("mount", "out of memory");
             return 1;
         }
-        char buf[1024];
-        isize n;
-        while ((n = read(fd, buf, sizeof(buf) - 1)) > 0)
+        if (read_small_text("/proc/mounts", buf, 16384) != 0)
         {
-            buf[n] = '\0';
-            printf("%s", buf);
+            free(buf);
+            cmd__err("mount", "failed to open /proc/mounts");
+            return 1;
         }
-        close(fd);
-        printf("\n");
+        char *p = buf;
+        while (*p)
+        {
+            char *nl = strchr(p, '\n');
+            if (nl)
+                *nl = '\0';
+            char dev[64] = {0}, mp[128] = {0}, fs[32] = {0}, mopts[128] = {0};
+            if (sscanf(p, "%63s %127s %31s %127s", dev, mp, fs, mopts) >= 4)
+                printf("%s on %s type %s (%s)\n", dev, mp, fs, mopts);
+            if (!nl)
+                break;
+            p = nl + 1;
+        }
+        free(buf);
+        cmd__tty_gap();
         return 0;
     }
-    if (argc >= 2 && (strcmp(argv[1], "-a") == 0 || strcmp(argv[1], "--all") == 0))
-        return mount_all_cfg();
-    if (argc >= 2 && is_help_flag(argv[1]))
+    const char *fstype = "";
+    const char *opts = "";
+    bool is_all = false;
+    const char *pos[4];
+    int npos = 0;
+    for (int i = 1; i < argc; i++)
     {
-        print_help();
-        return 0;
+        if (is_help_flag(argv[i]))
+        {
+            print_help();
+            return 0;
+        }
+        if (strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "--all") == 0)
+        {
+            is_all = true;
+        }
+        else if (strcmp(argv[i], "-t") == 0 && i + 1 < argc)
+        {
+            fstype = argv[++i];
+        }
+        else if (strncmp(argv[i], "-t", 2) == 0 && argv[i][2])
+        {
+            fstype = argv[i] + 2;
+        }
+        else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc)
+        {
+            opts = argv[++i];
+        }
+        else if (strncmp(argv[i], "-o", 2) == 0 && argv[i][2])
+        {
+            opts = argv[i] + 2;
+        }
+        else if (strcmp(argv[i], "-r") == 0)
+        {
+            opts = opts[0] ? opts : "ro";
+        }
+        else if (npos < 4)
+        {
+            pos[npos++] = argv[i];
+        }
     }
-    if (argc < 3)
+    if (is_all)
+        return mount_all_cfg();
+    bool is_remount = (opts[0] && strstr(opts, "remount") != NULL);
+    const char *dev = "";
+    const char *target = "";
+    if (is_remount && npos == 1)
+    {
+        target = pos[0];
+    }
+    else if (npos >= 2)
+    {
+        dev = pos[0];
+        target = pos[1];
+        if (npos >= 3 && !fstype[0])
+            fstype = pos[2];
+    }
+    else
     {
         cmd__usage_err("mount", "missing device or mountpoint operand");
         return 1;
     }
-    const char *fstype = (argc >= 4) ? argv[3] : "";
-    i64 res = syscall3(SYS_MOUNT, (i64)argv[1], (i64)argv[2], (i64)fstype);
+    char spec[128];
+    build_mount_spec(fstype, opts, spec, sizeof(spec));
+    i64 res = syscall3(SYS_MOUNT, (i64)dev, (i64)target, (i64)spec);
     if (res < 0)
     {
-        cmd__err_errno("mount", (int)(-res), "failed to mount %s on %s", argv[1], argv[2]);
+        cmd__err_errno("mount", (int)(-res), "failed to mount %s on %s", dev[0] ? dev : target, target);
         return 1;
     }
-    cmd__info("mount", "mounted %s on %s", argv[1], argv[2]);
+    cmd__info("mount", "mounted %s on %s", dev[0] ? dev : target, target);
     return 0;
 }
 
