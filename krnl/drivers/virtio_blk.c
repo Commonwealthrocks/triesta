@@ -1,11 +1,12 @@
 // virtio_blk.c
-// last updated: 15/12/2026
+// last updated: 23/12/2026
 #include "virtio_blk.h"
 #include "blkdev.h"
 #include "pci.h"
 #include "arch/tsc.h"
 #include "core/io.h"
 #include "core/lock.h"
+#include "core/wait.h"
 #include "core/serial.h"
 #include "dlib/string.h"
 #include "mm/pmm.h"
@@ -75,7 +76,7 @@ struct vblk_ctx
     struct vblk_req_hdr *req_hdr_;
     volatile u8 *status_;
     u8 *dma_buf_;
-    smp_spinlock_t lock_;
+    struct kmutex lock_;
     bool is_ro_;
     bool has_flush_;
     bool is_dead_;
@@ -142,8 +143,7 @@ static int vblk__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
     struct vblk_ctx *ctx = (struct vblk_ctx *)ctx_ptr;
     if (!ctx || !buf || lba + (u64)cnt < lba || lba + (u64)cnt > ctx->sectors_)
         return -err_inval;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ctx->lock_, &flags);
+    kmutex__lock(&ctx->lock_);
     u32 done = 0;
     while (done < cnt)
     {
@@ -157,14 +157,14 @@ static int vblk__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
         int rc = vblk_exec_req__(ctx, VIRTIO_BLK_T_IN, lba + done, dma_phys, bytes);
         if (rc != 0)
         {
-            spin_unlock_irqrestore(&ctx->lock_, flags);
+            kmutex__unlock(&ctx->lock_);
             return rc;
         }
         if (!can_direct)
             memcpy(dst, ctx->dma_buf_, bytes);
         done += chunk;
     }
-    spin_unlock_irqrestore(&ctx->lock_, flags);
+    kmutex__unlock(&ctx->lock_);
     return 0;
 }
 static int vblk__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool is_contig)
@@ -174,8 +174,7 @@ static int vblk__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
         return -err_inval;
     if (ctx->is_ro_)
         return -err_rofs;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ctx->lock_, &flags);
+    kmutex__lock(&ctx->lock_);
     u32 done = 0;
     while (done < cnt)
     {
@@ -191,12 +190,12 @@ static int vblk__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
         int rc = vblk_exec_req__(ctx, VIRTIO_BLK_T_OUT, lba + done, dma_phys, bytes);
         if (rc != 0)
         {
-            spin_unlock_irqrestore(&ctx->lock_, flags);
+            kmutex__unlock(&ctx->lock_);
             return rc;
         }
         done += chunk;
     }
-    spin_unlock_irqrestore(&ctx->lock_, flags);
+    kmutex__unlock(&ctx->lock_);
     return 0;
 }
 static void vblk__blk_flush(void *ctx_ptr)
@@ -204,10 +203,9 @@ static void vblk__blk_flush(void *ctx_ptr)
     struct vblk_ctx *ctx = (struct vblk_ctx *)ctx_ptr;
     if (!ctx || !ctx->has_flush_)
         return;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ctx->lock_, &flags);
+    kmutex__lock(&ctx->lock_);
     (void)vblk_exec_req__(ctx, VIRTIO_BLK_T_FLUSH, 0, 0, 0);
-    spin_unlock_irqrestore(&ctx->lock_, flags);
+    kmutex__unlock(&ctx->lock_);
 }
 void virtio_blk__init_dev(u8 bus, u8 slot, u8 func)
 {
@@ -279,7 +277,7 @@ void virtio_blk__init_dev(u8 bus, u8 slot, u8 func)
     ctx->req_hdr_ = (struct vblk_req_hdr *)req_page;
     ctx->status_ = (volatile u8 *)(req_page + 64);
     ctx->dma_buf_ = dma_buf;
-    ctx->lock_ = SMP_SPINLOCK_INIT;
+    kmutex__init(&ctx->lock_);
     ctx->is_ro_ = is_ro;
     ctx->has_flush_ = has_flush;
     ctx->avail_->flags_ = VRING_AVAIL_F_NO_INTERRUPT;
