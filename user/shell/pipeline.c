@@ -145,16 +145,54 @@ static void pipe__report_open_err(const char *file, const char *mode, int err)
     int e = (errno != 0) ? errno : ((err < 0) ? -err : err);
     fprintf(stderr, "shell: '%s' (%s): %s\n\n", file, mode, shell__win_err_msg(e, false));
 }
+static int pipe__save_fd(int target_fd)
+{
+    return fcntl(target_fd, F_DUPFD_CLOEXEC, 10);
+}
+static void pipe__restore_fd(int saved_fd, int target_fd)
+{
+    if (saved_fd >= 0)
+    {
+        dup2(saved_fd, target_fd);
+        close(saved_fd);
+    }
+    else
+    {
+        dup2(-1, target_fd);
+    }
+}
+static void pipe__strip_comment(char *s)
+{
+    char quote = 0;
+    for (int i = 0; s[i]; i++)
+    {
+        if (s[i] == '\\' && quote != '\'' && s[i + 1])
+        {
+            i++;
+            continue;
+        }
+        if (s[i] == '"' || s[i] == '\'')
+        {
+            if (quote == 0)
+                quote = s[i];
+            else if (quote == s[i])
+                quote = 0;
+        }
+        else if (quote == 0 && s[i] == '#' &&
+                 (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t'))
+        {
+            s[i] = '\0';
+            break;
+        }
+    }
+}
 int shell__exec_cmd(char *input)
 {
-    while (*input == ' ')
+    pipe__strip_comment(input);
+    while (*input == ' ' || *input == '\t')
         input++;
     if (!*input)
         return 0;
-    if (getuid() != 0 &&
-        (strncmp(input, "krnl ", 5) == 0 ||
-         strncmp(input, "sudo ", 5) == 0))
-        return shell__exec_one(input);
     int op = 0;
     char *op_ptr = pipe__find_chain_op(input, &op);
     if (op_ptr)
@@ -234,19 +272,11 @@ int shell__exec_cmd(char *input)
                 exit(rc);
             }
             close(pipefd[1]);
-            int saved_stdin = dup2(0, 22);
+            int saved_stdin = pipe__save_fd(0);
             dup2(pipefd[0], 0);
             close(pipefd[0]);
             int err = shell__exec_cmd(cmd2);
-            if (saved_stdin >= 0)
-            {
-                dup2(saved_stdin, 0);
-                close(saved_stdin);
-            }
-            else
-            {
-                dup2(-1, 0);
-            }
+            pipe__restore_fd(saved_stdin, 0);
             if (pid1 > 0)
             {
                 int st = 0;
@@ -296,21 +326,12 @@ int shell__exec_cmd(char *input)
         {
             int src_fd = (best_op->kind_ == 4) ? 1 : 2;
             int dst_fd = (best_op->kind_ == 4) ? 2 : 1;
-            int save_slot = (dst_fd == 1) ? 20 : 21;
             for (int k = 0; k < best_op->len_; k++)
                 best_ptr[k] = ' ';
-            int saved = dup2(dst_fd, save_slot);
+            int saved = pipe__save_fd(dst_fd);
             dup2(src_fd, dst_fd);
             int err = shell__exec_cmd(input);
-            if (saved >= 0)
-            {
-                dup2(saved, dst_fd);
-                close(saved);
-            }
-            else
-            {
-                dup2(-1, dst_fd);
-            }
+            pipe__restore_fd(saved, dst_fd);
             return err;
         }
         char *scan = best_ptr + best_op->len_;
@@ -368,47 +389,24 @@ int shell__exec_cmd(char *input)
         }
         if (best_op->kind_ == 2)
         {
-            int saved_out = dup2(1, 20);
-            int saved_err = dup2(2, 21);
+            int saved_out = pipe__save_fd(1);
+            int saved_err = pipe__save_fd(2);
             dup2(fd, 1);
             dup2(fd, 2);
+            if (fd > 2)
+                close(fd);
             int err = shell__exec_cmd(input);
-            if (saved_out >= 0)
-            {
-                dup2(saved_out, 1);
-                close(saved_out);
-            }
-            else
-            {
-                dup2(-1, 1);
-            }
-            if (saved_err >= 0)
-            {
-                dup2(saved_err, 2);
-                close(saved_err);
-            }
-            else
-            {
-                dup2(-1, 2);
-            }
-            close(fd);
+            pipe__restore_fd(saved_out, 1);
+            pipe__restore_fd(saved_err, 2);
             return err;
         }
         int target_fd = (best_op->kind_ == 3) ? 0 : ((best_op->kind_ == 1) ? 2 : 1);
-        int save_slot = (target_fd == 0) ? 22 : ((target_fd == 2) ? 21 : 20);
-        int saved = dup2(target_fd, save_slot);
+        int saved = pipe__save_fd(target_fd);
         dup2(fd, target_fd);
+        if (fd > 2)
+            close(fd);
         int err = shell__exec_cmd(input);
-        if (saved >= 0)
-        {
-            dup2(saved, target_fd);
-            close(saved);
-        }
-        else
-        {
-            dup2(-1, target_fd);
-        }
-        close(fd);
+        pipe__restore_fd(saved, target_fd);
         return err;
     }
     int len = (int)strlen(input);
