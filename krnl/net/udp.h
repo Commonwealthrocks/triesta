@@ -1,5 +1,5 @@
 // udp.h
-// last updated: 17/11/2026
+// last updated: 21/12/2026
 #pragma once
 #include "types.h"
 #include "net/ipv4.h"
@@ -17,11 +17,11 @@ i64 udp__sys_bind(u16 port);
 i64 udp__sys_recv(i64 sock_idx, void *out_buf, u16 max_len, u32 *out_src_ip, u16 *out_src_port);
 void udp__sys_close(i64 sock_idx);
 i64 udp__sys_send(u32 dest_ip, u16 dest_port, u16 src_port, const void *buf, u16 len);
-int udp__sock_bind(int existing_idx, u16 port);
-int udp__sock_recv_nb(int idx, void *out_buf, u16 max_len, u32 *out_src_ip, u16 *out_src_port, bool is_peek);
-int udp__sock_poll_state(int idx);
-void udp__sock_close(int idx);
-u16 udp__sock_fetch_port(int idx);
-int udp__sock_rx_avail(int idx);
+int udp__sock_bind(int existing_idx, u32 existing_gen, u16 port, u32 *out_gen);
+int udp__sock_recv_nb(int idx, u32 gen, void *out_buf, u16 max_len, u32 *out_src_ip, u16 *out_src_port, bool is_peek);
+int udp__sock_poll_state(int idx, u32 gen);
+void udp__sock_close(int idx, u32 gen);
+u16 udp__sock_fetch_port(int idx, u32 gen);
+int udp__sock_rx_avail(int idx, u32 gen);
 
 // end
