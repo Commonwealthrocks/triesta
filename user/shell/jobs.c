@@ -1,5 +1,5 @@
 // jobs.c
-// last updated: 01/12/2026
+// last updated: 07/12/2026
 #include "jobs.h"
 #include "shell.h"
 #include <errno.h>
@@ -18,6 +18,7 @@ void jobs__init(void)
         jobs_table__[i].state_ = _job_empty;
         jobs_table__[i].exit_code_ = 0;
         jobs_table__[i].is_notified_ = false;
+        jobs_table__[i].has_saved_term_ = false;
     }
     next_job_id__ = 1;
 }
@@ -42,6 +43,12 @@ static int jobs__insert(int pid, const char *cmd, int init_state)
     int jid = next_job_id__++;
     jobs_table__[slot].id_ = jid;
     jobs_table__[slot].pid_ = pid;
+    jobs_table__[slot].has_saved_term_ = false;
+    if (init_state == _job_stopped && isatty(0))
+    {
+        if (tcgetattr(0, &jobs_table__[slot].saved_term_) == 0)
+            jobs_table__[slot].has_saved_term_ = true;
+    }
     strncpy(jobs_table__[slot].cmd_, cmd ? cmd : "", sizeof(jobs_table__[slot].cmd_) - 1);
     jobs_table__[slot].cmd_[sizeof(jobs_table__[slot].cmd_) - 1] = '\0';
     jobs_table__[slot].state_ = init_state;
@@ -152,8 +159,8 @@ int jobs__wait(int job_id)
     {
         for (int i = 0; i < MAX_JOBS; i++)
         {
-            if (jobs_table__[i].id_ == job_id &&
-                jobs_table__[i].state_ == _job_running)
+            if ((jobs_table__[i].id_ == job_id || jobs_table__[i].pid_ == job_id) &&
+                (jobs_table__[i].state_ == _job_running || jobs_table__[i].state_ == _job_stopped))
             {
                 int status = 0;
                 waitpid(jobs_table__[i].pid_, &status, 0);
@@ -164,8 +171,11 @@ int jobs__wait(int job_id)
                 return code;
             }
         }
-        fprintf(stderr, "wait: %%%d: no such job.\n\n", job_id);
-        return -err_srch;
+        int status = 0;
+        if (waitpid(job_id, &status, 0) > 0)
+            return jobs__decode_status(status);
+        fprintf(stderr, "wait: %d: no such job.\n\n", job_id);
+        return 127;
     }
     int wait_count = 0;
     for (int i = 0; i < MAX_JOBS; i++)
@@ -223,7 +233,11 @@ int jobs__fg(int job_id)
     int target_pid = jobs_table__[slot].pid_;
     int self_pgrp = getpgrp();
     if (isatty(0))
+    {
+        if (jobs_table__[slot].has_saved_term_)
+            tcsetattr(0, TCSADRAIN, &jobs_table__[slot].saved_term_);
         tcsetpgrp(0, target_pid);
+    }
     if (jobs_table__[slot].state_ == _job_stopped)
     {
         jobs_table__[slot].state_ = _job_running;
@@ -231,9 +245,26 @@ int jobs__fg(int job_id)
             kill(target_pid, SIGCONT);
     }
     int status = 0;
-    waitpid(target_pid, &status, WUNTRACED);
+    int wr = -1;
+    for (;;)
+    {
+        wr = waitpid(target_pid, &status, WUNTRACED);
+        if (wr < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+    if (wr > 0 && WIFSTOPPED(status) && isatty(0))
+    {
+        if (tcgetattr(0, &jobs_table__[slot].saved_term_) == 0)
+            jobs_table__[slot].has_saved_term_ = true;
+    }
     if (isatty(0) && self_pgrp > 0)
         tcsetpgrp(0, self_pgrp);
+    if (wr < 0)
+    {
+        jobs_table__[slot].state_ = _job_empty;
+        return 1;
+    }
     if (WIFSTOPPED(status))
     {
         jobs_table__[slot].state_ = _job_stopped;
