@@ -48,9 +48,9 @@ struct vfs_node
 {
     char name_[256];
     u32 flags_;
-    u32 size_;
+    u64 size_;
     u32 inode_;
-    u32 position_;
+    u64 position_;
     u32 mode_;
     u32 uid_;
     u32 gid_;
@@ -154,6 +154,7 @@ struct vfs_mount *vfs__resolve_mount_ref(const char *path, const char **out_rel_
 void vfs__mount_dec_ref(struct vfs_mount *m);
 bool is_vfs_path_noexec(const char *safe_path);
 bool has_vfs_nested_mount(const char *safe_path);
+bool is_vfs_blk_mounted(int drive);
 char *vfs__fetch_cur_cwd(void);
 struct vfs_node **vfs__fetch_cur_fds(void);
 void vfs__getcwd_win(char *out_buf, int buf_sz);
