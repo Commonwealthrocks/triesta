@@ -1,5 +1,5 @@
 // which.c
-// last updated: 02/12/2026
+// last updated: 06/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +15,28 @@ static void print_help(void)
         {"-h, --help, /?, /h", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"which", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
+}
+static bool is_which_drive_colon(const char *entry_start, const char *colon_pos)
+{
+    if (!entry_start || !colon_pos || *colon_pos != ':')
+        return false;
+    usize idx = (usize)(colon_pos - entry_start);
+    if (idx == 1)
+    {
+        char c = entry_start[0];
+        bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        return is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+    }
+    if (idx >= 3 && entry_start[0] == '_')
+    {
+        usize k = 1;
+        while (k + 1 < idx && entry_start[k] >= '0' && entry_start[k] <= '9')
+            k++;
+        char c = entry_start[idx - 1];
+        bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        return k == idx - 1 && is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+    }
+    return false;
 }
 static bool has_file(const char *path)
 {
@@ -95,13 +117,15 @@ int main(int argc, char **argv)
                 break;
             }
             char *next = dir;
-            while (*next && *next != ';' && *next != ':')
+            while (*next && *next != ';')
             {
+                if (*next == ':' && !is_which_drive_colon(dir, next))
+                    break;
                 next++;
             }
             char save = *next;
             *next = '\0';
-            static const char *exts[] = {".elf", "", ".exe"};
+            static const char *exts[] = {"", ".elf", ".exe"};
             bool is_hit = false;
             for (usize e = 0; e < sizeof(exts) / sizeof(exts[0]); e++)
             {
