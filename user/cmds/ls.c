@@ -1,5 +1,5 @@
 // ls.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -331,14 +331,14 @@ static void print_usage(void)
 {
     static const char *const usage[] = {"ls [options] [path...]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-a, /a, --all", "do not ignore entries starting with ."},
+        {"-a, --all", "do not ignore entries starting with ."},
         {"-A", "do not list implied . and .."},
-        {"-l, /l", "use long listing format"},
-        {"-n, /n", "list numeric UID and GID in long format"},
+        {"-l", "use long listing format"},
+        {"-n", "list numeric UID and GID in long format"},
         {"-1", "list one file per line"},
-        {"-F, /F", "append indicator (/ for dirs, * for exec, @ for links)"},
-        {"-R, -r, /s", "list subdirectories recursively"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-F", "append indicator (/ for dirs, * for exec, @ for links)"},
+        {"-R, -r", "list subdirectories recursively"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"ls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -366,32 +366,6 @@ int main(int argc, char **argv)
         if (!is_end_opts && strcmp(arg, "--all") == 0)
         {
             opts.is_show_all_ = true;
-            continue;
-        }
-        if (!is_end_opts && (cmd__match_slash_ci(arg, "s") || cmd__match_slash_ci(arg, "r")))
-        {
-            opts.is_recursive_ = true;
-            continue;
-        }
-        if (!is_end_opts && cmd__match_slash_ci(arg, "a"))
-        {
-            opts.is_show_all_ = true;
-            continue;
-        }
-        if (!is_end_opts && cmd__match_slash_ci(arg, "l"))
-        {
-            opts.is_long_ = true;
-            continue;
-        }
-        if (!is_end_opts && cmd__match_slash_ci(arg, "n"))
-        {
-            opts.is_numeric_ = true;
-            opts.is_long_ = true;
-            continue;
-        }
-        if (!is_end_opts && cmd__match_slash_ci(arg, "f"))
-        {
-            opts.is_classify_ = true;
             continue;
         }
         if (!is_end_opts && arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
