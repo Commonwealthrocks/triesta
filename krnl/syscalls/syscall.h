@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -336,46 +336,6 @@ static inline bool is_user_ptr_valid(const void *ptr, u64 len)
     if (!cur_task->cr3_)
         return false;
     return is_user_mem_ok((u64 *)cur_task->cr3_, addr, len, false);
-}
-static inline bool is_user_str_valid(const char *str, u64 max_len)
-{
-    if (!str)
-        return false;
-    if (!cur_task || !cur_task->is_ring3_)
-    {
-        for (u64 i = 0; i < max_len; i++)
-        {
-            if (str[i] == '\0')
-                return true;
-        }
-        return false;
-    }
-    u64 *pml4 = (u64 *)cur_task->cr3_;
-    if (!pml4)
-        return false;
-    u64 addr = (u64)str;
-    if (addr < 0x400000000ULL || addr >= 0x8000000000ULL)
-        return false;
-    bool has_smap = has_cpu_smap();
-    for (u64 i = 0; i < max_len; i++)
-    {
-        u64 curr = addr + i;
-        if (curr >= 0x8000000000ULL)
-            return false;
-        if (i == 0 || (curr & 0xFFFULL) == 0)
-        {
-            if (!is_user_mem_ok(pml4, curr, 1, false))
-                return false;
-        }
-        if (has_smap)
-            __asm__ __volatile__("stac" ::: "memory");
-        char ch = str[i];
-        if (has_smap)
-            __asm__ __volatile__("clac" ::: "memory");
-        if (ch == '\0')
-            return true;
-    }
-    return false;
 }
 typedef u64 (*syscall_fn)(u64 arg1, u64 arg2, u64 arg3);
 void syscall__init(void);
