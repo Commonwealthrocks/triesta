@@ -1,5 +1,5 @@
 // futex.c
-// last updated: 25/11/2026
+// last updated: 30/11/2026
 #include "core/futex.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -98,6 +98,7 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
         deadline = timer_ticks__ + ticks;
         cur_task->wake_tick_ = deadline;
         cur_task->state_ = _task_sleeping;
+        sched__arm_sleep_tick(deadline);
     }
     else
     {
@@ -141,7 +142,10 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
         else if (!__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE) && !has_timeout)
             break;
         else if (!__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE) && has_timeout && timer_ticks__ < deadline)
+        {
             cur_task->state_ = _task_sleeping;
+            sched__arm_sleep_tick(deadline);
+        }
     }
     irq_flags_t end_flags;
     spin_lock_irqsave(&b->lock__, &end_flags);
