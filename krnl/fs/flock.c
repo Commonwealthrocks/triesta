@@ -1,5 +1,5 @@
 // flock.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "fs/flock.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -214,7 +214,9 @@ static int flock__resolve_range(struct vfs_node *node, const struct kflock *fl, 
         base = (i64)node->size_;
     else
         return -err_inval;
-    i64 raw_start = base + fl->l_start_;
+    i64 raw_start = 0;
+    if (__builtin_add_overflow(base, fl->l_start_, &raw_start))
+        return -err_inval;
     i64 s = 0;
     u64 e = 0;
     if (fl->l_len_ > 0)
@@ -234,7 +236,8 @@ static int flock__resolve_range(struct vfs_node *node, const struct kflock *fl, 
     }
     else
     {
-        s = raw_start + fl->l_len_;
+        if (__builtin_add_overflow(raw_start, fl->l_len_, &s))
+            return -err_inval;
         if (s < 0 || raw_start <= 0)
             return -err_inval;
         e = (u64)(raw_start - 1);
