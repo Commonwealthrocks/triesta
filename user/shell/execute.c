@@ -136,6 +136,7 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     {
         setpgid(0, 0);
         signal(SIGINT, SIG_DFL);
+        signal(SIGQUIT, SIG_DFL);
         signal(SIGTSTP, SIG_DFL);
         signal(SIGTTIN, SIG_DFL);
         signal(SIGTTOU, SIG_DFL);
@@ -168,7 +169,10 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     if (WIFSIGNALED(status))
         return 128 + WTERMSIG(status);
     if (WIFSTOPPED(status))
+    {
+        jobs__add_stopped(pid, input);
         return 128 + WSTOPSIG(status);
+    }
     return status;
 }
 static void exec__expand_aliases(char *buf, usize cap)
