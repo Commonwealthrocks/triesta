@@ -1,5 +1,5 @@
 // touch.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -23,7 +23,12 @@ int main(int argc, char **argv)
 {
     bool is_no_create = false;
     bool end_opts = false;
-    const char *files[256];
+    const char **files = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!files)
+    {
+        cmd__err_errno("touch", ENOMEM, "out of memory");
+        return 1;
+    }
     int nfiles = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -58,11 +63,11 @@ int main(int argc, char **argv)
             }
             continue;
         }
-        if (nfiles < 256)
-            files[nfiles++] = arg;
+        files[nfiles++] = arg;
     }
     if (nfiles == 0)
     {
+        free(files);
         cmd__usage_err("touch", "missing file operand");
         return 1;
     }
@@ -91,6 +96,7 @@ int main(int argc, char **argv)
                 close(wfd);
         }
     }
+    free(files);
     if (ret != 0)
         fprintf(stderr, "\n");
     return ret;
