@@ -1,5 +1,5 @@
 // tin_mem.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "tin/tin_obj.h"
 #include "arch/smp.h"
 #include "arch/tsc.h"
@@ -99,10 +99,10 @@ void tin_mem__release_vm(struct task_vm *vm)
         cur = nxt;
     }
 }
-void tin_mem__clone_vm(struct task_vm *dst, struct task_vm *src)
+int tin_mem__clone_vm(struct task_vm *dst, struct task_vm *src)
 {
     if (!dst || !src)
-        return;
+        return 0;
     dst->tin_sysinfo_va_ = src->tin_sysinfo_va_;
     struct tin_vm_region **tail = &dst->tin_regions_;
     struct tin_vm_region *cur = src->tin_regions_;
@@ -110,7 +110,10 @@ void tin_mem__clone_vm(struct task_vm *dst, struct task_vm *src)
     {
         struct tin_vm_region *copy = (struct tin_vm_region *)malloc_kern(sizeof(*copy));
         if (!copy)
-            break;
+        {
+            tin_mem__release_vm(dst);
+            return -err_nomem;
+        }
         *copy = *cur;
         copy->next_ = 0;
         if (copy->shm_)
@@ -123,6 +126,7 @@ void tin_mem__clone_vm(struct task_vm *dst, struct task_vm *src)
         tail = &copy->next_;
         cur = cur->next_;
     }
+    return 0;
 }
 // locked vm->vm_lock__ ->
 static struct tin_vm_region *find_covering_region(struct task_vm *vm, u64 start, u64 end)
@@ -582,24 +586,41 @@ u64 sys_tin__mem_protect(u64 arg1, u64 arg2, u64 arg3)
         spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
         return (u64)rc;
     }
+    bool allow_u = (prot & (TIN_ABI_PROT_READ | TIN_ABI_PROT_WRITE | TIN_ABI_PROT_EXEC)) != 0;
     bool allow_w = (prot & TIN_ABI_PROT_WRITE) != 0;
     bool allow_x = (prot & TIN_ABI_PROT_EXEC) != 0;
-    rc = vmm__mprotect_pages((u64 *)vm->cr3_, addr, num_pages, allow_w, allow_x);
-    if (rc == 0)
+    if (reg->shm_)
     {
-        if (reg->shm_)
-        {
-            bool had_w = (reg->prot_ & TIN_ABI_PROT_WRITE) != 0;
-            if (!had_w && allow_w)
-                shm__adj_write_cnt(reg->shm_, 1);
-            else if (had_w && !allow_w)
-                shm__adj_write_cnt(reg->shm_, -1);
-        }
-        reg->prot_ = prot;
-        if (allow_x)
-            reg->ever_exec_ = true;
+        bool had_w = (reg->prot_ & TIN_ABI_PROT_WRITE) != 0;
+        if (!had_w && allow_w)
+            shm__adj_write_cnt(reg->shm_, 1);
+        else if (had_w && !allow_w)
+            shm__adj_write_cnt(reg->shm_, -1);
     }
+    u32 prev_prot = reg->prot_;
+    reg->prot_ = prot;
+    if (allow_x)
+        reg->ever_exec_ = true;
     spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
+    rc = vmm__mprotect_pages_ex((u64 *)vm->cr3_, addr, num_pages, allow_u, allow_w, allow_x);
+    if (rc != 0)
+    {
+        spin_lock_irqsave(&vm->vm_lock__, &vm_flags);
+        struct tin_vm_region *rollback = find_covering_region(vm, start, end);
+        if (rollback)
+        {
+            if (rollback->shm_)
+            {
+                bool prev_w = (prev_prot & TIN_ABI_PROT_WRITE) != 0;
+                if (allow_w && !prev_w)
+                    shm__adj_write_cnt(rollback->shm_, -1);
+                else if (!allow_w && prev_w)
+                    shm__adj_write_cnt(rollback->shm_, 1);
+            }
+            rollback->prot_ = prev_prot;
+        }
+        spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
+    }
     return (u64)rc;
 }
 u64 sys_tin__shm_create(u64 arg1, u64 arg2, u64 arg3)
