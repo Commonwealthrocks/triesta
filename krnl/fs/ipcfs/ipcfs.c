@@ -1,8 +1,9 @@
 // ipcfs.c
-// last updated: 14/12/2026
+// last updated: 21/12/2026
 #include "fs/ipcfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
+#include "core/task.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
 #define MAX_IPC_CHANNELS 64
@@ -14,6 +15,10 @@ struct ipc_chan
     u32 head_;
     u32 tail_;
     u32 cnt_;
+    u32 owner_uid_;
+    u32 owner_gid_;
+    u32 mode_;
+    u32 ino_;
     int open_refs_;
     bool is_used_;
 };
@@ -35,6 +40,10 @@ void ipcfs__init(void)
         channels__[i].head_ = 0;
         channels__[i].tail_ = 0;
         channels__[i].cnt_ = 0;
+        channels__[i].owner_uid_ = 0;
+        channels__[i].owner_gid_ = 0;
+        channels__[i].mode_ = 0100600U;
+        channels__[i].ino_ = (u32)(100 + i);
         channels__[i].open_refs_ = 0;
         channels__[i].name_[0] = '\0';
         channels__[i].buf_ = (char *)malloc_kern(IPC_BUFFER_SIZE);
@@ -45,6 +54,7 @@ void ipcfs__init(void)
     for (int i = 0; i < 4; i++)
     {
         channels__[i].is_used_ = true;
+        channels__[i].mode_ = 0100666U;
         strncpy(channels__[i].name_, defs[i], 63);
         channels__[i].name_[63] = '\0';
     }
@@ -181,6 +191,10 @@ static int ipcfs__open_node(struct vfs_mount *mount, const char *path, int flags
                 channels__[i].head_ = 0;
                 channels__[i].tail_ = 0;
                 channels__[i].cnt_ = 0;
+                channels__[i].owner_uid_ = cur_task ? (u32)cur_task->euid_ : 0U;
+                channels__[i].owner_gid_ = cur_task ? (u32)cur_task->egid_ : 0U;
+                u32 cm = (flags & 0x20000000) ? (((u32)flags >> 20) & 0777U) : 0600U;
+                channels__[i].mode_ = 0100000U | (cm & 0777U);
                 target = &channels__[i];
                 break;
             }
@@ -192,8 +206,28 @@ static int ipcfs__open_node(struct vfs_mount *mount, const char *path, int flags
         mfree_kern(node);
         return (flags & O_CREAT) ? -err_nospc : -err_noent;
     }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 && target->owner_uid_ != (u32)cur_task->euid_)
+    {
+        u32 acc = (u32)flags & 3U;
+        u32 perm = target->mode_ & 07U;
+        bool is_ok = true;
+        if ((acc == O_RDONLY || acc == O_RDWR) && !(perm & 4U))
+            is_ok = false;
+        if ((acc == O_WRONLY || acc == O_RDWR) && !(perm & 2U))
+            is_ok = false;
+        if (!is_ok)
+        {
+            spin_unlock_irqrestore(&ipc_lock__, flags_irq);
+            mfree_kern(node);
+            return -err_acces;
+        }
+    }
     target->open_refs_++;
     u32 cnt = target->cnt_;
+    u32 cmode = target->mode_;
+    u32 cuid = target->owner_uid_;
+    u32 cgid = target->owner_gid_;
+    u32 cino = target->ino_;
     char cname[64];
     strncpy(cname, target->name_, 63);
     cname[63] = '\0';
@@ -202,8 +236,10 @@ static int ipcfs__open_node(struct vfs_mount *mount, const char *path, int flags
     strncpy(node->name_, cname, 255);
     node->name_[255] = '\0';
     node->size_ = cnt;
-    node->mode_ = 0100666;
-    node->inode_ = 1;
+    node->mode_ = cmode;
+    node->uid_ = cuid;
+    node->gid_ = cgid;
+    node->inode_ = cino;
     node->read_ = ipcfs__read;
     node->write_ = ipcfs__write;
     node->close_ = ipcfs__close;
@@ -260,7 +296,10 @@ static int ipcfs__stat(struct vfs_mount *mount, const char *path, struct stat *o
         if (channels__[i].is_used_ && strcmp(channels__[i].name_, path) == 0)
         {
             out_st->is_dir_ = 0;
-            out_st->mode_ = 0100666;
+            out_st->mode_ = channels__[i].mode_;
+            out_st->uid_ = channels__[i].owner_uid_;
+            out_st->gid_ = channels__[i].owner_gid_;
+            out_st->st_ino_ = channels__[i].ino_;
             out_st->size_ = channels__[i].cnt_;
             spin_unlock_irqrestore(&ipc_lock__, flags_irq);
             return 0;
@@ -285,6 +324,11 @@ static int ipcfs__unlink(struct vfs_mount *mount, const char *path)
     {
         if (channels__[i].is_used_ && strcmp(channels__[i].name_, path) == 0)
         {
+            if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 && channels__[i].owner_uid_ != (u32)cur_task->euid_)
+            {
+                spin_unlock_irqrestore(&ipc_lock__, flags);
+                return -err_perm;
+            }
             channels__[i].is_used_ = false;
             channels__[i].head_ = 0;
             channels__[i].tail_ = 0;
