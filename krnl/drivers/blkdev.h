@@ -1,5 +1,5 @@
 // blkdev.h
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #pragma once
 #include "types.h"
 #define BLKDEV_MAX 32
@@ -24,6 +24,7 @@ int blk__register(int slot, const char *name, const char *ctrl, u64 total_sects,
 const struct blk_dev *blk__fetch_dev(int drive);
 int blk__read_sects(int drive, u64 lba, u8 cnt, u8 *buf, bool is_contig);
 int blk__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf);
+int blk__rescan(int raw_drive);
 void blk__flush(int drive);
 
 // end
