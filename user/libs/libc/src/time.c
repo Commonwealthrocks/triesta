@@ -1,5 +1,5 @@
 // time.c
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #include "errno.h"
 #include "stdio.h"
 #include "sys/syscall.h"
@@ -130,8 +130,7 @@ struct tm *gmtime_r(const time_t *timep, struct tm *result)
     y += (m <= 2);
     static const int cum_days__[2][12] = {
         {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334},
-        {0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335}
-    };
+        {0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335}};
     int leap = is_leap_year(y) ? 1 : 0;
     result->tm_year = (int)(y - 1900LL);
     result->tm_mon = (int)(m - 1LL);
@@ -185,7 +184,7 @@ char *asctime(const struct tm *tm)
 {
     static char buf__[32];
     static const char *wdays__[] = {"Sun", "Mon", "Tue", "Wed", "Thu",
-                                     "Fri", "Sat"};
+                                    "Fri", "Sat"};
     static const char *mons__[] = {"Jan", "Feb", "Mar", "Apr", "May",
                                    "Jun", "Jul", "Aug", "Sep", "Oct",
                                    "Nov", "Dec"};
@@ -225,48 +224,48 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
         tmp[0] = '\0';
         switch (format[i])
         {
-            case 'Y':
-                snprintf(tmp, sizeof(tmp), "%04d", tm->tm_year + 1900);
-                break;
-            case 'y':
-                snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_year + 1900) % 100);
-                break;
-            case 'm':
-                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mon + 1);
-                break;
-            case 'd':
-                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mday);
-                break;
-            case 'H':
-                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour);
-                break;
-            case 'M':
-                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_min);
-                break;
-            case 'S':
-                snprintf(tmp, sizeof(tmp), "%02d", tm->tm_sec);
-                break;
-            case 'a':
-                snprintf(tmp, sizeof(tmp), "%s", wdays_s__[(tm->tm_wday >= 0 && tm->tm_wday < 7) ? tm->tm_wday : 0]);
-                break;
-            case 'b':
-                snprintf(tmp, sizeof(tmp), "%s", mons_s__[(tm->tm_mon >= 0 && tm->tm_mon < 12) ? tm->tm_mon : 0]);
-                break;
-            case 'F':
-                snprintf(tmp, sizeof(tmp), "%04d-%02d-%02d", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday);
-                break;
-            case 'T':
-                snprintf(tmp, sizeof(tmp), "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec);
-                break;
-            case '%':
-                tmp[0] = '%';
-                tmp[1] = '\0';
-                break;
-            default:
-                tmp[0] = '%';
-                tmp[1] = format[i];
-                tmp[2] = '\0';
-                break;
+        case 'Y':
+            snprintf(tmp, sizeof(tmp), "%04d", tm->tm_year + 1900);
+            break;
+        case 'y':
+            snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_year + 1900) % 100);
+            break;
+        case 'm':
+            snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mon + 1);
+            break;
+        case 'd':
+            snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mday);
+            break;
+        case 'H':
+            snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour);
+            break;
+        case 'M':
+            snprintf(tmp, sizeof(tmp), "%02d", tm->tm_min);
+            break;
+        case 'S':
+            snprintf(tmp, sizeof(tmp), "%02d", tm->tm_sec);
+            break;
+        case 'a':
+            snprintf(tmp, sizeof(tmp), "%s", wdays_s__[(tm->tm_wday >= 0 && tm->tm_wday < 7) ? tm->tm_wday : 0]);
+            break;
+        case 'b':
+            snprintf(tmp, sizeof(tmp), "%s", mons_s__[(tm->tm_mon >= 0 && tm->tm_mon < 12) ? tm->tm_mon : 0]);
+            break;
+        case 'F':
+            snprintf(tmp, sizeof(tmp), "%04d-%02d-%02d", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday);
+            break;
+        case 'T':
+            snprintf(tmp, sizeof(tmp), "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec);
+            break;
+        case '%':
+            tmp[0] = '%';
+            tmp[1] = '\0';
+            break;
+        default:
+            tmp[0] = '%';
+            tmp[1] = format[i];
+            tmp[2] = '\0';
+            break;
         }
         for (usize k = 0; tmp[k] && out + 1 < max; k++)
             s[out++] = tmp[k];
@@ -279,6 +278,13 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
     }
     s[out] = '\0';
     return (size_t)out;
+}
+long timezone = 0;
+int daylight = 0;
+static char tz_utc_str__[] = "UTC";
+char *tzname[2] = {tz_utc_str__, tz_utc_str__};
+void tzset(void)
+{
 }
 
 // end
