@@ -8,7 +8,7 @@
 #define POSIX_SPAWN_SETSIGDEF 0x04
 #define POSIX_SPAWN_SETSIGMASK 0x08
 #define POSIX_SPAWN_SETSID 0x80
-struct __spawn_action
+struct __triesta_spawn_action
 {
     int type_;
     int fd_;
@@ -28,7 +28,7 @@ typedef struct
 {
     int count_;
     int cap_;
-    struct __spawn_action *acts_;
+    struct __triesta_spawn_action *acts_;
 } posix_spawn_file_actions_t;
 #ifdef __cplusplus
 extern "C"
