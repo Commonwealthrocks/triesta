@@ -17,6 +17,7 @@ struct vfs_node;
 struct hnd_table;
 struct tin_proc_obj;
 struct tin_thread_obj;
+struct tin_vm_region;
 struct task_vm
 {
     int refcount_;
@@ -28,6 +29,8 @@ struct task_vm
     struct vfs_node *fds_[256];
     u8 fd_flags_[256];
     struct hnd_table *handles_;
+    struct tin_vm_region *tin_regions_;
+    u64 tin_sysinfo_va_;
 };
 struct task
 {
@@ -144,9 +147,7 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
 void task__terminate_cur(int exit_code, int exit_signal);
 static inline bool is_sig_fatal_default(int sig)
 {
-    return (sig == 1 || sig == 2 || sig == 3 || sig == 4 ||
-            sig == 6 || sig == 7 || sig == 8 || sig == 9 ||
-            sig == 11 || sig == 13 || sig == 14 || sig == 15);
+    return (sig == 1 || sig == 2 || sig == 3 || sig == 4 || sig == 6 || sig == 7 || sig == 8 || sig == 9 || sig == 11 || sig == 13 || sig == 14 || sig == 15);
 }
 void sched__init(void);
 
