@@ -1004,6 +1004,10 @@ int task__send_sig_async(struct task *task, int signum)
 {
     return send_sig_core(task, signum, false, true);
 }
+int task__send_sig_group_locked_async(int tgid, int signum)
+{
+    return send_sig_group_locked(tgid, signum, true, 0);
+}
 int task__send_sig_fg_async(int signum)
 {
     if (signum < 0 || signum >= 32)
