@@ -1,5 +1,5 @@
 // pci.c
-// last updated: 26/11/2026
+// last updated: 02/12/2026
 #include "pci.h"
 #include "ahci.h"
 #include "ata.h"
@@ -9,6 +9,7 @@
 #include "nvme.h"
 #include "r8169.h"
 #include "virtio_net.h"
+#include "virtio_rng.h"
 #include "xhci.h"
 #include "core/io.h"
 #include "drivers/terminal.h"
@@ -262,6 +263,12 @@ void pci__init(void)
                     drv_name = "virtio-net";
                     term__print("pci: VirtIO-net controller initialized\n");
                     vnet__init_dev((u8)bus, slot, func);
+                }
+                else if (vendor == 0x1AF4U && (device == 0x1005U || device == 0x1044U))
+                {
+                    drv_name = "virtio-rng";
+                    term__print("pci: VirtIO-RNG entropy device initialized\n");
+                    virtio_rng__init_dev((u8)bus, slot, func);
                 }
                 if (pci_dev_cnt__ < PCI_MAX_CACHED_DEVS)
                 {
