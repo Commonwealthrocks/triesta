@@ -1,12 +1,15 @@
 // tty_termios.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
 #include "drivers/video.h"
 #include "core/lock.h"
 #include "core/serial.h"
+#include "core/task.h"
+#include "dlib/string.h"
 #include "posix/errno.h"
+#include "posix/termios.h"
 static struct termios console_termios__ =
     {
         .c_iflag = ICRNL | IXON,
@@ -16,8 +19,13 @@ static struct termios console_termios__ =
         .c_cc =
             {
                 [VINTR] = 3, [VQUIT] = 28, [VERASE] = 127, [VKILL] = 21, [VEOF] = 4, [VTIME] = 0, [VMIN] = 1, [VWERASE] = 23}};
-static u16 serial_ws_row__ = 0;
-static u16 serial_ws_col__ = 0;
+static u16 ws_row__ = 0;
+static u16 ws_col__ = 0;
+static u8 canon_buf__[4096];
+static u8 canon_echoed__[4096];
+static int canon_len__ = 0;
+static int canon_pos__ = 0;
+static bool is_canon_ready__ = false;
 int console__tcgets(struct termios *out_dst)
 {
     if (!out_dst)
@@ -32,6 +40,13 @@ int console__tcsets(const struct termios *src)
     console_termios__ = *src;
     return 0;
 }
+void console__flush_input(void)
+{
+    canon_len__ = 0;
+    canon_pos__ = 0;
+    is_canon_ready__ = false;
+    kbd__flush_rx();
+}
 bool is_console_raw(void)
 {
     return (console_termios__.c_lflag & ICANON) == 0;
@@ -39,6 +54,18 @@ bool is_console_raw(void)
 bool is_console_echo(void)
 {
     return (console_termios__.c_lflag & ECHO) != 0;
+}
+bool is_console_echoe(void)
+{
+    return (console_termios__.c_lflag & ECHOE) != 0;
+}
+bool is_console_echok(void)
+{
+    return (console_termios__.c_lflag & ECHOK) != 0;
+}
+bool is_console_echonl(void)
+{
+    return (console_termios__.c_lflag & ECHONL) != 0;
 }
 bool is_console_sig(void)
 {
@@ -51,6 +78,10 @@ bool is_console_icrnl(void)
 bool is_console_igncr(void)
 {
     return (console_termios__.c_iflag & IGNCR) != 0;
+}
+bool is_console_inlcr(void)
+{
+    return (console_termios__.c_iflag & INLCR) != 0;
 }
 bool is_console_onlcr(void)
 {
@@ -68,10 +99,18 @@ int console__fetch_winsize(struct winsize *out_ws)
 {
     if (!out_ws)
         return -err_fault;
+    if (ws_row__ > 0 && ws_col__ > 0)
+    {
+        out_ws->ws_row = ws_row__;
+        out_ws->ws_col = ws_col__;
+        out_ws->ws_xpixel = (u16)(ws_col__ * 9);
+        out_ws->ws_ypixel = (u16)(ws_row__ * 16);
+        return 0;
+    }
     if (is_serial_console())
     {
-        out_ws->ws_row = serial_ws_row__ ? serial_ws_row__ : 24;
-        out_ws->ws_col = serial_ws_col__ ? serial_ws_col__ : 80;
+        out_ws->ws_row = 24;
+        out_ws->ws_col = 80;
         out_ws->ws_xpixel = (u16)(out_ws->ws_col * 9);
         out_ws->ws_ypixel = (u16)(out_ws->ws_row * 16);
     }
@@ -90,10 +129,170 @@ int console__set_winsize(const struct winsize *ws)
         return -err_fault;
     if (ws->ws_row > 0 && ws->ws_col > 0)
     {
-        serial_ws_row__ = ws->ws_row;
-        serial_ws_col__ = ws->ws_col;
+        bool is_changed = (ws_row__ != ws->ws_row || ws_col__ != ws->ws_col);
+        ws_row__ = ws->ws_row;
+        ws_col__ = ws->ws_col;
+        if (is_changed && fg_task__ && fg_task__->state_ != _task_dead)
+            task__send_sig(fg_task__, 28);
     }
     return 0;
+}
+static void canon__pop_char__(void)
+{
+    if (canon_len__ <= 0)
+        return;
+    canon_len__--;
+    if (canon_echoed__[canon_len__] && is_console_echo() && is_console_echoe())
+        term__print("\b \b");
+}
+int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock)
+{
+    if (!out_buf || count == 0)
+        return 0;
+    u32 read_count = 0;
+    bool is_raw = is_console_raw();
+    int vmin = console__fetch_vmin();
+    int vtime = console__fetch_vtime();
+    if (is_nonblock || (is_raw && vmin == 0 && vtime == 0))
+    {
+        while (read_count < count)
+        {
+            char c = kbd__fetch_char();
+            if (!c)
+                break;
+            out_buf[read_count++] = (u8)c;
+        }
+        if (read_count == 0 && is_nonblock)
+            return -err_again;
+        return (int)read_count;
+    }
+    if (is_raw && vmin == 0 && vtime > 0)
+    {
+        extern volatile u64 timer_ticks__;
+        u64 timeout_ticks = (u64)vtime * 25ULL;
+        u64 start_tick = timer_ticks__;
+        while (read_count < count)
+        {
+            char c = kbd__fetch_char();
+            if (c)
+            {
+                out_buf[read_count++] = (u8)c;
+                while (read_count < count)
+                {
+                    char next_c = kbd__fetch_char();
+                    if (!next_c)
+                        break;
+                    out_buf[read_count++] = (u8)next_c;
+                }
+                break;
+            }
+            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+                return -err_intr;
+            if (timer_ticks__ - start_tick >= timeout_ticks)
+                break;
+            task__sleep(4);
+        }
+        return (int)read_count;
+    }
+    if (!is_raw)
+    {
+        if (!is_canon_ready__)
+        {
+            canon_len__ = 0;
+            canon_pos__ = 0;
+            u8 erase_ch = console_termios__.c_cc[VERASE];
+            u8 kill_ch = console_termios__.c_cc[VKILL];
+            u8 werase_ch = console_termios__.c_cc[VWERASE];
+            u8 eof_ch = console_termios__.c_cc[VEOF];
+            while (1)
+            {
+                char ch = 0;
+                int bres = kbd__fetch_char_block_ex(&ch);
+                if (bres < 0)
+                    return bres;
+                u8 uc = (u8)ch;
+                if (uc == '\b' || uc == 127 || (erase_ch && uc == erase_ch))
+                {
+                    canon__pop_char__();
+                }
+                else if (uc == 21 || (kill_ch && uc == kill_ch))
+                {
+                    while (canon_len__ > 0)
+                        canon__pop_char__();
+                    if (is_console_echok() && !is_console_echoe() && is_console_echo())
+                        term__print_char('\n');
+                }
+                else if (uc == 23 || (werase_ch && uc == werase_ch))
+                {
+                    while (canon_len__ > 0 &&
+                           (canon_buf__[canon_len__ - 1] == ' ' ||
+                            canon_buf__[canon_len__ - 1] == '\t'))
+                        canon__pop_char__();
+                    while (canon_len__ > 0 &&
+                           canon_buf__[canon_len__ - 1] != ' ' &&
+                           canon_buf__[canon_len__ - 1] != '\t')
+                        canon__pop_char__();
+                }
+                else if (eof_ch && uc == eof_ch)
+                {
+                    is_canon_ready__ = true;
+                    break;
+                }
+                else if (uc == '\n' || uc == '\r')
+                {
+                    u8 store = (uc == '\r' && is_console_icrnl()) ? '\n' : uc;
+                    if (canon_len__ < (int)sizeof(canon_buf__))
+                    {
+                        canon_echoed__[canon_len__] = 0;
+                        canon_buf__[canon_len__++] = store;
+                    }
+                    if (is_console_echo() || is_console_echonl())
+                        term__print_char('\n');
+                    is_canon_ready__ = true;
+                    break;
+                }
+                else if (canon_len__ < (int)sizeof(canon_buf__) - 1)
+                {
+                    bool echoed = false;
+                    if (is_console_echo() && (uc >= 32 || uc == '\t'))
+                    {
+                        term__print_char((char)uc);
+                        echoed = true;
+                    }
+                    canon_echoed__[canon_len__] = echoed ? 1 : 0;
+                    canon_buf__[canon_len__++] = uc;
+                }
+            }
+        }
+        int avail = canon_len__ - canon_pos__;
+        if (avail > 0)
+        {
+            int to_copy = avail < (int)count ? avail : (int)count;
+            memcpy(out_buf, canon_buf__ + canon_pos__, (usize)to_copy);
+            canon_pos__ += to_copy;
+            read_count = (u32)to_copy;
+        }
+        if (canon_pos__ >= canon_len__)
+        {
+            canon_len__ = 0;
+            canon_pos__ = 0;
+            is_canon_ready__ = false;
+        }
+        return (int)read_count;
+    }
+    char first_c = 0;
+    int f_res = kbd__fetch_char_block_ex(&first_c);
+    if (f_res < 0)
+        return f_res;
+    out_buf[read_count++] = (u8)first_c;
+    while (read_count < count)
+    {
+        char next_c = kbd__fetch_char();
+        if (!next_c)
+            break;
+        out_buf[read_count++] = (u8)next_c;
+    }
+    return (int)read_count;
 }
 void term__serial_puts(const char *s)
 {
