@@ -1,32 +1,58 @@
 // custody.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "custody.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
 #include "core/lock.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
-#define CUSTODY_SETS 64
+#define CUSTODY_SETS 256
 #define CUSTODY_WAYS 4
 #define CUSTODY_TOTAL (CUSTODY_SETS * CUSTODY_WAYS)
 struct custody_entry
 {
-    char path_[128];
+    const void *fs_;
+    char path_[256];
     u32 ino_;
     struct ext2_inode inode_;
     u32 last_acc_;
     bool is_valid_;
+    bool is_negative_;
 };
 static struct custody_entry *custody_table__ = 0;
 static u32 custody_acc_cnt__ = 0;
 static bool is_custody_init__ = false;
 static smp_spinlock_t custody_lock__ = SMP_SPINLOCK_INIT;
-static u32 custody__hash(const char *path)
+static inline char custody__lower(char c)
 {
-    u32 h = 5381;
+    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+}
+static bool custody__case_eq(const char *a, const char *b)
+{
+    while (*a && *b)
+    {
+        if (custody__lower(*a++) != custody__lower(*b++))
+            return false;
+    }
+    return *a == *b;
+}
+static bool custody__case_prefix(const char *full, const char *prefix, usize pre_len)
+{
+    for (usize i = 0; i < pre_len; i++)
+    {
+        if (!full[i] || custody__lower(full[i]) != custody__lower(prefix[i]))
+            return false;
+    }
+    return full[pre_len] == '\0' || full[pre_len] == '/' ||
+           (pre_len > 0 && prefix[pre_len - 1] == '/');
+}
+static u32 custody__hash(const void *fs, const char *path)
+{
+    u64 fval = (u64)fs;
+    u32 h = (u32)(5381ULL ^ (fval >> 4) ^ (fval >> 16));
     while (*path)
     {
-        h = ((h << 5) + h) + (u8)*path;
+        h = ((h << 5) + h) + (u8)custody__lower(*path);
         path++;
     }
     return h % CUSTODY_SETS;
@@ -38,32 +64,33 @@ void custody__init(void)
     custody_table__ = (struct custody_entry *)malloc_kern(sizeof(struct custody_entry) * CUSTODY_TOTAL);
     if (!custody_table__)
         return;
-    for (int i = 0; i < CUSTODY_TOTAL; i++)
-    {
-        custody_table__[i].is_valid_ = false;
-        custody_table__[i].path_[0] = '\0';
-        custody_table__[i].ino_ = 0;
-        custody_table__[i].last_acc_ = 0;
-    }
+    memset(custody_table__, 0, sizeof(struct custody_entry) * CUSTODY_TOTAL);
     custody_acc_cnt__ = 0;
     is_custody_init__ = true;
 }
-int custody__grp(const char *path, u32 *out_ino, struct ext2_inode *out_inode)
+int custody__grp(const void *fs, const char *path, u32 *out_ino, struct ext2_inode *out_inode)
 {
     if (!path || !is_custody_init__)
         return -err_inval;
-    if (strlen(path) >= 128)
+    if (strlen(path) >= 256)
         return -err_nametoolong;
-    u32 set = custody__hash(path);
+    u32 set = custody__hash(fs, path);
     int base = (int)(set * CUSTODY_WAYS);
     irq_flags_t flags;
     spin_lock_irqsave(&custody_lock__, &flags);
     for (int w = 0; w < CUSTODY_WAYS; w++)
     {
         int idx = base + w;
-        if (custody_table__[idx].is_valid_ && strcmp(custody_table__[idx].path_, path) == 0)
+        if (custody_table__[idx].is_valid_ &&
+            custody_table__[idx].fs_ == fs &&
+            custody__case_eq(custody_table__[idx].path_, path))
         {
             custody_table__[idx].last_acc_ = ++custody_acc_cnt__;
+            if (custody_table__[idx].is_negative_)
+            {
+                spin_unlock_irqrestore(&custody_lock__, flags);
+                return 1;
+            }
             if (out_ino)
                 *out_ino = custody_table__[idx].ino_;
             if (out_inode)
@@ -75,73 +102,77 @@ int custody__grp(const char *path, u32 *out_ino, struct ext2_inode *out_inode)
     spin_unlock_irqrestore(&custody_lock__, flags);
     return -err_noent;
 }
-void custody__insert(const char *path, u32 ino, const struct ext2_inode *inode)
+static void custody__put_common(const void *fs, const char *path, u32 ino, const struct ext2_inode *inode, bool is_neg)
 {
-    if (!path || !inode || !is_custody_init__)
+    if (!path || !is_custody_init__)
+        return;
+    if (!is_neg && !inode)
         return;
     usize plen = strlen(path);
-    if (plen >= 128)
+    if (plen >= 256)
         return;
-    u32 set = custody__hash(path);
+    u32 set = custody__hash(fs, path);
     int base = (int)(set * CUSTODY_WAYS);
     irq_flags_t flags;
     spin_lock_irqsave(&custody_lock__, &flags);
-    for (int w = 0; w < CUSTODY_WAYS; w++)
-    {
-        int idx = base + w;
-        if (custody_table__[idx].is_valid_ && strcmp(custody_table__[idx].path_, path) == 0)
-        {
-            custody_table__[idx].ino_ = ino;
-            custody_table__[idx].inode_ = *inode;
-            custody_table__[idx].last_acc_ = ++custody_acc_cnt__;
-            spin_unlock_irqrestore(&custody_lock__, flags);
-            return;
-        }
-    }
     int target_idx = -1;
+    u32 oldest = 0xFFFFFFFFU;
     for (int w = 0; w < CUSTODY_WAYS; w++)
     {
         int idx = base + w;
+        if (custody_table__[idx].is_valid_ &&
+            custody_table__[idx].fs_ == fs &&
+            custody__case_eq(custody_table__[idx].path_, path))
+        {
+            target_idx = idx;
+            break;
+        }
         if (!custody_table__[idx].is_valid_)
         {
             target_idx = idx;
             break;
         }
-    }
-    if (target_idx < 0)
-    {
-        target_idx = base;
-        u32 oldest = custody_table__[base].last_acc_;
-        for (int w = 1; w < CUSTODY_WAYS; w++)
+        if (custody_table__[idx].last_acc_ < oldest)
         {
-            int idx = base + w;
-            if (custody_table__[idx].last_acc_ < oldest)
-            {
-                oldest = custody_table__[idx].last_acc_;
-                target_idx = idx;
-            }
+            oldest = custody_table__[idx].last_acc_;
+            target_idx = idx;
         }
     }
+    if (target_idx < 0)
+        target_idx = base;
     custody_table__[target_idx].is_valid_ = true;
-    strncpy(custody_table__[target_idx].path_, path, 127);
-    custody_table__[target_idx].path_[127] = '\0';
+    custody_table__[target_idx].is_negative_ = is_neg;
+    custody_table__[target_idx].fs_ = fs;
+    strncpy(custody_table__[target_idx].path_, path, 255);
+    custody_table__[target_idx].path_[255] = '\0';
     custody_table__[target_idx].ino_ = ino;
-    custody_table__[target_idx].inode_ = *inode;
+    if (inode)
+        custody_table__[target_idx].inode_ = *inode;
     custody_table__[target_idx].last_acc_ = ++custody_acc_cnt__;
     spin_unlock_irqrestore(&custody_lock__, flags);
 }
-void custody__inval(const char *path)
+void custody__insert(const void *fs, const char *path, u32 ino, const struct ext2_inode *inode)
+{
+    custody__put_common(fs, path, ino, inode, false);
+}
+void custody__insert_neg(const void *fs, const char *path)
+{
+    custody__put_common(fs, path, 0, 0, true);
+}
+void custody__inval(const void *fs, const char *path)
 {
     if (!path || !is_custody_init__)
         return;
-    u32 set = custody__hash(path);
+    u32 set = custody__hash(fs, path);
     int base = (int)(set * CUSTODY_WAYS);
     irq_flags_t flags;
     spin_lock_irqsave(&custody_lock__, &flags);
     for (int w = 0; w < CUSTODY_WAYS; w++)
     {
         int idx = base + w;
-        if (custody_table__[idx].is_valid_ && strcmp(custody_table__[idx].path_, path) == 0)
+        if (custody_table__[idx].is_valid_ &&
+            custody_table__[idx].fs_ == fs &&
+            custody__case_eq(custody_table__[idx].path_, path))
         {
             custody_table__[idx].is_valid_ = false;
             custody_table__[idx].path_[0] = '\0';
@@ -149,7 +180,7 @@ void custody__inval(const char *path)
     }
     spin_unlock_irqrestore(&custody_lock__, flags);
 }
-void custody__inval_prefix(const char *prefix)
+void custody__inval_prefix(const void *fs, const char *prefix)
 {
     if (!prefix || !is_custody_init__)
         return;
@@ -158,9 +189,10 @@ void custody__inval_prefix(const char *prefix)
     spin_lock_irqsave(&custody_lock__, &flags);
     for (int i = 0; i < CUSTODY_TOTAL; i++)
     {
-        if (custody_table__[i].is_valid_)
+        if (custody_table__[i].is_valid_ && custody_table__[i].fs_ == fs)
         {
-            if (strncmp(custody_table__[i].path_, prefix, pre_len) == 0)
+            if (custody_table__[i].is_negative_ ||
+                custody__case_prefix(custody_table__[i].path_, prefix, pre_len))
             {
                 custody_table__[i].is_valid_ = false;
                 custody_table__[i].path_[0] = '\0';
@@ -176,6 +208,8 @@ void custody__clear(void)
     for (int i = 0; i < CUSTODY_TOTAL; i++)
     {
         custody_table__[i].is_valid_ = false;
+        custody_table__[i].is_negative_ = false;
+        custody_table__[i].fs_ = 0;
         custody_table__[i].path_[0] = '\0';
     }
     spin_unlock_irqrestore(&custody_lock__, flags);
