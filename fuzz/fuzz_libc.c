@@ -1,5 +1,5 @@
 // fuzz_libc.c
-// last updated: 28/11/2026
+// last updated: 30/11/2026
 #include "fuzz_common.h"
 #include <assert.h>
 #include <stdarg.h>
@@ -179,7 +179,7 @@ static int safe_fmt_printf(char *out, size_t cap, const char *fmt, int v1, const
                 while (*p >= '0' && *p <= '9')
                     p++;
             }
-            while (*p == 'l' || *p == 'h' || *p == 'z')
+            while (*p == 'l' || *p == 'h' || *p == 'z' || *p == 'j' || *p == 't' || *p == 'L')
                 p++;
             if (*p == 'd' || *p == 'i' || *p == 'u' || *p == 'x' || *p == 'X' || *p == 'o' || *p == 'c')
                 kind = 1;
@@ -187,10 +187,8 @@ static int safe_fmt_printf(char *out, size_t cap, const char *fmt, int v1, const
                 kind = 2;
             else if (*p == 's')
                 kind = 3;
-            else if (*p == 'n' || *p == '*')
+            else
                 return -1;
-            else if (*p == '\0')
-                break;
             spec_count++;
         }
         p++;
