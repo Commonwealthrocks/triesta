@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -40,6 +40,7 @@ typedef int (*vfs_write_fn)(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
 typedef void (*vfs_close_fn)(struct vfs_node *node);
 typedef int (*vfs_ioctl_fn)(struct vfs_node *node, u64 req, void *arg);
 typedef int (*vfs_truncate_fn)(struct vfs_node *node, u32 new_sz);
+typedef u64 (*vfs_mmap_phys_fn)(struct vfs_node *node, u64 off);
 struct vfs_node
 {
     char name_[256];
@@ -57,6 +58,7 @@ struct vfs_node
     vfs_close_fn close_;
     vfs_ioctl_fn ioctl_;
     vfs_truncate_fn truncate_;
+    vfs_mmap_phys_fn mmap_phys_;
     // 1 = pty master
     // 2 = pty slave
     // 0 = other
