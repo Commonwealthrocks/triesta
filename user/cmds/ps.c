@@ -1,5 +1,5 @@
 // ps.c
-// last updated: 24/11/2026
+// last updated: 02/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,9 +30,9 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "/a") == 0)
+        if (strcmp(argv[i], "-a") == 0 || cmd__match_slash_ci(argv[i], "a"))
             is_show_all = true;
-        else if ((strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "/u") == 0) && i + 1 < argc)
+        else if ((strcmp(argv[i], "-u") == 0 || cmd__match_slash_ci(argv[i], "u")) && i + 1 < argc)
             filter_user = argv[++i];
     }
     int fd = open("/System/Process/tasks", O_RDONLY);
