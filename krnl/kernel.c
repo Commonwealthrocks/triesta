@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "fs/fat32.h"
@@ -177,6 +177,8 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     vfs__mount("/System/Drivers/pts", -1, &devpts_fs_ops__);
     extern struct vfs_fs_ops ramfs_fs_ops__;
     vfs__mount("/tmp", -1, &ramfs_fs_ops__);
+    vfs__mkdir_mode("/tmp/.shm", 01777U);
+    vfs__chmod("/tmp/.shm", 01777U);
     extern void sound__init(void);
     sound__init();
     serial__puts("kernel: initializing terminal n' network...\n");
