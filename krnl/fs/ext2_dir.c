@@ -1,5 +1,5 @@
 // ext2_dir.c
-// last updated: 07/12/2026
+// last updated: 13/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "custody.h"
@@ -259,6 +259,8 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
         int tlen = 0;
         while (*p && *p != '/' && tlen < 255)
             token[tlen++] = *p++;
+        if (*p && *p != '/')
+            return -err_nametoolong;
         token[tlen] = '\0';
         const char *rem = p;
         while (*rem == '/')
