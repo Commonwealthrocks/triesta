@@ -1,8 +1,10 @@
 // stat.h
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #pragma once
 #include <sys/types.h>
 #include <time.h>
+#define UTIME_NOW ((1L << 30) - 1L)
+#define UTIME_OMIT ((1L << 30) - 2L)
 #define S_IFMT 0xF000
 #define S_IFSOCK 0xC000
 #define S_IFLNK 0xA000
@@ -71,27 +73,36 @@ struct stat
     struct timespec st_atim;
     struct timespec st_mtim;
     struct timespec st_ctim;
+    dev_t st_rdev;
 };
 #ifdef __cplusplus
 extern "C"
 {
 #endif
 #ifndef _LIBC_STAT_COMPAT_IMPL
-    int stat(const char *path, struct stat *buf) __asm__("__stat_ts");
-    int fstat(int fd, struct stat *buf) __asm__("__fstat_ts");
-    int lstat(const char *path, struct stat *buf) __asm__("__lstat_ts");
+    int stat(const char *path, struct stat *buf) __asm__("__stat_ts2");
+    int fstat(int fd, struct stat *buf) __asm__("__fstat_ts2");
+    int lstat(const char *path, struct stat *buf) __asm__("__lstat_ts2");
+    int fstatat(int dirfd, const char *pathname, struct stat *buf, int flags) __asm__("__fstatat_ts2");
 #else
 int stat(const char *path, struct stat *buf);
 int fstat(int fd, struct stat *buf);
 int lstat(const char *path, struct stat *buf);
+int fstatat(int dirfd, const char *pathname, struct stat *buf, int flags);
 int __stat_ts(const char *path, struct stat *buf);
 int __fstat_ts(int fd, struct stat *buf);
 int __lstat_ts(const char *path, struct stat *buf);
+int __fstatat_ts(int dirfd, const char *pathname, struct stat *buf, int flags);
+int __stat_ts2(const char *path, struct stat *buf);
+int __fstat_ts2(int fd, struct stat *buf);
+int __lstat_ts2(const char *path, struct stat *buf);
+int __fstatat_ts2(int dirfd, const char *pathname, struct stat *buf, int flags);
 #endif
     mode_t umask(mode_t mask);
     int chmod(const char *path, mode_t mode);
     int fchmod(int fd, mode_t mode);
     int mkdir(const char *path, mode_t mode);
+    int mkdirat(int dirfd, const char *pathname, mode_t mode);
     int chown(const char *path, uid_t owner, gid_t group);
 // triestaos / ext2 inode file flags
 #define TRIESTA_FL_IMMUTABLE 0x00000010U
@@ -102,6 +113,8 @@ int __lstat_ts(const char *path, struct stat *buf);
 #define TRIESTA_FL_READONLY 0x00040000U
     int getflags(const char *path, unsigned int *out_flags);
     int setflags(const char *path, unsigned int flags);
+    int utimensat(int dirfd, const char *pathname, const struct timespec times[2], int flags);
+    int futimens(int fd, const struct timespec times[2]);
 #ifdef __cplusplus
 }
 #endif
