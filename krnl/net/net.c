@@ -1,0 +1,225 @@
+// net.c
+// last updated: 17/11/2026
+#include "net.h"
+#include "arp.h"
+#include "ipv4.h"
+#include "udp.h"
+#include "tcp.h"
+#include "arch/smp.h"
+#include "drivers/e1000.h"
+#include "dlib/string.h"
+#include "mm/heap.h"
+#include "drivers/terminal.h"
+u16 net__htons(u16 v)
+{
+    return (u16)(((v & 0xFFU) << 8) | ((v >> 8) & 0xFFU));
+}
+u16 net__ntohs(u16 v)
+{
+    return net__htons(v);
+}
+u32 net__htonl(u32 v)
+{
+    return ((v & 0xFFU) << 24) | ((v & 0xFF00U) << 8) | ((v >> 8) & 0xFF00U) | ((v >> 24) & 0xFFU);
+}
+u32 net__ntohl(u32 v)
+{
+    return net__htonl(v);
+}
+static u32 cur_ip__ = 0;
+static u32 cur_subnet__ = 0;
+static u32 cur_gw__ = 0;
+static u32 cur_dns__ = 0;
+static smp_spinlock_t net_raw_lock__ = SMP_SPINLOCK_INIT;
+static volatile int net_owner_cpu__ = -1;
+static volatile int net_owner_depth__ = 0;
+void net__lock(irq_flags_t *out_flags)
+{
+    irq_flags_t f = irq_save();
+    int me = smp__fetch_cpu_id();
+    if (net_owner_cpu__ == me)
+    {
+        net_owner_depth__++;
+        *out_flags = f;
+        return;
+    }
+    smp__lock(&net_raw_lock__);
+    net_owner_cpu__ = me;
+    net_owner_depth__ = 1;
+    *out_flags = f;
+}
+bool net__try_lock(irq_flags_t *out_flags)
+{
+    irq_flags_t f = irq_save();
+    int me = smp__fetch_cpu_id();
+    if (net_owner_cpu__ == me)
+    {
+        net_owner_depth__++;
+        *out_flags = f;
+        return true;
+    }
+    if (!__sync_bool_compare_and_swap(&net_raw_lock__, 0, 1))
+    {
+        irq_restore(f);
+        return false;
+    }
+    net_owner_cpu__ = me;
+    net_owner_depth__ = 1;
+    *out_flags = f;
+    return true;
+}
+void net__unlock(irq_flags_t saved_flags)
+{
+    net_owner_depth__--;
+    if (net_owner_depth__ <= 0)
+    {
+        net_owner_depth__ = 0;
+        net_owner_cpu__ = -1;
+        smp__unlock(&net_raw_lock__);
+    }
+    irq_restore(saved_flags);
+}
+u32 net__fetch_ip(void)
+{
+    return cur_ip__;
+}
+u32 net__fetch_subnet(void)
+{
+    return cur_subnet__;
+}
+u32 net__fetch_gw(void)
+{
+    return cur_gw__;
+}
+u32 net__fetch_dns(void)
+{
+    return cur_dns__;
+}
+void net__set_ip(u32 ip)
+{
+    cur_ip__ = ip;
+}
+void net__set_subnet(u32 subnet)
+{
+    cur_subnet__ = subnet;
+}
+void net__set_gw(u32 gw)
+{
+    cur_gw__ = gw;
+}
+void net__set_dns(u32 dns)
+{
+    cur_dns__ = dns;
+}
+void net__send_eth(const u8 *dest_mac, u16 type, const void *payload, u16 payload_len)
+{
+    if (!dest_mac || (!payload && payload_len > 0) || payload_len > 1514)
+        return;
+    u16 frame_len = (u16)(sizeof(struct eth_hdr) + payload_len);
+    if (frame_len < 60)
+        frame_len = 60;
+    if (frame_len > 2048)
+        return;
+    u8 *frame = (u8 *)malloc_kern(frame_len);
+    if (!frame)
+        return;
+    // zero out padding to keep ethernet trailer deterministic
+    memset(frame, 0, frame_len);
+    struct eth_hdr *hdr = (struct eth_hdr *)frame;
+    for (int i = 0; i < 6; i++)
+        hdr->dest_[i] = dest_mac[i];
+    e1000__fetch_mac(hdr->src_);
+    hdr->type_ = net__htons(type);
+    if (payload && payload_len > 0)
+        memcpy(frame + sizeof(struct eth_hdr), payload, payload_len);
+    e1000__send_pkt(frame, frame_len);
+    mfree_kern(frame);
+}
+static void recv_eth_frame(const void *frame, u16 len)
+{
+    if (len < sizeof(struct eth_hdr))
+        return;
+    const struct eth_hdr *hdr = (const struct eth_hdr *)frame;
+    u16 type = net__ntohs(hdr->type_);
+    u16 payload_len = (u16)(len - sizeof(struct eth_hdr));
+    const void *payload = (const u8 *)frame + sizeof(struct eth_hdr);
+    if (type == ETH_TYPE_ARP)
+        arp__recv(payload, payload_len);
+    else if (type == ETH_TYPE_IPV4)
+        ipv4__recv(payload, payload_len);
+}
+#define NET_POLL_DEPTH_MAX 4
+static u8 poll_buffers__[NET_POLL_DEPTH_MAX][2048];
+static int poll_depth__ = 0;
+#define LOOPBACK_Q_SIZE 16
+struct loopback_pkt
+{
+    u16 len_;
+    u8 data_[1500];
+};
+static struct loopback_pkt loopback_q__[LOOPBACK_Q_SIZE];
+static int loopback_head__ = 0;
+static int loopback_tail__ = 0;
+void net__loopback_enq(const void *ipv4_pkt, u16 len)
+{
+    if (!ipv4_pkt || len == 0 || len > 1500)
+        return;
+    irq_flags_t flags;
+    net__lock(&flags);
+    int next_tail = (loopback_tail__ + 1) % LOOPBACK_Q_SIZE;
+    if (next_tail != loopback_head__)
+    {
+        loopback_q__[loopback_tail__].len_ = len;
+        memcpy(loopback_q__[loopback_tail__].data_, ipv4_pkt, len);
+        loopback_tail__ = next_tail;
+    }
+    net__unlock(flags);
+}
+// locked: caller must hold net_raw_lock__ via net__lock ->
+static void net__poll_locked__(void)
+{
+    if (poll_depth__ >= NET_POLL_DEPTH_MAX)
+        return;
+    u8 *buf = poll_buffers__[poll_depth__++];
+    int len;
+    while ((len = e1000__poll_pkt(buf)) > 0)
+        recv_eth_frame(buf, (u16)len);
+    int lb_limit = LOOPBACK_Q_SIZE;
+    while (loopback_head__ != loopback_tail__ && lb_limit-- > 0)
+    {
+        struct loopback_pkt pkt = loopback_q__[loopback_head__];
+        loopback_head__ = (loopback_head__ + 1) % LOOPBACK_Q_SIZE;
+        ipv4__recv(pkt.data_, pkt.len_);
+    }
+    poll_depth__--;
+    tcp__poll_all();
+}
+void net__poll(void)
+{
+    irq_flags_t flags;
+    net__lock(&flags);
+    net__poll_locked__();
+    net__unlock(flags);
+}
+void net__poll_try(void)
+{
+    irq_flags_t flags;
+    if (!net__try_lock(&flags))
+        return;
+    net__poll_locked__();
+    net__unlock(flags);
+}
+void net__init(void)
+{
+    arp__init();
+    udp__init();
+    tcp__init();
+    // qemu slirp default network config
+    net__set_ip(IP4(10, 0, 2, 15));
+    net__set_subnet(IP4(255, 255, 255, 0));
+    net__set_gw(IP4(10, 0, 2, 2));
+    net__set_dns(IP4(10, 0, 2, 3));
+    term__print("[ OK ] network stack initialized (10.0.2.15)\n");
+}
+
+// end
