@@ -1,5 +1,5 @@
 // elf_dyn_load.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -841,7 +841,7 @@ int elf__load_dyn_deps(u64 *pml4, struct vfs_node *exec_node, const char *exec_p
     }
     for (int l = 1; l <= num_loaded_libs; l++)
     {
-        int rres = elf__reloc_shared_lib(pml4, &loaded_libs[l], lib_caches[l], cached_entries[l], loaded_libs, lib_caches, num_loaded_libs + 1);
+        int rres = elf__reloc_shared_lib(pml4, &loaded_libs[l], (u64)(l + 1), lib_caches[l], cached_entries[l], loaded_libs, lib_caches, num_loaded_libs + 1);
         if (rres != 0)
         {
             ret = rres;
@@ -852,30 +852,10 @@ int elf__load_dyn_deps(u64 *pml4, struct vfs_node *exec_node, const char *exec_p
     u64 exec_strtab = (loaded_libs[0].dt_strtab_ && loaded_libs[0].dt_strtab_ <= ELF_USER_VADDR_MAX - exec_base) ? (exec_base + loaded_libs[0].dt_strtab_) : 0;
     u64 exec_jmprel = (loaded_libs[0].dt_jmprel_ && loaded_libs[0].dt_jmprel_ <= ELF_USER_VADDR_MAX - exec_base) ? (exec_base + loaded_libs[0].dt_jmprel_) : 0;
     u64 exec_rela = (loaded_libs[0].dt_rela_ && loaded_libs[0].dt_rela_ <= ELF_USER_VADDR_MAX - exec_base) ? (exec_base + loaded_libs[0].dt_rela_) : 0;
-    ret = elf__apply_rela_table(
-        pml4, exec_base, loaded_libs[0].end_vaddr_, loaded_libs[0].tls_block_sz_,
-        exec_jmprel,
-        loaded_libs[0].dt_pltrelsz_,
-        sizeof(struct elf64_rela),
-        exec_symtab,
-        loaded_libs[0].dt_syment_,
-        exec_strtab,
-        loaded_libs[0].dt_strsz_,
-        &exec_sym_cache, 0, 0,
-        &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
+    ret = elf__apply_rela_table(pml4, exec_base, loaded_libs[0].end_vaddr_, loaded_libs[0].tls_block_sz_, 1ULL, 2ULL, exec_jmprel, loaded_libs[0].dt_pltrelsz_, sizeof(struct elf64_rela), exec_symtab, loaded_libs[0].dt_syment_, exec_strtab, loaded_libs[0].dt_strsz_, &exec_sym_cache, 0, 0, &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
     if (ret != 0)
         goto cleanup;
-    ret = elf__apply_rela_table(
-        pml4, exec_base, loaded_libs[0].end_vaddr_, loaded_libs[0].tls_block_sz_,
-        exec_rela,
-        loaded_libs[0].dt_relasz_,
-        loaded_libs[0].dt_relaent_,
-        exec_symtab,
-        loaded_libs[0].dt_syment_,
-        exec_strtab,
-        loaded_libs[0].dt_strsz_,
-        &exec_sym_cache, 0, 0,
-        &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
+    ret = elf__apply_rela_table(pml4, exec_base, loaded_libs[0].end_vaddr_, loaded_libs[0].tls_block_sz_, 1ULL, 2ULL, exec_rela, loaded_libs[0].dt_relasz_, loaded_libs[0].dt_relaent_, exec_symtab, loaded_libs[0].dt_syment_, exec_strtab, loaded_libs[0].dt_strsz_, &exec_sym_cache, 0, 0, &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
     if (ret != 0)
         goto cleanup;
     for (int l = 0; l <= num_loaded_libs; l++)
