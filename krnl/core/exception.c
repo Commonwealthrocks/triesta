@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -80,13 +80,9 @@ void exception_handler(struct exc_regs *regs)
             }
             else if (cur_task->vm_)
             {
-                u64 lazy_flags = 0;
                 bool is_wr_fault = (regs->err_code_ & 2) != 0;
-                if (has_mmap_lazy_vma(cur_task->vm_, cr2 & ~0xFFFULL, &lazy_flags, is_wr_fault, is_exec_fault))
-                {
-                    if (vmm__try_alloc_demand_page((u64 *)cur_task->cr3_, cr2, lazy_flags))
-                        return;
-                }
+                if (mmap__try_fault_vma(cur_task->vm_, (u64 *)cur_task->cr3_, cr2, is_wr_fault, is_exec_fault))
+                    return;
             }
         }
     }
