@@ -1,5 +1,5 @@
 // malloc.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <malloc.h>
 #include <sched.h>
@@ -406,16 +406,54 @@ void *realloc(void *ptr, unsigned long size)
     acquire_heap_lock();
     struct blk_hdr *block = (struct blk_hdr *)((char *)ptr - HEADER_SIZE);
     u32 magic = block->magic_;
-    if ((magic != BLOCK_MAGIC && magic != MMAP_MAGIC && magic != ALIGNED_MAGIC) ||
-        block->is_free_)
+    if ((magic != BLOCK_MAGIC && magic != MMAP_MAGIC && magic != ALIGNED_MAGIC) || block->is_free_)
     {
         release_heap_lock();
         return 0;
     }
     if (block->size_ >= size)
     {
+        if (magic == MMAP_MAGIC && size <= (~(usize)0 - 4096UL - HEADER_SIZE))
+        {
+            usize aligned_sz = (size + 15UL) & ~15UL;
+            u64 old_map_len = (u64)(usize)block->prev_;
+            u64 new_map_len = ((u64)HEADER_SIZE + aligned_sz + 4095ULL) & ~4095ULL;
+            if (aligned_sz >= MMAP_THRESHOLD && old_map_len >= new_map_len + 65536ULL)
+            {
+                void *shrunk = mremap((void *)block, old_map_len, new_map_len, MREMAP_MAYMOVE);
+                if (shrunk != MAP_FAILED && shrunk)
+                {
+                    struct blk_hdr *nblk = (struct blk_hdr *)shrunk;
+                    nblk->size_ = aligned_sz;
+                    nblk->prev_ = (struct blk_hdr *)(usize)new_map_len;
+                    release_heap_lock();
+                    return (void *)((char *)nblk + HEADER_SIZE);
+                }
+            }
+        }
         release_heap_lock();
         return ptr;
+    }
+    if (magic == MMAP_MAGIC && size <= (~(usize)0 - 4096UL - HEADER_SIZE))
+    {
+        usize aligned_sz = (size + 15UL) & ~15UL;
+        u64 old_map_len = (u64)(usize)block->prev_;
+        u64 new_map_len = ((u64)HEADER_SIZE + aligned_sz + 4095ULL) & ~4095ULL;
+        if (new_map_len <= old_map_len)
+        {
+            block->size_ = aligned_sz;
+            release_heap_lock();
+            return ptr;
+        }
+        void *grown = mremap((void *)block, old_map_len, new_map_len, MREMAP_MAYMOVE);
+        if (grown != MAP_FAILED && grown)
+        {
+            struct blk_hdr *nblk = (struct blk_hdr *)grown;
+            nblk->size_ = aligned_sz;
+            nblk->prev_ = (struct blk_hdr *)(usize)new_map_len;
+            release_heap_lock();
+            return (void *)((char *)nblk + HEADER_SIZE);
+        }
     }
     if (magic == BLOCK_MAGIC && size <= (~(usize)0 - 4096UL - HEADER_SIZE))
     {
