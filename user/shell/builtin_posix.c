@@ -1,5 +1,5 @@
 // builtin_posix.c
-// last updated: 12/12/2026
+// last updated: 23/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -186,6 +186,268 @@ static int builtin_run_test(int argc, char **argv, bool is_bracket)
     if (ctx.argc_ == 0)
         return 1;
     return is_test_or_ok(&ctx) ? 0 : 1;
+}
+struct ext_test_tok
+{
+    char *raw_;
+    bool is_op_;
+    bool is_quoted_;
+};
+struct ext_test_ctx
+{
+    struct ext_test_tok *toks_;
+    int ntoks_;
+    int pos_;
+    bool is_err_;
+};
+static bool is_ext_test_or_ok(struct ext_test_ctx *ctx);
+static void ext_expand_tok(const char *raw, char *out, usize cap)
+{
+    if (!raw || !out || cap == 0)
+        return;
+    shell__expand_word(raw, out, (int)cap);
+}
+static bool is_ext_test_word_tok(const struct ext_test_tok *t)
+{
+    if (!t || t->is_op_)
+        return false;
+    return true;
+}
+static bool is_ext_test_primary_ok(struct ext_test_ctx *ctx)
+{
+    if (ctx->pos_ >= ctx->ntoks_)
+        return false;
+    struct ext_test_tok *cur = &ctx->toks_[ctx->pos_];
+    if (!cur->is_quoted_ && strcmp(cur->raw_, "!") == 0)
+    {
+        ctx->pos_++;
+        return !is_ext_test_primary_ok(ctx);
+    }
+    if (cur->is_op_ && strcmp(cur->raw_, "(") == 0)
+    {
+        ctx->pos_++;
+        bool is_ok = is_ext_test_or_ok(ctx);
+        if (ctx->pos_ < ctx->ntoks_ && ctx->toks_[ctx->pos_].is_op_ && strcmp(ctx->toks_[ctx->pos_].raw_, ")") == 0)
+            ctx->pos_++;
+        else
+            ctx->is_err_ = true;
+        return is_ok;
+    }
+    if (ctx->pos_ + 2 < ctx->ntoks_ && !ctx->toks_[ctx->pos_ + 1].is_quoted_ &&
+        is_test_binary_op(ctx->toks_[ctx->pos_ + 1].raw_) && is_ext_test_word_tok(cur) &&
+        is_ext_test_word_tok(&ctx->toks_[ctx->pos_ + 2]))
+    {
+        char lhs[4096];
+        char rhs[4096];
+        const char *op = ctx->toks_[ctx->pos_ + 1].raw_;
+        bool is_rhs_quoted = ctx->toks_[ctx->pos_ + 2].is_quoted_;
+        ext_expand_tok(cur->raw_, lhs, sizeof(lhs));
+        ext_expand_tok(ctx->toks_[ctx->pos_ + 2].raw_, rhs, sizeof(rhs));
+        ctx->pos_ += 3;
+        if (strcmp(op, "=") == 0 || strcmp(op, "==") == 0)
+            return is_rhs_quoted ? (strcmp(lhs, rhs) == 0) : is_glob_match(rhs, lhs);
+        if (strcmp(op, "!=") == 0)
+            return is_rhs_quoted ? (strcmp(lhs, rhs) != 0) : !is_glob_match(rhs, lhs);
+        return is_test_binary_ok(lhs, op, rhs);
+    }
+    if (ctx->pos_ + 1 < ctx->ntoks_ && !cur->is_quoted_ && is_test_unary_op(cur->raw_) &&
+        is_ext_test_word_tok(&ctx->toks_[ctx->pos_ + 1]))
+    {
+        char arg[4096];
+        const char *op = cur->raw_;
+        ext_expand_tok(ctx->toks_[ctx->pos_ + 1].raw_, arg, sizeof(arg));
+        ctx->pos_ += 2;
+        return is_test_unary_ok(op, arg);
+    }
+    char val[4096];
+    ext_expand_tok(cur->raw_, val, sizeof(val));
+    ctx->pos_++;
+    return val[0] != '\0';
+}
+static bool is_ext_test_and_ok(struct ext_test_ctx *ctx)
+{
+    bool is_val = is_ext_test_primary_ok(ctx);
+    while (ctx->pos_ < ctx->ntoks_ && ctx->toks_[ctx->pos_].is_op_ && strcmp(ctx->toks_[ctx->pos_].raw_, "&&") == 0)
+    {
+        ctx->pos_++;
+        if (is_val)
+        {
+            is_val = is_ext_test_primary_ok(ctx);
+        }
+        else
+        {
+            int pdepth = 0;
+            while (ctx->pos_ < ctx->ntoks_)
+            {
+                struct ext_test_tok *t = &ctx->toks_[ctx->pos_];
+                if (t->is_op_ && strcmp(t->raw_, "(") == 0)
+                    pdepth++;
+                else if (t->is_op_ && strcmp(t->raw_, ")") == 0)
+                {
+                    if (pdepth == 0)
+                        break;
+                    pdepth--;
+                }
+                else if (pdepth == 0 && t->is_op_ && (strcmp(t->raw_, "&&") == 0 || strcmp(t->raw_, "||") == 0))
+                    break;
+                ctx->pos_++;
+            }
+        }
+    }
+    return is_val;
+}
+static bool is_ext_test_or_ok(struct ext_test_ctx *ctx)
+{
+    bool is_val = is_ext_test_and_ok(ctx);
+    while (ctx->pos_ < ctx->ntoks_ && ctx->toks_[ctx->pos_].is_op_ && strcmp(ctx->toks_[ctx->pos_].raw_, "||") == 0)
+    {
+        ctx->pos_++;
+        if (!is_val)
+        {
+            is_val = is_ext_test_and_ok(ctx);
+        }
+        else
+        {
+            int pdepth = 0;
+            while (ctx->pos_ < ctx->ntoks_)
+            {
+                struct ext_test_tok *t = &ctx->toks_[ctx->pos_];
+                if (t->is_op_ && strcmp(t->raw_, "(") == 0)
+                    pdepth++;
+                else if (t->is_op_ && strcmp(t->raw_, ")") == 0)
+                {
+                    if (pdepth == 0)
+                        break;
+                    pdepth--;
+                }
+                else if (pdepth == 0 && t->is_op_ && strcmp(t->raw_, "||") == 0)
+                    break;
+                ctx->pos_++;
+            }
+        }
+    }
+    return is_val;
+}
+static bool ext_test_push_tok(struct ext_test_tok *toks, int *ntoks, int cap, const char *s, int len, bool is_op, bool is_quoted)
+{
+    if (*ntoks >= cap)
+        return false;
+    char *copy = (char *)malloc((usize)len + 1);
+    if (!copy)
+        return false;
+    memcpy(copy, s, (usize)len);
+    copy[len] = '\0';
+    toks[*ntoks].raw_ = copy;
+    toks[*ntoks].is_op_ = is_op;
+    toks[*ntoks].is_quoted_ = is_quoted;
+    (*ntoks)++;
+    return true;
+}
+int shell__exec_ext_test(const char *expr)
+{
+    if (!expr)
+        return 1;
+    struct ext_test_tok toks[256];
+    int ntoks = 0;
+    int i = 0;
+    while (expr[i])
+    {
+        while (expr[i] == ' ' || expr[i] == '\t' || expr[i] == '\n' || expr[i] == '\r')
+            i++;
+        if (!expr[i])
+            break;
+        if ((expr[i] == '&' && expr[i + 1] == '&') || (expr[i] == '|' && expr[i + 1] == '|'))
+        {
+            ext_test_push_tok(toks, &ntoks, 256, expr + i, 2, true, false);
+            i += 2;
+            continue;
+        }
+        if (expr[i] == '(' || expr[i] == ')')
+        {
+            ext_test_push_tok(toks, &ntoks, 256, expr + i, 1, true, false);
+            i++;
+            continue;
+        }
+        int start = i;
+        bool is_quoted = false;
+        while (expr[i])
+        {
+            char c = expr[i];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '(' || c == ')')
+                break;
+            if ((c == '&' && expr[i + 1] == '&') || (c == '|' && expr[i + 1] == '|'))
+                break;
+            if (c == '\\' && expr[i + 1])
+            {
+                is_quoted = true;
+                i += 2;
+                continue;
+            }
+            if (c == '\'')
+            {
+                is_quoted = true;
+                i++;
+                while (expr[i] && expr[i] != '\'')
+                    i++;
+                if (expr[i])
+                    i++;
+                continue;
+            }
+            if (c == '"')
+            {
+                is_quoted = true;
+                int e = shell__skip_double_quote(expr, i);
+                i = expr[e] ? (e + 1) : e;
+                continue;
+            }
+            if (c == '$' && expr[i + 1] == '(' && expr[i + 2] == '(')
+            {
+                int e = shell__find_arith_end(expr, i + 3);
+                if (e >= 0)
+                {
+                    i = e + 2;
+                    continue;
+                }
+            }
+            if (c == '$' && expr[i + 1] == '(')
+            {
+                int e = shell__find_cmdsub_end(expr, i + 2);
+                if (e >= 0)
+                {
+                    i = e + 1;
+                    continue;
+                }
+            }
+            if (c == '$' && expr[i + 1] == '{')
+            {
+                int e = shell__find_brace_end(expr, i + 2);
+                if (e >= 0)
+                {
+                    i = e + 1;
+                    continue;
+                }
+            }
+            i++;
+        }
+        ext_test_push_tok(toks, &ntoks, 256, expr + start, i - start, false, is_quoted);
+    }
+    int rc = 1;
+    if (ntoks > 0)
+    {
+        struct ext_test_ctx ctx;
+        ctx.toks_ = toks;
+        ctx.ntoks_ = ntoks;
+        ctx.pos_ = 0;
+        ctx.is_err_ = false;
+        bool is_ok = is_ext_test_or_ok(&ctx);
+        if (ctx.is_err_)
+            rc = 2;
+        else
+            rc = is_ok ? 0 : 1;
+    }
+    for (int k = 0; k < ntoks; k++)
+        free(toks[k].raw_);
+    return rc;
 }
 static int printf_hex_val(char c)
 {
