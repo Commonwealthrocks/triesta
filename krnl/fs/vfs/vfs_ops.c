@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 21/12/2026
+// last updated: 22/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -578,6 +578,57 @@ int vfs__write(int fd, const u8 *buf, int count)
         return -err_badf;
     int written_bytes = vfs__write_node(node, buf, count);
     vfs__rel_node(node);
+    return written_bytes;
+}
+int vfs__pread_node(struct vfs_node *node, u8 *buf, int count, u64 off)
+{
+    if (!node)
+        return -err_badf;
+    if (!buf || count < 0)
+        return -err_inval;
+    if ((node->flags_ & 3) == O_WRONLY)
+        return -err_badf;
+    if ((node->mode_ & 0170000U) == 0040000U)
+        return -err_isdir;
+    bool is_stream = node->is_socket_ || node->is_pty_ || node->poll_ != 0 || (node->mode_ & 0170000U) == 0010000U || (node->mode_ & 0170000U) == 0020000U;
+    if (is_stream)
+        return -err_spipe;
+    if (!node->read_)
+        return -err_inval;
+    if (count == 0)
+        return 0;
+    return node->read_(node, off, (u32)count, buf);
+}
+int vfs__pwrite_node(struct vfs_node *node, const u8 *buf, int count, u64 off)
+{
+    if (!node)
+        return -err_badf;
+    if (!buf || count < 0)
+        return -err_inval;
+    if ((node->flags_ & (O_WRONLY | O_RDWR)) == 0)
+        return -err_badf;
+    if (node->mount_ && (node->mount_->flags_ & MNT_RDONLY))
+        return -err_rofs;
+    bool is_stream = node->is_socket_ || node->is_pty_ || node->poll_ != 0 || (node->mode_ & 0170000U) == 0010000U || (node->mode_ & 0170000U) == 0020000U;
+    if (is_stream)
+        return -err_spipe;
+    if (!node->write_)
+        return -err_inval;
+    if (count == 0)
+        return 0;
+    irq_flags_t iof;
+    spin_lock_irqsave(&node->io_lock__, &iof);
+    int written_bytes = node->write_(node, off, (u32)count, buf);
+    if (written_bytes > 0 && off + (u64)written_bytes > node->size_)
+        node->size_ = off + (u64)written_bytes;
+    spin_unlock_irqrestore(&node->io_lock__, iof);
+    if (written_bytes > 0 && node->inode_)
+    {
+        page_cache__sync_write(node->dev_, node->inode_, off, (u32)written_bytes, buf);
+        elf__exec_cache_inval_ino(node->dev_, node->inode_);
+        elf__dyn_cache_inval_ino(node->dev_, node->inode_);
+        posix__hash_cache_inval_ino(node->dev_, node->inode_);
+    }
     return written_bytes;
 }
 i64 vfs__seek2(int fd, i64 off, int whence)
@@ -1410,6 +1461,30 @@ int vfs__chown(const char *path, u32 uid, u32 gid)
             return sr;
         if (!st.is_dir_)
             return -err_notdir;
+    }
+    return vfs__chown_abs(safe_path, uid, gid);
+}
+int vfs__lchown(const char *path, u32 uid, u32 gid)
+{
+    if (!path)
+        return -err_inval;
+    bool is_need_dir = false;
+    char safe_path[256];
+    int cres = vfs__resolve_canon_ex(path, false, safe_path, 256, &is_need_dir);
+    if (cres != 0)
+        return cres;
+    struct stat st;
+    int lres = vfs__lstat_abs(safe_path, &st);
+    if (lres != 0)
+        return lres;
+    if (is_need_dir && !st.is_dir_)
+        return -err_notdir;
+    // NEVER ever ever follow a symlink target on lchown
+    if ((st.mode_ & 0170000U) == 0120000U)
+    {
+        if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+            return -err_perm;
+        return 0;
     }
     return vfs__chown_abs(safe_path, uid, gid);
 }
