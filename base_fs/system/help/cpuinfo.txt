@@ -17,7 +17,7 @@ OPTIONS
     -r, --raw
         Output unformatted raw /proc/cpuinfo content.
 
-    -h, /?, --help
+    -h, --help
         Display this help information.
 
 EXAMPLES
