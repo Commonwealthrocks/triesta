@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -69,6 +69,7 @@ void sched__finish(u64 *reg_stack)
         task__pending_unblocked(cur_task) &&
         reg_stack && (reg_stack[16] & 3) == 3)
     {
+        __asm__ __volatile__("sti");
         void (**handlers)(int) = task__sig_handlers(cur_task);
         for (;;)
         {
@@ -92,6 +93,7 @@ void sched__finish(u64 *reg_stack)
                 break;
             }
         }
+        __asm__ __volatile__("cli");
     }
 }
 static u64 sched__common(u64 current_rsp, bool is_timer_tick)
