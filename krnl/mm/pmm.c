@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "pmm.h"
 #include "e820.h"
 #include "core/lock.h"
@@ -10,6 +10,7 @@ static u32 *pmm_refcnt__ = 0;
 static u64 pmm_total_pages__ = 0;
 static u64 pmm_usable_mem__ = 0;
 static u64 pmm_last_page__ = 0;
+static u64 pmm_used_pages__ = 0;
 static u64 pmm_prot_pages__ = 0x800000ULL / PAGE_SIZE;
 static smp_spinlock_t pmm_lock__ = 0;
 extern int bcache__shrink(int max_blocks);
@@ -85,12 +86,23 @@ void pmm__init(void)
         pmm_prot_pages__ = pmm_total_pages__;
     for (u64 p = 0; p < pmm_prot_pages__; p++)
         set_pmm_bit__(p);
+    pmm_used_pages__ = 0;
+    for (u64 p = 0; p < pmm_total_pages__; p++)
+    {
+        if (is_pmm_bit_set(p))
+            pmm_used_pages__++;
+    }
+    pmm_last_page__ = pmm_prot_pages__ < pmm_total_pages__ ? pmm_prot_pages__ : 0;
 }
 void *pmm__malloc_page(void)
 {
     return pmm__malloc_pages(1);
 }
-void *pmm__malloc_pages(int count)
+void *pmm__malloc_page_raw(void)
+{
+    return pmm__malloc_pages_raw(1);
+}
+void *pmm__malloc_pages_raw(int count)
 {
     if (count <= 0 || pmm_total_pages__ == 0 || !pmm_refcnt__)
         return 0;
@@ -98,6 +110,62 @@ void *pmm__malloc_pages(int count)
     {
         irq_flags_t flags;
         spin_lock_irqsave(&pmm_lock__, &flags);
+        if (count == 1)
+        {
+            u64 min_word = pmm_prot_pages__ / 64;
+            u64 max_words = pmm_total_pages__ / 64;
+            u64 found_page = (u64)-1;
+            const u64 *words = (const u64 *)pmm_bitmap__;
+            if (max_words > min_word)
+            {
+                u64 span = max_words - min_word;
+                u64 start_w = pmm_last_page__ / 64;
+                if (start_w < min_word || start_w >= max_words)
+                    start_w = min_word;
+                for (u64 step = 0; step < span; step++)
+                {
+                    u64 w = start_w + step;
+                    if (w >= max_words)
+                        w -= span;
+                    u64 inv = ~words[w];
+                    if (inv != 0)
+                    {
+                        u64 cand = w * 64ULL + (u64)__builtin_ctzll(inv);
+                        if (cand >= pmm_prot_pages__ && cand < pmm_total_pages__)
+                        {
+                            found_page = cand;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (found_page == (u64)-1)
+            {
+                for (u64 p = max_words * 64ULL; p < pmm_total_pages__; p++)
+                {
+                    if (!is_pmm_bit_set(p))
+                    {
+                        found_page = p;
+                        break;
+                    }
+                }
+            }
+            if (found_page != (u64)-1)
+            {
+                set_pmm_bit__(found_page);
+                pmm_refcnt__[found_page] = 1;
+                pmm_used_pages__++;
+                pmm_last_page__ = found_page + 1;
+                if (pmm_last_page__ >= pmm_total_pages__)
+                    pmm_last_page__ = pmm_prot_pages__;
+                spin_unlock_irqrestore(&pmm_lock__, flags);
+                return (void *)(found_page * PAGE_SIZE);
+            }
+            spin_unlock_irqrestore(&pmm_lock__, flags);
+            if (attempt == 0 && bcache__shrink(1 + 16) > 0)
+                continue;
+            break;
+        }
         int consecutive = 0;
         u64 start_page = 0;
         u64 start_search = pmm_last_page__;
@@ -116,12 +184,11 @@ void *pmm__malloc_pages(int count)
                         set_pmm_bit__(j);
                         pmm_refcnt__[j] = 1;
                     }
+                    pmm_used_pages__ += (u64)count;
                     pmm_last_page__ = start_page + (u64)count;
                     if (pmm_last_page__ >= pmm_total_pages__)
-                        pmm_last_page__ = 0;
+                        pmm_last_page__ = pmm_prot_pages__;
                     spin_unlock_irqrestore(&pmm_lock__, flags);
-                    for (int z = 0; z < count; z++)
-                        memset((void *)((start_page + (u64)z) * PAGE_SIZE), 0, PAGE_SIZE);
                     return (void *)(start_page * PAGE_SIZE);
                 }
             }
@@ -142,6 +209,13 @@ void *pmm__malloc_pages(int count)
         break;
     }
     return 0;
+}
+void *pmm__malloc_pages(int count)
+{
+    void *ptr = pmm__malloc_pages_raw(count);
+    if (ptr)
+        memset(ptr, 0, (usize)count * PAGE_SIZE);
+    return ptr;
 }
 void pmm__mfree_page(void *ptr)
 {
@@ -168,6 +242,8 @@ void pmm__mfree_pages(void *ptr, int count)
             {
                 memset((void *)(cur * PAGE_SIZE), 0, PAGE_SIZE);
                 rm_pmm_bit__(cur);
+                if (pmm_used_pages__ > 0)
+                    pmm_used_pages__--;
             }
         }
     }
@@ -198,6 +274,8 @@ u32 pmm__dec_ref(u64 paddr)
         {
             memset((void *)(page * PAGE_SIZE), 0, PAGE_SIZE);
             rm_pmm_bit__(page);
+            if (pmm_used_pages__ > 0)
+                pmm_used_pages__--;
         }
     }
     spin_unlock_irqrestore(&pmm_lock__, flags);
@@ -220,13 +298,7 @@ u64 pmm__fetch_total_pages(void)
 }
 u64 pmm__fetch_used_pages(void)
 {
-    u64 used = 0;
-    for (u64 i = 0; i < pmm_total_pages__; i++)
-    {
-        if (is_pmm_bit_set(i))
-            used++;
-    }
-    return used;
+    return __atomic_load_n(&pmm_used_pages__, __ATOMIC_RELAXED);
 }
 
 // end
