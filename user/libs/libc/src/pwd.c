@@ -1,5 +1,6 @@
 // pwd.c
-// last updated: 17/11/2026
+// last updated: 27/11/2026
+#include <errno.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,6 +250,50 @@ struct passwd *getpwent(void)
         return fill_passwd(pwent_cur_name__, (uid_t)pwent_cur_uid__, pwent_cur_dir__, pwent_cur_shell__, is_pwent_nologin__);
     }
     return NULL;
+}
+static int copy_passwd_r(const struct passwd *src, struct passwd *pwd, char *buf, size_t buflen, struct passwd **result)
+{
+    if (!result)
+        return EINVAL;
+    *result = NULL;
+    if (!src)
+        return 0;
+    if (!pwd || !buf)
+        return EINVAL;
+    usize n_len = strlen(src->pw_name ? src->pw_name : "") + 1;
+    usize p_len = strlen(src->pw_passwd ? src->pw_passwd : "") + 1;
+    usize g_len = strlen(src->pw_gecos ? src->pw_gecos : "") + 1;
+    usize d_len = strlen(src->pw_dir ? src->pw_dir : "") + 1;
+    usize s_len = strlen(src->pw_shell ? src->pw_shell : "") + 1;
+    if (n_len + p_len + g_len + d_len + s_len > buflen)
+        return ERANGE;
+    char *cur = buf;
+    memcpy(cur, src->pw_name ? src->pw_name : "", n_len);
+    pwd->pw_name = cur;
+    cur += n_len;
+    memcpy(cur, src->pw_passwd ? src->pw_passwd : "", p_len);
+    pwd->pw_passwd = cur;
+    cur += p_len;
+    memcpy(cur, src->pw_gecos ? src->pw_gecos : "", g_len);
+    pwd->pw_gecos = cur;
+    cur += g_len;
+    memcpy(cur, src->pw_dir ? src->pw_dir : "", d_len);
+    pwd->pw_dir = cur;
+    cur += d_len;
+    memcpy(cur, src->pw_shell ? src->pw_shell : "", s_len);
+    pwd->pw_shell = cur;
+    pwd->pw_uid = src->pw_uid;
+    pwd->pw_gid = src->pw_gid;
+    *result = pwd;
+    return 0;
+}
+int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, struct passwd **result)
+{
+    return copy_passwd_r(getpwnam(name), pwd, buf, buflen, result);
+}
+int getpwuid_r(uid_t uid, struct passwd *pwd, char *buf, size_t buflen, struct passwd **result)
+{
+    return copy_passwd_r(getpwuid(uid), pwd, buf, buflen, result);
 }
 
 // end
