@@ -1,6 +1,7 @@
 // hwfs.c
-// last updated: 06/12/2026
+// last updated: 21/12/2026
 #include "hwfs_internal.h"
+#include "core/task.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
 #include "dlib/string.h"
@@ -267,8 +268,11 @@ static int hwfs__open_node(struct vfs_mount *mount, const char *path, int flags,
         *out_node = dnode;
         return 0;
     }
-    if ((flags & (O_WRONLY | O_RDWR)) != 0 && !wfn)
-        return -err_acces;
+    if ((flags & (O_WRONLY | O_RDWR)) != 0)
+    {
+        if (!wfn || (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0))
+            return -err_acces;
+    }
     struct hw_buf hb = {0, 0, 0};
     if ((flags & 3) != O_WRONLY)
     {
