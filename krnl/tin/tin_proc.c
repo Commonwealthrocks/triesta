@@ -1,5 +1,5 @@
 // tin_proc.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "crypto/random.h"
@@ -126,8 +126,7 @@ static void lazy_seed_cur_startinfo(void)
         tin_con__wrap_node(tbl, fn, r, 0, &cur_task->tin_slots_[i]);
     }
     const char *cwd = (cur_task->cwd_[0] != '\0') ? cur_task->cwd_ : "/";
-    tin_rights dir_r = TIN_RIGHT_READ | TIN_RIGHT_WRITE | TIN_RIGHT_STAT | TIN_RIGHT_LOOKUP |
-                       TIN_RIGHT_CREATE | TIN_RIGHT_UNLINK | TIN_RIGHT_ADMIN | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER;
+    tin_rights dir_r = TIN_RIGHT_READ | TIN_RIGHT_WRITE | TIN_RIGHT_EXEC | TIN_RIGHT_STAT | TIN_RIGHT_LOOKUP | TIN_RIGHT_CREATE | TIN_RIGHT_UNLINK | TIN_RIGHT_ADMIN | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER;
     tin_vfs__wrap_node(tbl, 0, _tin_kind_dir, cwd, resolve_mnt_safe(cwd), dir_r, 0, &cur_task->tin_slots_[3]);
     if (!cur_task->is_unveil_active_ || is_unveil_ok(cur_task, "/", UNVEIL_READ))
     {
@@ -978,6 +977,8 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
         child->thread_obj_ = 0;
         tin_kobj__unref(&th->base_);
         task_vm__release(child);
+        if (child->unveil_paths_)
+            mfree_kern(child->unveil_paths_);
         mfree_kern((void *)child_kstack);
         mfree_kern(child);
         return (u64)(rc ? rc : -err_fault);
