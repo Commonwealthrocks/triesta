@@ -1,5 +1,5 @@
 // unistd_fd.c
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -413,26 +413,6 @@ int fcntl(int fd, int cmd, ...)
         arg = __builtin_va_arg(va, i64);
         __builtin_va_end(va);
     }
-    if (cmd == F_GETLK)
-    {
-        struct flock *fl = (struct flock *)(uintptr_t)arg;
-        if (!fl)
-        {
-            errno = EINVAL;
-            return -1;
-        }
-        fl->l_type = F_UNLCK;
-        return 0;
-    }
-    if (cmd == F_SETLK || cmd == F_SETLKW)
-    {
-        if (!arg)
-        {
-            errno = EINVAL;
-            return -1;
-        }
-        return 0;
-    }
     int rc = (int)__syscall_ret(syscall3(SYS_FCNTL, (i64)fd, (i64)cmd, arg));
     if (rc >= 0 && (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC))
         track_fd_dup(fd, rc);
@@ -486,18 +466,7 @@ int fdatasync(int fd)
 }
 int flock(int fd, int operation)
 {
-    if (fd < 0)
-    {
-        errno = EBADF;
-        return -1;
-    }
-    int base = operation & ~4;
-    if (base != 1 && base != 2 && base != 8)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    return 0;
+    return (int)__syscall_ret(syscall2(SYS_FLOCK, (i64)fd, (i64)operation));
 }
 ssize_t pread(int fd, void *buf, size_t count, off_t offset)
 {
