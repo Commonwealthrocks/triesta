@@ -1,5 +1,5 @@
 // bcache.c
-// last updated: 25/11/2026
+// last updated: 06/12/2026
 #include "bcache.h"
 #include "blkdev.h"
 #include "dlib/string.h"
@@ -400,6 +400,15 @@ int bcache__read_sects(int drive, u64 lba, u8 cnt, u8 *buf)
 {
     if (cnt == 0)
         return 0;
+    int phys_drv = drive;
+    u64 phys_lba = lba;
+    if (blk__fetch_dev(drive))
+    {
+        if (blk__resolve_phys(drive, lba, (u64)cnt, &phys_drv, &phys_lba) != 0)
+            return -err_inval;
+    }
+    drive = phys_drv;
+    lba = phys_lba;
     if (!is_bcache_init__)
         return blk__read_sects(drive, lba, cnt, buf, false);
     irq_flags_t flags;
@@ -468,6 +477,16 @@ int bcache__read_bytes(int drive, u64 lba, u32 byte_off, u32 len, u8 *buf)
         return 0;
     u64 cur_lba = lba + (byte_off / SECTOR_SIZE);
     u32 sec_byte = byte_off % SECTOR_SIZE;
+    u64 span_sects = ((u64)sec_byte + (u64)len + (SECTOR_SIZE - 1U)) / SECTOR_SIZE;
+    int phys_drv = drive;
+    u64 phys_lba = cur_lba;
+    if (blk__fetch_dev(drive))
+    {
+        if (blk__resolve_phys(drive, cur_lba, span_sects, &phys_drv, &phys_lba) != 0)
+            return -err_inval;
+    }
+    drive = phys_drv;
+    cur_lba = phys_lba;
     if (!is_bcache_init__)
     {
         u8 sec_buf[SECTOR_SIZE];
@@ -548,6 +567,15 @@ int bcache__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
 {
     if (cnt == 0)
         return 0;
+    int phys_drv = drive;
+    u64 phys_lba = lba;
+    if (blk__fetch_dev(drive))
+    {
+        if (blk__resolve_phys(drive, lba, (u64)cnt, &phys_drv, &phys_lba) != 0)
+            return -err_inval;
+    }
+    drive = phys_drv;
+    lba = phys_lba;
     if (!is_bcache_init__)
         return blk__write_sects(drive, lba, cnt, buf);
     irq_flags_t flags;
@@ -611,6 +639,93 @@ void bcache__flush(void)
             blk__flush(d);
     }
     spin_unlock_irqrestore(&bcache_lock__, flags);
+}
+static void bcache__drive_range(int drive, int *out_phys, u64 *out_start, u64 *out_end)
+{
+    const struct blk_dev *bd = blk__fetch_dev(drive);
+    if (bd && bd->is_part_ && bd->parent_drive_ >= 0)
+    {
+        *out_phys = bd->parent_drive_;
+        *out_start = bd->part_start_lba_;
+        *out_end = bd->part_start_lba_ + bd->total_sects_;
+        return;
+    }
+    *out_phys = drive;
+    *out_start = 0ULL;
+    *out_end = ~0ULL;
+}
+void bcache__flush_drive(int drive)
+{
+    if (!is_bcache_init__)
+    {
+        blk__flush(drive);
+        return;
+    }
+    int phys_drv = drive;
+    u64 rstart = 0;
+    u64 rend = ~0ULL;
+    bcache__drive_range(drive, &phys_drv, &rstart, &rend);
+    irq_flags_t flags;
+    spin_lock_irqsave(&bcache_lock__, &flags);
+    bool has_flushed = false;
+    struct bcache_block *cur = lru_head__;
+    while (cur)
+    {
+        if (cur->drive_ == phys_drv &&
+            cur->base_lba_ + BLOCK_SECTORS > rstart && cur->base_lba_ < rend &&
+            cur->dirty_mask_ != 0)
+        {
+            bcache__flush_blk__(cur);
+            has_flushed = true;
+        }
+        cur = cur->lru_next_;
+    }
+    if (has_flushed)
+        blk__flush(phys_drv);
+    spin_unlock_irqrestore(&bcache_lock__, flags);
+}
+void bcache__invalidate_drive(int drive)
+{
+    if (!is_bcache_init__)
+        return;
+    int phys_drv = drive;
+    u64 rstart = 0;
+    u64 rend = ~0ULL;
+    bcache__drive_range(drive, &phys_drv, &rstart, &rend);
+    struct bcache_block *reap_head = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&bcache_lock__, &flags);
+    if (last_drive__ == phys_drv)
+    {
+        last_drive__ = -1;
+        seq_hits__ = 0;
+    }
+    struct bcache_block *cur = lru_head__;
+    while (cur)
+    {
+        struct bcache_block *nxt = cur->lru_next_;
+        if (cur->drive_ == phys_drv &&
+            cur->base_lba_ + BLOCK_SECTORS > rstart && cur->base_lba_ < rend)
+        {
+            if (cur->dirty_mask_ != 0)
+                bcache__flush_blk__(cur);
+            bcache__hash_rm__(cur);
+            bcache__lru_rm__(cur);
+            blk_cnt__--;
+            cur->lru_next_ = reap_head;
+            reap_head = cur;
+        }
+        cur = nxt;
+    }
+    spin_unlock_irqrestore(&bcache_lock__, flags);
+    while (reap_head)
+    {
+        struct bcache_block *victim = reap_head;
+        reap_head = victim->lru_next_;
+        if (victim->data_)
+            pmm__mfree_page(victim->data_);
+        mfree_kern(victim);
+    }
 }
 
 // end
