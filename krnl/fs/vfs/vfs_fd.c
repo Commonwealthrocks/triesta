@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -369,7 +369,8 @@ int vfs__dup_min(int oldfd, int minfd, int cloexec)
     spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
     u8 *fd_flags = vfs__fetch_cur_fd_flags();
-    if (oldfd < 0 || oldfd >= MAX_FD || (!fds[oldfd] && !(oldfd <= 2 && con_fallback)))
+    bool is_std_open = (oldfd >= 0 && oldfd <= 2 && fds && !fds[oldfd] && fd_flags && !(fd_flags[oldfd] & FD_STD_CLOSED));
+    if (oldfd < 0 || oldfd >= MAX_FD || !fds || !fd_flags || (!fds[oldfd] && !(is_std_open && con_fallback)))
     {
         spin_unlock_irqrestore(&fd_lock__, flags);
         if (con_fallback)
@@ -476,9 +477,16 @@ int vfs__fcntl(int fd, int cmd, i64 arg)
         res = (int)(node->flags_ & (3U | O_APPEND | O_NONBLOCK));
         break;
     case F_SETFL:
-        node->flags_ = (node->flags_ & ~(u32)(O_APPEND | O_NONBLOCK)) | ((u32)arg & (O_APPEND | O_NONBLOCK));
+    {
+        u32 mask = (u32)(O_APPEND | O_NONBLOCK);
+        u32 bits = (u32)arg & mask;
+        u32 cur_fl = __atomic_load_n(&node->flags_, __ATOMIC_ACQUIRE);
+        while (!__atomic_compare_exchange_n(&node->flags_, &cur_fl, (cur_fl & ~mask) | bits, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        {
+        }
         res = 0;
         break;
+    }
     default:
         res = -err_inval;
         break;
@@ -570,9 +578,9 @@ int vfs__ioctl(int fd, u64 req, void *arg)
     {
         int on = *(const int *)arg;
         if (on)
-            node->flags_ |= O_NONBLOCK;
+            __atomic_or_fetch(&node->flags_, (u32)O_NONBLOCK, __ATOMIC_ACQ_REL);
         else
-            node->flags_ &= (u32)~O_NONBLOCK;
+            __atomic_and_fetch(&node->flags_, ~(u32)O_NONBLOCK, __ATOMIC_ACQ_REL);
         ioctl_res = 0;
     }
     vfs__rel_node(node);
