@@ -1,6 +1,7 @@
 // elf_security.c
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #include "elf_internal.h"
+#include "core/serial.h"
 #include "crypto/random.h"
 #include "security/sandbox.h"
 #include "fs/path_handler.h"
@@ -369,6 +370,20 @@ static void oz_parse_ini_locked(char *buf)
 }
 static bool oz_refresh_policy(bool *out_enabled, bool *out_allow_unpriv, bool *out_req_hash)
 {
+    if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
+    {
+        irq_flags_t cflags;
+        spin_lock_irqsave(&posix_cache_lock__, &cflags);
+        bool loaded = oz_loaded__;
+        if (loaded)
+        {
+            *out_enabled = oz_subsys_enabled__;
+            *out_allow_unpriv = oz_allow_unpriv__;
+            *out_req_hash = oz_require_hash__;
+        }
+        spin_unlock_irqrestore(&posix_cache_lock__, cflags);
+        return loaded;
+    }
     const char *ini_path = "/System/Configuration/posix.ini";
     struct stat ini_st;
     if (!is_elf_ancestors_trusted(ini_path) ||
@@ -581,15 +596,12 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
     bool req_hash = true;
     if (!oz_refresh_policy(&enabled, &allow_unpriv, &req_hash) || !enabled)
     {
+        t->is_posix_oz_ = 0;
         t->is_posix_allowed_ = is_root_exec ? 1 : 0;
         return;
     }
-    if (allow_unpriv)
-    {
-        t->is_posix_allowed_ = 1;
-        return;
-    }
-    bool is_allowed = is_root_exec;
+    bool is_allowed = is_root_exec || allow_unpriv;
+    bool is_oz = false;
     struct stat bst;
     if (is_elf_trusted_sys_bin(safe_exec_path, &bst))
     {
@@ -623,8 +635,23 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
                 hash_ok = oz_verify_sha256(safe_exec_path, &bst, match.sha256_);
             else if (req_hash)
                 hash_ok = false;
-            if (hash_ok)
+            if (match.has_hash_ && !hash_ok)
             {
+                // Pin mismatch indicates a tampered /System/ binary: deny POSIX and zero all pledges.
+                serial__puts("\nsecurity: omission_zone sha256 mismatch for ");
+                serial__puts(safe_exec_path);
+                serial__puts("\n");
+                is_allowed = false;
+                t->is_pledge_active_ = 1;
+                t->pledge_flags_ = 0;
+            }
+            else if (!hash_ok)
+            {
+                is_allowed = is_root_exec;
+            }
+            else
+            {
+                is_oz = true;
                 is_allowed = true;
                 if (match.apply_pledge_)
                 {
@@ -641,7 +668,27 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
             }
         }
     }
+    t->is_posix_oz_ = is_oz ? 1 : 0;
     t->is_posix_allowed_ = is_allowed ? 1 : 0;
+}
+void elf__refresh_posix_perm(struct task *t)
+{
+    if (!t)
+        return;
+    if (!t->is_ring3_ || t->euid_ == 0)
+    {
+        t->is_posix_allowed_ = 1;
+        return;
+    }
+    bool enabled = false;
+    bool allow_unpriv = false;
+    bool req_hash = true;
+    if (!oz_refresh_policy(&enabled, &allow_unpriv, &req_hash) || !enabled)
+    {
+        t->is_posix_allowed_ = 0;
+        return;
+    }
+    t->is_posix_allowed_ = (allow_unpriv || t->is_posix_oz_) ? 1 : 0;
 }
 
 // end
