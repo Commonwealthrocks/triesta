@@ -1,25 +1,34 @@
 // heredoc.c
-// last updated: 04/12/2026
+// last updated: 05/12/2026
 #include "shell.h"
 #include <stdlib.h>
-#define SHELL_MAX_HD_EXP 128
-static char hd_exp_paths__[SHELL_MAX_HD_EXP][64];
+static char (*hd_exp_paths__)[64] = NULL;
 static int hd_exp_cnt__ = 0;
-static void hd__register_expand(const char *path)
+static int hd_exp_cap__ = 0;
+static int hd__register_expand(const char *path)
 {
     if (!path || !path[0])
-        return;
+        return 0;
     for (int i = 0; i < hd_exp_cnt__; i++)
     {
         if (strcmp(hd_exp_paths__[i], path) == 0)
-            return;
+            return 0;
     }
-    if (hd_exp_cnt__ < SHELL_MAX_HD_EXP)
-        snprintf(hd_exp_paths__[hd_exp_cnt__++], 64, "%s", path);
+    if (hd_exp_cnt__ >= hd_exp_cap__)
+    {
+        int ncap = (hd_exp_cap__ == 0) ? 128 : (hd_exp_cap__ * 2);
+        char (*np)[64] = (char (*)[64])realloc(hd_exp_paths__, (usize)ncap * 64U);
+        if (!np)
+            return -1;
+        hd_exp_paths__ = np;
+        hd_exp_cap__ = ncap;
+    }
+    snprintf(hd_exp_paths__[hd_exp_cnt__++], 64, "%s", path);
+    return 0;
 }
 static void hd__unregister_expand(const char *path)
 {
-    if (!path || !path[0])
+    if (!path || !path[0] || !hd_exp_paths__)
         return;
     for (int i = 0; i < hd_exp_cnt__; i++)
     {
@@ -34,7 +43,7 @@ static void hd__unregister_expand(const char *path)
 }
 bool is_shell_heredoc_expand_path(const char *path)
 {
-    if (!path || !path[0])
+    if (!path || !path[0] || !hd_exp_paths__)
         return false;
     for (int i = 0; i < hd_exp_cnt__; i++)
     {
@@ -250,8 +259,11 @@ char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *ou
         }
         snprintf((*out_hd_paths)[*out_hd_cnt], 64, "%s", tmp_path);
         (*out_hd_cnt)++;
-        if (!is_quoted_delim)
-            hd__register_expand(tmp_path);
+        if (!is_quoted_delim && hd__register_expand(tmp_path) != 0)
+        {
+            free(out);
+            return NULL;
+        }
         char rep[96];
         int rlen = snprintf(rep, sizeof(rep), " < %s ", tmp_path);
         usize need = (hd_pos - line_start) + (usize)rlen + (line_end - p) + 2;
