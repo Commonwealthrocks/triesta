@@ -1,5 +1,5 @@
 // tcp_core.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "tcp_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -169,7 +169,11 @@ bool tcp__send_seg(struct tcp_socket *sock, u8 flags, const void *data, u16 data
 // locked: caller must hold net_raw_lock__ ->
 void tcp__poll_sock__(struct tcp_socket *sock)
 {
-    if (!sock->is_in_use_ || sock->state_ != _tcp_established)
+    if (!sock->is_in_use_)
+        return;
+    if (sock->state_ != _tcp_established &&
+        sock->state_ != _tcp_close_wait &&
+        sock->state_ != _tcp_fin_wait_1)
         return;
     int unacked = (sock->tx_nxt_ - sock->tx_head_ + TCP_TX_BUF_SIZE) %
                   TCP_TX_BUF_SIZE;
@@ -229,7 +233,9 @@ void tcp__poll_all(void)
     {
         if (!tcp_sockets__[i].is_in_use_)
             continue;
-        if (tcp_sockets__[i].state_ == _tcp_established)
+        if (tcp_sockets__[i].state_ == _tcp_established ||
+            tcp_sockets__[i].state_ == _tcp_close_wait ||
+            tcp_sockets__[i].state_ == _tcp_fin_wait_1)
             tcp__poll_sock__(&tcp_sockets__[i]);
         else if (tcp_sockets__[i].state_ == _tcp_syn_sent)
         {
@@ -243,7 +249,8 @@ void tcp__poll_all(void)
                     continue;
                 }
                 tcp_sockets__[i].seq_num_--;
-                tcp__send_seg(&tcp_sockets__[i], TCP_SYN, 0, 0);
+                if (!tcp__send_seg(&tcp_sockets__[i], TCP_SYN, 0, 0))
+                    tcp_sockets__[i].seq_num_++;
                 tcp_sockets__[i].last_tx_time_ = timer_ticks__;
             }
         }
@@ -259,7 +266,8 @@ void tcp__poll_all(void)
                     continue;
                 }
                 tcp_sockets__[i].seq_num_--;
-                tcp__send_seg(&tcp_sockets__[i], TCP_SYN | TCP_ACK, 0, 0);
+                if (!tcp__send_seg(&tcp_sockets__[i], TCP_SYN | TCP_ACK, 0, 0))
+                    tcp_sockets__[i].seq_num_++;
                 tcp_sockets__[i].last_tx_time_ = timer_ticks__;
             }
         }
