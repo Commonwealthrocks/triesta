@@ -637,10 +637,10 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
         ip = htonl((flags & AI_PASSIVE) ? INADDR_ANY : INADDR_LOOPBACK);
         canon = (flags & AI_PASSIVE) ? "0.0.0.0" : "localhost";
     }
-    else if (strcmp(node, "localhost") == 0)
+    else if (strcmp(node, "localhost") == 0 || strcmp(node, "triesta") == 0)
     {
         ip = htonl(INADDR_LOOPBACK);
-        canon = "localhost";
+        canon = node;
     }
     else
     {
