@@ -1,6 +1,7 @@
 // exit.c
-// last updated: 29/11/2026
+// last updated: 09/12/2026
 #include <errno.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,20 +19,38 @@ struct atexit_entry
 };
 static struct atexit_entry atexit_entries__[MAX_ATEXIT];
 static int atexit_cnt__ = 0;
+static volatile int atexit_lock__ = 0;
 static void (**libc_fini_list__)(void) = 0;
+static inline void lock_atexit(void)
+{
+    while (__atomic_exchange_n(&atexit_lock__, 1, __ATOMIC_ACQUIRE) != 0)
+        while (__atomic_load_n(&atexit_lock__, __ATOMIC_RELAXED) != 0)
+            sched_yield();
+}
+static inline void unlock_atexit(void)
+{
+    __atomic_store_n(&atexit_lock__, 0, __ATOMIC_RELEASE);
+}
 void __libc_set_fini_list(void (**fini_list)(void))
 {
     libc_fini_list__ = fini_list;
 }
 static int reg_atexit_entry(void (*fn)(void *), void *arg, void *dso_handle, bool is_cxa)
 {
-    if (!fn || atexit_cnt__ >= MAX_ATEXIT)
+    if (!fn)
         return -1;
+    lock_atexit();
+    if (atexit_cnt__ >= MAX_ATEXIT)
+    {
+        unlock_atexit();
+        return -1;
+    }
     atexit_entries__[atexit_cnt__].fn_ = fn;
     atexit_entries__[atexit_cnt__].arg_ = arg;
     atexit_entries__[atexit_cnt__].dso_handle_ = dso_handle;
     atexit_entries__[atexit_cnt__].is_cxa_ = is_cxa;
     atexit_cnt__++;
+    unlock_atexit();
     return 0;
 }
 int __cxa_atexit(void (*func)(void *), void *arg, void *dso_handle)
@@ -40,16 +59,27 @@ int __cxa_atexit(void (*func)(void *), void *arg, void *dso_handle)
 }
 void __cxa_finalize(void *dso_handle)
 {
-    for (int i = atexit_cnt__ - 1; i >= 0; i--)
+    for (;;)
     {
-        if (!atexit_entries__[i].fn_)
-            continue;
-        if (dso_handle != 0 && atexit_entries__[i].dso_handle_ != dso_handle)
-            continue;
-        void (*fn)(void *) = atexit_entries__[i].fn_;
-        void *arg = atexit_entries__[i].arg_;
-        bool is_cxa = atexit_entries__[i].is_cxa_;
-        atexit_entries__[i].fn_ = 0;
+        void (*fn)(void *) = 0;
+        void *arg = 0;
+        bool is_cxa = false;
+        lock_atexit();
+        for (int i = atexit_cnt__ - 1; i >= 0; i--)
+        {
+            if (!atexit_entries__[i].fn_)
+                continue;
+            if (dso_handle != 0 && atexit_entries__[i].dso_handle_ != dso_handle)
+                continue;
+            fn = atexit_entries__[i].fn_;
+            arg = atexit_entries__[i].arg_;
+            is_cxa = atexit_entries__[i].is_cxa_;
+            atexit_entries__[i].fn_ = 0;
+            break;
+        }
+        unlock_atexit();
+        if (!fn)
+            break;
         if (is_cxa)
             fn(arg);
         else
