@@ -1,5 +1,5 @@
 // find.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <fnmatch.h>
@@ -43,6 +43,7 @@ static int min_depth__ = 0;
 static bool has_action__ = false;
 static int eval_idx__ = 0;
 static bool pruned_cur__ = false;
+static int find_err__ = 0;
 static const char *path_base(const char *p)
 {
     const char *s = strrchr(p, '/');
@@ -122,6 +123,12 @@ static bool eval_primary(const char *path, const struct stat *st)
         {
             struct tin_dirent ents[4];
             int c = triesta_readdir(path, ents, 4);
+            if (c < 0)
+            {
+                cmd__err_errno_line("find", errno, "cannot read directory '%s'", path);
+                find_err__ = 1;
+                return false;
+            }
             int real = 0;
             for (int i = 0; i < c; i++)
             {
@@ -150,9 +157,14 @@ static bool eval_primary(const char *path, const struct stat *st)
     }
     if (t->kind_ == FOP_DELETE)
     {
-        if (st->is_dir || S_ISDIR(st->st_mode))
-            return rmdir(path) == 0;
-        return unlink(path) == 0;
+        int dres = (st->is_dir || S_ISDIR(st->st_mode)) ? rmdir(path) : unlink(path);
+        if (dres != 0)
+        {
+            cmd__err_errno_line("find", errno, "cannot delete '%s'", path);
+            find_err__ = 1;
+            return false;
+        }
+        return true;
     }
     if (t->kind_ == FOP_EXEC)
         return run_exec(t->exec_argv_, t->exec_argc_, path) == 0;
@@ -228,6 +240,7 @@ static void walk_find(const char *path, int depth)
     if (lstat(path, &st) != 0)
     {
         cmd__err_errno("find", errno, "'%s'", path);
+        find_err__ = 1;
         return;
     }
     pruned_cur__ = false;
@@ -244,13 +257,13 @@ static void walk_find(const char *path, int depth)
         return;
     if (cmd__is_drives_root_dir(path) || !cmd__walk_enter(&find_guard__, path, depth == 0))
         return;
-    struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
+    int count = 0;
+    struct tin_dirent *entries = cmd__alloc_readdir("find", path, 1024, &count, &find_err__);
     if (!entries)
     {
         cmd__walk_leave(&find_guard__);
         return;
     }
-    int count = triesta_readdir(path, entries, 1024);
     for (int i = 0; i < count; i++)
     {
         if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
@@ -350,7 +363,7 @@ int main(int argc, char **argv)
     cmd__walk_init(&find_guard__);
     for (int r = 0; r < nroots; r++)
         walk_find(roots[r], 0);
-    return 0;
+    return find_err__;
 }
 
 // end
