@@ -1,5 +1,5 @@
 // triesta.h
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #undef TARGET_TRIESTA
 #define TARGET_TRIESTA 1
 #undef LIB_SPEC
@@ -13,7 +13,7 @@
 #undef LINK_EH_SPEC
 #define LINK_EH_SPEC "--eh-frame-hdr "
 #undef LINK_SPEC
-#define LINK_SPEC "-m elf_x86_64_triesta -z noexecstack" \
+#define LINK_SPEC "-m elf_x86_64_triesta --no-relax -z noexecstack" \
                   " %{shared:-shared}"                   \
                   " %{rdynamic:-export-dynamic}"         \
                   " %{!shared:%{!static:-dynamic-linker /System/Libraries/ld.so} %{static:-static}}"
