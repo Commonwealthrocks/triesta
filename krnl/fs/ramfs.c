@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -784,8 +784,8 @@ static int ramfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_
             int ino = ramfs_dentries__[i].ino_idx_;
             if (ino >= 0 && ino < RAMFS_MAX_NODES && ramfs_inodes__[ino].is_used_)
             {
-                strncpy(entries[count].name_, ramfs_dentries__[i].name_, 63);
-                entries[count].name_[63] = '\0';
+                strncpy(entries[count].name_, ramfs_dentries__[i].name_, 255);
+                entries[count].name_[255] = '\0';
                 entries[count].is_dir_ = ramfs_inodes__[ino].is_dir_;
                 entries[count].size_ = ramfs_inodes__[ino].size_;
                 count++;
