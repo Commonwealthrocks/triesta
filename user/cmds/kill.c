@@ -1,5 +1,5 @@
 // kill.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -11,13 +11,11 @@
 static void print_help(void)
 {
     static const char *const usage[] = {
-        "kill [-s sig | -sig] <pid | -pgid> ...",
-        "kill /pid <pid> [/f]"};
+        "kill [-s sig | -sig] <pid | -pgid> ..."};
     static const struct cmd_opt_doc opts[] = {
         {"-<sig>, -s <sig>", "signal number or name (e.g. -9, -TERM, -INT, -STOP, -CONT)"},
-        {"/pid <pid>", "process ID to terminate"},
-        {"-f, /f, -9", "force kill with SIGKILL (9)"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-f, -9", "force kill with SIGKILL (9)"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"kill", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -87,14 +85,7 @@ int main(int argc, char **argv)
             is_end_opts = true;
             continue;
         }
-        if (!is_end_opts && cmd__match_slash_ci(a, "pid") && i + 1 < argc)
-        {
-            int pv = 0;
-            if (is_pid_token(argv[++i], &pv) && npids < 64)
-                pids[npids++] = pv;
-            continue;
-        }
-        if (!is_end_opts && (cmd__match_slash_ci(a, "f") || strcmp(a, "-f") == 0))
+        if (!is_end_opts && strcmp(a, "-f") == 0)
         {
             sig = SIGKILL;
             has_sig = true;
