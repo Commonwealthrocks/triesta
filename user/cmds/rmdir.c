@@ -1,5 +1,5 @@
 // rmdir.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -17,7 +17,7 @@ static int rm_parents(const char *path, bool is_ignore_nonempty, bool is_verbose
         return 1;
     }
     memcpy(tmp, path, len + 1);
-    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\'))
+    while (len > 1 && tmp[len - 1] == '/')
         tmp[--len] = '\0';
     for (;;)
     {
@@ -31,9 +31,9 @@ static int rm_parents(const char *path, bool is_ignore_nonempty, bool is_verbose
         }
         if (is_verbose)
             printf("rmdir: removing directory, '%s'\n", tmp);
-        while (len > 0 && tmp[len - 1] != '/' && tmp[len - 1] != '\\')
+        while (len > 0 && tmp[len - 1] != '/')
             len--;
-        while (len > 0 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\'))
+        while (len > 0 && tmp[len - 1] == '/')
             len--;
         if (len == 0)
             break;
@@ -64,7 +64,7 @@ int main(int argc, char **argv)
                 {"-p, --parents", "remove directory and its ancestors"},
                 {"--ignore-fail-on-non-empty", "ignore failure caused by non-empty directory"},
                 {"-v, --verbose", "output a diagnostic for every directory processed"},
-                {"-h, --help, /?, /h", "display this help and exit"}};
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"rmdir", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
