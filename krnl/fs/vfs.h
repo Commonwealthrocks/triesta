@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 25/11/2026
+// last updated: 30/11/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -69,7 +69,7 @@ struct vfs_node
 };
 struct vfs_dirent
 {
-    char name_[64];
+    char name_[256];
     u32 size_;
     bool is_dir_;
 };
