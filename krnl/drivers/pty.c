@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 18/11/2026
+// last updated: 29/11/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -191,9 +191,7 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
             spin_unlock_irqrestore(&pty->lock__, flags);
             return -err_fault;
         }
-        *(int *)arg = (node->is_pty_ == 1)
-                          ? pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_)
-                          : pty__ring_cnt(pty->m2s_head_, pty->m2s_tail_);
+        *(int *)arg = (node->is_pty_ == 1) ? pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_) : pty__ring_cnt(pty->m2s_head_, pty->m2s_tail_);
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
     case FIONBIO:
@@ -291,7 +289,8 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
             if (target_pid > 0)
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
-                task__send_sig_pid(target_pid, 2);
+                if (task__send_sig_pgrp(target_pid, 2) < 0)
+                    task__send_sig_pid(target_pid, 2);
                 spin_lock_irqsave(&pty->lock__, &flags);
             }
             else
@@ -861,9 +860,7 @@ i16 pty__poll_events(struct vfs_node *node, i16 events)
     }
     else if (node->is_pty_ == 2)
     {
-        bool avail = (pty->term_.c_lflag & ICANON)
-                         ? pty__m2s_has_ready(pty)
-                         : (pty__ring_cnt(pty->m2s_head_, pty->m2s_tail_) > 0);
+        bool avail = (pty->term_.c_lflag & ICANON) ? pty__m2s_has_ready(pty) : (pty__ring_cnt(pty->m2s_head_, pty->m2s_tail_) > 0);
         if ((events & 0x0001) && avail)
             rev |= 0x0001;
         if ((events & 0x0004) && pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_) < (PTY_BUFFER_SIZE - 1))
