@@ -1,12 +1,14 @@
 // crt0.c
-// last updated: 17/11/2026
+// last updated: 20/11/2026
 #include <stdlib.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "tcb.h"
 extern int main(int argc, char **argv, char **envp);
 extern void __libc_init_environ(char **envp);
 extern void __libc_set_fini_list(void (**fini_list)(void));
 extern void __libc_set_dl_objs(const void *objs);
+extern void __libc_set_exec_phdrs(const void *phdr, u16 phnum);
 __attribute__((weak)) extern void (*__preinit_array_start[])(void);
 __attribute__((weak)) extern void (*__preinit_array_end[])(void);
 __attribute__((weak)) extern void (*__init_array_start[])(void);
@@ -46,6 +48,8 @@ __asm__(".section .text.entry\n"
         "1: hlt\n"
         "   jmp 1b\n");
 #define AT_NULL 0
+#define AT_PHDR 3
+#define AT_PHNUM 5
 #define AT_TRIESTA_INITS 0x1001
 #define AT_TRIESTA_FINIS 0x1002
 #define AT_TRIESTA_DLOBJS 0x1003
@@ -97,6 +101,8 @@ int __libc_start_main(u64 *sp)
     void (**init_list)(void) = NULL;
     void (**fini_list)(void) = NULL;
     const void *dl_objs = NULL;
+    const void *exec_phdr = NULL;
+    u16 exec_phnum = 0;
     if (sp)
     {
         u64 sp_argc = sp[0];
@@ -117,7 +123,11 @@ int __libc_start_main(u64 *sp)
         p++;
         while (p[0] != AT_NULL)
         {
-            if (p[0] == AT_TRIESTA_INITS)
+            if (p[0] == AT_PHDR)
+                exec_phdr = (const void *)p[1];
+            else if (p[0] == AT_PHNUM)
+                exec_phnum = (u16)p[1];
+            else if (p[0] == AT_TRIESTA_INITS)
                 init_list = (void (**)(void))p[1];
             else if (p[0] == AT_TRIESTA_FINIS)
                 fini_list = (void (**)(void))p[1];
@@ -126,6 +136,9 @@ int __libc_start_main(u64 *sp)
             p += 2;
         }
     }
+    __libc_init_main_tcb(exec_phdr, exec_phnum);
+    if (exec_phdr)
+        __libc_set_exec_phdrs(exec_phdr, exec_phnum);
     if (dl_objs)
         __libc_set_dl_objs(dl_objs);
     if (argc == 0)
