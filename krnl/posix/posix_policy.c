@@ -1,5 +1,5 @@
 // posix_policy.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "exec/elf_internal.h"
 #include "core/serial.h"
 #include "crypto/random.h"
@@ -519,7 +519,7 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
         t->sid_ = cred_src->sid_;
         t->pgid_ = cred_src->pgid_;
         t->ngroups_ = cred_src->ngroups_;
-        for (int gi = 0; gi < 16; gi++)
+        for (int gi = 0; gi < TASK_MAX_GROUPS; gi++)
             t->groups_[gi] = cred_src->groups_[gi];
         strncpy(t->root_dir_, cred_src->root_dir_, 255);
         t->root_dir_[255] = '\0';
