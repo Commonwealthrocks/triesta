@@ -1,5 +1,5 @@
 // session.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include "telnetd.h"
 #include <ini.h>
 #include <sys/wait.h>
@@ -105,16 +105,22 @@ void telnet__run_session(int client_sock, const char *username, int uid)
         telnet__send_str(client_sock, "telnetd: failed to spawn /System/shell.elf\r\n");
         return;
     }
-    char net_buf[256];
-    char pty_buf[256];
+    char net_buf[4096];
+    char pty_buf[4096];
     for (;;)
     {
-        bool has_activity = false;
+        struct pollfd pfds[2];
+        pfds[0].fd = client_sock;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        pfds[1].fd = master_fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        (void)poll(pfds, 2, 100);
         i64 rx = recv(client_sock, net_buf, sizeof(net_buf), MSG_DONTWAIT);
         if (rx > 0)
         {
-            has_activity = true;
-            char out_buf[256];
+            char out_buf[4096];
             int out_len = 0;
             for (int i = 0; i < rx; i++)
             {
@@ -178,7 +184,6 @@ void telnet__run_session(int client_sock, const char *username, int uid)
         int n = read(master_fd, pty_buf, sizeof(pty_buf));
         if (n > 0)
         {
-            has_activity = true;
             telnet__send(client_sock, pty_buf, n);
         }
         else if (n == 0)
@@ -191,8 +196,6 @@ void telnet__run_session(int client_sock, const char *username, int uid)
                 telnet__send(client_sock, pty_buf, n);
             break;
         }
-        if (!has_activity)
-            usleep(10000);
     }
     close(master_fd);
     int status = 0;
