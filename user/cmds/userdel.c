@@ -1,5 +1,5 @@
 // userdel.c
-// last updated: 12/12/2026
+// last updated: 21/12/2026
 #include <errno.h>
 #include <ini.h>
 #include <stdio.h>
@@ -77,6 +77,12 @@ static int rm_recursive(const char *path)
         free(entries);
         if (err != 0)
             return -1;
+        if (rmdir(path) != 0)
+        {
+            cmd__err_errno_line("userdel", errno, "failed to remove '%s'", path);
+            return -1;
+        }
+        return 0;
     }
     if (unlink(path) != 0)
     {
