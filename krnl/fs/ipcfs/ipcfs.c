@@ -1,5 +1,5 @@
 // ipcfs.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "fs/ipcfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -79,13 +79,18 @@ static int ipcfs__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
     u32 to_read = sz;
     if (to_read > ch->cnt_)
         to_read = ch->cnt_;
-    for (u32 i = 0; i < to_read; i++)
-    {
-        out_buf[i] = (u8)ch->buf_[ch->tail_];
-        ch->tail_ = (ch->tail_ + 1) % IPC_BUFFER_SIZE;
-    }
+    u32 first = IPC_BUFFER_SIZE - ch->tail_;
+    if (first > to_read)
+        first = to_read;
+    memcpy(out_buf, ch->buf_ + ch->tail_, (usize)first);
+    u32 second = to_read - first;
+    if (second > 0)
+        memcpy(out_buf + first, ch->buf_, (usize)second);
+    ch->tail_ = (ch->tail_ + to_read) & (IPC_BUFFER_SIZE - 1U);
     ch->cnt_ -= to_read;
     spin_unlock_irqrestore(&ipc_lock__, flags);
+    if (to_read > 0)
+        poll__notify();
     return (int)to_read;
 }
 static int ipcfs__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
@@ -112,13 +117,18 @@ static int ipcfs__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
     u32 to_write = sz;
     if (to_write > space_left)
         to_write = space_left;
-    for (u32 i = 0; i < to_write; i++)
-    {
-        ch->buf_[ch->head_] = (char)buf[i];
-        ch->head_ = (ch->head_ + 1) % IPC_BUFFER_SIZE;
-    }
+    u32 first = IPC_BUFFER_SIZE - ch->head_;
+    if (first > to_write)
+        first = to_write;
+    memcpy(ch->buf_ + ch->head_, buf, (usize)first);
+    u32 second = to_write - first;
+    if (second > 0)
+        memcpy(ch->buf_, buf + first, (usize)second);
+    ch->head_ = (ch->head_ + to_write) & (IPC_BUFFER_SIZE - 1U);
     ch->cnt_ += to_write;
     spin_unlock_irqrestore(&ipc_lock__, flags);
+    if (to_write > 0)
+        poll__notify();
     return (int)to_write;
 }
 static void ipcfs__close(struct vfs_node *node)
