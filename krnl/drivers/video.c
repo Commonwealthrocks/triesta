@@ -1,9 +1,10 @@
 // video.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "drivers/video.h"
 #include "core/lock.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
+#include "mm/vmm.h"
 static u8 *backbuf__ = 0;
 static bool is_video_init__ = false;
 static int dirty_min_x__ = 999999;
@@ -15,7 +16,8 @@ static int clip_x1__ = 0;
 static int clip_y1__ = 0;
 static int clip_x2__ = 0;
 static int clip_y2__ = 0;
-static u32 cached_fb_addr__ = 0;
+static u64 cached_fb_addr__ = 0;
+static u8 *fb_va__ = 0;
 static u16 cached_fb_pitch__ = 0;
 static u8 cached_fb_bpp__ = 0;
 static bool video__ensure_backbuf(void);
@@ -56,13 +58,15 @@ static void mark_dirty_rect(int x, int y, int w, int h)
         dirty_max_y__ = y + h - 1;
     irq_restore(flags);
 }
-static void video__setup_wc(u32 fb_phys_addr)
+static void video__setup_wc(u64 fb_phys_addr)
 {
     u32 pat_lo, pat_hi;
     __asm__ __volatile__("rdmsr" : "=a"(pat_lo), "=d"(pat_hi) : "c"(0x277));
     pat_lo = (pat_lo & ~0xFF00U) | (0x01U << 8);
     __asm__ __volatile__("wrmsr" : : "c"(0x277), "a"(pat_lo), "d"(pat_hi));
-    u64 fb = (u64)fb_phys_addr;
+    if (fb_phys_addr >= 0x100000000ULL)
+        return;
+    u64 fb = fb_phys_addr;
     u64 fb_end = fb + ((u64)SCREEN_W * SCREEN_H * 4);
     for (u64 addr = fb; addr < fb_end; addr += 0x200000ULL)
     {
@@ -96,7 +100,8 @@ static bool video__ensure_backbuf(void)
 }
 void video__init(void)
 {
-    cached_fb_addr__ = FB_ADDR;
+    u64 fb64 = (*(const volatile u32 *)0x090C == 0x54524945U) ? *(const volatile u64 *)0x0918 : 0ULL;
+    cached_fb_addr__ = fb64 ? fb64 : (u64)FB_ADDR;
     cached_fb_pitch__ = FB_PITCH;
     cached_fb_bpp__ = FB_BPP;
     if (cached_fb_addr__ == 0 || cached_fb_bpp__ == 0)
@@ -104,9 +109,17 @@ void video__init(void)
         is_video_init__ = false;
         return;
     }
-    is_video_init__ = true;
-    video__setup_wc(cached_fb_addr__);
-    mark_dirty_rect(0, 0, SCREEN_W, SCREEN_H);
+    u64 fb_sz = (u64)SCREEN_H * (u64)(cached_fb_pitch__ ? cached_fb_pitch__ : (u16)(SCREEN_W * 4));
+    if (cached_fb_addr__ >= 0x100000000ULL)
+        fb_va__ = (u8 *)vmm__map_mmio(cached_fb_addr__, fb_sz);
+    else
+        fb_va__ = (u8 *)cached_fb_addr__;
+    is_video_init__ = (fb_va__ != 0);
+    if (is_video_init__)
+    {
+        video__setup_wc(cached_fb_addr__);
+        mark_dirty_rect(0, 0, SCREEN_W, SCREEN_H);
+    }
 }
 void video__flush(void)
 {
@@ -142,17 +155,18 @@ void video__flush(void)
     int h = max_y - min_y + 1;
     if (w <= 0 || h <= 0)
         return;
-    u8 *fb = (u8 *)(u64)cached_fb_addr__;
+    u8 *fb = fb_va__ ? fb_va__ : (u8 *)cached_fb_addr__;
     int bpp_bytes = cached_fb_bpp__ / 8;
     int row_bytes = SCREEN_W * bpp_bytes;
     int max_fb_bytes = SCREEN_W * SCREEN_H * bpp_bytes;
+    int max_dst_bytes = SCREEN_H * (cached_fb_pitch__ ? (int)cached_fb_pitch__ : row_bytes);
     if (min_x == 0 && max_x == SCREEN_W - 1 && cached_fb_pitch__ == row_bytes)
     {
         int copy_tot = h * row_bytes;
         int off = min_y * row_bytes;
         if (off + copy_tot > max_fb_bytes)
             copy_tot = max_fb_bytes - off;
-        if (copy_tot > 0 && (u64)(fb + off + copy_tot) <= 0x100000000ULL)
+        if (copy_tot > 0 && ((u64)fb >= 0x100000000ULL || (u64)(fb + off + copy_tot) <= 0x100000000ULL))
             memcpy(fb + off, backbuf__ + off, (usize)copy_tot);
     }
     else
@@ -162,7 +176,7 @@ void video__flush(void)
         {
             int src_off = (y * row_bytes) + (min_x * bpp_bytes);
             int dst_off = (y * cached_fb_pitch__) + (min_x * bpp_bytes);
-            if (dst_off + copy_bytes <= max_fb_bytes && src_off + copy_bytes <= max_fb_bytes)
+            if (dst_off + copy_bytes <= max_dst_bytes && src_off + copy_bytes <= max_fb_bytes)
                 memcpy(fb + dst_off, backbuf__ + src_off, (usize)copy_bytes);
         }
     }
