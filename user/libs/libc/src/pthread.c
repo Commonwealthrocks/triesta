@@ -1,5 +1,5 @@
 // pthread.c
-// last updated: 12/12/2026
+// last updated: 20/12/2026
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -18,6 +18,9 @@ extern void __libc_stdio_atfork_child(void);
 extern void __libc_env_atfork_prepare(void);
 extern void __libc_env_atfork_parent(void);
 extern void __libc_env_atfork_child(void);
+extern void __libc_fd_path_atfork_prepare(void);
+extern void __libc_fd_path_atfork_parent(void);
+extern void __libc_fd_path_atfork_child(void);
 #define PTHREAD_DEFAULT_STACK (512UL * 1024UL)
 #define PTHREAD_GUARD_SIZE 4096UL
 #define FUTEX_ARG2(op, val) (((i64)(i32)(val) << 32) | (i64)(u32)(op))
@@ -977,6 +980,7 @@ void __pthread_atfork_prepare(void)
     }
     __libc_env_atfork_prepare();
     __libc_stdio_atfork_prepare();
+    __libc_fd_path_atfork_prepare();
     pthread_mutex_lock(&key_lock__);
     pthread_mutex_lock(&reap_lock__);
     __libc_malloc_atfork_prepare();
@@ -986,6 +990,7 @@ void __pthread_atfork_parent(void)
     __libc_malloc_atfork_parent();
     pthread_mutex_unlock(&reap_lock__);
     pthread_mutex_unlock(&key_lock__);
+    __libc_fd_path_atfork_parent();
     __libc_stdio_atfork_parent();
     __libc_env_atfork_parent();
     for (int i = 0; i < atfork_cnt__; i++)
@@ -1001,6 +1006,7 @@ void __pthread_atfork_child(void)
     reap_head__ = NULL;
     reap_lock__ = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
     key_lock__ = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+    __libc_fd_path_atfork_child();
     __libc_stdio_atfork_child();
     __libc_env_atfork_child();
     __libc_cur_tcb()->tid_ = (int)syscall0(SYS_GETTID);
