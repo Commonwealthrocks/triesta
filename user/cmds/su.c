@@ -1,5 +1,5 @@
 // su.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -13,9 +13,11 @@ int main(int argc, char **argv)
 {
     if (argc > 1 && is_help_flag(argv[1]))
     {
-        printf("usage: su [options] [username]\n\n");
-        printf("Options:\n");
-        printf("  -h, /?, --help  Show this help message\n\n");
+        static const char *const usage[] = {"su [options] [username]"};
+        static const struct cmd_opt_doc opts[] = {
+            {"-h, --help, /?, /h", "display this help and exit"}};
+        static const struct cmd_help_spec spec = {"su", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+        cmd__print_help(&spec);
         return 0;
     }
     const char *target_user = (argc > 1) ? argv[1] : "root";
@@ -23,12 +25,12 @@ int main(int argc, char **argv)
     int target_uid = ini_get_int(USERS_CONF, target_user, "uid", -1, 0, 65535);
     if (target_uid < 0)
     {
-        printf("su: user '%s' does not exist.\n\n", target_user);
+        cmd__err("su", "user '%s' does not exist", target_user);
         return 1;
     }
     if (ini_get_bool(USERS_CONF, target_user, "nologin", 0))
     {
-        printf("su: this account is currently not available.\n\n");
+        cmd__err("su", "this account is currently not available");
         return 1;
     }
     // root can su without a password
@@ -38,10 +40,10 @@ int main(int argc, char **argv)
         ini_get_string(USERS_CONF, target_user, "password", stored_hash, sizeof(stored_hash), "");
         if (stored_hash[0] == '\0')
         {
-            printf("su: authentication failure (no password configured)\n\n");
+            cmd__err("su", "authentication failure (no password configured)");
             return 1;
         }
-        printf("Password: ");
+        printf("password: ");
         char pass[128] = {0};
         if (cmd__read_password(pass, sizeof(pass)) != 0)
             return 130;
@@ -49,16 +51,16 @@ int main(int argc, char **argv)
         explicit_bzero(pass, sizeof(pass));
         if (!is_ok)
         {
-            printf("su: authentication failure\n\n");
+            cmd__err("su", "authentication failure");
             return 1;
         }
     }
     if (setuser(target_uid, target_user) != 0)
     {
-        printf("su: setuid failed for UID `%d`.\n\n", target_uid);
+        cmd__err("su", "setuid failed for UID %d", target_uid);
         return 1;
     }
-    printf("Switched session to '%s' (UID %d).\n\n", target_user, target_uid);
+    cmd__info("su", "switched session to '%s' (UID %d)", target_user, target_uid);
     char home[128];
     if (target_uid == 0)
     {
