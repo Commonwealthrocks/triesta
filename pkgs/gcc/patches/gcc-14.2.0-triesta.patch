@@ -21,11 +21,12 @@
  	#  THEN create a no-op fixer and exit
 --- a/gcc/config.gcc
 +++ b/gcc/config.gcc
-@@ -884,6 +884,12 @@
+@@ -884,6 +884,13 @@
    rust_target_objs="${rust_target_objs} fuchsia-rust.o"
    target_has_targetrustm=yes
    ;;
 +*-*-triesta*)
++  extra_options="$extra_options gnu-user.opt"
 +  gas=yes
 +  gnu_ld=yes
 +  default_use_cxa_atexit=yes
