@@ -1,5 +1,5 @@
 // vt_console.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/video.h"
@@ -733,7 +733,7 @@ void term__print(const char *str)
 }
 static void vt__print_prompt(void)
 {
-    term__print("C:\\> ");
+    term__print("C:/> ");
     prompt_end_x__ = cursor_x__;
     input_pos__ = 0;
     input_buf__[0] = '\0';
