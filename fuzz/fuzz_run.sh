@@ -1,6 +1,6 @@
 #!/bin/sh
 ## fuzz_run.sh
-## last updated: 28/11/2026
+## last updated: 16/12/2026
 set -eu
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 FUZZ_DIR="$ROOT_DIR/fuzz"
@@ -10,12 +10,19 @@ CORPUS_DIR="$OUT_DIR/corpus"
 CRASH_DIR="$OUT_DIR/crashes"
 LOG_DIR="$OUT_DIR/logs"
 PID_DIR="$OUT_DIR/pids"
-TARGETS="fuzz_path fuzz_ini fuzz_net fuzz_elf fuzz_malloc fuzz_perm fuzz_libc"
+TARGETS="${FUZZ_TARGETS:-fuzz_path fuzz_ini fuzz_net fuzz_elf fuzz_malloc fuzz_perm fuzz_libc fuzz_ext4 fuzz_gpt}"
 FUZZ_RUNS="${FUZZ_RUNS:-2000000}"
 FUZZ_REPORT_EVERY="${FUZZ_REPORT_EVERY:-500000}"
 FUZZ_MAX_LEN="${FUZZ_MAX_LEN:-2048}"
 CC_FUZZ="${CC_FUZZ:-clang}"
 COMMON_FLAGS="-std=gnu17 -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wno-unused-parameter -Ifuzz -Ifuzz/include_shim -Ikrnl"
+target_max_len() {
+    case "$1" in
+        fuzz_ext4) echo 524288 ;;
+        fuzz_gpt) echo 65536 ;;
+        *) echo "$FUZZ_MAX_LEN" ;;
+    esac
+}
 prep_dirs() {
     mkdir -p "$BIN_DIR" "$LOG_DIR" "$PID_DIR"
     for _dt in $TARGETS; do
@@ -31,6 +38,68 @@ prep_dirs() {
     if [ ! -f "$CORPUS_DIR/fuzz_path/seed_win" ]; then
         printf '\x00\x0e/Users/CommonC:\\System\\Help' > "$CORPUS_DIR/fuzz_path/seed_win"
         printf '\x01\x06/mnt/c/C:/Users/../Users/Common' > "$CORPUS_DIR/fuzz_path/seed_slash_c"
+    fi
+    if command -v mkfs.ext4 >/dev/null 2>&1; then
+        if [ ! -f "$CORPUS_DIR/fuzz_ext4/seed_1k.img" ]; then
+            dd if=/dev/zero of="$CORPUS_DIR/fuzz_ext4/seed_1k.img" bs=1K count=256 status=none
+            rm -rf /tmp/fz_e4_1k && mkdir -p /tmp/fz_e4_1k/sub
+            printf 'hello ext4 1k\n' > /tmp/fz_e4_1k/hello.txt
+            ln -s hello.txt /tmp/fz_e4_1k/link1
+            mkfs.ext4 -q -b 1024 -I 256 -O extent,metadata_csum -d /tmp/fz_e4_1k "$CORPUS_DIR/fuzz_ext4/seed_1k.img"
+            rm -rf /tmp/fz_e4_1k
+        fi
+        if [ ! -f "$CORPUS_DIR/fuzz_ext4/seed_4k.img" ]; then
+            dd if=/dev/zero of="$CORPUS_DIR/fuzz_ext4/seed_4k.img" bs=1K count=512 status=none
+            rm -rf /tmp/fz_e4_4k && mkdir -p /tmp/fz_e4_4k/dir
+            printf 'hello ext4 4k\n' > /tmp/fz_e4_4k/dir/file.txt
+            mkfs.ext4 -q -b 4096 -I 256 -O extent,metadata_csum -d /tmp/fz_e4_4k "$CORPUS_DIR/fuzz_ext4/seed_4k.img"
+            rm -rf /tmp/fz_e4_4k
+        fi
+        if [ ! -f "$CORPUS_DIR/fuzz_ext4/seed_1k_nocsum.img" ]; then
+            dd if=/dev/zero of="$CORPUS_DIR/fuzz_ext4/seed_1k_nocsum.img" bs=1K count=256 status=none
+            rm -rf /tmp/fz_e4_nc && mkdir -p /tmp/fz_e4_nc/sub
+            printf 'hello ext4 nocsum\n' > /tmp/fz_e4_nc/hello.txt
+            ln -s hello.txt /tmp/fz_e4_nc/link1
+            mkfs.ext4 -q -b 1024 -I 256 -O extent,^metadata_csum,^has_journal -d /tmp/fz_e4_nc "$CORPUS_DIR/fuzz_ext4/seed_1k_nocsum.img"
+            rm -rf /tmp/fz_e4_nc
+        fi
+    fi
+    if [ ! -f "$CORPUS_DIR/fuzz_gpt/seed_gpt.img" ] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$CORPUS_DIR/fuzz_gpt" <<'PY'
+import os
+import struct
+import sys
+import zlib
+
+out_dir = sys.argv[1]
+total_sects = 128
+disk = bytearray(total_sects * 512)
+disk[446 + 4] = 0xEE
+struct.pack_into("<II", disk, 446 + 8, 1, total_sects - 1)
+disk[510] = 0x55; disk[511] = 0xAA
+ents = bytearray(128 * 128)
+ents[0:16] = bytes([0xAF,0x3D,0xC6,0x0F,0x83,0x84,0x72,0x47,0x8E,0x79,0x3D,0x69,0xD8,0x47,0x7D,0xE4])
+ents[16:32] = bytes(range(1, 17))
+struct.pack_into("<QQQ", ents, 32, 34, 90, 0)
+part_crc = zlib.crc32(ents) & 0xFFFFFFFF
+
+def hdr(my_lba, alt_lba, part_lba):
+    h = bytearray(512)
+    h[0:8] = b"EFI PART"
+    struct.pack_into("<III", h, 8, 0x00010000, 92, 0)
+    struct.pack_into("<QQQQ", h, 24, my_lba, alt_lba, 34, 94)
+    struct.pack_into("<QIII", h, 72, part_lba, 128, 128, part_crc)
+    struct.pack_into("<I", h, 16, zlib.crc32(h[:92]) & 0xFFFFFFFF)
+    return h
+
+disk[512:1024] = hdr(1, total_sects - 1, 2)
+disk[1024:1024+16384] = ents
+disk[(total_sects-33)*512:(total_sects-1)*512] = ents
+disk[(total_sects-1)*512:total_sects*512] = hdr(total_sects - 1, 1, total_sects - 33)
+open(os.path.join(out_dir, "seed_gpt.img"), "wb").write(disk)
+disk[512 + 16] ^= 0x55
+open(os.path.join(out_dir, "seed_gpt_corrupt_pri.img"), "wb").write(disk)
+PY
     fi
 }
 mk_all() {
@@ -63,7 +132,7 @@ mk_all() {
         fuzz/fuzz_perm.c fuzz/fuzz_stubs.c \
         krnl/security/sandbox.c krnl/fs/vfs/vfs_perm.c \
         krnl/syscalls/sys_cred.c krnl/exec/elf_security.c \
-        krnl/dlib/ini.c krnl/fs/path_handler.c \
+        krnl/posix/posix_policy.c krnl/dlib/ini.c krnl/fs/path_handler.c \
         -o "$BIN_DIR/fuzz_perm"
     mkdir -p "$OUT_DIR/obj_libc"
     for lc_src in \
@@ -85,14 +154,24 @@ mk_all() {
         -Wall -Wextra -Wno-unused-parameter -Ifuzz \
         fuzz/fuzz_libc.c "$OUT_DIR"/obj_libc/*.o \
         -o "$BIN_DIR/fuzz_libc"
+    "$CC_FUZZ" $COMMON_FLAGS \
+        fuzz/fuzz_ext4.c fuzz/fuzz_stubs.c \
+        krnl/fs/ext4/ext4.c krnl/fs/ext4/ext4_block.c \
+        krnl/fs/ext4/ext4_dir.c krnl/fs/ext4/ext4_extent.c \
+        krnl/fs/ext4/ext4_jbd2.c krnl/fs/ext4/ext4_crc32c.c \
+        -o "$BIN_DIR/fuzz_ext4"
+    "$CC_FUZZ" $COMMON_FLAGS \
+        fuzz/fuzz_gpt.c fuzz/fuzz_stubs.c krnl/drivers/blkdev.c \
+        -o "$BIN_DIR/fuzz_gpt"
 }
 run_one_fg() {
     t="$1"
     runs="$2"
+    mlen="$(target_max_len "$t")"
     FUZZ_TARGET="$t" FUZZ_REPORT_EVERY="$FUZZ_REPORT_EVERY" \
         "$BIN_DIR/$t" \
         -verbosity=0 \
-        -max_len="$FUZZ_MAX_LEN" \
+        -max_len="$mlen" \
         -runs="$runs" \
         -artifact_prefix="$CRASH_DIR/$t/" \
         "$CORPUS_DIR/$t" 2>"$LOG_DIR/$t.err" || {
@@ -125,10 +204,11 @@ case "$cmd" in
             fi
             : > "$LOG_DIR/$t.log"
             : > "$LOG_DIR/$t.err"
+            mlen="$(target_max_len "$t")"
             FUZZ_TARGET="$t" FUZZ_REPORT_EVERY="$FUZZ_REPORT_EVERY" \
                 nohup "$BIN_DIR/$t" \
                 -verbosity=0 \
-                -max_len="$FUZZ_MAX_LEN" \
+                -max_len="$mlen" \
                 -runs=-1 \
                 -artifact_prefix="$CRASH_DIR/$t/" \
                 "$CORPUS_DIR/$t" >"$LOG_DIR/$t.log" 2>"$LOG_DIR/$t.err" </dev/null &
