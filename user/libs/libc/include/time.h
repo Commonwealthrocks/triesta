@@ -1,5 +1,5 @@
 // time.h
-// last updated: 12/12/2026
+// last updated: 16/12/2026
 #pragma once
 #ifndef _TIME_T_DEFINED
 #define _TIME_T_DEFINED
@@ -83,7 +83,9 @@ extern "C"
     struct tm *localtime_r(const time_t *timep, struct tm *result);
     time_t mktime(struct tm *tm);
     char *asctime(const struct tm *tm);
+    char *asctime_r(const struct tm *tm, char *buf);
     char *ctime(const time_t *timep);
+    char *ctime_r(const time_t *timep, char *buf);
     size_t strftime(char *s, size_t max, const char *format, const struct tm *tm);
     void tzset(void);
     extern long timezone;
