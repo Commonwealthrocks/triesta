@@ -1,5 +1,5 @@
 // basename.c
-// last updated: 04/12/2026
+// last updated: 12/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
@@ -10,21 +10,19 @@ static void print_base(const char *path, const char *suffix, bool zero_end)
     char buf[1024];
     snprintf(buf, sizeof(buf), "%s", path ? path : "");
     usize len = strlen(buf);
-    while (len > 1 && (buf[len - 1] == '/' || buf[len - 1] == '\\'))
+    while (len > 1 && buf[len - 1] == '/')
         buf[--len] = '\0';
     if (len == 0)
     {
         printf(".%c", zero_end ? '\0' : '\n');
         return;
     }
-    if (len == 1 && (buf[0] == '/' || buf[0] == '\\'))
+    if (len == 1 && buf[0] == '/')
     {
         printf("/%c", zero_end ? '\0' : '\n');
         return;
     }
-    char *s = strrchr(buf, '/');
-    char *b = strrchr(buf, '\\');
-    char *sep = (b && (!s || b > s)) ? b : s;
+    char *sep = strrchr(buf, '/');
     char *base = sep ? (sep + 1) : buf;
     if (suffix && suffix[0])
     {
