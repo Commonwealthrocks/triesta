@@ -1,0 +1,6 @@
+NAME
+    sleep - delay for specified duration (s, ms, m, h)
+
+SYNOPSIS
+    sleep <number>[s|ms|m|h]
+
