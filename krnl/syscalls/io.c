@@ -1,5 +1,5 @@
 // io.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -569,7 +569,8 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
     void *arg = (void *)arg3;
     if (fd < 0 || fd >= MAX_FD)
         return (u64)-err_badf;
-    if (req == TCFLSH || req == TIOCSCTTY)
+    if (req == TCFLSH || req == TIOCSCTTY || req == BLKFLSBUF ||
+        req == BLKRRPART || req == LOOP_CLR_FD || req == LOOP_SET_FD)
     {
         struct vfs_node **fds = vfs__fetch_cur_fds();
         if (req == TCFLSH && ((fd == 0 && !is_vfs_redirected(0)) ||
@@ -587,21 +588,30 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
         arg_size = sizeof(struct termios);
     else if (req == TIOCGWINSZ || req == TIOCSWINSZ)
         arg_size = sizeof(struct winsize);
-    else if (req == TIOCGPGRP || req == TIOCSPGRP ||
-             req == FIONREAD || req == FIONBIO ||
-             req == TIOCGPTN || req == TIOCSPTLCK)
+    else if (req == TIOCGPGRP || req == TIOCSPGRP || req == FIONREAD || req == FIONBIO || req == TIOCGPTN || req == TIOCSPTLCK || req == BLKSSZGET)
         arg_size = sizeof(int);
+    else if (req == BLKGETSIZE64)
+        arg_size = sizeof(u64);
+    else if (req == LOOP_SET_FILE)
+        arg_size = 256;
+    else if (req == LOOP_GET_INFO)
+        arg_size = sizeof(struct loop_info_data);
     else if (req == FBIOGET_VSCREENINFO)
         arg_size = sizeof(struct fb_var_screeninfo);
     else if (req == FBIOGET_FSCREENINFO)
         arg_size = sizeof(struct fb_fix_screeninfo);
-    u8 karg[128];
+    u8 karg[384];
     if (arg_size > sizeof(karg))
         return (u64)-err_inval;
     memset(karg, 0, sizeof(karg));
     if (arg)
     {
-        if (uaccess__from_user(karg, arg, arg_size) != 0)
+        if (req == LOOP_SET_FILE)
+        {
+            if (uaccess__str_from_user((char *)karg, (const char *)arg, 256) < 0)
+                return (u64)-err_fault;
+        }
+        else if (uaccess__from_user(karg, arg, arg_size) != 0)
             return (u64)-err_fault;
     }
     struct vfs_node **fds = vfs__fetch_cur_fds();
@@ -610,10 +620,7 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
     int res = vfs__ioctl(fd, req, arg ? (void *)karg : 0);
     if (res >= 0 && arg)
     {
-        if (req == TCGETS || req == TIOCGWINSZ ||
-            req == TIOCGPGRP || req == FIONREAD ||
-            req == TIOCGPTN || req == FBIOGET_VSCREENINFO ||
-            req == FBIOGET_FSCREENINFO)
+        if (req == TCGETS || req == TIOCGWINSZ || req == TIOCGPGRP || req == FIONREAD || req == TIOCGPTN || req == FBIOGET_VSCREENINFO || req == FBIOGET_FSCREENINFO || req == BLKGETSIZE64 || req == BLKSSZGET || req == LOOP_GET_INFO)
         {
             if (uaccess__to_user(arg, karg, arg_size) != 0)
                 return (u64)-err_fault;
