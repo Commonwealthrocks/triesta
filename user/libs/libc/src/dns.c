@@ -1,7 +1,9 @@
 // dns.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include <netdb.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <triesta_types.h>
@@ -20,6 +22,7 @@ struct dns_header
 };
 static struct hostent fallback_hostent__;
 static char *fallback_addr_list__[2];
+static char *dns_empty_aliases__[1] = {NULL};
 static u32 fallback_ipv4_addr__;
 static char fallback_name__[256];
 static void *dns__memset(void *s, int c, usize n)
@@ -99,6 +102,7 @@ static struct hostent *dns__fill_hostent(const char *name, u32 net_ip)
     nbuf[nlen] = '\0';
     *ip_slot = net_ip;
     he->h_name = nbuf;
+    he->h_aliases = dns_empty_aliases__;
     he->h_addrtype = AF_INET;
     he->h_length = 4;
     alist[0] = (char *)ip_slot;
@@ -106,10 +110,39 @@ static struct hostent *dns__fill_hostent(const char *name, u32 net_ip)
     he->h_addr_list = alist;
     return he;
 }
+struct hostent *gethostbyaddr(const void *addr, socklen_t len, int type)
+{
+    if (!addr || type != AF_INET || len != 4)
+    {
+        h_errno = NO_RECOVERY;
+        return NULL;
+    }
+    u32 net_ip = 0;
+    memcpy(&net_ip, addr, sizeof(net_ip));
+    u32 host_ip = ntohl(net_ip);
+    if (host_ip == 0x7F000001U)
+    {
+        h_errno = 0;
+        return dns__fill_hostent("localhost", net_ip);
+    }
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%u.%u.%u.%u",
+             (host_ip >> 24) & 0xFFU,
+             (host_ip >> 16) & 0xFFU,
+             (host_ip >> 8) & 0xFFU,
+             host_ip & 0xFFU);
+    h_errno = 0;
+    return dns__fill_hostent(buf, net_ip);
+}
 struct hostent *gethostbyname(const char *name)
 {
     if (!name || name[0] == '\0')
         return NULL;
+    if (strcmp(name, "localhost") == 0 || strcmp(name, "triesta") == 0)
+    {
+        h_errno = 0;
+        return dns__fill_hostent(name, htonl(0x7F000001U));
+    }
     u32 direct_ip = 0;
     if (dns__try_parse_ipv4(name, &direct_ip))
         return dns__fill_hostent(name, direct_ip);
