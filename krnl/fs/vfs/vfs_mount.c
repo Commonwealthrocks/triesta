@@ -1,5 +1,5 @@
 // vfs_mount.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -566,6 +566,11 @@ int vfs__unmount(const char *mount_point)
         spin_unlock_irqrestore(&vfs_mount_lock__, f);
         return -err_noent;
     }
+    if (mount_table__[found].active_refs_ > 0)
+    {
+        spin_unlock_irqrestore(&vfs_mount_lock__, f);
+        return -err_busy;
+    }
     struct vfs_mount copy = mount_table__[found];
     memset(&mount_table__[found], 0, sizeof(struct vfs_mount));
     spin_unlock_irqrestore(&vfs_mount_lock__, f);
@@ -573,6 +578,28 @@ int vfs__unmount(const char *mount_point)
     if (copy.ops_ && copy.ops_->unmount_)
         copy.ops_->unmount_(&copy);
     return 0;
+}
+bool vfs__mount_try_ref(struct vfs_mount *m)
+{
+    if (!m)
+        return false;
+    irq_flags_t f;
+    spin_lock_irqsave(&vfs_mount_lock__, &f);
+    bool ok = (m >= &mount_table__[0] && m < &mount_table__[MAX_MOUNTS] && m->is_used_);
+    if (ok)
+        m->active_refs_++;
+    spin_unlock_irqrestore(&vfs_mount_lock__, f);
+    return ok;
+}
+void vfs__mount_dec_ref(struct vfs_mount *m)
+{
+    if (!m)
+        return;
+    irq_flags_t f;
+    spin_lock_irqsave(&vfs_mount_lock__, &f);
+    if (m >= &mount_table__[0] && m < &mount_table__[MAX_MOUNTS] && m->active_refs_ > 0)
+        m->active_refs_--;
+    spin_unlock_irqrestore(&vfs_mount_lock__, f);
 }
 int vfs__fetch_mounts(struct vfs_mount **out_mounts, int max_count)
 {
