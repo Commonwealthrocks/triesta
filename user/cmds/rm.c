@@ -1,5 +1,5 @@
 // rm.c
-// last updated: 12/12/2026
+// last updated: 21/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,7 +79,7 @@ static int rm_target(const char *path, bool is_recursive, bool is_force, bool is
         }
         free(entries);
         cmd__walk_leave(&rm_guard__);
-        if (unlink(path) != 0)
+        if (rmdir(path) != 0)
         {
             if (is_force && errno == ENOENT)
                 return child_err;
