@@ -357,10 +357,14 @@ char *proc__gen_uptime(u32 *out_len)
 char *proc__gen_mounts(u32 *out_len)
 {
     struct vfs_mount *mounts[64];
-    int n = vfs__fetch_mounts(mounts, 64);
+    int n = vfs__fetch_mounts_ref(mounts, 64);
     struct proc_buf pb = {0, 0, 0};
     if (proc__buf_ensure(&pb, 512) != 0)
+    {
+        for (int i = 0; i < n; i++)
+            vfs__mount_dec_ref(mounts[i]);
         return 0;
+    }
     for (int i = 0; i < n; i++)
     {
         struct vfs_mount *m = mounts[i];
@@ -390,6 +394,8 @@ char *proc__gen_mounts(u32 *out_len)
             proc__buf_append(&pb, ",nodev");
         proc__buf_append(&pb, " 0 0\n");
     }
+    for (int i = 0; i < n; i++)
+        vfs__mount_dec_ref(mounts[i]);
     if (out_len)
         *out_len = pb.len_;
     return pb.data_;
