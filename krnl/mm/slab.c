@@ -1,5 +1,5 @@
 // slab.c
-// last updated: 18/11/2026
+// last updated: 25/11/2026
 #include "slab.h"
 #include "pmm.h"
 #include "core/lock.h"
@@ -197,9 +197,9 @@ void mfree_slab(void *ptr)
     if (!ptr)
         return;
     u64 page_addr = (u64)ptr & ~0xFFFULL;
-    u64 magic = *(u64 *)page_addr;
     irq_flags_t flags;
     spin_lock_irqsave(&slab_lock__, &flags);
+    u64 magic = *(volatile u64 *)page_addr;
     if (magic == SLAB_MAGIC)
     {
         struct slab_hdr *slab = (struct slab_hdr *)page_addr;
@@ -250,9 +250,11 @@ void mfree_slab(void *ptr)
     }
     else if (magic == LARGE_PAGE_MAGIC)
     {
+        if (ptr != (void *)(page_addr + sizeof(struct large_alloc_hdr)))
+            goto out;
         struct large_alloc_hdr *lhdr = (struct large_alloc_hdr *)page_addr;
         int pages = (int)lhdr->page_cnt_;
-        if (pages > 0 && pages <= 32768)
+        if (pages > 0 && pages <= 32769)
         {
             lhdr->magic_ = 0;
             pmm__mfree_pages((void *)page_addr, pages);
