@@ -1,5 +1,5 @@
 // net.h
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
@@ -21,6 +21,10 @@ bool net__dhcp_acquire(void);
 void net__init(void);
 void net__poll(void);
 void net__poll_try(void);
+void net__drain_loopback(void);
+void net__notify(void);
+u64 net__fetch_gen(void);
+void net__wait_gen(u64 seen_gen, bool has_timeout, u64 wake_tick);
 void net__loopback_enq(const void *ipv4_pkt, u16 len);
 void net__send_eth(const u8 *dest_mac, u16 type, const void *payload, u16 payload_len);
 void net__lock(irq_flags_t *out_flags);
