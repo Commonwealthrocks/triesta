@@ -1,16 +1,20 @@
 // sysinfo.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <stdio.h>
 #include <string.h>
 #include <sys/utsname.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 int main(int argc, char **argv)
 {
-    if (argc > 1 && (strcmp(argv[1], "/?") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0))
+    if (argc > 1 && is_help_flag(argv[1]))
     {
-        printf("Usage: sysinfo\n");
-        printf("display system configuration, memory, shell, and filesystem statistics.\n\n");
+        static const char *const usage[] = {"sysinfo [options]"};
+        static const struct cmd_opt_doc opts[] = {
+            {"-h, --help, /?, /h", "display this help and exit"}};
+        static const struct cmd_help_spec spec = {"sysinfo", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+        cmd__print_help(&spec);
         return 0;
     }
     u32 info[5] = {0};
@@ -32,26 +36,25 @@ int main(int argc, char **argv)
         fs_type = "FAT32";
     else if (info[3] == 2)
         fs_type = "EXT2";
-    printf("\n");
-    printf(" \033[90m.&&####&&&@@@@&&####&&.\033[0m      \033[36m%s\033[0m %s (%s)\n", u.sysname, u.release, u.nodename);
-    printf(" \033[90m:%%===================%%:\033[0m\n");
-    printf("  \033[90m%%#\033[0m                 \033[90m#%%\033[0m       Memory: \033[32m%u MB(s) free\033[0m / %u MB(s) total\n", free_mb, total_mb);
-    printf("   \033[90m%%#\033[0m  \033[33m..:.:.\033[0m       \033[90m#%%\033[0m        Shell:  \033[32mTriesta shell\033[0m\n");
-    printf("    \033[90m%%#\033[0m   \033[33m..:@%%\033[0m    \033[90m:#%%\033[0m         Arch:   \033[32m%s\033[0m\n", u.machine);
-    printf("     \033[90m*#\033[0m    \033[36m&====\033[90m*#%%\033[0m           Disks:  \033[32m%s\033[0m\n", fs_type);
-    printf("      \033[90m*#\033[0m   \033[33m.+=\033[0m. \033[90m#%%\033[0m            Uptime: \033[32m%u s\033[0m\n", uptime_sec);
-    printf("       \033[90m*#\033[0m      \033[90m#%%\033[0m\n");
-    printf("        \033[90m*#\033[0m    \033[90m#%%\033[0m\n");
-    printf("        \033[90m:@*\033[0m  \033[90m*@:\033[0m\n");
-    printf("        \033[90m*#\033[0m    \033[90m#%%\033[0m\n");
-    printf("       \033[90m*#\033[0m \033[33m.==.\033[0m \033[90m#%%\033[0m\n");
-    printf("      \033[90m*#\033[0m  \033[33m-@*:-\033[0m \033[90m#%%\033[0m\n");
-    printf("     \033[90m*#\033[0m   \033[33m%%..%%.\033[0m  \033[90m#%%\033[0m\n");
-    printf("    \033[90m%%#\033[0m  \033[33m.=+..+=.\033[0m  \033[90m#%%\033[0m\n");
-    printf("   \033[90m%%#\033[0m \033[33m.+:\033[0m      \033[33m:+.\033[0m \033[90m#%%\033[0m\n");
-    printf("  \033[90m%%#\033[0m \033[33m&;\033[0m          \033[33m;:\033[0m \033[90m#%%\033[0m\n");
-    printf(" \033[90m:%%===================%%:\033[0m\n");
-    printf(" \033[90m.&&####&&&@@@@&&####&&.\033[0m\n");
+    printf(" .&&####&&&@@@@&&####&&.      %s %s (%s)\n", u.sysname, u.release, u.nodename);
+    printf(" :%%===================%%:\n");
+    printf("  %%#                 #%%       memory: %u MB free / %u MB total\n", free_mb, total_mb);
+    printf("   %%#  ..:.:.       #%%        shell:  Triesta shell\n");
+    printf("    %%#   ..:@%%    :#%%         arch:   %s\n", u.machine);
+    printf("     *#    &====*#%%           disks:  %s\n", fs_type);
+    printf("      *#   .+=. #%%            uptime: %u s\n", uptime_sec);
+    printf("       *#      #%%\n");
+    printf("        *#    #%%\n");
+    printf("        :@*  *@:\n");
+    printf("        *#    #%%\n");
+    printf("       *# .==. #%%\n");
+    printf("      *#  -@*:- #%%\n");
+    printf("     *#   %%..%%.  #%%\n");
+    printf("    %%#  .=+..+=.  #%%\n");
+    printf("   %%# .+:      :+..#%%\n");
+    printf("  %%# &;          ;: #%%\n");
+    printf(" :%%===================%%:\n");
+    printf(" .&&####&&&@@@@&&####&&.\n");
     printf("\n");
     return 0;
 }
