@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "vmm.h"
 #include "page_cache.h"
 #include "pmm.h"
@@ -75,6 +75,45 @@ u64 *vmm__fetch_pte(u64 *pml4, u64 vaddr)
     if (!pte || !(*pte & PAGE_PRESENT))
         return 0;
     return pte;
+}
+bool vmm__fetch_user_shared_phys(u64 *pml4, u64 uaddr, u64 *out_phys)
+{
+    if (!pml4 || !out_phys)
+        return false;
+    irq_flags_t cflags;
+    spin_lock_irqsave(&cow_lock__, &cflags);
+    u64 *pte = vmm__fetch_pte(pml4, uaddr & ~0xFFFULL);
+    bool is_shared = false;
+    if (pte && (*pte & PAGE_PRESENT) && (*pte & PAGE_USER) && !(*pte & PAGE_MMIO) && (*pte & PAGE_SHARED))
+    {
+        *out_phys = (*pte & PTE_ADDR_MASK);
+        is_shared = true;
+    }
+    spin_unlock_irqrestore(&cow_lock__, cflags);
+    return is_shared;
+}
+bool vmm__read_user_i32_atomic(u64 *pml4, u64 uaddr, i32 *out_val)
+{
+    if (!pml4 || !out_val || (uaddr & 3ULL) != 0)
+        return false;
+    u64 max_direct = (u64)kern_pdpt_cnt__ << 30;
+    irq_flags_t cflags;
+    spin_lock_irqsave(&cow_lock__, &cflags);
+    u64 *pte = vmm__fetch_pte(pml4, uaddr & ~0xFFFULL);
+    if (!pte || !(*pte & PAGE_PRESENT) || !(*pte & PAGE_USER) || (*pte & PAGE_MMIO))
+    {
+        spin_unlock_irqrestore(&cow_lock__, cflags);
+        return false;
+    }
+    u64 paddr = (*pte & PTE_ADDR_MASK);
+    if (paddr >= max_direct)
+    {
+        spin_unlock_irqrestore(&cow_lock__, cflags);
+        return false;
+    }
+    *out_val = *(const volatile i32 *)(paddr | (uaddr & 0xFFFULL));
+    spin_unlock_irqrestore(&cow_lock__, cflags);
+    return true;
 }
 u64 *mk_pml4_cow_no_flush(u64 *parent_pml4)
 {
