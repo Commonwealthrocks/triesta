@@ -1,5 +1,5 @@
 // sock_core.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "sock_internal.h"
 #include "fs/devfs.h"
 #include "net/tcp.h"
@@ -7,6 +7,7 @@
 #include "net/net.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
+extern volatile u64 timer_ticks__;
 bool has_sock_signal(void)
 {
     if (!cur_task)
@@ -39,6 +40,7 @@ int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u
         int chunk = count > 65535 ? 65535 : count;
         while (1)
         {
+            u64 seen_gen = net__fetch_gen();
             int r = tcp__sock_recv_nb(net_idx, net_gen, kbuf, (u16)chunk, is_peek);
             if (r >= 0 || r != -err_again)
             {
@@ -60,7 +62,7 @@ int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u
                 return -err_again;
             if (has_sock_signal())
                 return -err_intr;
-            task__sleep(1);
+            net__wait_gen(seen_gen, true, timer_ticks__ + 5ULL);
         }
     }
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_DGRAM)
@@ -98,6 +100,7 @@ int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u
         int chunk = count > 1500 ? 1500 : count;
         while (1)
         {
+            u64 seen_gen = net__fetch_gen();
             int r = udp__sock_recv_nb(net_idx, net_gen, kbuf, (u16)chunk, out_src_ip, out_src_port, is_peek);
             if (r >= 0 || r != -err_again)
                 return r;
@@ -105,7 +108,7 @@ int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u
                 return -err_again;
             if (has_sock_signal())
                 return -err_intr;
-            task__sleep(1);
+            net__wait_gen(seen_gen, true, timer_ticks__ + 5ULL);
         }
     }
     return -err_opnotsupp;
@@ -130,6 +133,7 @@ int sock__send_core(struct vfs_node *node, const u8 *kbuf, int count, int msg_fl
         int chunk = count > 65535 ? 65535 : count;
         while (1)
         {
+            u64 seen_gen = net__fetch_gen();
             int r = tcp__sock_send_nb(net_idx, net_gen, kbuf, (u16)chunk, is_nonblock);
             if (r == -err_pipe && !is_nosig)
                 sock__raise_sigpipe();
@@ -137,7 +141,7 @@ int sock__send_core(struct vfs_node *node, const u8 *kbuf, int count, int msg_fl
                 return r;
             if (has_sock_signal())
                 return -err_intr;
-            task__sleep(1);
+            net__wait_gen(seen_gen, true, timer_ticks__ + 5ULL);
         }
     }
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_DGRAM)
