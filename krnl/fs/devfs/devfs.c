@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 16/12/2026
+// last updated: 17/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -527,10 +527,26 @@ static int dev__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf
         {
             u32 chunk = sz - written;
             if (chunk > 255)
+            {
                 chunk = 255;
-            memcpy(temp, buf + written, chunk);
-            temp[chunk] = '\0';
-            term__print(temp);
+                for (u32 b = chunk - 1; b > chunk - 16; b--)
+                {
+                    if (buf[written + b] == 0x1B)
+                    {
+                        chunk = b;
+                        break;
+                    }
+                }
+            }
+            u32 out = 0;
+            for (u32 i = 0; i < chunk; i++)
+            {
+                if (buf[written + i] != 0)
+                    temp[out++] = (char)buf[written + i];
+            }
+            temp[out] = '\0';
+            if (out > 0)
+                term__print(temp);
             written += chunk;
         }
         return (int)sz;
