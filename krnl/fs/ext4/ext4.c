@@ -1,5 +1,5 @@
 // ext4.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -451,6 +451,7 @@ static void ext4__unmount(struct vfs_mount *mount)
     }
     ext4__flush_meta_locked(fs);
     ext4__icache_inval_fs(fs);
+    ext4__pcache_inval_fs(fs);
     bcache__flush_drive(fs->drive_);
     mount->fs_data_ = 0;
     spin_unlock_irqrestore(&fs->lock_, flags);
@@ -503,9 +504,12 @@ void ext4__invalidate_drive(int drive)
     spin_lock_irqsave(&ext4_icache_lock__, &flags);
     for (int i = 0; i < EXT4_INCORE_MAX; i++)
     {
-        if (ext4_icache__[i].fs_ && ext4_icache__[i].fs_->drive_ == drive &&
-            ext4_icache__[i].refcount_ <= 0)
-            ext4__icache_drop_locked__(&ext4_icache__[i]);
+        if (ext4_icache__[i].fs_ && ext4_icache__[i].fs_->drive_ == drive)
+        {
+            ext4__pcache_inval_fs(ext4_icache__[i].fs_);
+            if (ext4_icache__[i].refcount_ <= 0)
+                ext4__icache_drop_locked__(&ext4_icache__[i]);
+        }
     }
     spin_unlock_irqrestore(&ext4_icache_lock__, flags);
 }
@@ -574,6 +578,7 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
             return -err_io;
         }
         ext4__flush_meta_locked(fs);
+        ext4__pcache_inval_prefix(fs, path);
         rres = 0;
     }
     if (rres != 0)
@@ -841,6 +846,7 @@ static int ext4__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode)
         ext4__write_inode(fs, parent_ino, &pin);
     }
     ext4__flush_meta_locked(fs);
+    ext4__pcache_inval_prefix(fs, path);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
@@ -940,6 +946,7 @@ static int ext4__unlink(struct vfs_mount *mount, const char *path)
         ext4__write_inode(fs, ino, &in);
     }
     ext4__flush_meta_locked(fs);
+    ext4__pcache_inval_prefix(fs, path);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
@@ -1109,6 +1116,8 @@ static int ext4__rename(struct vfs_mount *mount, const char *old_path, const cha
         }
     }
     ext4__flush_meta_locked(fs);
+    ext4__pcache_inval_prefix(fs, old_path);
+    ext4__pcache_inval_prefix(fs, new_path);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
@@ -1196,6 +1205,8 @@ static int ext4__chmod(struct vfs_mount *mount, const char *path, u32 mode)
         ic->inode_.i_ctime_ = in.i_ctime_;
     }
     spin_unlock_irqrestore(&ext4_icache_lock__, icf);
+    if ((in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR)
+        ext4__pcache_inval_prefix(fs, path);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
@@ -1244,6 +1255,8 @@ static int ext4__chown(struct vfs_mount *mount, const char *path, u32 uid, u32 g
         ic->inode_.i_ctime_ = in.i_ctime_;
     }
     spin_unlock_irqrestore(&ext4_icache_lock__, icf);
+    if ((in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR)
+        ext4__pcache_inval_prefix(fs, path);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
@@ -1420,6 +1433,7 @@ static int ext4__link(struct vfs_mount *mount, const char *old_path, const char 
     }
     spin_unlock_irqrestore(&ext4_icache_lock__, icf);
     ext4__flush_meta_locked(fs);
+    ext4__pcache_inval_prefix(fs, new_path);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
@@ -1497,6 +1511,7 @@ static int ext4__symlink(struct vfs_mount *mount, const char *target, const char
         return -err_io;
     }
     ext4__flush_meta_locked(fs);
+    ext4__pcache_inval_prefix(fs, link_path);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
