@@ -1,5 +1,5 @@
 // poll.h
-// last updated: 20/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include <signal.h>
 #include <time.h>
@@ -16,6 +16,10 @@ typedef unsigned long nfds_t;
 #define POLLERR 0x0008
 #define POLLHUP 0x0010
 #define POLLNVAL 0x0020
+#define POLLRDNORM 0x0040
+#define POLLRDBAND 0x0080
+#define POLLWRNORM 0x0100
+#define POLLWRBAND 0x0200
 #define POLLRDHUP 0x2000
 #ifdef __cplusplus
 extern "C"
