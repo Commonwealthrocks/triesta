@@ -268,6 +268,13 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_TIN_PROC_EXIT:
     case SYS_TIN_PROC_SELF:
     case SYS_TIN_THREAD_CREATE:
+    case SYS_TIN_SANDBOX_APPLY:
+    case SYS_TIN_RAND_FILL:
+    case SYS_TIN_BLK_SUBVIEW:
+    case SYS_TIN_BLK_INFO:
+    case SYS_TIN_BLK_READ:
+    case SYS_TIN_BLK_WRITE:
+    case SYS_TIN_BLK_FLUSH:
         req = PLEDGE_STDIO;
         break;
     case SYS_OPEN:
@@ -321,6 +328,12 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_LISTEN:
     case SYS_ACCEPT:
     case SYS_CONNECT:
+    case SYS_TIN_NET_TCP_LISTEN:
+    case SYS_TIN_NET_TCP_ACCEPT:
+    case SYS_TIN_NET_TCP_CONNECT:
+    case SYS_TIN_NET_UDP_OPEN:
+    case SYS_TIN_NET_UDP_SENDTO:
+    case SYS_TIN_NET_UDP_RECVFROM:
         req = PLEDGE_INET;
         break;
     case SYS_SOCKETPAIR:
@@ -376,6 +389,9 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_TIN_FS_CHFLAGS:
     case SYS_TIN_SYS_MOUNT:
     case SYS_TIN_SYS_UMOUNT:
+    case SYS_TIN_BLK_ENUM:
+    case SYS_TIN_BLK_OPEN:
+    case SYS_TIN_BLK_RESCAN:
         req = PLEDGE_CONFIG;
         break;
     case SYS_UTIME:
