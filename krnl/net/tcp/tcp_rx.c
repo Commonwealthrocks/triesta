@@ -1,5 +1,5 @@
 // tcp_rx.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 // locked: caller must hold net_raw_lock__ ->
@@ -110,7 +110,7 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
                             unacc_count++;
                     }
                 }
-                if (syn_count >= 4 || unacc_count >= 8)
+                if (syn_count >= 64 || unacc_count >= 128)
                 {
                     net__unlock(flags);
                     return;
