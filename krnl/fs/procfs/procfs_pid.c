@@ -1,5 +1,5 @@
 // procfs_pid.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -125,7 +125,12 @@ char *proc__gen_pid_maps(int pid, u32 *out_len, int *out_err)
             if (t->pid_ == pid)
             {
                 is_found = true;
-                if (caller_euid == 0 || caller_euid == (u32)t->uid_ || caller_euid == (u32)t->euid_)
+                if (caller_euid == 0 ||
+                    (caller_euid == (u32)t->euid_ &&
+                     (u32)t->euid_ == (u32)t->uid_ &&
+                     (u32)t->euid_ == (u32)t->suid_ &&
+                     (u32)t->egid_ == (u32)t->gid_ &&
+                     (u32)t->egid_ == (u32)t->sgid_))
                 {
                     is_allowed = true;
                     if (t->is_ring3_ && t->cr3_)
@@ -250,7 +255,12 @@ char *proc__gen_pid_fd(int pid, u32 *out_len, int *out_err)
             if (t->pid_ == pid)
             {
                 is_found = true;
-                if (caller_euid == 0 || caller_euid == (u32)t->uid_ || caller_euid == (u32)t->euid_)
+                if (caller_euid == 0 ||
+                    (caller_euid == (u32)t->euid_ &&
+                     (u32)t->euid_ == (u32)t->uid_ &&
+                     (u32)t->euid_ == (u32)t->suid_ &&
+                     (u32)t->egid_ == (u32)t->gid_ &&
+                     (u32)t->egid_ == (u32)t->sgid_))
                 {
                     is_allowed = true;
                     for (int i = 0; i < MAX_FD; i++)
