@@ -1,5 +1,5 @@
 // func.c
-// last updated: 04/12/2026
+// last updated: 07/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -11,6 +11,10 @@ struct shell_func_ent
 };
 static struct shell_func_ent shell_funcs__[SHELL_MAX_FUNCS];
 static int shell_func_cnt__ = 0;
+bool has_shell_funcs(void)
+{
+    return shell_func_cnt__ > 0;
+}
 static bool is_func_ident_char(char c, bool is_first)
 {
     return is_first ? (isalpha((u8)c) || c == '_') : (isalnum((u8)c) || c == '_');
