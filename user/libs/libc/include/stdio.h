@@ -1,5 +1,5 @@
 // stdio.h
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #pragma once
 #define _STDIO_H 1
 #define __DEFINED_FILE 1
@@ -23,8 +23,8 @@ extern FILE __stdio_stderr;
 #ifndef BUFSIZ
 #define BUFSIZ 4096
 #endif
-#define FILENAME_MAX 1024
-#define FOPEN_MAX 64
+#define FILENAME_MAX 4096
+#define FOPEN_MAX 1024
 #define TMP_MAX 10000
 #define L_tmpnam 32
 #define L_ctermid 9
