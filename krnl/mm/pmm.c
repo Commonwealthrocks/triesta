@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "pmm.h"
 #include "e820.h"
 #include "arch/smp.h"
@@ -15,6 +15,7 @@ static u64 pmm_total_pages__ = 0;
 static u64 pmm_alloc_limit__ = 0;
 static u64 pmm_usable_mem__ = 0;
 static u64 pmm_last_page__ = 0;
+static u64 pmm_contig_last__ = 0;
 static u64 pmm_dma32_last__ = 0;
 static u64 pmm_used_pages__ = 0;
 static u64 pmm_prot_pages__ = 0x800000ULL / PAGE_SIZE;
@@ -245,6 +246,7 @@ void pmm__init(void)
     pmm_alloc_limit__ = (pmm_total_pages__ < low4g_pages) ? pmm_total_pages__ : low4g_pages;
     pmm_low_watermark__ = pmm__calc_low_watermark(pmm_alloc_limit__);
     pmm_last_page__ = pmm_prot_pages__ < pmm_alloc_limit__ ? pmm_prot_pages__ : 0;
+    pmm_contig_last__ = pmm_last_page__;
     pmm_dma32_last__ = pmm_last_page__;
 }
 // locked: caller holds pmm_lock__ ->
@@ -473,19 +475,23 @@ void *pmm__malloc_pages_raw_flags(int count, u32 alloc_flags)
         u64 limit_pages = __atomic_load_n(&pmm_alloc_limit__, __ATOMIC_ACQUIRE);
         int consecutive = 0;
         u64 start_page = 0;
-        u64 start_search = (pmm_last_page__ < pmm_prot_pages__ || pmm_last_page__ >= limit_pages) ? pmm_prot_pages__ : pmm_last_page__;
+        u64 start_search = (pmm_contig_last__ < pmm_prot_pages__ || pmm_contig_last__ >= limit_pages) ? pmm_prot_pages__ : pmm_contig_last__;
         u64 total_span = (limit_pages > pmm_prot_pages__) ? (limit_pages - pmm_prot_pages__) : 0;
         u64 i = start_search;
         u64 *bm64 = (u64 *)pmm_bitmap__;
         for (u64 scanned = 0; scanned < total_span;)
         {
-            if (consecutive == 0 && (i & 63ULL) == 0 && (i + 64ULL) <= limit_pages && bm64[i / 64ULL] == ~0ULL)
+            if (consecutive == 0 && (i & 63ULL) == 0 && (i + 64ULL) <= limit_pages)
             {
-                i += 64ULL;
-                scanned += 64ULL;
-                if (i >= limit_pages)
-                    i = pmm_prot_pages__;
-                continue;
+                u64 f = ~bm64[i / 64ULL];
+                if (f == 0ULL || ((f & (f >> 1)) == 0ULL && !(f & (1ULL << 63))))
+                {
+                    i += 64ULL;
+                    scanned += 64ULL;
+                    if (i >= limit_pages)
+                        i = pmm_prot_pages__;
+                    continue;
+                }
             }
             if (!is_pmm_bit_set(i))
             {
@@ -500,9 +506,9 @@ void *pmm__malloc_pages_raw_flags(int count, u32 alloc_flags)
                         __atomic_store_n(&pmm_refcnt__[j], 1U, __ATOMIC_RELEASE);
                     }
                     __atomic_add_fetch(&pmm_used_pages__, (u64)count, __ATOMIC_RELAXED);
-                    pmm_last_page__ = start_page + (u64)count;
-                    if (pmm_last_page__ >= limit_pages)
-                        pmm_last_page__ = pmm_prot_pages__;
+                    pmm_contig_last__ = start_page + (u64)count;
+                    if (pmm_contig_last__ >= limit_pages)
+                        pmm_contig_last__ = pmm_prot_pages__;
                     spin_unlock_irqrestore(&pmm_lock__, flags);
                     return (void *)(start_page * PAGE_SIZE);
                 }
@@ -627,18 +633,43 @@ void pmm__mfree_page(void *ptr)
 }
 void pmm__mfree_pages(void *ptr, int count)
 {
-    if (!ptr || count <= 0)
+    if (!ptr || count <= 0 || !pmm_refcnt__)
         return;
+    if (count == 1)
+    {
+        pmm__dec_ref((u64)ptr);
+        return;
+    }
     u64 base = (u64)ptr / PAGE_SIZE;
     if (base >= pmm_total_pages__)
         return;
+    u64 freed = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&pmm_lock__, &flags);
     for (int i = 0; i < count; i++)
     {
         u64 cur = base + (u64)i;
         if (cur < pmm_prot_pages__ || cur >= pmm_total_pages__)
             continue;
-        pmm__dec_ref(cur * PAGE_SIZE);
+        u32 ref = __atomic_load_n(&pmm_refcnt__[cur], __ATOMIC_ACQUIRE);
+        while (ref > 0)
+        {
+            if (__atomic_compare_exchange_n(&pmm_refcnt__[cur], &ref, ref - 1U, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            {
+                if (ref == 1U)
+                {
+                    rm_pmm_bit__(cur);
+                    freed++;
+                }
+                break;
+            }
+        }
     }
+    if (freed == (u64)count && base >= pmm_prot_pages__ && base < __atomic_load_n(&pmm_alloc_limit__, __ATOMIC_RELAXED))
+        pmm_contig_last__ = base;
+    spin_unlock_irqrestore(&pmm_lock__, flags);
+    if (freed > 0)
+        __atomic_sub_fetch(&pmm_used_pages__, freed, __ATOMIC_RELAXED);
 }
 void pmm__inc_ref(u64 paddr)
 {
