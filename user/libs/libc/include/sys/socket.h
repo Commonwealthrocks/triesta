@@ -1,5 +1,5 @@
 // socket.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include <stdint.h>
 #include <sys/types.h>
@@ -26,6 +26,8 @@
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
 #define SOCK_RAW 3
+#define SOCK_RDM 4
+#define SOCK_SEQPACKET 5
 #define SOCK_NONBLOCK 0x800
 #define SOCK_CLOEXEC 0x80000
 #define MSG_DONTWAIT 0x1
@@ -55,6 +57,7 @@
 #define SO_PEERCRED 17
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21
+#define SO_ACCEPTCONN 30
 #ifndef _STRUCT_IOVEC_DEFINED
 #define _STRUCT_IOVEC_DEFINED
 struct iovec
