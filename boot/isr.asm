@@ -1,5 +1,5 @@
 ;; isr.asm
-;; last updated: 14/12/2026
+;; last updated: 15/12/2026
 [bits 64]
 section .text
 global isr32
@@ -361,10 +361,20 @@ extern irq__dispatch
     iretq
 %endmacro
 %assign vec 48
-%rep 24
+%rep 192
   IRQ_DEV vec
 %assign vec vec+1
 %endrep
+section .rodata
+align 8
+global irq_stub_table
+irq_stub_table:
+%assign vec 48
+%rep 192
+  dq isr%+vec
+%assign vec vec+1
+%endrep
+section .text
 global syscall_entry
 global user_rsp_scratch
 extern syscall__dispatch
