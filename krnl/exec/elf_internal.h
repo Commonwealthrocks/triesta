@@ -1,5 +1,5 @@
 // elf_internal.h
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #pragma once
 #include "exec/elf.h"
 #include "exec/elf_dynamic.h"
@@ -81,6 +81,8 @@ struct cached_exec_page
 struct exec_cache_entry
 {
     bool is_valid_;
+    bool is_stale_;
+    bool is_static_pie_;
     int pin_count_;
     u64 last_use_;
     char path_[256];
@@ -127,8 +129,8 @@ struct shared_lib_cache_entry *elf__add_shared_cache(struct shared_lib_cache_ent
 void elf__unpin_shared_cache(const struct shared_lib_cache_entry *entry);
 struct exec_cache_entry *elf__grp_pin_exec_cache(const char *path, const struct stat *st, const struct elf64_ehdr *ehdr);
 void elf__unpin_exec_cache(struct exec_cache_entry *entry);
-int elf__map_cached_exec(u64 *new_pml4, const struct exec_cache_entry *entry);
-void elf__add_exec_cache(const char *path, const struct stat *st, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, u64 *src_pml4);
+int elf__map_cached_exec(u64 *new_pml4, const struct exec_cache_entry *entry, u64 pie_bias);
+void elf__add_exec_cache(const char *path, const struct stat *st, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, u64 *src_pml4, u64 pie_bias, bool is_static_pie);
 bool is_elf_unsafe_env(const char *kv);
 bool is_elf_case_prefix(const char *s, const char *prefix);
 bool is_elf_case_eq(const char *a, const char *b);
