@@ -10,6 +10,8 @@ static int probe_pb_head__ = 0;
 static int probe_pb_tail__ = 0;
 void shell__restore_termios(void)
 {
+    if (isatty(1))
+        write(1, "\033[?2004l", 8);
     if (!isatty(0))
         return;
     struct termios t;
@@ -465,6 +467,10 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
                     {
                         cursor = len;
                         shell__redraw_line(out_buf, len, cursor, cwd_buf);
+                    }
+                    else if (strcmp(params, "200") == 0 || strcmp(params, "201") == 0)
+                    {
+                        // ignore bracketed paste delimiters
                     }
                 }
                 else if (term == 'Z')
