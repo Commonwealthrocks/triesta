@@ -1,5 +1,5 @@
 // elf_dyn_sym.c
-// last updated: 21/12/2026
+// last updated: 27/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "core/serial.h"
@@ -403,24 +403,28 @@ static u32 elf_sysv_hash(const char *s)
     }
     return h;
 }
-static u64 elf_match_sym_addr(const struct elf64_sym *sym, const struct dyn_sym_cache *cache, u64 base_vaddr, const char *name)
+static bool is_elf_match_sym_info(const struct elf64_sym *sym, const struct dyn_sym_cache *cache, u64 base_vaddr, const char *name, u64 *out_addr, u64 *out_val)
 {
     if (sym->st_shndx_ == 0 || sym->st_name_ == 0 || sym->st_name_ >= cache->strsz_)
-        return 0;
+        return false;
     u8 bind = ELF64_ST_BIND(sym->st_info_);
     u8 vis = (u8)(sym->st_other_ & 0x3U);
     if (bind == 0 || vis >= 2)
-        return 0;
+        return false;
     if (strcmp(cache->strtab_ + sym->st_name_, name) != 0)
-        return 0;
-    return (sym->st_shndx_ == 0xFFF1U) ? sym->st_value_ : (base_vaddr + sym->st_value_);
+        return false;
+    if (out_val)
+        *out_val = sym->st_value_;
+    if (out_addr)
+        *out_addr = (sym->st_shndx_ == 0xFFF1U) ? sym->st_value_ : (base_vaddr + sym->st_value_);
+    return true;
 }
-static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, const struct dyn_sym_cache *cache, const char *name)
+static bool is_elf_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, const struct dyn_sym_cache *cache, const char *name, u64 *out_addr, u64 *out_val)
 {
     if (!lib || !name || !name[0])
-        return 0;
+        return false;
     if (lib->dt_symtab_ == 0 || lib->dt_strtab_ == 0)
-        return 0;
+        return false;
     if (cache && cache->syms_ && cache->strtab_ && cache->sym_count_ > 0)
     {
         if (cache->gnu_hash_ && cache->gnu_hash_size_ >= 16)
@@ -443,10 +447,10 @@ static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, co
                 u64 word = bloom[(h1 / 64U) % bloom_size];
                 u64 mask = (1ULL << (h1 & 63U)) | (1ULL << (h2 & 63U));
                 if ((word & mask) != mask)
-                    return 0;
+                    return false;
                 u32 symidx = buckets[h1 % nbuckets];
                 if (symidx < symoffset)
-                    return 0;
+                    return false;
                 u32 h_cmp = h1 | 1U;
                 while (symidx < cache->sym_count_)
                 {
@@ -456,15 +460,14 @@ static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, co
                     u32 cval = chains[cidx];
                     if ((cval | 1U) == h_cmp)
                     {
-                        u64 addr = elf_match_sym_addr(&cache->syms_[symidx], cache, lib->base_vaddr_, name);
-                        if (addr)
-                            return addr;
+                        if (is_elf_match_sym_info(&cache->syms_[symidx], cache, lib->base_vaddr_, name, out_addr, out_val))
+                            return true;
                     }
                     if (cval & 1U)
                         break;
                     symidx++;
                 }
-                return 0;
+                return false;
             }
         }
         if (cache->sysv_hash_ && cache->sysv_hash_size_ >= 8)
@@ -482,28 +485,26 @@ static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, co
                 u32 steps = 0;
                 while (idx != 0 && idx < cache->sym_count_ && idx < nchain && steps < nchain)
                 {
-                    u64 addr = elf_match_sym_addr(&cache->syms_[idx], cache, lib->base_vaddr_, name);
-                    if (addr)
-                        return addr;
+                    if (is_elf_match_sym_info(&cache->syms_[idx], cache, lib->base_vaddr_, name, out_addr, out_val))
+                        return true;
                     idx = chains[idx];
                     steps++;
                 }
-                return 0;
+                return false;
             }
         }
         for (u64 i = 1; i < cache->sym_count_; i++)
         {
-            u64 addr = elf_match_sym_addr(&cache->syms_[i], cache, lib->base_vaddr_, name);
-            if (addr)
-                return addr;
+            if (is_elf_match_sym_info(&cache->syms_[i], cache, lib->base_vaddr_, name, out_addr, out_val))
+                return true;
         }
-        return 0;
+        return false;
     }
     u64 syment = lib->dt_syment_ ? lib->dt_syment_ : sizeof(struct elf64_sym);
     if (syment != sizeof(struct elf64_sym))
-        return 0;
+        return false;
     if (lib->base_vaddr_ > ELF_USER_VADDR_MAX || lib->dt_symtab_ > ELF_USER_VADDR_MAX - lib->base_vaddr_ || lib->dt_strtab_ > ELF_USER_VADDR_MAX - lib->base_vaddr_)
-        return 0;
+        return false;
     u64 sym_vaddr = lib->base_vaddr_ + lib->dt_symtab_;
     u64 str_vaddr = lib->base_vaddr_ + lib->dt_strtab_;
     u64 limit = lib->sym_count_ ? lib->sym_count_ : ELF_SCAN_LIMIT;
@@ -511,9 +512,9 @@ static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, co
         limit = ELF_SCAN_LIMIT;
     char *sym_name = (char *)malloc_kern(ELF_SYM_NAME_MAX);
     if (!sym_name)
-        return 0;
+        return false;
     struct elf64_sym sym;
-    u64 result = 0;
+    bool is_found = false;
     for (u64 i = 1; i < limit; i++)
     {
         u64 sym_off = i * syment;
@@ -533,22 +534,36 @@ static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, co
         elf__fetch_user_dyn_str(pml4, str_vaddr, lib->dt_strsz_, sym.st_name_, sym_name, ELF_SYM_NAME_MAX);
         if (strcmp(sym_name, name) == 0)
         {
-            result = (sym.st_shndx_ == 0xFFF1U) ? sym.st_value_ : (lib->base_vaddr_ + sym.st_value_);
+            if (out_val)
+                *out_val = sym.st_value_;
+            if (out_addr)
+                *out_addr = (sym.st_shndx_ == 0xFFF1U) ? sym.st_value_ : (lib->base_vaddr_ + sym.st_value_);
+            is_found = true;
             break;
         }
     }
     mfree_kern(sym_name);
-    return result;
+    return is_found;
 }
-u64 elf__grp_sym_across_libs(u64 *pml4, const char *name, const struct loaded_shared_lib *libs, const struct dyn_sym_cache *const *lib_caches, int num_libs)
+bool elf__grp_sym_info_across_libs(u64 *pml4, const char *name, const struct loaded_shared_lib *libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, u64 *out_addr, u64 *out_val, int *out_lib_idx)
 {
     for (int l = 0; l < num_libs; l++)
     {
         const struct dyn_sym_cache *c = lib_caches ? lib_caches[l] : 0;
-        u64 addr = elf_grp_sym_in_lib(pml4, &libs[l], c, name);
-        if (addr)
-            return addr;
+        if (is_elf_sym_in_lib(pml4, &libs[l], c, name, out_addr, out_val))
+        {
+            if (out_lib_idx)
+                *out_lib_idx = l;
+            return true;
+        }
     }
+    return false;
+}
+u64 elf__grp_sym_across_libs(u64 *pml4, const char *name, const struct loaded_shared_lib *libs, const struct dyn_sym_cache *const *lib_caches, int num_libs)
+{
+    u64 addr = 0;
+    if (elf__grp_sym_info_across_libs(pml4, name, libs, lib_caches, num_libs, &addr, 0, 0))
+        return addr;
     return 0;
 }
 
