@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 01/12/2026
+// last updated: 07/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -82,9 +82,7 @@ int tcflush(int fd, int queue_selector)
 }
 int tcflow(int fd, int action)
 {
-    (void)fd;
-    (void)action;
-    return 0;
+    return ioctl(fd, 0x540A, (void *)(u64)action);
 }
 int login_tty(int fd)
 {
