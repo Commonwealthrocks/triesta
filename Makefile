@@ -212,7 +212,7 @@ $(OBJ_DIR)/tests/%.o: user/tests/%.c
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 $(OBJ_DIR)/tests/%.elf: $(OBJ_DIR)/tests/%.o $(OBJ_DIR)/libc/crt0.o $(LIBTIN32B_A) $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $< $(LIBTIN32B_A) --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
+	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $< --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) $(LIBTIN32B_A) -o $@
 $(OBJ_DIR)/tests/libdltest.o: user/tests/dltest/libdltest.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@

@@ -1,5 +1,5 @@
 // efi_boot.c
-// last updated: 19/11/2026
+// last updated: 26/11/2026
 #include "../krnl/types.h"
 #include "../krnl/mm/e820.h"
 #define EFIAPI __attribute__((ms_abi))
@@ -158,6 +158,12 @@ static void efi_copy(void *dst, const void *src, u64 len)
 {
     volatile u8 *d = (volatile u8 *)dst;
     const volatile u8 *s = (const volatile u8 *)src;
+    if (d > s && d < s + len)
+    {
+        for (u64 i = len; i > 0; i--)
+            d[i - 1] = s[i - 1];
+        return;
+    }
     for (u64 i = 0; i < len; i++)
         d[i] = s[i];
 }
@@ -173,6 +179,9 @@ static u32 efi_type_to_e820(u32 t)
 }
 static void build_e820_table(const u8 *map_buf, u64 map_sz, u64 desc_sz)
 {
+    if (!map_buf || desc_sz < sizeof(struct efi_mem_desc))
+        return;
+    struct efi_entry_unused;
     struct e820_entry *out = E820_ARRAY_PTR;
     u32 cnt = 0;
     u32 max_entries = 40;
@@ -212,7 +221,7 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     static const struct efi_guid acpi10_guid = {0xEB9D2D30U, 0x2D88U, 0x11D3U, {0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
     struct efi_boot_services *bs = st->boot_services_;
     if (st->con_out_)
-        st->con_out_->output_string_(st->con_out_, u"TriestaOS UEFI Loader\r\n");
+        st->con_out_->output_string_(st->con_out_, u"TriestaOS UEFI loader\r\n");
     struct efi_loaded_image *li = 0;
     if (bs->handle_protocol_(image_handle, &loaded_img_guid, (void **)&li) != EFI_SUCCESS || !li)
         return 1;
@@ -234,8 +243,8 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
         return 1;
     u64 k_sz = finfo.file_size_;
     u64 k_pages = (k_sz + 4095ULL) / 4096ULL;
-    u64 k_buf = 0;
-    if (bs->alloc_pages_(0, 2, k_pages, &k_buf) != EFI_SUCCESS || !k_buf)
+    u64 k_buf = 0xFFFFFFFFULL;
+    if (bs->alloc_pages_(1, 2, k_pages, &k_buf) != EFI_SUCCESS || !k_buf)
         return 1;
     u64 read_sz = k_sz;
     if (kfile->read_(kfile, &read_sz, (void *)k_buf) != EFI_SUCCESS || read_sz != k_sz)
@@ -295,6 +304,7 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
     u64 desc_sz = 0;
     u32 desc_ver = 0;
     void *map_buf = 0;
+    bool exited = false;
     for (int tries = 0; tries < 5; tries++)
     {
         map_sz = 0;
@@ -308,8 +318,13 @@ EFIAPI u64 efi_main(void *image_handle, struct efi_system_table *st)
         if (bs->get_mem_map_(&map_sz, (struct efi_mem_desc *)map_buf, &map_key, &desc_sz, &desc_ver) != EFI_SUCCESS)
             continue;
         if (bs->exit_boot_services_(image_handle, map_key) == EFI_SUCCESS)
+        {
+            exited = true;
             break;
+        }
     }
+    if (!exited)
+        return 1;
     __asm__ __volatile__("cli");
     build_e820_table((const u8 *)map_buf, map_sz, desc_sz);
     *(volatile u32 *)0x0900 = (u32)(fb_base & 0xFFFFFFFFU);

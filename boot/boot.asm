@@ -1,5 +1,5 @@
 ;; boot.asm
-;; last updated: 19/11/2026
+;; last updated: 25/11/2026
 [org 0x7c00]
 [bits 16]
 start:
@@ -15,8 +15,13 @@ start:
     mov si, dap_stage2
     mov dl, [boot_drive]
     int 0x13
+    jc .boot_err
     mov dl, [boot_drive]
     jmp 0x0000:0x7E00
+.boot_err:
+    cli
+    hlt
+    jmp .boot_err
 
 boot_drive db 0
 dap_stage2:
@@ -53,13 +58,13 @@ stage2_main:
     jc .e820_done
     cmp eax, 0x534D4150
     jne .e820_done
+    inc ebp
     test ebx, ebx
-    je .e820_last_entry
+    je .e820_done
+    cmp ebp, 40
+    jae .e820_done
     add di, 24
-    inc ebp
     jmp .e820_loop
-.e820_last_entry:
-    inc ebp
 .e820_done:
     mov dword [0x0500], ebp
     mov eax, [kernel_sectors]
@@ -77,6 +82,7 @@ stage2_main:
     mov si, dap_kernel
     mov dl, [boot_drive_s2]
     int 0x13
+    jc hang
     cli
     push ds
     push es
