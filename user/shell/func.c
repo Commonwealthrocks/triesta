@@ -1,16 +1,16 @@
 // func.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
-#define SHELL_MAX_FUNCS 512
 struct shell_func_ent
 {
-    char name_[64];
+    char name_[256];
     char *body_;
 };
-static struct shell_func_ent shell_funcs__[SHELL_MAX_FUNCS];
+static struct shell_func_ent *shell_funcs__ = NULL;
 static int shell_func_cnt__ = 0;
+static int shell_func_cap__ = 0;
 bool has_shell_funcs(void)
 {
     return shell_func_cnt__ > 0;
@@ -207,12 +207,18 @@ void ctrl__store_func(const char *name, const char *body, int len)
             return;
         }
     }
-    if (shell_func_cnt__ < SHELL_MAX_FUNCS)
+    if (shell_func_cnt__ >= shell_func_cap__)
     {
-        snprintf(shell_funcs__[shell_func_cnt__].name_, sizeof(shell_funcs__[0].name_), "%s", name);
-        shell_funcs__[shell_func_cnt__].body_ = ctrl__dup_slice(body, 0, len);
-        shell_func_cnt__++;
+        int ncap = (shell_func_cap__ > 0) ? (shell_func_cap__ * 2) : 32;
+        struct shell_func_ent *nf = (struct shell_func_ent *)realloc(shell_funcs__, (usize)ncap * sizeof(*nf));
+        if (!nf)
+            return;
+        shell_funcs__ = nf;
+        shell_func_cap__ = ncap;
     }
+    snprintf(shell_funcs__[shell_func_cnt__].name_, sizeof(shell_funcs__[0].name_), "%s", name);
+    shell_funcs__[shell_func_cnt__].body_ = ctrl__dup_slice(body, 0, len);
+    shell_func_cnt__++;
 }
 bool shell__is_func_defined(const char *name)
 {
