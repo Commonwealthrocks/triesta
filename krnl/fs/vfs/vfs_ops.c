@@ -137,18 +137,13 @@ static int vfs__resolve_canon_ex(const char *path, bool follow_last, char *out_s
         return -err_noent;
     bool is_need_dir = has_trailing_slash(path);
     bool eff_follow = follow_last || is_need_dir;
-    char *bufs = (char *)malloc_kern((usize)VFS_PATH_MAX * 5U);
-    if (!bufs)
+    char *cur_safe = vfs__path_alloc();
+    if (!cur_safe)
         return -err_nomem;
-    char *cur_safe = bufs;
-    char *accum = bufs + VFS_PATH_MAX;
-    char *target = bufs + (VFS_PATH_MAX * 2);
-    char *next_virt = bufs + (VFS_PATH_MAX * 3);
-    char *parent_virt = bufs + (VFS_PATH_MAX * 4);
     int nrc = vfs__norm_task_path(path, vfs__fetch_cur_cwd(), cur_safe, VFS_PATH_MAX);
     if (nrc < 0)
     {
-        mfree_kern(bufs);
+        vfs__path_free(cur_safe);
         return nrc;
     }
     {
@@ -169,18 +164,28 @@ static int vfs__resolve_canon_ex(const char *path, bool follow_last, char *out_s
             {
                 if ((int)strlen(cur_safe) >= safe_cap)
                 {
-                    mfree_kern(bufs);
+                    vfs__path_free(cur_safe);
                     return -err_nametoolong;
                 }
                 strncpy(out_safe, cur_safe, (usize)(safe_cap - 1));
                 out_safe[safe_cap - 1] = '\0';
                 if (out_need_dir)
                     *out_need_dir = is_need_dir;
-                mfree_kern(bufs);
+                vfs__path_free(cur_safe);
                 return 0;
             }
         }
     }
+    char *accum = vfs__path_alloc();
+    if (!accum)
+    {
+        vfs__path_free(cur_safe);
+        return -err_nomem;
+    }
+    char *target = 0;
+    char *next_virt = 0;
+    char *parent_virt = 0;
+    int rc = -err_loop;
     for (int depth = 0; depth <= VFS_MAX_SYMLINK_DEPTH; depth++)
     {
         accum[0] = '/';
@@ -198,8 +203,8 @@ static int vfs__resolve_canon_ex(const char *path, bool follow_last, char *out_s
                 token[tlen++] = *p++;
             if (*p && *p != '/')
             {
-                mfree_kern(bufs);
-                return -err_nametoolong;
+                rc = -err_nametoolong;
+                goto done;
             }
             token[tlen] = '\0';
             while (*p == '/')
@@ -207,8 +212,8 @@ static int vfs__resolve_canon_ex(const char *path, bool follow_last, char *out_s
             bool is_last = (*p == '\0');
             if (alen + tlen + (alen > 1 ? 1 : 0) >= VFS_PATH_MAX)
             {
-                mfree_kern(bufs);
-                return -err_nametoolong;
+                rc = -err_nametoolong;
+                goto done;
             }
             if (alen > 1)
                 accum[alen++] = '/';
@@ -230,15 +235,27 @@ static int vfs__resolve_canon_ex(const char *path, bool follow_last, char *out_s
                             if (depth == VFS_MAX_SYMLINK_DEPTH)
                             {
                                 vfs__mount_dec_ref(m);
-                                mfree_kern(bufs);
-                                return -err_loop;
+                                rc = -err_loop;
+                                goto done;
+                            }
+                            if (!target)
+                            {
+                                target = vfs__path_alloc();
+                                next_virt = vfs__path_alloc();
+                                parent_virt = vfs__path_alloc();
+                                if (!target || !next_virt || !parent_virt)
+                                {
+                                    vfs__mount_dec_ref(m);
+                                    rc = -err_nomem;
+                                    goto done;
+                                }
                             }
                             int rl = m->ops_->readlink_(m, rel_p, target, VFS_PATH_MAX - 1);
                             vfs__mount_dec_ref(m);
                             if (rl < 0)
                             {
-                                mfree_kern(bufs);
-                                return rl;
+                                rc = rl;
+                                goto done;
                             }
                             if (rl >= VFS_PATH_MAX)
                                 rl = VFS_PATH_MAX - 1;
@@ -257,8 +274,8 @@ static int vfs__resolve_canon_ex(const char *path, bool follow_last, char *out_s
                                 usize tl = strlen(target);
                                 if (pl + tl + 2 >= (usize)VFS_PATH_MAX)
                                 {
-                                    mfree_kern(bufs);
-                                    return -err_nametoolong;
+                                    rc = -err_nametoolong;
+                                    goto done;
                                 }
                                 strcpy(next_virt, parent_virt);
                                 if (pl > 1 || parent_virt[0] != '/')
@@ -271,8 +288,8 @@ static int vfs__resolve_canon_ex(const char *path, bool follow_last, char *out_s
                                 usize rl_rem = strlen(p);
                                 if (nl + 1 + rl_rem >= (usize)VFS_PATH_MAX)
                                 {
-                                    mfree_kern(bufs);
-                                    return -err_nametoolong;
+                                    rc = -err_nametoolong;
+                                    goto done;
                                 }
                                 strcat(next_virt, "/");
                                 strcat(next_virt, p);
@@ -280,8 +297,8 @@ static int vfs__resolve_canon_ex(const char *path, bool follow_last, char *out_s
                             int snrc = vfs__norm_task_path(next_virt, "/", cur_safe, VFS_PATH_MAX);
                             if (snrc < 0)
                             {
-                                mfree_kern(bufs);
-                                return snrc;
+                                rc = snrc;
+                                goto done;
                             }
                             restarted = true;
                             break;
@@ -295,19 +312,24 @@ static int vfs__resolve_canon_ex(const char *path, bool follow_last, char *out_s
         {
             if ((int)strlen(cur_safe) >= safe_cap)
             {
-                mfree_kern(bufs);
-                return -err_nametoolong;
+                rc = -err_nametoolong;
+                goto done;
             }
             strncpy(out_safe, cur_safe, (usize)(safe_cap - 1));
             out_safe[safe_cap - 1] = '\0';
             if (out_need_dir)
                 *out_need_dir = is_need_dir;
-            mfree_kern(bufs);
-            return 0;
+            rc = 0;
+            goto done;
         }
     }
-    mfree_kern(bufs);
-    return -err_loop;
+done:
+    vfs__path_free(parent_virt);
+    vfs__path_free(next_virt);
+    vfs__path_free(target);
+    vfs__path_free(accum);
+    vfs__path_free(cur_safe);
+    return rc;
 }
 int vfs__resolve_canon(const char *path, bool follow_last, char *out_safe, int safe_cap)
 {
@@ -929,17 +951,22 @@ int vfs__chdir(const char *path)
     if (path[0] == '\0')
         return -err_noent;
     char *cwd = vfs__fetch_cur_cwd();
-    char *bufs = (char *)malloc_kern((usize)VFS_PATH_MAX * 3U);
-    if (!bufs)
+    char *safe_path = vfs__path_alloc();
+    char *final_cwd = vfs__path_alloc();
+    char *rel_canon = vfs__path_alloc();
+    if (!safe_path || !final_cwd || !rel_canon)
+    {
+        vfs__path_free(safe_path);
+        vfs__path_free(final_cwd);
+        vfs__path_free(rel_canon);
         return -err_nomem;
-    char *safe_path = bufs;
-    char *final_cwd = bufs + VFS_PATH_MAX;
-    char *rel_canon = bufs + (VFS_PATH_MAX * 2);
+    }
+    int rc = 0;
     int cres = vfs__resolve_canon(path, true, safe_path, VFS_PATH_MAX);
     if (cres < 0)
     {
-        mfree_kern(bufs);
-        return cres;
+        rc = cres;
+        goto out;
     }
     bool is_chrooted = (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0');
     const char *virt_resolved = safe_path;
@@ -953,26 +980,25 @@ int vfs__chdir(const char *path)
     {
         cwd[0] = '/';
         cwd[1] = '\0';
-        mfree_kern(bufs);
-        return 0;
+        goto out;
     }
     struct stat st;
     int sres = vfs__stat_abs(safe_path, &st);
     if (sres != 0)
     {
-        mfree_kern(bufs);
-        return sres;
+        rc = sres;
+        goto out;
     }
     if (!st.is_dir_)
     {
-        mfree_kern(bufs);
-        return -err_notdir;
+        rc = -err_notdir;
+        goto out;
     }
     int ares = vfs__access_abs(safe_path, 1);
     if (ares != 0)
     {
-        mfree_kern(bufs);
-        return ares;
+        rc = ares;
+        goto out;
     }
     strncpy(final_cwd, virt_resolved, (usize)(VFS_PATH_MAX - 1));
     final_cwd[VFS_PATH_MAX - 1] = '\0';
@@ -1018,8 +1044,11 @@ int vfs__chdir(const char *path)
         i++;
     }
     cwd[i] = '\0';
-    mfree_kern(bufs);
-    return 0;
+out:
+    vfs__path_free(rel_canon);
+    vfs__path_free(final_cwd);
+    vfs__path_free(safe_path);
+    return rc;
 }
 const char *vfs__getcwd(void)
 {
@@ -1204,27 +1233,31 @@ int vfs__rename(const char *old_path, const char *new_path)
         return -err_busy;
     bool is_old_need_dir = false;
     bool is_new_need_dir = false;
-    char *bufs = (char *)malloc_kern((usize)VFS_PATH_MAX * 2U);
-    if (!bufs)
+    char *safe_old = vfs__path_alloc();
+    char *safe_new = vfs__path_alloc();
+    if (!safe_old || !safe_new)
+    {
+        vfs__path_free(safe_old);
+        vfs__path_free(safe_new);
         return -err_nomem;
-    char *safe_old = bufs;
-    char *safe_new = bufs + VFS_PATH_MAX;
+    }
+    int res = 0;
     int c1 = vfs__resolve_canon_ex(old_path, false, safe_old, VFS_PATH_MAX, &is_old_need_dir);
     if (c1 != 0)
     {
-        mfree_kern(bufs);
-        return c1;
+        res = c1;
+        goto out;
     }
     int c2 = vfs__resolve_canon_ex(new_path, false, safe_new, VFS_PATH_MAX, &is_new_need_dir);
     if (c2 != 0)
     {
-        mfree_kern(bufs);
-        return c2;
+        res = c2;
+        goto out;
     }
     if (!is_vfs_path_valid(safe_new))
     {
-        mfree_kern(bufs);
-        return -err_inval;
+        res = -err_inval;
+        goto out;
     }
     if (is_old_need_dir || is_new_need_dir)
     {
@@ -1232,21 +1265,21 @@ int vfs__rename(const char *old_path, const char *new_path)
         int os = is_old_need_dir ? vfs__stat_abs(safe_old, &ost) : vfs__lstat_abs(safe_old, &ost);
         if (os != 0)
         {
-            mfree_kern(bufs);
-            return os;
+            res = os;
+            goto out;
         }
         if (!ost.is_dir_)
         {
-            mfree_kern(bufs);
-            return -err_notdir;
+            res = -err_notdir;
+            goto out;
         }
         if (is_new_need_dir)
         {
             struct stat nst;
             if (vfs__stat_abs(safe_new, &nst) == 0 && !nst.is_dir_)
             {
-                mfree_kern(bufs);
-                return -err_notdir;
+                res = -err_notdir;
+                goto out;
             }
         }
     }
@@ -1260,37 +1293,36 @@ int vfs__rename(const char *old_path, const char *new_path)
             vfs__mount_dec_ref(m1);
         if (m2)
             vfs__mount_dec_ref(m2);
-        mfree_kern(bufs);
-        return -err_noent;
+        res = -err_noent;
+        goto out;
     }
     if (m1 != m2)
     {
         vfs__mount_dec_ref(m1);
         vfs__mount_dec_ref(m2);
-        mfree_kern(bufs);
-        return -err_xdev;
+        res = -err_xdev;
+        goto out;
     }
     vfs__mount_dec_ref(m2);
-    if (!rel_old || rel_old[0] == '\0' || (rel_old[0] == '/' && rel_old[1] == '\0') || has_vfs_nested_mount(safe_old) ||
-        !rel_new || rel_new[0] == '\0' || (rel_new[0] == '/' && rel_new[1] == '\0') || has_vfs_nested_mount(safe_new))
+    if (!rel_old || rel_old[0] == '\0' || (rel_old[0] == '/' && rel_old[1] == '\0') || has_vfs_nested_mount(safe_old) || !rel_new || rel_new[0] == '\0' || (rel_new[0] == '/' && rel_new[1] == '\0') || has_vfs_nested_mount(safe_new))
     {
         vfs__mount_dec_ref(m1);
-        mfree_kern(bufs);
-        return -err_busy;
+        res = -err_busy;
+        goto out;
     }
     if ((m1->flags_ & MNT_RDONLY) || !m1->ops_ || !m1->ops_->rename_)
     {
         vfs__mount_dec_ref(m1);
-        mfree_kern(bufs);
-        return -err_rofs;
+        res = -err_rofs;
+        goto out;
     }
     if (vfs__check_dac_write(safe_old) != 0 || vfs__check_dac_write(safe_new) != 0)
     {
         vfs__mount_dec_ref(m1);
-        mfree_kern(bufs);
-        return -err_acces;
+        res = -err_acces;
+        goto out;
     }
-    int res = m1->ops_->rename_(m1, rel_old, rel_new);
+    res = m1->ops_->rename_(m1, rel_old, rel_new);
     vfs__mount_dec_ref(m1);
     if (res == 0)
     {
@@ -1299,7 +1331,9 @@ int vfs__rename(const char *old_path, const char *new_path)
         elf__dyn_cache_inval_path(safe_old);
         elf__dyn_cache_inval_path(safe_new);
     }
-    mfree_kern(bufs);
+out:
+    vfs__path_free(safe_new);
+    vfs__path_free(safe_old);
     return res;
 }
 int vfs__stat_abs(const char *safe_path, struct stat *out_st)
@@ -1396,27 +1430,31 @@ int vfs__link(const char *old_path, const char *new_path)
 {
     if (!old_path || !new_path)
         return -err_inval;
-    char *bufs = (char *)malloc_kern((usize)VFS_PATH_MAX * 2U);
-    if (!bufs)
+    char *safe_old = vfs__path_alloc();
+    char *safe_new = vfs__path_alloc();
+    if (!safe_old || !safe_new)
+    {
+        vfs__path_free(safe_old);
+        vfs__path_free(safe_new);
         return -err_nomem;
-    char *safe_old = bufs;
-    char *safe_new = bufs + VFS_PATH_MAX;
+    }
+    int res = 0;
     int c1 = vfs__resolve_canon(old_path, false, safe_old, VFS_PATH_MAX);
     if (c1 != 0)
     {
-        mfree_kern(bufs);
-        return c1;
+        res = c1;
+        goto out;
     }
     int c2 = vfs__resolve_canon(new_path, false, safe_new, VFS_PATH_MAX);
     if (c2 != 0)
     {
-        mfree_kern(bufs);
-        return c2;
+        res = c2;
+        goto out;
     }
     if (!is_vfs_path_valid(safe_new))
     {
-        mfree_kern(bufs);
-        return -err_inval;
+        res = -err_inval;
+        goto out;
     }
     const char *rel_old = 0;
     const char *rel_new = 0;
@@ -1428,28 +1466,28 @@ int vfs__link(const char *old_path, const char *new_path)
             vfs__mount_dec_ref(m1);
         if (m2)
             vfs__mount_dec_ref(m2);
-        mfree_kern(bufs);
-        return -err_noent;
+        res = -err_noent;
+        goto out;
     }
     if (m1 != m2)
     {
         vfs__mount_dec_ref(m1);
         vfs__mount_dec_ref(m2);
-        mfree_kern(bufs);
-        return -err_xdev;
+        res = -err_xdev;
+        goto out;
     }
     vfs__mount_dec_ref(m2);
     if ((m1->flags_ & MNT_RDONLY) || !m1->ops_ || !m1->ops_->link_)
     {
         vfs__mount_dec_ref(m1);
-        mfree_kern(bufs);
-        return -err_rofs;
+        res = -err_rofs;
+        goto out;
     }
     if (vfs__check_dac_read(safe_old) != 0 || vfs__check_dac_write(safe_new) != 0)
     {
         vfs__mount_dec_ref(m1);
-        mfree_kern(bufs);
-        return -err_acces;
+        res = -err_acces;
+        goto out;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
     {
@@ -1458,23 +1496,24 @@ int vfs__link(const char *old_path, const char *new_path)
         if (sr != 0)
         {
             vfs__mount_dec_ref(m1);
-            mfree_kern(bufs);
-            return sr;
+            res = sr;
+            goto out;
         }
         if (ost.uid_ != (u32)cur_task->euid_)
         {
-            if ((ost.mode_ & 0170000U) != 0100000U || (ost.mode_ & 06000U) != 0 ||
-                vfs__access_abs(safe_old, 6) != 0)
+            if ((ost.mode_ & 0170000U) != 0100000U || (ost.mode_ & 06000U) != 0 || vfs__access_abs(safe_old, 6) != 0)
             {
                 vfs__mount_dec_ref(m1);
-                mfree_kern(bufs);
-                return -err_perm;
+                res = -err_perm;
+                goto out;
             }
         }
     }
-    int res = m1->ops_->link_(m1, rel_old, rel_new);
+    res = m1->ops_->link_(m1, rel_old, rel_new);
     vfs__mount_dec_ref(m1);
-    mfree_kern(bufs);
+out:
+    vfs__path_free(safe_new);
+    vfs__path_free(safe_old);
     return res;
 }
 int vfs__symlink(const char *target, const char *link_path)
