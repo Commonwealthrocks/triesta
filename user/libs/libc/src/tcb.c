@@ -1,5 +1,5 @@
 // tcb.c
-// last updated: 20/11/2026
+// last updated: 28/11/2026
 #include "tcb.h"
 #include <elf.h>
 #include <stdint.h>
@@ -8,15 +8,24 @@
 #include <triesta_types.h>
 static struct __triesta_tcb main_tcb__;
 static u64 main_fs_box__[8];
+usize __stack_chk_guard = 0x595E9FB7A3D14200ULL;
+__attribute__((noreturn, no_stack_protector)) void __stack_chk_fail(void)
+{
+    syscall1(SYS_EXIT, 127);
+    for (;;)
+    {
+    }
+}
 static volatile int tls_ready__ = 0;
 static u64 tls_img_vaddr__ = 0;
 static usize tls_filesz__ = 0;
 static usize tls_memsz__ = 0;
 static usize tls_align__ = 16;
-void __libc_set_tls_box(u64 *box, struct __triesta_tcb *tcb)
+__attribute__((no_stack_protector)) void __libc_set_tls_box(u64 *box, struct __triesta_tcb *tcb)
 {
     box[0] = (u64)box;
     box[1] = (u64)tcb;
+    box[5] = (u64)__stack_chk_guard;
 }
 struct __triesta_tcb *__libc_cur_tcb(void)
 {
@@ -28,8 +37,15 @@ struct __triesta_tcb *__libc_cur_tcb(void)
         return &main_tcb__;
     return tcb;
 }
-void __libc_init_main_tcb(const void *phdrs, u16 phnum)
+__attribute__((no_stack_protector)) void __libc_init_main_tcb(const void *phdrs, u16 phnum)
 {
+    usize canary = 0;
+    if (syscall3(SYS_GETRANDOM, (i64)(uintptr_t)&canary, (i64)sizeof(canary), 0) == (i64)sizeof(canary))
+    {
+        canary &= ~0xFFULL;
+        if (canary != 0)
+            __stack_chk_guard = canary;
+    }
     const Elf64_Phdr *ph = (const Elf64_Phdr *)phdrs;
     if (ph && phnum > 0)
     {
@@ -52,6 +68,7 @@ void __libc_init_main_tcb(const void *phdrs, u16 phnum)
         u64 *tcb_hdr = (u64 *)(uintptr_t)existing_fs;
         tcb_hdr[0] = (u64)(uintptr_t)existing_fs;
         tcb_hdr[1] = (u64)(uintptr_t)&main_tcb__;
+        tcb_hdr[5] = (u64)__stack_chk_guard;
     }
     else
     {
