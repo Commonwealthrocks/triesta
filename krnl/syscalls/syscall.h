@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -127,6 +127,23 @@
 #define SYS_SYMLINK 128
 #define SYS_READLINK 129
 #define SYS_LSTAT 130
+#define SYS_POSIX_CTRL 131
+#define POSIX_CTRL_CHECK 1
+#define POSIX_CTRL_RELOAD 2
+#define POSIX_CTRL_STATUS 3
+#define POSIX_CTRL_TZ_RELOAD 4
+struct sys_posix_ctrl_res
+{
+    u32 size_;
+    u32 ok_;
+    i32 err_line_;
+    u32 rule_cnt_;
+    u32 enabled_;
+    u32 allow_unpriv_;
+    u32 req_hash_;
+    i32 tz_offset_;
+    char err_msg_[96];
+};
 #define SYS_TIN_HANDLE_CLOSE 160
 #define SYS_TIN_HANDLE_DUP 161
 #define SYS_TIN_HANDLE_INFO 162
