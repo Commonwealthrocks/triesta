@@ -1,0 +1,5 @@
+NAME
+    timeout - run a command with a time limit
+
+SYNOPSIS
+    timeout [-s SIG] [-k DUR] [--preserve-status] DURATION COMMAND [arg...]
