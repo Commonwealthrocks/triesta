@@ -5,6 +5,12 @@ static char glob_lower(char c)
 {
     return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
 }
+static char glob_norm(char c)
+{
+    if (shell_posix_mode__)
+        return c;
+    return glob_lower(c);
+}
 static bool glob__match_class(const char **pat_io, char ch)
 {
     const char *p = *pat_io + 1;
@@ -14,7 +20,7 @@ static bool glob__match_class(const char **pat_io, char ch)
         neg = true;
         p++;
     }
-    char lc = glob_lower(ch);
+    char lc = glob_norm(ch);
     bool matched = false;
     bool first = true;
     while (*p && (*p != ']' || first))
@@ -22,21 +28,21 @@ static bool glob__match_class(const char **pat_io, char ch)
         first = false;
         if (p[1] == '-' && p[2] && p[2] != ']')
         {
-            char lo = glob_lower(p[0]);
-            char hi = glob_lower(p[2]);
+            char lo = glob_norm(p[0]);
+            char hi = glob_norm(p[2]);
             if (lo > hi)
             {
                 char t = lo;
                 lo = hi;
                 hi = t;
             }
-            if (lc >= lo && lc <= hi)
+            if ((u8)lc >= (u8)lo && (u8)lc <= (u8)hi)
                 matched = true;
             p += 3;
         }
         else
         {
-            if (lc == glob_lower(*p))
+            if (lc == glob_norm(*p))
                 matched = true;
             p++;
         }
@@ -106,7 +112,7 @@ bool is_glob_match(const char *pat, const char *str)
                 return false;
             }
         }
-        if (glob_lower(*pat) == glob_lower(*str))
+        if (glob_norm(*pat) == glob_norm(*str))
         {
             pat++;
             str++;
@@ -268,7 +274,7 @@ void shell__expand_globs(const char *input, char *out_buf, int max_out)
     int i = 0;
     while (input[i] && out_pos < max_out - 1)
     {
-        if (input[i] == ' ' || input[i] == '\t')
+        if (input[i] == ' ' || input[i] == '\t' || input[i] == '\n')
         {
             out_buf[out_pos++] = input[i++];
             out_buf[out_pos] = '\0';
@@ -278,17 +284,34 @@ void shell__expand_globs(const char *input, char *out_buf, int max_out)
         {
             char quote = input[i++];
             out_buf[out_pos++] = quote;
-            while (input[i] && input[i] != quote && out_pos < max_out - 2)
+            while (input[i] && input[i] != quote && out_pos < max_out - 3)
+            {
+                if (quote == '"' && input[i] == '\\' && input[i + 1])
+                {
+                    out_buf[out_pos++] = input[i++];
+                    out_buf[out_pos++] = input[i++];
+                    continue;
+                }
                 out_buf[out_pos++] = input[i++];
-            if (input[i] == quote)
+            }
+            if (input[i] == quote && out_pos < max_out - 1)
                 out_buf[out_pos++] = input[i++];
             out_buf[out_pos] = '\0';
             continue;
         }
-        char token[256];
+        char token[1024];
         int t = 0;
-        while (input[i] && input[i] != ' ' && input[i] != '\t' && input[i] != '"' && input[i] != '\'' && t < 255)
+        while (input[i] && input[i] != ' ' && input[i] != '\t' && input[i] != '\n' &&
+               input[i] != '"' && input[i] != '\'' && t < (int)sizeof(token) - 2)
+        {
+            if (input[i] == '\\' && input[i + 1])
+            {
+                token[t++] = input[i++];
+                token[t++] = input[i++];
+                continue;
+            }
             token[t++] = input[i++];
+        }
         token[t] = '\0';
         glob__expand_token(token, out_buf, &out_pos, max_out);
     }
