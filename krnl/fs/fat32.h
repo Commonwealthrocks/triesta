@@ -2,6 +2,7 @@
 // last updated: 06/12/2026
 #pragma once
 #include "types.h"
+#include "core/lock.h"
 struct fat32_bpb
 {
     u8 jmp_[3];
@@ -85,6 +86,7 @@ struct fat32_path_cache_ent
 struct fat32_fs_info
 {
     int drive_;
+    smp_spinlock_t lock_;
     struct fat32_bpb bpb_;
     u32 fat_start_lba_;
     u32 data_start_lba_;
