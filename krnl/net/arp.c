@@ -1,7 +1,8 @@
 // arp.c
-// last updated: 19/11/2026
+// last updated: 22/12/2026
 #include "arp.h"
 #include "net.h"
+#include "core/task.h"
 #include "posix/errno.h"
 #include "drivers/netdev.h"
 #include "dlib/string.h"
@@ -113,6 +114,7 @@ void arp__recv(const void *payload, u16 len)
 }
 int arp__resolve(u32 target_ip, u8 *out_mac)
 {
+    bool was_locked = net__is_locked_by_me();
     irq_flags_t flags;
     net__lock(&flags);
     if (grp_arp_cache__(target_ip, out_mac))
@@ -134,7 +136,9 @@ int arp__resolve(u32 target_ip, u8 *out_mac)
     arp_pending_ip__ = target_ip;
     net__send_eth(bcast_mac, ETH_TYPE_ARP, &req, sizeof(req));
     net__unlock(flags);
-    for (int tries = 0; tries < 2500; tries++)
+    if (was_locked)
+        return -err_again;
+    for (int tries = 0; tries < 250; tries++)
     {
         net__poll();
         net__lock(&flags);
@@ -145,8 +149,13 @@ int arp__resolve(u32 target_ip, u8 *out_mac)
             return 0;
         }
         net__unlock(flags);
-        for (volatile int d = 0; d < 200; d++)
-            __asm__ volatile("pause");
+        if (cur_task)
+            task__yield();
+        else
+        {
+            for (volatile int d = 0; d < 200; d++)
+                __asm__ volatile("pause");
+        }
     }
     net__lock(&flags);
     arp_pending_ip__ = 0;
