@@ -1,5 +1,5 @@
 // elf_security.c
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #include "elf_internal.h"
 #include "dlib/string.h"
 static bool is_elf_prefix(const char *s, const char *prefix)
@@ -17,9 +17,7 @@ bool is_elf_unsafe_env(const char *kv)
         return true;
     if (is_elf_prefix(kv, "LD_"))
         return true;
-    const char *bad[] = {
-        "IFS=", "ENV=", "BASH_ENV=", "TMPDIR=", "GCONV_PATH=",
-        "LOCPATH=", "NLSPATH=", "HOSTALIASES=", "RES_OPTIONS=", 0};
+    const char *bad[] = {"IFS=", "ENV=", "BASH_ENV=", "TMPDIR=", "GCONV_PATH=", "LOCPATH=", "NLSPATH=", "HOSTALIASES=", "RES_OPTIONS=", 0};
     for (int i = 0; bad[i]; i++)
     {
         if (is_elf_prefix(kv, bad[i]))
@@ -102,7 +100,7 @@ void elf__check_setuid_stat(const char *path, const struct stat *st_opt, bool ha
             st = *st_opt;
             is_ok_stat = true;
         }
-        else if (!has_stat && vfs__stat(safe_exec_path, &st) == 0)
+        else if (!has_stat && vfs__stat_abs(safe_exec_path, &st) == 0)
         {
             is_ok_stat = true;
         }
