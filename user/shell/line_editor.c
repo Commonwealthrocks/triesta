@@ -1,11 +1,11 @@
 // line_editor.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "shell.h"
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 static int prev_cursor_row__ = 0;
-static char probe_pushback__[128];
+static char probe_pushback__[512];
 static int probe_pb_head__ = 0;
 static int probe_pb_tail__ = 0;
 void shell__restore_termios(void)
@@ -71,7 +71,7 @@ void shell__probe_winsize(void)
         return;
     const char *query = "\033[s\033[999;999H\033[6n\033[u";
     write(1, query, (usize)strlen(query));
-    char resp[128];
+    char resp[512];
     int rlen = 0;
     bool has_cpr_end = false;
     while (rlen < (int)sizeof(resp) - 1)
@@ -96,7 +96,7 @@ void shell__probe_winsize(void)
     tcsetattr(0, TCSANOW, &orig_term);
     int best_rows = 0;
     int best_cols = 0;
-    u8 is_cpr_byte[128];
+    u8 is_cpr_byte[512];
     memset(is_cpr_byte, 0, sizeof(is_cpr_byte));
     // prefer latest CPR reply so serial terminal wins after VGA probe
     for (int i = 0; i + 4 < rlen; i++)
@@ -280,6 +280,7 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
     int len = 0;
     int cursor = 0;
     int cur_hist_idx = shell_history_cnt__;
+    bool is_pasting = false;
     prev_cursor_row__ = 0;
     ac__reset();
     struct termios orig_term;
@@ -468,9 +469,13 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
                         cursor = len;
                         shell__redraw_line(out_buf, len, cursor, cwd_buf);
                     }
-                    else if (strcmp(params, "200") == 0 || strcmp(params, "201") == 0)
+                    else if (strcmp(params, "200") == 0)
                     {
-                        // ignore bracketed paste delimiters
+                        is_pasting = true;
+                    }
+                    else if (strcmp(params, "201") == 0)
+                    {
+                        is_pasting = false;
                     }
                 }
                 else if (term == 'Z')
@@ -482,6 +487,30 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
         }
         if (c == '\t')
         {
+            if (is_pasting)
+            {
+                if (len < max_len - 1)
+                {
+                    if (cursor == len)
+                    {
+                        out_buf[len++] = ' ';
+                        cursor++;
+                        out_buf[len] = '\0';
+                        write(1, " ", 1);
+                    }
+                    else
+                    {
+                        for (int i = len; i > cursor; i--)
+                            out_buf[i] = out_buf[i - 1];
+                        out_buf[cursor] = ' ';
+                        len++;
+                        cursor++;
+                        out_buf[len] = '\0';
+                        shell__redraw_line(out_buf, len, cursor, cwd_buf);
+                    }
+                }
+                continue;
+            }
             ac__handle(out_buf, &len, &cursor, max_len, false, cwd_buf);
             continue;
         }
