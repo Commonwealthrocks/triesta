@@ -1,5 +1,5 @@
 // task.h
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -112,6 +112,7 @@ struct task
     bool is_stopped_;
     int stop_sig_;
     bool stop_reported_;
+    bool is_cont_pending_;
     bool is_auto_reap_;
     u64 last_syscall_num_;
     bool syscall_restartable_;
@@ -152,6 +153,8 @@ void task__sleep(u32 ms);
 void sched__arm_sleep_tick(u64 wake_tick);
 void task__yield(void);
 void task__unblock_all(void);
+// locked: caller holds global_task_lock__ ->
+void task__unblock_all_locked__(void);
 void task__unlink_locked(struct task *t);
 void rm_task_unlinked(struct task *t);
 void rm_task(struct task *t);
