@@ -1,5 +1,5 @@
 // elf_security.c
-// last updated: 21/11/2026
+// last updated: 25/11/2026
 #include "elf_internal.h"
 #include "core/serial.h"
 #include "crypto/random.h"
@@ -58,7 +58,7 @@ static bool can_elf_honor_setuid(const struct task *cred, const char *safe_exec_
         return false;
     return true;
 }
-void elf__check_setuid(const char *path, const struct task *cred, int *out_euid, int *out_suid, bool *out_secure)
+void elf__check_setuid_stat(const char *path, const struct stat *st_opt, bool has_stat, const struct task *cred, int *out_euid, int *out_suid, bool *out_secure)
 {
     int uid = cred ? cred->uid_ : 0;
     int euid = cred ? cred->euid_ : 0;
@@ -67,8 +67,17 @@ void elf__check_setuid(const char *path, const struct task *cred, int *out_euid,
     const char *cur_cwd = vfs__fetch_cur_cwd();
     vfs__norm_task_path(path, (cur_cwd && cur_cwd[0]) ? cur_cwd : "/", safe_exec_path, (int)sizeof(safe_exec_path));
     struct stat st;
-    if (vfs__stat(safe_exec_path, &st) == 0 &&
-        can_elf_honor_setuid(cred, safe_exec_path, &st))
+    bool ok_stat = false;
+    if (has_stat && st_opt)
+    {
+        st = *st_opt;
+        ok_stat = true;
+    }
+    else if (!has_stat && vfs__stat(safe_exec_path, &st) == 0)
+    {
+        ok_stat = true;
+    }
+    if (ok_stat && can_elf_honor_setuid(cred, safe_exec_path, &st))
     {
         euid = (int)st.uid_;
         suid = (int)st.uid_;
@@ -617,7 +626,7 @@ static bool oz_verify_sha256(const char *safe_exec_path, const struct stat *bst,
     }
     return oz_hash_eq(digest, expected);
 }
-void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const char *path)
+void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, const char *path, const struct stat *st_opt, bool has_stat)
 {
     if (cred_src && t != cred_src)
     {
@@ -666,8 +675,17 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
     const char *cur_cwd = vfs__fetch_cur_cwd();
     vfs__norm_task_path(path, (cur_cwd && cur_cwd[0]) ? cur_cwd : "/", safe_exec_path, (int)sizeof(safe_exec_path));
     struct stat st;
-    if (vfs__stat(safe_exec_path, &st) == 0 &&
-        can_elf_honor_setuid(t, safe_exec_path, &st))
+    bool ok_stat = false;
+    if (has_stat && st_opt)
+    {
+        st = *st_opt;
+        ok_stat = true;
+    }
+    else if (!has_stat && vfs__stat(safe_exec_path, &st) == 0)
+    {
+        ok_stat = true;
+    }
+    if (ok_stat && can_elf_honor_setuid(t, safe_exec_path, &st))
     {
         t->euid_ = (int)st.uid_;
         t->suid_ = (int)st.uid_;
@@ -738,8 +756,7 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
                 hash_ok = false;
             if (match.has_hash_ && !hash_ok)
             {
-                // Pin mismatch indicates a tampered /System/ binary: deny POSIX and zero all pledges.
-                serial__puts("\nsecurity: omission_zone sha256 mismatch for ");
+                serial__puts("\nsecurity: omission_zone SHA-256 mismatch for ");
                 serial__puts(safe_exec_path);
                 serial__puts("\n");
                 is_allowed = false;
