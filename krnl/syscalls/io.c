@@ -1,9 +1,10 @@
 // io.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
+#include "posix/signal.h"
 #include "posix/termios.h"
 #include "security/sandbox.h"
 #include "fs/vfs.h"
@@ -181,7 +182,11 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
             return total > 0 ? (u64)total : (u64)-err_fault;
         int res = vfs__write(fd, kbuf, chunk);
         if (res < 0)
+        {
+            if (res == -err_pipe && total == 0 && cur_task && cur_task->is_ring3_)
+                task__send_sig(cur_task, SIGPIPE);
             return total > 0 ? (u64)total : (u64)res;
+        }
         total += res;
         if (res < chunk)
             break;
