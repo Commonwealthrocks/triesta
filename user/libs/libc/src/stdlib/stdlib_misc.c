@@ -1,5 +1,5 @@
 // stdlib_misc.c
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -164,7 +164,7 @@ char *realpath(const char *path, char *resolved_path)
         errno = ENOENT;
         return 0;
     }
-    char work[1024];
+    char work[4096];
     usize wpos = 0;
     const char *p = path;
     int dpfx_len = 0;
@@ -202,7 +202,7 @@ char *realpath(const char *path, char *resolved_path)
     }
     else if (p[0] == '\\')
     {
-        char cwd[1024];
+        char cwd[4096];
         if (getcwd(cwd, sizeof(cwd)) && strncmp(cwd, "/System/Drives/", 15) == 0)
         {
             const char *d = cwd + 15;
@@ -225,7 +225,7 @@ char *realpath(const char *path, char *resolved_path)
     }
     else if (p[0] != '/')
     {
-        char cwd[1024];
+        char cwd[4096];
         if (!getcwd(cwd, sizeof(cwd)))
             return 0;
         const char *c = cwd;
@@ -262,8 +262,8 @@ char *realpath(const char *path, char *resolved_path)
         return 0;
     }
     work[wpos] = '\0';
-    char out[1024];
-    for (int hops = 0; hops < 16; hops++)
+    char out[4096];
+    for (int hops = 0; hops < 40; hops++)
     {
         usize olen = 0;
         out[0] = '/';
@@ -318,12 +318,12 @@ char *realpath(const char *path, char *resolved_path)
                 return 0;
             if (S_ISLNK(st.st_mode))
             {
-                char target[1024];
+                char target[4096];
                 ssize_t rl = readlink(out, target, sizeof(target) - 1);
                 if (rl < 0)
                     return 0;
                 target[rl] = '\0';
-                char next_work[1024];
+                char next_work[4096];
                 usize npos = 0;
                 if (target[0] == '/')
                 {
