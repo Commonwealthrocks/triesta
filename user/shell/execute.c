@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 02/12/2026
+// last updated: 03/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -54,7 +54,7 @@ int shell__split_argv(const char *input, char *out_storage, usize storage_sz, ch
     const char *p = input ? input : "";
     while (*p && argc < max_args - 1)
     {
-        while (*p == ' ' || *p == '\t' || *p == '\n')
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == SHELL_CTL_DELIM)
             p++;
         if (!*p)
             break;
@@ -62,9 +62,17 @@ int shell__split_argv(const char *input, char *out_storage, usize storage_sz, ch
         char q = 0;
         while (*p)
         {
+            if (*p == SHELL_CTL_ESC && p[1])
+            {
+                p++;
+                if (spos + 1 < storage_sz)
+                    out_storage[spos++] = *p;
+                p++;
+                continue;
+            }
             if (q == 0)
             {
-                if (*p == ' ' || *p == '\t' || *p == '\n')
+                if (*p == ' ' || *p == '\t' || *p == '\n' || *p == SHELL_CTL_DELIM)
                     break;
                 if (*p == '"' || *p == '\'')
                 {
@@ -602,12 +610,14 @@ int shell__exec_one_ex(char *input, bool is_bg)
     char *cmd_expanded = (char *)malloc(SHELL_LINE_MAX);
     char *var_expanded = (char *)malloc(SHELL_LINE_MAX);
     char *expanded = (char *)malloc(SHELL_LINE_MAX);
-    if (!aliased || !cmd_expanded || !var_expanded || !expanded)
+    char *env_val = (char *)malloc(SHELL_LINE_MAX);
+    if (!aliased || !cmd_expanded || !var_expanded || !expanded || !env_val)
     {
         free(aliased);
         free(cmd_expanded);
         free(var_expanded);
         free(expanded);
+        free(env_val);
         return 1;
     }
     snprintf(aliased, SHELL_LINE_MAX, "%s", input);
@@ -621,49 +631,49 @@ int shell__exec_one_ex(char *input, bool is_bg)
         free(cmd_expanded);
         free(var_expanded);
         free(expanded);
+        free(env_val);
         return 0;
     }
     struct saved_env
     {
-        char name_[64];
+        char name_[SHELL_VARNAME_MAX];
         char *old_val_;
-        bool had_old_;
+        bool has_old_;
     };
     struct saved_env saved[16];
     int nsaved = 0;
     enum cmd_path_divisor saved_div = shell_path_div__;
     enum cmd_path_display saved_disp = shell_path_disp__;
-    bool policy_touched = false;
-    bool policy_err = false;
-    char ename[64];
-    char eval[2048];
+    bool is_policy_touched = false;
+    bool has_policy_err = false;
+    char ename[SHELL_VARNAME_MAX];
     has_shell_cmdsub__ = false;
     shell_cmdsub_rc__ = 0;
-    while (nsaved < 16 && exec__parse_raw_env_prefix(&raw_p, ename, sizeof(ename), eval, sizeof(eval)) == 0)
+    while (nsaved < 16 && exec__parse_raw_env_prefix(&raw_p, ename, sizeof(ename), env_val, SHELL_LINE_MAX) == 0)
     {
         snprintf(saved[nsaved].name_, sizeof(saved[nsaved].name_), "%s", ename);
         const char *prev = getenv(ename);
-        saved[nsaved].had_old_ = (prev != NULL);
+        saved[nsaved].has_old_ = (prev != NULL);
         saved[nsaved].old_val_ = prev ? strdup(prev) : NULL;
-        bool handled = false;
-        bool ok = shell__apply_policy_var(ename, eval, &handled);
-        if (handled)
+        bool is_handled = false;
+        bool is_ok = shell__apply_policy_var(ename, env_val, &is_handled);
+        if (is_handled)
         {
-            policy_touched = true;
-            if (!ok)
-                policy_err = true;
+            is_policy_touched = true;
+            if (!is_ok)
+                has_policy_err = true;
         }
         else if (shell__is_readonly(ename))
         {
             fprintf(stderr, "sh: %s: is read only\n", ename);
-            policy_err = true;
+            has_policy_err = true;
         }
         else
-            setenv(ename, eval, 1);
+            setenv(ename, env_val, 1);
         nsaved++;
     }
-    int rc = policy_err ? 1 : (has_shell_cmdsub__ ? shell_cmdsub_rc__ : 0);
-    if (*raw_p != '\0' && !policy_err)
+    int rc = has_policy_err ? 1 : (has_shell_cmdsub__ ? shell_cmdsub_rc__ : 0);
+    if (*raw_p != '\0' && !has_policy_err)
     {
         shell__expand_cmdsub(raw_p, cmd_expanded, SHELL_LINE_MAX);
         shell__expand_vars(cmd_expanded, var_expanded, SHELL_LINE_MAX);
@@ -674,13 +684,13 @@ int shell__exec_one_ex(char *input, bool is_bg)
         rc = (*p != '\0') ? exec__dispatch_expanded(p, is_bg) : 0;
         for (int s = nsaved - 1; s >= 0; s--)
         {
-            if (saved[s].had_old_ && saved[s].old_val_)
+            if (saved[s].has_old_ && saved[s].old_val_)
                 setenv(saved[s].name_, saved[s].old_val_, 1);
             else
                 unsetenv(saved[s].name_);
             free(saved[s].old_val_);
         }
-        if (policy_touched)
+        if (is_policy_touched)
         {
             shell_path_div__ = saved_div;
             shell_path_disp__ = saved_disp;
@@ -689,7 +699,7 @@ int shell__exec_one_ex(char *input, bool is_bg)
     }
     else
     {
-        if (policy_err && policy_touched)
+        if (has_policy_err && is_policy_touched)
         {
             shell_path_div__ = saved_div;
             shell_path_disp__ = saved_disp;
@@ -702,6 +712,7 @@ int shell__exec_one_ex(char *input, bool is_bg)
     free(cmd_expanded);
     free(var_expanded);
     free(expanded);
+    free(env_val);
     return rc;
 }
 
