@@ -1,6 +1,7 @@
 // glob.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
+#include <dirent.h>
 static char glob_lower(char c)
 {
     return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
@@ -202,25 +203,35 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
         if (is_shell_path_sep(token[i]))
             last_slash = i;
     }
-    char dir_path[256];
-    char pattern[256];
-    char prefix[256];
+    char *dir_path = (char *)malloc(PATH_MAX);
+    char *pattern = (char *)malloc(PATH_MAX);
+    char *prefix = (char *)malloc(PATH_MAX);
+    char *full = (char *)malloc(PATH_MAX);
+    if (!dir_path || !pattern || !prefix || !full)
+    {
+        free(dir_path);
+        free(pattern);
+        free(prefix);
+        free(full);
+        glob__append_str(out_buf, out_pos, max_out, token);
+        return;
+    }
     if (last_slash == -1)
     {
         usize dlen = 0;
-        if (is_glob_drive_prefix(token, &dlen))
+        if (is_glob_drive_prefix(token, &dlen) && dlen + 2 < PATH_MAX)
         {
             memcpy(dir_path, token, dlen);
             dir_path[dlen] = '/';
             dir_path[dlen + 1] = '\0';
             memcpy(prefix, token, dlen);
             prefix[dlen] = '\0';
-            strcpy(pattern, token + dlen);
+            snprintf(pattern, PATH_MAX, "%s", token + dlen);
         }
         else
         {
-            strcpy(dir_path, ".");
-            strcpy(pattern, token);
+            snprintf(dir_path, PATH_MAX, ".");
+            snprintf(pattern, PATH_MAX, "%s", token);
             prefix[0] = '\0';
         }
     }
@@ -235,39 +246,35 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
         }
         else if (last_slash > 0 && token[last_slash - 1] == ':')
         {
-            for (int i = 0; i <= last_slash; i++)
-            {
-                dir_path[i] = token[i];
-                prefix[i] = token[i];
-            }
-            dir_path[last_slash + 1] = '\0';
-            prefix[last_slash + 1] = '\0';
+            int cpy = (last_slash + 1 < PATH_MAX) ? (last_slash + 1) : (PATH_MAX - 1);
+            memcpy(dir_path, token, (usize)cpy);
+            dir_path[cpy] = '\0';
+            memcpy(prefix, token, (usize)cpy);
+            prefix[cpy] = '\0';
         }
         else
         {
-            for (int i = 0; i < last_slash; i++)
-                dir_path[i] = token[i];
-            dir_path[last_slash] = '\0';
-            for (int i = 0; i <= last_slash; i++)
-                prefix[i] = token[i];
-            prefix[last_slash + 1] = '\0';
+            int dcpy = (last_slash < PATH_MAX) ? last_slash : (PATH_MAX - 1);
+            memcpy(dir_path, token, (usize)dcpy);
+            dir_path[dcpy] = '\0';
+            int pcpy = (last_slash + 1 < PATH_MAX) ? (last_slash + 1) : (PATH_MAX - 1);
+            memcpy(prefix, token, (usize)pcpy);
+            prefix[pcpy] = '\0';
         }
-        strcpy(pattern, token + last_slash + 1);
+        snprintf(pattern, PATH_MAX, "%s", token + last_slash + 1);
     }
-    struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
-    int count = entries ? triesta_readdir(dir_path, entries, 1024) : -1;
+    DIR *d = opendir(dir_path);
     int matches = 0;
-    if (count > 0)
+    if (d)
     {
-        for (int i = 0; i < count; i++)
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL)
         {
-            if (is_entry_glob_match(pattern, entries[i].name))
+            if (is_entry_glob_match(pattern, de->d_name))
             {
                 if (matches > 0)
                     glob__append_str(out_buf, out_pos, max_out, " ");
-                char full[256];
-                snprintf(full, sizeof(full), "%s%s", prefix,
-                         entries[i].name);
+                snprintf(full, PATH_MAX, "%s%s", prefix, de->d_name);
                 if (strchr(full, ' '))
                 {
                     glob__append_str(out_buf, out_pos, max_out, "\"");
@@ -281,8 +288,12 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
                 matches++;
             }
         }
+        closedir(d);
     }
-    free(entries);
+    free(dir_path);
+    free(pattern);
+    free(prefix);
+    free(full);
     if (matches == 0)
         glob__append_str(out_buf, out_pos, max_out, token);
 }
