@@ -1,7 +1,8 @@
 // execute.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "shell.h"
 #include <errno.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 int shell__exec_script(const char *path)
@@ -117,6 +118,12 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     {
         argv[0] = (char *)path;
         argv[1] = NULL;
+    }
+    if (!is_bg && isatty(0) && isatty(1))
+    {
+        struct pollfd pre = {0, POLLIN, 0};
+        if (poll(&pre, 1, 0) == 0)
+            shell__probe_winsize();
     }
     int pid = fork();
     if (pid < 0)
