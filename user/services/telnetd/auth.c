@@ -1,9 +1,11 @@
 // auth.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "telnetd.h"
 #include <crypto/argon2id.h>
 #include <ini.h>
 #define USERS_CONF "/System/Configuration/users.ini"
+static const char dummy_hash__[] =
+    "$argon2id$v=19$m=16384,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 int telnet__auth(int sock, char *out_username, int max_len, int *out_uid)
 {
     if (!out_username || max_len <= 1 || !out_uid)
@@ -20,28 +22,9 @@ int telnet__auth(int sock, char *out_username, int max_len, int *out_uid)
         return -err_inval;
     int uid = ini_get_int(USERS_CONF, user, "uid", -1, 0, 65535);
     bool is_nologin = ini_get_bool(USERS_CONF, user, "nologin", 0) != 0;
-    if (uid < 0 || uid == 0 || strcmp(user, "root") == 0)
-    {
-        // reject unknown accounts and direct remote root logins
-        sleep(200);
-        telnet__send_str(sock, "Login incorrect.\r\n");
-        return -err_acces;
-    }
-    if (is_nologin)
-    {
-        sleep(200);
-        telnet__send_str(sock, "This account is currently not available.\r\n");
-        return -err_acces;
-    }
     char stored_hash[160] = {0};
     ini_get_string(USERS_CONF, user, "password", stored_hash, sizeof(stored_hash), "");
-    if (stored_hash[0] == '\0')
-    {
-        // refuse passwordless remote login
-        sleep(200);
-        telnet__send_str(sock, "Login incorrect.\r\n");
-        return -err_acces;
-    }
+    bool can_auth = (uid > 0 && strcmp(user, "root") != 0 && !is_nologin && stored_hash[0] != '\0');
     telnet__send_str(sock, "Password: ");
     if (telnet__read_line(sock, pass, sizeof(pass), false) < 0)
     {
@@ -52,10 +35,11 @@ int telnet__auth(int sock, char *out_username, int max_len, int *out_uid)
     int plen = (int)strlen(pass);
     while (plen > 0 && (pass[plen - 1] == '\r' || pass[plen - 1] == '\n'))
         pass[--plen] = '\0';
-    bool is_ok = (argon2id_verify_encoded(pass, stored_hash) == 0);
+    const char *target_hash = can_auth ? stored_hash : dummy_hash__;
+    bool is_ok = (argon2id_verify_encoded(pass, target_hash) == 0);
     explicit_bzero(pass, sizeof(pass));
     explicit_bzero(stored_hash, sizeof(stored_hash));
-    if (!is_ok)
+    if (!can_auth || !is_ok)
     {
         sleep(200);
         telnet__send_str(sock, "Login incorrect.\r\n");
