@@ -1,5 +1,5 @@
 // sock_core.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -131,8 +131,9 @@ int sock__send_core(struct vfs_node *node, const u8 *kbuf, int count, int msg_fl
             ks->is_bound_ = true;
             ks->local_port_ = udp__sock_fetch_port(b);
         }
-        int chunk = count > 1472 ? 1472 : count;
-        return (int)udp__sys_send(tip, tport, ks->local_port_, kbuf, (u16)chunk);
+        if (count > 1472)
+            return -err_msgsize;
+        return (int)udp__sys_send(tip, tport, ks->local_port_, kbuf, (u16)count);
     }
     return -err_opnotsupp;
 }
@@ -227,14 +228,21 @@ int sock__alloc_fd(struct krnl_socket *ks, int sock_type_flags, int *out_fd)
 }
 struct krnl_socket *sock__fetch_by_fd(int fd, struct vfs_node **out_node)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (!fds || fd < 0 || fd >= MAX_FD || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
         return 0;
-    if (!fds[fd]->is_socket_ || !fds[fd]->ptr_)
+    if (!node->is_socket_ || !node->ptr_)
+    {
+        vfs__rel_node(node);
         return 0;
-    if (out_node)
-        *out_node = fds[fd];
-    return (struct krnl_socket *)fds[fd]->ptr_;
+    }
+    if (!out_node)
+    {
+        vfs__rel_node(node);
+        return 0;
+    }
+    *out_node = node;
+    return (struct krnl_socket *)node->ptr_;
 }
 int sock__poll_events(struct vfs_node *node, i16 requested_events)
 {
@@ -433,40 +441,54 @@ u64 sys_recvmsg_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_recvmsg_args kargs;
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (!fds || kargs.fd_ < 0 || kargs.fd_ >= MAX_FD || !fds[kargs.fd_] || !fds[kargs.fd_]->is_socket_)
-        return (u64)-err_notsock;
-    struct krnl_socket *ks = (struct krnl_socket *)fds[kargs.fd_]->ptr_;
-    if (!ks)
+    struct vfs_node *snode = 0;
+    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &snode);
+    if (!ks || !snode)
         return (u64)-err_notsock;
     int max_fds = kargs.max_fds_;
     if (max_fds < 0)
+    {
+        vfs__rel_node(snode);
         return (u64)-err_inval;
+    }
     if (max_fds > UNIX_MAX_PASS_FDS)
         max_fds = UNIX_MAX_PASS_FDS;
     if (kargs.len_ == 0)
+    {
+        vfs__rel_node(snode);
         return 0;
+    }
     if (kargs.len_ > 65535ULL)
         kargs.len_ = 65535ULL;
     if (!kargs.buf_)
+    {
+        vfs__rel_node(snode);
         return (u64)-err_fault;
+    }
     if (max_fds > 0 && (!kargs.recv_fds_ || !kargs.num_fds_out_))
+    {
+        vfs__rel_node(snode);
         return (u64)-err_fault;
+    }
     u8 *kbuf = (u8 *)malloc_kern(kargs.len_);
     if (!kbuf)
+    {
+        vfs__rel_node(snode);
         return (u64)-err_nomem;
+    }
     struct vfs_node *got_nodes[UNIX_MAX_PASS_FDS];
     memset(got_nodes, 0, sizeof(got_nodes));
     int got_cnt = 0;
     int res;
     if (ks->domain_ == KRNL_AF_UNIX)
     {
-        bool is_nonblock = (fds[kargs.fd_]->flags_ & O_NONBLOCK) || (kargs.flags_ & KRNL_MSG_DONTWAIT);
+        bool is_nonblock = (snode->flags_ & O_NONBLOCK) || (kargs.flags_ & KRNL_MSG_DONTWAIT);
         bool is_peek = (kargs.flags_ & KRNL_MSG_PEEK) != 0;
         res = unix__read(ks, kbuf, (int)kargs.len_, is_nonblock, is_peek, got_nodes, max_fds, &got_cnt);
     }
     else
-        res = sock__recv_core(fds[kargs.fd_], kbuf, (int)kargs.len_, kargs.flags_, 0, 0);
+        res = sock__recv_core(snode, kbuf, (int)kargs.len_, kargs.flags_, 0, 0);
+    vfs__rel_node(snode);
     if (res > 0 && uaccess__to_user(kargs.buf_, kbuf, (u64)res) != 0)
     {
         mfree_kern(kbuf);
@@ -511,14 +533,17 @@ u64 sys_shutdown_handler(u64 arg1, u64 arg2, u64 arg3)
     int how = (int)arg2;
     if (how < 0 || how > 2)
         return (u64)-err_inval;
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, 0);
-    if (!ks)
+    struct vfs_node *node = 0;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
+    if (!ks || !node)
         return (u64)-err_notsock;
+    u64 rc = 0;
     if (ks->domain_ == KRNL_AF_UNIX && ks->unix_pair_)
-        return (u64)unix__shutdown(ks, how);
-    if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM && ks->net_idx_ >= 0)
-        return (u64)tcp__sock_shutdown(ks->net_idx_, how);
-    return 0;
+        rc = (u64)unix__shutdown(ks, how);
+    else if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM && ks->net_idx_ >= 0)
+        rc = (u64)tcp__sock_shutdown(ks->net_idx_, how);
+    vfs__rel_node(node);
+    return rc;
 }
 u64 sys_setsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -527,35 +552,31 @@ u64 sys_setsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_sockopt_args kargs;
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, 0);
-    if (!ks)
+    struct vfs_node *node = 0;
+    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &node);
+    if (!ks || !node)
         return (u64)-err_notsock;
     int val = 0;
     if (kargs.optval_ && kargs.optlen_ >= sizeof(int))
     {
         if (uaccess__from_user(&val, kargs.optval_, sizeof(int)) != 0)
+        {
+            vfs__rel_node(node);
             return (u64)-err_fault;
+        }
     }
     if (kargs.level_ == KRNL_SOL_SOCKET)
     {
         if (kargs.optname_ == KRNL_SO_REUSEADDR || kargs.optname_ == KRNL_SO_REUSEPORT)
-        {
             ks->is_reuseaddr_ = (val != 0);
-            return 0;
-        }
-        if (kargs.optname_ == KRNL_SO_KEEPALIVE)
-        {
+        else if (kargs.optname_ == KRNL_SO_KEEPALIVE)
             ks->is_keepalive_ = (val != 0);
-            return 0;
-        }
-        if (kargs.optname_ == KRNL_SO_SNDBUF || kargs.optname_ == KRNL_SO_RCVBUF || kargs.optname_ == KRNL_SO_RCVTIMEO || kargs.optname_ == KRNL_SO_SNDTIMEO || kargs.optname_ == KRNL_SO_BROADCAST)
-            return 0;
     }
     else if (kargs.level_ == KRNL_IPPROTO_TCP && kargs.optname_ == KRNL_TCP_NODELAY)
     {
         ks->is_nodelay_ = (val != 0);
-        return 0;
     }
+    vfs__rel_node(node);
     return 0;
 }
 u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -565,24 +586,42 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_sockopt_args kargs;
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, 0);
-    if (!ks)
+    struct vfs_node *node = 0;
+    struct krnl_socket *ks = sock__fetch_by_fd(kargs.fd_, &node);
+    if (!ks || !node)
         return (u64)-err_notsock;
     if (!kargs.optval_ || !kargs.optlen_ptr_)
+    {
+        vfs__rel_node(node);
         return (u64)-err_fault;
+    }
     u32 ulen = 0;
     if (uaccess__from_user(&ulen, kargs.optlen_ptr_, sizeof(u32)) != 0)
+    {
+        vfs__rel_node(node);
         return (u64)-err_fault;
+    }
     int val = 0;
     if (kargs.level_ == KRNL_SOL_SOCKET)
     {
         if (kargs.optname_ == KRNL_SO_PEERCRED)
         {
             if (ks->domain_ != KRNL_AF_UNIX || !ks->unix_pair_)
+            {
+                vfs__rel_node(node);
                 return (u64)-err_opnotsupp;
+            }
             if (ulen < sizeof(struct krnl_ucred))
+            {
+                vfs__rel_node(node);
                 return (u64)-err_inval;
-            struct krnl_ucred uc = ks->unix_pair_->cred_[1 - ks->unix_side_];
+            }
+            struct unix_pair *pair = ks->unix_pair_;
+            irq_flags_t pflags;
+            spin_lock_irqsave(&pair->lock__, &pflags);
+            struct krnl_ucred uc = pair->cred_[1 - ks->unix_side_];
+            spin_unlock_irqrestore(&pair->lock__, pflags);
+            vfs__rel_node(node);
             if (uaccess__to_user(kargs.optval_, &uc, sizeof(uc)) != 0)
                 return (u64)-err_fault;
             u32 outl = (u32)sizeof(uc);
@@ -623,6 +662,7 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     else if (kargs.level_ == KRNL_IPPROTO_TCP && kargs.optname_ == KRNL_TCP_NODELAY)
         val = ks->is_nodelay_ ? 1 : 0;
+    vfs__rel_node(node);
     if (ulen >= sizeof(int))
     {
         if (uaccess__to_user(kargs.optval_, &val, sizeof(int)) != 0)
@@ -634,16 +674,24 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
 }
 static u64 sock_addr_query(int fd, void *user_addr, u32 *user_len, bool is_peer)
 {
-    struct krnl_socket *ks = sock__fetch_by_fd(fd, 0);
-    if (!ks)
+    struct vfs_node *node = 0;
+    struct krnl_socket *ks = sock__fetch_by_fd(fd, &node);
+    if (!ks || !node)
         return (u64)-err_notsock;
     if (!user_addr || !user_len)
+    {
+        vfs__rel_node(node);
         return (u64)-err_fault;
+    }
     u32 ulen = 0;
     if (uaccess__from_user(&ulen, user_len, sizeof(u32)) != 0)
+    {
+        vfs__rel_node(node);
         return (u64)-err_fault;
+    }
     if (ks->domain_ == KRNL_AF_UNIX)
     {
+        vfs__rel_node(node);
         u16 fam = KRNL_AF_UNIX;
         u32 to_copy = ulen < 2 ? ulen : 2;
         if (to_copy > 0 && uaccess__to_user(user_addr, &fam, to_copy) != 0)
@@ -658,12 +706,18 @@ static u64 sock_addr_query(int fd, void *user_addr, u32 *user_len, bool is_peer)
     {
         int r = tcp__sock_fetch_addr(ks->net_idx_, is_peer, &ip, &port);
         if (r < 0)
+        {
+            vfs__rel_node(node);
             return (u64)r;
+        }
     }
     else if (is_peer)
     {
         if (!ks->is_connected_)
+        {
+            vfs__rel_node(node);
             return (u64)-err_notconn;
+        }
         ip = ks->remote_ip_;
         port = ks->remote_port_;
     }
@@ -672,6 +726,7 @@ static u64 sock_addr_query(int fd, void *user_addr, u32 *user_len, bool is_peer)
         ip = ks->is_bound_ ? ks->local_ip_ : net__fetch_ip();
         port = ks->local_port_;
     }
+    vfs__rel_node(node);
     struct krnl_sockaddr_in sin;
     memset(&sin, 0, sizeof(sin));
     sin.sin_family_ = KRNL_AF_INET;
