@@ -1,5 +1,5 @@
 // statvfs.c
-// last updated: 06/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,10 +63,12 @@ int statvfs(const char *path, struct statvfs *buf)
     si.size_ = sizeof(si);
     if (tin_raw_call1(SYS_TIN_STARTINFO, (i64)&si) != 0 || si.slots_[4] == 0)
         return 0;
-    char abs_p[512];
-    const char *rp = realpath(path, abs_p);
+    char *rp = realpath(path, NULL);
     if (!rp || rp[0] != '/')
+    {
+        free(rp);
         return -1;
+    }
     u32 h = 0;
     struct sv_open_req oreq;
     oreq.size_ = sizeof(oreq);
@@ -78,6 +80,7 @@ int statvfs(const char *path, struct statvfs *buf)
     oreq.mode_ = 0;
     oreq.out_h_ = &h;
     i64 orc = tin_raw_call1(SYS_TIN_FS_OPEN, (i64)&oreq);
+    free(rp);
     if (orc < 0 || h == 0)
     {
         if (orc < 0)
@@ -123,7 +126,7 @@ int fstatvfs(int fd, struct statvfs *buf)
     struct stat st;
     if (fstat(fd, &st) != 0)
         return -1;
-    char pbuf[512];
+    char pbuf[4096];
     if (__fd_fetch_path(fd, pbuf, sizeof(pbuf)))
     {
         if (statvfs(pbuf, buf) == 0)
