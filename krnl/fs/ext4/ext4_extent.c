@@ -1,5 +1,5 @@
 // ext4_extent.c
-// last updated: 16/12/2026
+// last updated: 21/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -49,7 +49,7 @@ static bool is_valid_ext_hdr(const struct ext4_fs_info *fs, const struct ext4_ex
     if (eh->eh_depth_ > 5U || eh->eh_depth_ != exp_depth)
         return false;
     u16 cap = is_root ? 4U : ext_blk_max_entries(fs);
-    if (eh->eh_max_ == 0 || eh->eh_max_ > cap)
+    if (eh->eh_max_ < 2U || eh->eh_max_ > cap)
         return false;
     if (eh->eh_entries_ > eh->eh_max_)
         return false;
@@ -633,12 +633,18 @@ static int ext_insert_leaf_extent_ex(struct ext4_fs_info *fs, u32 ino, struct ex
             return -err_nospc;
         }
         u8 *rbuf = (u8 *)malloc_kern(fs->blk_sz_);
-        if (!rbuf)
+        u8 *orig_leaf = (u8 *)malloc_kern(fs->blk_sz_);
+        if (!rbuf || !orig_leaf)
         {
+            if (rbuf)
+                mfree_kern(rbuf);
+            if (orig_leaf)
+                mfree_kern(orig_leaf);
             ext4__free_blk(fs, split_blk);
             free_ext_path(path, depth);
             return -err_nomem;
         }
+        memcpy(orig_leaf, path[depth].buf_, fs->blk_sz_);
         memset(rbuf, 0, fs->blk_sz_);
         u16 total = eh->eh_entries_;
         u16 mid = total / 2U;
@@ -671,9 +677,10 @@ static int ext_insert_leaf_extent_ex(struct ext4_fs_info *fs, u32 ino, struct ex
         }
         ext4__extent_blk_csum_set(fs, ino, in->i_generation_, path[depth].buf_);
         ext4__extent_blk_csum_set(fs, ino, in->i_generation_, rbuf);
-        if (ext4__write_blk(fs, path[depth].pblk_, path[depth].buf_) != 0 ||
-            ext4__write_blk(fs, split_blk, rbuf) != 0)
+        if (ext4__write_blk(fs, split_blk, rbuf) != 0 || ext4__write_blk(fs, path[depth].pblk_, path[depth].buf_) != 0)
         {
+            ext4__write_blk(fs, path[depth].pblk_, orig_leaf);
+            mfree_kern(orig_leaf);
             mfree_kern(rbuf);
             ext4__free_blk(fs, split_blk);
             free_ext_path(path, depth);
@@ -684,12 +691,20 @@ static int ext_insert_leaf_extent_ex(struct ext4_fs_info *fs, u32 ino, struct ex
         mfree_kern(rbuf);
         ext4__inode_add_blocks(fs, in, 1);
         int urc = ext_insert_idx_up(fs, ino, in, path, depth - 1, &rkey, &rblk, pref_grp);
-        free_ext_path(path, depth);
         if (urc == -err_again)
         {
             int gr = ext_grow_root(fs, ino, in, pref_grp);
             if (gr != 0)
+            {
+                ext4__write_blk(fs, path[depth].pblk_, orig_leaf);
+                mfree_kern(orig_leaf);
+                ext4__free_blk(fs, split_blk);
+                ext4__inode_add_blocks(fs, in, -1);
+                free_ext_path(path, depth);
                 return gr;
+            }
+            mfree_kern(orig_leaf);
+            free_ext_path(path, depth);
             struct ext4_extent_header *nr = (struct ext4_extent_header *)in->i_block_;
             struct ext4_extent_idx *ni = (struct ext4_extent_idx *)(nr + 1);
             u16 ip = 0;
@@ -703,6 +718,14 @@ static int ext_insert_leaf_extent_ex(struct ext4_fs_info *fs, u32 ino, struct ex
             nr->eh_entries_++;
             return 0;
         }
+        if (urc != 0)
+        {
+            ext4__write_blk(fs, path[depth].pblk_, orig_leaf);
+            ext4__free_blk(fs, split_blk);
+            ext4__inode_add_blocks(fs, in, -1);
+        }
+        mfree_kern(orig_leaf);
+        free_ext_path(path, depth);
         return urc;
     }
     return -err_nospc;
@@ -1024,7 +1047,16 @@ static int ext_trunc_node(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *i
                 new_cnt++;
                 continue;
             }
-            if (child_pblk == 0 || child_pblk == node_pblk ||
+            bool is_dup_child = false;
+            for (u16 prev_i = 0; prev_i < i; prev_i++)
+            {
+                if (ext_idx_leaf(&idxs[prev_i]) == child_pblk)
+                {
+                    is_dup_child = true;
+                    break;
+                }
+            }
+            if (is_dup_child || child_pblk == 0 || child_pblk == node_pblk ||
                 ext4__read_blk(fs, child_pblk, cbuf) != 0 ||
                 !is_ext4_extent_blk_csum_ok(fs, ino, in->i_generation_, cbuf))
             {
@@ -1178,7 +1210,7 @@ int ext4__trunc_blocks(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *in, 
     if (root->eh_depth_ > 5U)
         return -err_io;
     int rc = ext_trunc_node(fs, ino, in, root, 0, 0, root->eh_depth_, true, keep_blks);
-    if (rc == 0 && keep_blks == 0 && root->eh_entries_ == 0)
+    if (rc == 0 && root->eh_entries_ == 0)
     {
         root->eh_depth_ = 0;
         root->eh_max_ = 4U;
