@@ -69,12 +69,29 @@ void *memset(void *s, int c, size_t n)
                          "rep stosb" : "+D"(p), "+c"(qwords) : "a"(val8), [rem] "r"(rem) : "memory");
     return s;
 }
-void explicit_bzero(void *s, size_t n)
+void *explicit_memset(void *s, int c, size_t n)
 {
     volatile u8 *p = (volatile u8 *)s;
     while (n--)
-        *p++ = 0;
+        *p++ = (u8)c;
     __asm__ __volatile__("" : : "r"(s) : "memory");
+    return s;
+}
+void explicit_bzero(void *s, size_t n)
+{
+    explicit_memset(s, 0, n);
+}
+void *memrchr(const void *s, int c, size_t n)
+{
+    const u8 *p = (const u8 *)s + n;
+    u8 target = (u8)c;
+    while (n--)
+    {
+        --p;
+        if (*p == target)
+            return (void *)p;
+    }
+    return NULL;
 }
 int memcmp(const void *s1, const void *s2, size_t n)
 {
@@ -165,6 +182,31 @@ char *stpncpy(char *dest, const char *src, size_t n)
         n--;
     }
     return end;
+}
+size_t strlcpy(char *dest, const char *src, size_t size)
+{
+    size_t slen = strlen(src);
+    if (size > 0)
+    {
+        size_t copy = (slen >= size) ? (size - 1) : slen;
+        if (copy > 0)
+            memcpy(dest, src, copy);
+        dest[copy] = '\0';
+    }
+    return slen;
+}
+size_t strlcat(char *dest, const char *src, size_t size)
+{
+    size_t dlen = strnlen(dest, size);
+    size_t slen = strlen(src);
+    if (dlen == size)
+        return size + slen;
+    size_t avail = size - dlen - 1;
+    size_t copy = (slen > avail) ? avail : slen;
+    if (copy > 0)
+        memcpy(dest + dlen, src, copy);
+    dest[dlen + copy] = '\0';
+    return dlen + slen;
 }
 int strcmp(const char *s1, const char *s2)
 {
