@@ -19,20 +19,25 @@ static bool is_dev_public_writable(const char *dev_name)
     }
     return false;
 }
-static bool is_users_home_owner(const char *sub)
+static bool has_stat_perm(const struct stat *st, u32 req)
+{
+    if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
+        return true;
+    if (cur_task->euid_ >= 0 && (u32)cur_task->euid_ == st->uid_)
+        return (((st->mode_ >> 6) & req) == req);
+    if (cur_task->egid_ == (int)st->gid_ || cur_task->gid_ == (int)st->gid_)
+        return (((st->mode_ >> 3) & req) == req);
+    for (int gi = 0; gi < cur_task->ngroups_ && gi < 16; gi++)
+    {
+        if (cur_task->groups_[gi] == st->gid_)
+            return (((st->mode_ >> 3) & req) == req);
+    }
+    return ((st->mode_ & req) == req);
+}
+static int check_users_home_perm(const char *sub, u32 dir_req, u32 sub_req)
 {
     if (!cur_task || !sub || !sub[0])
-        return false;
-    char target_owner[32];
-    int i = 0;
-    while (sub[i] && sub[i] != '/' && i < 31)
-    {
-        target_owner[i] = sub[i];
-        i++;
-    }
-    target_owner[i] = '\0';
-    if (!target_owner[0])
-        return false;
+        return 0;
     char home_path[64];
     const char *prefix = "/Users/";
     int pos = 0;
@@ -41,14 +46,20 @@ static bool is_users_home_owner(const char *sub)
         home_path[pos] = prefix[pos];
         pos++;
     }
-    int j = 0;
-    while (target_owner[j] && pos < 63)
-        home_path[pos++] = target_owner[j++];
+    int i = 0;
+    while (sub[i] && sub[i] != '/' && i < 31 && pos < 63)
+        home_path[pos++] = sub[i++];
     home_path[pos] = '\0';
+    if (i == 0)
+        return 0;
+    bool has_sub = (sub[i] == '/' && sub[i + 1] != '\0');
+    u32 req = has_sub ? sub_req : dir_req;
+    if (req == 0)
+        return 0;
     struct stat st;
-    if (vfs__stat_abs(home_path, &st) == 0 && st.is_dir_ && st.uid_ == (u32)cur_task->euid_)
-        return true;
-    return false;
+    if (vfs__stat_abs(home_path, &st) == 0 && st.is_dir_)
+        return has_stat_perm(&st, req) ? 0 : -err_acces;
+    return 0;
 }
 int vfs__check_dac_read(const char *safe_path)
 {
@@ -59,10 +70,7 @@ int vfs__check_dac_read(const char *safe_path)
     if (vfs__strcasecmp(safe_path, "/System/Configuration/users.ini") == 0)
         return -err_acces;
     if (vfs__strncasecmp(safe_path, "/Users/", 7) == 0)
-    {
-        if (!is_users_home_owner(safe_path + 7))
-            return -err_acces;
-    }
+        return check_users_home_perm(safe_path + 7, 4, 1);
     return 0;
 }
 int vfs__check_dac_write(const char *safe_path)
@@ -71,7 +79,8 @@ int vfs__check_dac_write(const char *safe_path)
         return 0;
     if (cur_task->euid_ == 0)
         return 0;
-    if (vfs__strncasecmp(safe_path, "/System/IPC/asi.", 16) == 0 ||
+    if (vfs__strcasecmp(safe_path, "/System/Configuration/users.ini") == 0 ||
+        vfs__strncasecmp(safe_path, "/System/IPC/asi.", 16) == 0 ||
         vfs__strncasecmp(safe_path, "/tmp/asi.", 9) == 0 ||
         vfs__strncasecmp(safe_path, "/tmp/services.status", 20) == 0)
         return -err_acces;
@@ -84,16 +93,20 @@ int vfs__check_dac_write(const char *safe_path)
     if (vfs__strncasecmp(safe_path, "/System/Hardware/", 17) == 0 ||
         vfs__strcasecmp(safe_path, "/System/Hardware") == 0)
         return -err_acces;
-    if (vfs__strncasecmp(safe_path, "/tmp/", 5) == 0 || vfs__strcasecmp(safe_path, "/tmp") == 0 ||
-        vfs__strncasecmp(safe_path, "/temp/", 6) == 0 || vfs__strcasecmp(safe_path, "/temp") == 0)
-        return 0;
-    if (vfs__strncasecmp(safe_path, "/System/Drives/", 15) == 0)
-        return 0;
     if (vfs__strncasecmp(safe_path, "/Users/", 7) == 0)
     {
-        if (is_users_home_owner(safe_path + 7))
+        if (check_users_home_perm(safe_path + 7, 0, 1) != 0)
+            return -err_acces;
+    }
+    const char *rel = 0;
+    struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel);
+    if (m && m->ops_ && m->ops_->name_)
+    {
+        const char *fsname = m->ops_->name_;
+        // ext2, ramfs and devpts enforce native POSIX inode / parent DAC
+        if (strcmp(fsname, "ext2") == 0 || strcmp(fsname, "ramfs") == 0 ||
+            strcmp(fsname, "devpts") == 0 || strcmp(fsname, "fat32") == 0)
             return 0;
-        return -err_acces;
     }
     return -err_acces;
 }
@@ -120,16 +133,7 @@ int vfs__access(const char *path, int mode)
         req |= 2;
     if (mode & 1)
         req |= 1;
-    if (cur_task->euid_ >= 0 && (u32)cur_task->euid_ == st.uid_)
-        return (((st.mode_ >> 6) & req) == req) ? 0 : -err_acces;
-    if (cur_task->egid_ == (int)st.gid_ || cur_task->gid_ == (int)st.gid_)
-        return (((st.mode_ >> 3) & req) == req) ? 0 : -err_acces;
-    for (int gi = 0; gi < cur_task->ngroups_ && gi < 16; gi++)
-    {
-        if (cur_task->groups_[gi] == st.gid_)
-            return (((st.mode_ >> 3) & req) == req) ? 0 : -err_acces;
-    }
-    return ((st.mode_ & req) == req) ? 0 : -err_acces;
+    return has_stat_perm(&st, req) ? 0 : -err_acces;
 }
 
 // end
