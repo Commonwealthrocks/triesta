@@ -1,11 +1,12 @@
 // chkdsk.c
-// last updated: 18/11/2026
+// last updated: 25/11/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 static int scanned_files__ = 0;
 static int scanned_dirs__ = 0;
 static u64 scanned_bytes__ = 0;
@@ -89,12 +90,17 @@ int main(int argc, char **argv)
             is_surface = true;
             is_fix = true;
         }
-        else if (strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
+        else if (is_help_flag(argv[i]))
         {
-            printf("usage: chkdsk [drive:] [-f|-v|-r]\n\n");
-            printf("  -f, /f   fix errors on disk\n");
-            printf("  -v, /v   verbose file list\n");
-            printf("  -r, /r   surface scan\n\n");
+            static const char *const usage[] = {"chkdsk [drive:] [options]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-f, /f", "fix errors on disk"},
+                {"-v, /v", "verbose file list"},
+                {"-r, /r", "surface scan"},
+                {"-h, --help, /?, /h", "display this help and exit"}
+            };
+            static const struct cmd_help_spec spec = {"chkdsk", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             return 0;
         }
         else if ((argv[i][0] == 'c' || argv[i][0] == 'C' || argv[i][0] == 'd' || argv[i][0] == 'D') && argv[i][1] == ':')
@@ -136,9 +142,9 @@ int main(int argc, char **argv)
     printf("serial:     %s\n\n", vol_serial);
     if (is_surface)
     {
-        printf("stage 1: checking filesystem structure...\n");
-        printf("stage 2: checking directory linkage...\n");
-        printf("stage 3: checking permissions...\n");
+        cmd__info_line("chkdsk", "stage 1: checking filesystem structure");
+        cmd__info_line("chkdsk", "stage 2: checking directory linkage");
+        cmd__info_line("chkdsk", "stage 3: checking permissions");
     }
     scan_tree(scan_root);
     u64 total_bytes = total_units * alloc_unit;
