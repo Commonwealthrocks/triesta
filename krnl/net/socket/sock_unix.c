@@ -1,5 +1,5 @@
 // sock_unix.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "sock_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -120,13 +120,17 @@ int unix__read(struct krnl_socket *ks, u8 *out_buf, int count, bool is_nonblock,
                     }
                 }
             }
-            int copied = 0;
-            int pos = rb->head_;
-            while (pos != rb->tail_ && copied < limit)
-            {
-                out_buf[copied++] = rb->data_[pos];
-                pos = (pos + 1) % UNIX_SOCK_BUF_SIZE;
-            }
+            int avail = unix__buf_used__(rb);
+            int copied = (avail < limit) ? avail : limit;
+            int first = UNIX_SOCK_BUF_SIZE - rb->head_;
+            if (first > copied)
+                first = copied;
+            if (first > 0)
+                memcpy(out_buf, rb->data_ + rb->head_, (usize)first);
+            int second = copied - first;
+            if (second > 0)
+                memcpy(out_buf + first, rb->data_, (usize)second);
+            int pos = (rb->head_ + copied) % UNIX_SOCK_BUF_SIZE;
             if (!is_peek)
             {
                 rb->head_ = pos;
@@ -155,6 +159,10 @@ int unix__read(struct krnl_socket *ks, u8 *out_buf, int count, bool is_nonblock,
                         *out_count = keep;
                 }
                 wq__wake_all(&pair->wq_);
+                spin_unlock_irqrestore(&pair->lock__, flags);
+                poll__notify();
+                sock__rel_fd_batch(discard, discard_cnt);
+                return copied;
             }
             else if (should_pop_fds && rb->fd_head_ != rb->fd_tail_)
             {
@@ -240,11 +248,15 @@ int unix__write(struct krnl_socket *ks, const u8 *buf, int count, bool is_nonblo
         {
             u64 attach_pos = peer_rx->wr_seq_;
             int n = count < free_sp ? count : free_sp;
-            for (int i = 0; i < n; i++)
-            {
-                peer_rx->data_[peer_rx->tail_] = buf[i];
-                peer_rx->tail_ = (peer_rx->tail_ + 1) % UNIX_SOCK_BUF_SIZE;
-            }
+            int first = UNIX_SOCK_BUF_SIZE - peer_rx->tail_;
+            if (first > n)
+                first = n;
+            if (first > 0)
+                memcpy(peer_rx->data_ + peer_rx->tail_, buf, (usize)first);
+            int second = n - first;
+            if (second > 0)
+                memcpy(peer_rx->data_, buf + first, (usize)second);
+            peer_rx->tail_ = (peer_rx->tail_ + n) % UNIX_SOCK_BUF_SIZE;
             peer_rx->wr_seq_ += (u64)n;
             if (num_fds > 0)
             {
@@ -260,6 +272,7 @@ int unix__write(struct krnl_socket *ks, const u8 *buf, int count, bool is_nonblo
             }
             wq__wake_all(&pair->wq_);
             spin_unlock_irqrestore(&pair->lock__, flags);
+            poll__notify();
             return n;
         }
         if (is_nonblock)
@@ -285,6 +298,7 @@ static void unix__drop_pair_side(struct unix_pair *pair, int side)
     wq__wake_all(&pair->wq_);
     bool should_free_pair = (pair->open_mask_ == 0);
     spin_unlock_irqrestore(&pair->lock__, flags);
+    poll__notify();
     if (should_free_pair)
     {
         for (int e = 0; e < 2; e++)
@@ -545,6 +559,7 @@ int unix__connect(struct krnl_socket *ks, const char *sun_path, usize path_len, 
     ul->q_cnt_++;
     wq__wake_all(&ul->accept_wq_);
     spin_unlock_irqrestore(&ul->lock__, lflags);
+    poll__notify();
     spin_lock_irqsave(&ks->lock__, &kflags);
     if (ks->unix_pair_ || ks->unix_listener_)
     {
@@ -706,6 +721,7 @@ int unix__shutdown(struct krnl_socket *ks, int how)
         pair->end_[side].is_shut_wr_ = true;
     wq__wake_all(&pair->wq_);
     spin_unlock_irqrestore(&pair->lock__, flags);
+    poll__notify();
     return 0;
 }
 u64 sys_socketpair_handler(u64 arg1, u64 arg2, u64 arg3)
