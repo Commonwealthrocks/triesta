@@ -292,5 +292,19 @@ $(SSH_HOST_ECDSA):
 	@mkdir -p $(dir $@)
 	rm -f $@ $@.pub
 	ssh-keygen -q -N "" -t ecdsa -b 256 -f $@
+GNU_BINUTILS_STAMP = $(OBJ_DIR)/pkgs/gnu_binutils.stamp
+GCC_STAMP = $(OBJ_DIR)/pkgs/gcc.stamp
+$(GNU_BINUTILS_STAMP): pkgs/gnu_binutils/VERSION pkgs/gnu_binutils/build.sh \
+		pkgs/gnu_binutils/patches/binutils-2.43.1-triesta.patch \
+		pkgs/gnu_binutils/overlay/ld/emulparams/elf_x86_64_triesta.sh
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/gnu_binutils/build.sh
+	@touch $@
+$(GCC_STAMP): pkgs/gcc/VERSION pkgs/gcc/build.sh \
+		pkgs/gcc/patches/gcc-14.2.0-triesta.patch \
+		pkgs/gcc/overlay/gcc/config/triesta.h
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/gcc/build.sh
+	@touch $@
 
 ## end
