@@ -1,5 +1,5 @@
 // sys_misc.c
-// last updated: 24/11/2026
+// last updated: 30/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -29,9 +29,6 @@ u64 sys_print_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__str_from_user(kbuf, user_str, sizeof(kbuf)) < 0)
         return (u64)-err_fault;
     term__print(kbuf);
-    for (int i = 0; kbuf[i]; i++)
-        outb(0x3F8, (u8)kbuf[i]);
-    video__flush();
     return 0;
 }
 u64 sys_getrandom_handler(u64 buf_ptr, u64 len, u64 arg3)
