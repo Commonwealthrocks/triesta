@@ -1,5 +1,5 @@
 // tail.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,12 +96,12 @@ int main(int argc, char **argv)
                 files_start = i + 1;
             break;
         }
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/help") == 0)
+        if (is_help_flag(arg))
         {
             print_help();
             return 0;
         }
-        if ((strcmp(arg, "-n") == 0 || strcmp(arg, "/n") == 0 || strcmp(arg, "/lines") == 0) && i + 1 < argc)
+        if ((strcmp(arg, "-n") == 0 || cmd__match_slash_ci(arg, "n") || cmd__match_slash_ci(arg, "lines")) && i + 1 < argc)
         {
             const char *v = argv[++i];
             is_from_start = (v[0] == '+');
@@ -113,7 +113,7 @@ int main(int argc, char **argv)
             is_from_start = (v[0] == '+');
             max_lines = atoi(is_from_start ? v + 1 : v);
         }
-        else if ((arg[0] == '-' || arg[0] == '/') && arg[1] >= '0' && arg[1] <= '9')
+        else if ((arg[0] == '-' || cmd__is_slash_switch_token(arg)) && arg[1] >= '0' && arg[1] <= '9')
         {
             is_from_start = false;
             max_lines = atoi(arg + 1);
