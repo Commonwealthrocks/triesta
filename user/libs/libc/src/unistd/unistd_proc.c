@@ -1,5 +1,5 @@
 // unistd_proc.c
-// last updated: 25/11/2026
+// last updated: 27/11/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -148,7 +148,19 @@ void *sbrk(long long increment)
 }
 int getpid(void) { return (int)syscall0(SYS_GETPID); }
 int getppid(void) { return (int)syscall0(SYS_GETPPID); }
-int fork(void) { return (int)__syscall_ret(syscall0(SYS_FORK)); }
+extern void __pthread_atfork_prepare(void);
+extern void __pthread_atfork_parent(void);
+extern void __pthread_atfork_child(void);
+int fork(void)
+{
+    __pthread_atfork_prepare();
+    int rc = (int)__syscall_ret(syscall0(SYS_FORK));
+    if (rc == 0)
+        __pthread_atfork_child();
+    else
+        __pthread_atfork_parent();
+    return rc;
+}
 int waitpid(int pid, int *status, int options) { return (int)__syscall_ret(syscall3(SYS_WAITPID, (i64)pid, (i64)status, (i64)options)); }
 int wait(int *status) { return waitpid(-1, status, 0); }
 void _exit(int status)
