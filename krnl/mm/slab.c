@@ -1,5 +1,5 @@
 // slab.c
-// last updated: 25/11/2026
+// last updated: 07/12/2026
 #include "slab.h"
 #include "pmm.h"
 #include "core/lock.h"
@@ -244,7 +244,9 @@ void mfree_slab(void *ptr)
             else
             {
                 slab->magic_ = 0;
+                spin_unlock_irqrestore(&slab_lock__, flags);
                 pmm__mfree_page((void *)slab);
+                return;
             }
         }
     }
@@ -257,7 +259,9 @@ void mfree_slab(void *ptr)
         if (pages > 0 && pages <= 32769)
         {
             lhdr->magic_ = 0;
+            spin_unlock_irqrestore(&slab_lock__, flags);
             pmm__mfree_pages((void *)page_addr, pages);
+            return;
         }
     }
 out:
@@ -265,7 +269,7 @@ out:
 }
 void slab__dump_stats(void)
 {
-    serial__puts("Slab allocator\n");
+    serial__puts("slab allocator\n");
     for (int i = 0; i < SLAB_CACHE_COUNT; i++)
     {
         struct slab_cache *c = &slab_caches__[i];
