@@ -1,0 +1,161 @@
+// krnl.c
+// last updated: 17/11/2026
+#include <crypto/argon2id.h>
+#include <ini.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <triesta_types.h>
+#include <unistd.h>
+#include "cmd_common.h"
+#define USERS_CONF "/System/Configuration/users.ini"
+static const char *resolve_cmd_alias(const char *cmd_name)
+{
+    static const struct
+    {
+        const char *alias_;
+        const char *target_;
+    } map[] = {
+        {"dir", "ls"},
+        {"type", "cat"},
+        {"copy", "cp"},
+        {"del", "rm"},
+        {"erase", "rm"},
+        {"ren", "mv"},
+        {"move", "mv"},
+        {"md", "mkdir"},
+        {"clear", "cls"},
+        {"amievil?", "amievil"},
+        {"ifconfig", "ipconfig"},
+        {"nslookup", "host"},
+        {"curl", "fetch"},
+        {"wget", "fetch"},
+        {"taskkill", "kill"},
+        {"checkdisk", "chkdsk"},
+        {"poweroff", "shutdown"},
+        {"man", "help"}
+    };
+    for (usize i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+    {
+        if (strcmp(cmd_name, map[i].alias_) == 0)
+            return map[i].target_;
+    }
+    return cmd_name;
+}
+int main(int argc, char **argv)
+{
+    int ruid = getuid();
+    char cur_user[32] = {0};
+    if (getusername(cur_user, sizeof(cur_user)) != 0 || cur_user[0] == '\0')
+    {
+        if (ruid == 0)
+            strcpy(cur_user, "root");
+        else
+        {
+            printf("krnl: unable to determine invoking username.\n\n");
+            return 1;
+        }
+    }
+    if (argc < 2)
+    {
+        printf("usage: krnl <command> [arguments...]\n");
+        printf("       krnl [-i | -s | /i | /s]   (launch root shell)\n\n");
+        return 1;
+    }
+    if (strcmp(argv[1], "/?") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)
+    {
+        printf("usage: krnl [options] <command> [arguments...]\n\n");
+        printf("Options:\n");
+        printf("  -i, /i, -s, /s  Launch an interactive root shell\n");
+        printf("  -c, /c <cmd>    Execute command string in elevated shell\n");
+        printf("  -h, /?, --help  Show this help message\n\n");
+        return 0;
+    }
+    bool is_interactive = (strcmp(argv[1], "-i") == 0 || strcmp(argv[1], "-s") == 0 || strcmp(argv[1], "/i") == 0 || strcmp(argv[1], "/s") == 0);
+    if (is_interactive && ruid == 0)
+    {
+        printf("krnl: already running in an elevated root shell (type 'exit' to return)\n\n");
+        return 1;
+    }
+    if (ruid != 0)
+    {
+        char role[32] = {0};
+        if (ini_get_string(USERS_CONF, cur_user, "role", role, sizeof(role), "") != 0 || strcmp(role, "admin") != 0)
+        {
+            printf("krnl: %s is not in the krnlers file; this incident will be reported.\n\n", cur_user);
+            return 1;
+        }
+        char stored_hash[160] = {0};
+        if (ini_get_string(USERS_CONF, cur_user, "password", stored_hash, sizeof(stored_hash), "") != 0 || stored_hash[0] == '\0')
+        {
+            printf("krnl: authentication error -> no password record found for %s\n\n", cur_user);
+            return 1;
+        }
+        printf("[krnl] password for %s: ", cur_user);
+        char entered[128] = {0};
+        if (cmd__read_password(entered, sizeof(entered)) != 0)
+            return 130;
+        int auth_res = argon2id_verify_encoded(entered, stored_hash);
+        explicit_bzero(entered, sizeof(entered));
+        if (auth_res != 0)
+        {
+            printf("krnl: 1 incorrect password attempt\n\n");
+            return 1;
+        }
+    }
+    if (setuid(0) != 0)
+    {
+        printf("krnl: failed to elevate UID to 0\n\n");
+        return 1;
+    }
+    setenv("PATH", "/System/Commands", 1);
+    setenv("USER", "root", 1);
+    setenv("HOME", "/Users/root", 1);
+    bool has_shell_ops = false;
+    for (int i = 1; i < argc; i++)
+    {
+        if (strchr(argv[i], '>') || strchr(argv[i], '<') || strchr(argv[i], '|') || strchr(argv[i], ';') || strstr(argv[i], "&&") || strstr(argv[i], "||"))
+        {
+            has_shell_ops = true;
+            break;
+        }
+    }
+    if (has_shell_ops || strcmp(argv[1], "-c") == 0 || strcmp(argv[1], "/c") == 0)
+    {
+        char shell_line[512] = {0};
+        int s_idx = (strcmp(argv[1], "-c") == 0 || strcmp(argv[1], "/c") == 0) ? 2 : 1;
+        for (int i = s_idx; i < argc; i++)
+        {
+            if (i > s_idx)
+                strncat(shell_line, " ", sizeof(shell_line) - strlen(shell_line) - 1);
+            strncat(shell_line, argv[i], sizeof(shell_line) - strlen(shell_line) - 1);
+        }
+        char *sh_argv[] = {"shell", "-c", shell_line, NULL};
+        execve("/System/shell.elf", sh_argv, environ);
+        printf("krnl: failed to execute elevated shell\n\n");
+        return 1;
+    }
+    if (is_interactive)
+    {
+        if (chdir("/Users/root") != 0)
+            chdir("/");
+        setenv("KRNL_ELEVATED", "1", 1);
+        char *sh_argv[] = {"shell", NULL};
+        execve("/System/shell.elf", sh_argv, environ);
+        printf("krnl: failed to launch interactive root shell\n\n");
+        return 1;
+    }
+    const char *cmd_name = resolve_cmd_alias(argv[1]);
+    int start_idx = 2;
+    char cmd_path[256];
+    cmd_path[0] = '\0';
+    if (strchr(cmd_name, '/') || strchr(cmd_name, '\\') || (cmd_name[0] && cmd_name[1] == ':'))
+    {
+        strncpy(cmd_path, cmd_name, sizeof(cmd_path) - 1);
+        } else { snprintf(cmd_path, sizeof(cmd_path), "/System/Commands/%s.elf", cmd_name);
+        int fd = open(cmd_path, 0);
+        if (fd < 0) { snprintf(cmd_path, sizeof(cmd_path), "/System/%s.elf", cmd_name); fd = open(cmd_path, 0); } if (fd >= 0) { close(fd); } } char *exec_argv[64]; int narg = 0; exec_argv[narg++] = (char *)cmd_name; for (int i = start_idx; i < argc && narg < 63; i++) { exec_argv[narg++] = argv[i];
+        } exec_argv[narg] = NULL; execve(cmd_path, exec_argv, environ); printf("krnl: `%s` command not found\n", cmd_name); printf("this issue is not on the fault of the krnl command.\n\n"); return 1;
+    }
+
+// end
