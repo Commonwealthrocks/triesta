@@ -1,9 +1,10 @@
 // sys_proc.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "security/sandbox.h"
+#include "arch/cpu.h"
 #include "core/lock.h"
 #include "core/task.h"
 #include "core/futex.h"
@@ -108,8 +109,6 @@ u64 sys_kill_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     int pid = (int)arg1;
     int sig = (int)arg2;
-    if (sig == 0)
-        sig = 15;
     return (u64)task__send_sig_pid(pid, sig);
 }
 u64 sys_brk_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -286,6 +285,14 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     child->is_posix_allowed_ = cur_task->is_posix_allowed_;
     child->is_posix_oz_ = cur_task->is_posix_oz_;
     child->umask_ = cur_task->umask_;
+    fpu__save(cur_task->fpu_state_);
+    {
+        u32 fs_lo, fs_hi, gs_lo, gs_hi;
+        __asm__ __volatile__("rdmsr" : "=a"(fs_lo), "=d"(fs_hi) : "c"(0xC0000100U));
+        cur_task->user_fs_base_ = ((u64)fs_hi << 32) | fs_lo;
+        __asm__ __volatile__("rdmsr" : "=a"(gs_lo), "=d"(gs_hi) : "c"(0xC0000102U));
+        cur_task->user_gs_base_ = ((u64)gs_hi << 32) | gs_lo;
+    }
     memcpy(child->fpu_state_, cur_task->fpu_state_, sizeof(child->fpu_state_));
     child->user_fs_base_ = cur_task->user_fs_base_;
     child->user_gs_base_ = cur_task->user_gs_base_;
@@ -337,17 +344,19 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
     struct vfs_node **parent_fds = task__fds(cur_task);
     u8 *parent_fd_flags = task__fd_flags(cur_task);
-    for (int i = 0; parent_fds && i < MAX_FD; i++)
-    {
-        child_vm->fds_[i] = parent_fds[i];
-        child_vm->fd_flags_[i] = parent_fd_flags ? parent_fd_flags[i] : 0;
-        if (child_vm->fds_[i])
-            __sync_add_and_fetch(&child_vm->fds_[i]->refcount_, 1);
-    }
+    vfs__clone_fds(child_vm->fds_, child_vm->fd_flags_, parent_fds, parent_fd_flags);
     if (cur_task->vm_ && cur_task->vm_->handles_)
         child_vm->handles_ = hnd__table_clone(cur_task->vm_->handles_);
-    if (cur_task->vm_)
-        tin_mem__clone_vm(child_vm, cur_task->vm_);
+    if (cur_task->vm_ && tin_mem__clone_vm(child_vm, cur_task->vm_) != 0)
+    {
+        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
+        child->vm_ = child_vm;
+        task_vm__release(child);
+        if (child->unveil_paths_)
+            mfree_kern(child->unveil_paths_);
+        mfree_kern(child);
+        return (u64)-err_nomem;
+    }
     child->cr3_ = (u64)mk_pml4_cow((u64 *)cur_task->cr3_);
     if (cur_task->vm_)
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
