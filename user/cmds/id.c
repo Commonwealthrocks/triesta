@@ -1,5 +1,5 @@
 // id.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <ini.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,13 +34,13 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "/u") == 0)
+        if (strcmp(argv[i], "-u") == 0 || cmd__match_slash_ci(argv[i], "u"))
             is_only_u = true;
-        else if (strcmp(argv[i], "-g") == 0 || strcmp(argv[i], "/g") == 0)
+        else if (strcmp(argv[i], "-g") == 0 || cmd__match_slash_ci(argv[i], "g"))
             is_only_g = true;
-        else if (strcmp(argv[i], "-n") == 0 || strcmp(argv[i], "/n") == 0)
+        else if (strcmp(argv[i], "-n") == 0 || cmd__match_slash_ci(argv[i], "n"))
             is_name_only = true;
-        else if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "/r") == 0)
+        else if (strcmp(argv[i], "-r") == 0 || cmd__match_slash_ci(argv[i], "r"))
             is_real_id = true;
         else if (strcmp(argv[i], "-un") == 0 || strcmp(argv[i], "-nu") == 0)
         {
