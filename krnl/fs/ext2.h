@@ -1,5 +1,5 @@
 // ext2.h
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #pragma once
 #include "vfs.h"
 #include "core/lock.h"
@@ -112,7 +112,11 @@ struct ext2_fs_info
     u32 sects_per_blk_;
     u32 num_groups_;
     u32 inode_sz_;
+    u32 bgd_blocks_cnt_;
+    u32 last_alloc_grp_;
+    bool is_sb_dirty_;
     struct ext2_bgd *bgd_;
+    u8 *bgd_dirty_;
     u8 *dir_scratch_;
 };
 extern struct vfs_fs_ops ext2_fs_ops__;
