@@ -1,5 +1,5 @@
 // cmd_common.h
-// last updated: 02/12/2026
+// last updated: 04/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -54,8 +54,12 @@ static inline bool cmd__is_slash_switch_token(const char *arg)
         return true;
     if (arg[1] == '?' && arg[2] == '\0')
         return true;
+#ifdef CMD_NO_FS_PROBE
+    return cmd__is_slash_switch_token_ex(arg, div, false);
+#else
     struct stat st;
     return cmd__is_slash_switch_token_ex(arg, div, lstat(arg, &st) == 0);
+#endif
 }
 static inline bool cmd__match_slash(const char *arg, const char *name)
 {
