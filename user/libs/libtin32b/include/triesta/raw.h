@@ -1,5 +1,5 @@
 // raw.h
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #pragma once
 #include <triesta/types.h>
 #ifdef __cplusplus
@@ -75,6 +75,7 @@ extern "C"
 #define SYS_TIN_FUTEX_WAIT 226
 #define SYS_TIN_FUTEX_WAKE 227
 #define SYS_TIN_SYS_INFO 228
+#define SYS_TIN_PROC_SIGNAL 229
     static inline i64 tin_raw_call3(i64 num, i64 arg1, i64 arg2, i64 arg3)
     {
         i64 ret;
