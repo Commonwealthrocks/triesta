@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -430,19 +430,17 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     sandbox__abort_pledge(task, sys_num);
     return false;
 }
-bool is_unveil_ok(struct task *task, const char *path, u32 req_perms)
+bool is_unveil_safe_ok(struct task *task, const char *safe_path, u32 req_perms)
 {
-    if (!task || !task->is_ring3_ || !task->is_unveil_active_ || !path)
+    if (!task || !task->is_ring3_ || !task->is_unveil_active_ || !safe_path)
         return true;
     if (!task->unveil_paths_)
         return false;
-    char norm[256];
-    sandbox__norm_path(path, task->cwd_, norm, sizeof(norm));
     int best_len = -1;
     u32 best_perms = 0;
     for (int i = 0; i < task->unveil_count_; i++)
     {
-        if (is_path_prefix(norm, task->unveil_paths_[i]))
+        if (is_path_prefix(safe_path, task->unveil_paths_[i]))
         {
             int plen = (int)strlen(task->unveil_paths_[i]);
             if (plen > best_len)
@@ -455,6 +453,14 @@ bool is_unveil_ok(struct task *task, const char *path, u32 req_perms)
     if (best_len < 0)
         return false;
     return (best_perms & req_perms) == req_perms;
+}
+bool is_unveil_ok(struct task *task, const char *path, u32 req_perms)
+{
+    if (!task || !task->is_ring3_ || !task->is_unveil_active_ || !path)
+        return true;
+    char norm[256];
+    sandbox__norm_path(path, task->cwd_, norm, sizeof(norm));
+    return is_unveil_safe_ok(task, norm, req_perms);
 }
 
 // end
