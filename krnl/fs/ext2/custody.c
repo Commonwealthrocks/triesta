@@ -1,5 +1,5 @@
 // custody.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "fs/custody.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -23,26 +23,14 @@ static struct custody_entry *custody_table__ = 0;
 static u32 custody_acc_cnt__ = 0;
 static bool is_custody_init__ = false;
 static smp_spinlock_t custody_lock__ = SMP_SPINLOCK_INIT;
-static inline char custody__lower(char c)
+static bool is_custody_eq(const char *a, const char *b)
 {
-    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    return strcmp(a, b) == 0;
 }
-static bool custody__case_eq(const char *a, const char *b)
+static bool is_custody_prefix(const char *full, const char *prefix, usize pre_len)
 {
-    while (*a && *b)
-    {
-        if (custody__lower(*a++) != custody__lower(*b++))
-            return false;
-    }
-    return *a == *b;
-}
-static bool custody__case_prefix(const char *full, const char *prefix, usize pre_len)
-{
-    for (usize i = 0; i < pre_len; i++)
-    {
-        if (!full[i] || custody__lower(full[i]) != custody__lower(prefix[i]))
-            return false;
-    }
+    if (strncmp(full, prefix, pre_len) != 0)
+        return false;
     return full[pre_len] == '\0' || full[pre_len] == '/' ||
            (pre_len > 0 && prefix[pre_len - 1] == '/');
 }
@@ -52,7 +40,7 @@ static u32 custody__hash(const void *fs, const char *path)
     u32 h = (u32)(5381ULL ^ (fval >> 4) ^ (fval >> 16));
     while (*path)
     {
-        h = ((h << 5) + h) + (u8)custody__lower(*path);
+        h = ((h << 5) + h) + (u8)(*path);
         path++;
     }
     return h % CUSTODY_SETS;
@@ -83,7 +71,7 @@ int custody__grp(const void *fs, const char *path, u32 *out_ino, struct ext2_ino
         int idx = base + w;
         if (custody_table__[idx].is_valid_ &&
             custody_table__[idx].fs_ == fs &&
-            custody__case_eq(custody_table__[idx].path_, path))
+            is_custody_eq(custody_table__[idx].path_, path))
         {
             custody_table__[idx].last_acc_ = ++custody_acc_cnt__;
             if (custody_table__[idx].is_negative_)
@@ -124,7 +112,7 @@ static void custody__put_common(const void *fs, const char *path, u32 ino, const
         int idx = base + w;
         if (custody_table__[idx].is_valid_ &&
             custody_table__[idx].fs_ == fs &&
-            custody__case_eq(custody_table__[idx].path_, path))
+            is_custody_eq(custody_table__[idx].path_, path))
         {
             target_idx = idx;
             break;
@@ -193,7 +181,7 @@ void custody__inval(const void *fs, const char *path)
         int idx = base + w;
         if (custody_table__[idx].is_valid_ &&
             custody_table__[idx].fs_ == fs &&
-            custody__case_eq(custody_table__[idx].path_, path))
+            is_custody_eq(custody_table__[idx].path_, path))
         {
             custody_table__[idx].is_valid_ = false;
             custody_table__[idx].path_[0] = '\0';
@@ -213,7 +201,7 @@ void custody__inval_prefix(const void *fs, const char *prefix)
         if (custody_table__[i].is_valid_ && custody_table__[i].fs_ == fs)
         {
             if (custody_table__[i].is_negative_ ||
-                custody__case_prefix(custody_table__[i].path_, prefix, pre_len))
+                is_custody_prefix(custody_table__[i].path_, prefix, pre_len))
             {
                 custody_table__[i].is_valid_ = false;
                 custody_table__[i].path_[0] = '\0';
