@@ -1,5 +1,5 @@
 // task.h
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -22,12 +22,16 @@ struct mmap_shared_region;
 #define VMA_FLAG_LAZY_ANON (1U << 0)
 #define VMA_FLAG_SHARED (1U << 1)
 #define VMA_FLAG_TIN (1U << 2)
+#define VMA_FLAG_LAZY_FILE (1U << 3)
 struct vm_area
 {
     u64 start_;
     u64 end_;
     u32 prot_;
     u32 flags_;
+    struct vfs_node *file_node_;
+    u64 file_off_;
+    u64 file_len_;
     struct vm_area *next_;
 };
 struct task_vm
