@@ -1,5 +1,5 @@
 // help.c
-// last updated: 26/11/2026
+// last updated: 12/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -89,7 +89,7 @@ static int show_help_file(const char *topic_raw)
 static void print_overview(void)
 {
     printf("commands\n");
-    printf("type 'help <command>' or '<command> /?' for detailed usage\n\n");
+    printf("type 'help <command>' or '<command> --help' for detailed usage\n\n");
     printf("files and navigation:\n");
     printf("  ls            list directory contents       dir           list dir contents (DOS)\n");
     printf("  tree          visualize directory tree      cp (copy)     copy files or directories\n");
@@ -139,7 +139,7 @@ int main(int argc, char **argv)
             "help [command]",
             "man [command]"};
         static const struct cmd_opt_doc opts[] = {
-            {"-h, --help, /?, /h", "display this help and exit"}};
+            {"-h, --help", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"help", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
         return 0;
