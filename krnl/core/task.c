@@ -1,5 +1,5 @@
 // task.c
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #include "core/task_internal.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
@@ -212,6 +212,7 @@ struct task *mk_task(void (*entry_point)(), int is_ring3, u64 custom_stack, u64 
         new_task->username_[31] = '\0';
     }
     new_task->is_posix_allowed_ = (!is_ring3 || new_task->euid_ == 0) ? 1 : 0;
+    new_task->is_posix_oz_ = 0;
     new_task->umask_ = cur_task ? (cur_task->umask_ & 0777U) : 022U;
     irq_restore(flags);
     return new_task;
