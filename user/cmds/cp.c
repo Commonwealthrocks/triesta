@@ -99,15 +99,21 @@ static int copy_entry(const char *src, const char *dst, bool is_recursive, bool 
         if (is_verbose)
             cmd__info_line("cp", "created directory '%s'", dst);
     }
-    struct tin_dirent entries[64];
-    int count = triesta_readdir(src, entries, 64);
+    struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
+    if (!entries)
+    {
+        cmd__err_errno_line("cp", ENOMEM, "failed to allocate directory buffer for '%s'", src);
+        return 1;
+    }
+    int count = triesta_readdir(src, entries, 1024);
     if (count < 0)
     {
+        free(entries);
         cmd__err_errno_line("cp", errno, "failed to read directory '%s'", src);
         return 1;
     }
-    char src_path[256];
-    char dst_path[256];
+    char src_path[512];
+    char dst_path[512];
     int errs = 0;
     for (int i = 0; i < count; i++)
     {
@@ -118,6 +124,7 @@ static int copy_entry(const char *src, const char *dst, bool is_recursive, bool 
         if (copy_entry(src_path, dst_path, is_recursive, is_verbose) != 0)
             errs++;
     }
+    free(entries);
     return errs > 0 ? 1 : 0;
 }
 static const char *fetch_basename(const char *path)
@@ -135,30 +142,74 @@ int main(int argc, char **argv)
     bool is_recursive = false;
     bool is_verbose = false;
     bool is_force = false;
+    bool end_opts = false;
     const char *targets[128];
     int num_targets = 0;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "-R") == 0 || strcmp(argv[i], "/s") == 0 || strcmp(argv[i], "/S") == 0 || strcmp(argv[i], "/r") == 0 || strcmp(argv[i], "/R") == 0)
-            is_recursive = true;
-        else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "/v") == 0 || strcmp(argv[i], "/V") == 0)
-            is_verbose = true;
-        else if (strcmp(argv[i], "-y") == 0 || strcmp(argv[i], "/y") == 0 || strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "/f") == 0)
-            is_force = true;
-        else if (is_help_flag(argv[i]))
+        const char *a = argv[i];
+        if (!end_opts && strcmp(a, "--") == 0)
         {
-            static const char *const usage[] = {"cp [options] <source...> <destination>"};
-            static const struct cmd_opt_doc opts[] = {
-                {"-r, -R, /s, /r", "copy directories recursively"},
-                {"-v, /v, /V", "explain what is being done"},
-                {"-y, /y, -f, /f", "overwrite existing files without prompting"},
-                {"-h, --help, /?, /h", "display this help and exit"}};
-            static const struct cmd_help_spec spec = {"cp", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
-            cmd__print_help(&spec);
-            return 0;
+            end_opts = true;
+            continue;
         }
-        else if (num_targets < 128)
-            targets[num_targets++] = argv[i];
+        if (!end_opts)
+        {
+            if (is_help_flag(a))
+            {
+                static const char *const usage[] = {"cp [options] <source...> <destination>"};
+                static const struct cmd_opt_doc opts[] = {
+                    {"-r, -R, --recursive, /s, /r", "copy directories recursively"},
+                    {"-v, --verbose, /v, /V", "explain what is being done"},
+                    {"-y, /y, -f, --force, /f", "overwrite existing files without prompting"},
+                    {"-h, --help, /?, /h", "display this help and exit"}};
+                static const struct cmd_help_spec spec = {"cp", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+                cmd__print_help(&spec);
+                return 0;
+            }
+            if (strcmp(a, "--recursive") == 0 || strcmp(a, "/s") == 0 || strcmp(a, "/S") == 0 || strcmp(a, "/r") == 0 || strcmp(a, "/R") == 0)
+            {
+                is_recursive = true;
+                continue;
+            }
+            if (strcmp(a, "--verbose") == 0 || strcmp(a, "/v") == 0 || strcmp(a, "/V") == 0)
+            {
+                is_verbose = true;
+                continue;
+            }
+            if (strcmp(a, "--force") == 0 || strcmp(a, "/y") == 0 || strcmp(a, "/f") == 0)
+            {
+                is_force = true;
+                continue;
+            }
+            if (a[0] == '-' && a[1] != '\0' && a[1] != '-')
+            {
+                bool r = is_recursive, v = is_verbose, f = is_force, ok = true;
+                for (int j = 1; a[j]; j++)
+                {
+                    if (a[j] == 'r' || a[j] == 'R')
+                        r = true;
+                    else if (a[j] == 'v')
+                        v = true;
+                    else if (a[j] == 'y' || a[j] == 'f')
+                        f = true;
+                    else
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok)
+                {
+                    is_recursive = r;
+                    is_verbose = v;
+                    is_force = f;
+                    continue;
+                }
+            }
+        }
+        if (num_targets < 128)
+            targets[num_targets++] = a;
     }
     if (num_targets < 2)
     {
