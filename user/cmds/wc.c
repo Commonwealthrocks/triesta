@@ -1,5 +1,5 @@
 // wc.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -8,17 +8,18 @@
 #include <sys/stat.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: wc [options] [file...]\n");
-    printf("Print newline, word, and byte counts for each FILE, and a total line if\n");
-    printf("more than one FILE is specified. With no FILE, or when FILE is -, read standard input.\n\n");
-    printf("Options (supports both UNIX; and DOS / flags):\n");
-    printf("  -l, /l, /lines       print the newline counts\n");
-    printf("  -w, /w, /words       print the word counts\n");
-    printf("  -c, /c, /bytes       print the byte counts\n");
-    printf("  -m, /m, /chars       print the character counts\n");
-    printf("  -h, --help, /?       display this help and exit\n\n");
+    static const char *const usage[] = {"wc [options] [file...]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-l, /l, /lines", "print newline counts"},
+        {"-w, /w, /words", "print word counts"},
+        {"-c, /c, /bytes", "print byte counts"},
+        {"-m, /m, /chars", "print character counts"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"wc", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static void print_counts(bool show_l, bool show_w, bool show_c, i64 lines, i64 words, i64 bytes, const char *label)
 {
@@ -102,6 +103,7 @@ int main(int argc, char **argv)
         count_stream(0, "", show_l, show_w, show_c, &tot_l, &tot_w, &tot_c);
         return 0;
     }
+    bool had_err = false;
     for (int i = files_start; i < argc; i++)
     {
         const char *path = argv[i];
@@ -114,13 +116,15 @@ int main(int argc, char **argv)
         int fd = open(path, 0);
         if (fd < 0)
         {
-            printf("wc: '%s': %s\n", path, strerror(errno));
+            cmd__err_errno_line("wc", errno, "'%s'", path);
+            had_err = true;
             continue;
         }
         struct stat st;
         if (fstat(fd, &st) == 0 && (st.is_dir || S_ISDIR(st.st_mode)))
         {
-            printf("wc: '%s': %s\n", path, strerror(EISDIR));
+            cmd__err_errno_line("wc", EISDIR, "'%s'", path);
+            had_err = true;
             close(fd);
             continue;
         }
@@ -130,7 +134,9 @@ int main(int argc, char **argv)
     }
     if (file_count > 1)
         print_counts(show_l, show_w, show_c, tot_l, tot_w, tot_c, "total");
-    return 0;
+    if (had_err)
+        fprintf(stderr, "\n");
+    return had_err ? 1 : 0;
 }
 
 // end
