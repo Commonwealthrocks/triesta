@@ -1,5 +1,5 @@
 // dir.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -251,11 +251,22 @@ static void print_wide_entries(struct tin_dirent *shown, int shown_cnt, int *out
 }
 static void list_dir(const char *path, const struct dir_opts *opts, bool *out_first, int *out_files, int *out_dirs, u32 *out_size, int *out_err)
 {
-    struct tin_dirent entries[128];
-    int count = triesta_readdir(path, entries, 128);
+    struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
+    struct tin_dirent *shown = (struct tin_dirent *)malloc(1024 * sizeof(*shown));
+    if (!entries || !shown)
+    {
+        free(entries);
+        free(shown);
+        if (out_err)
+            *out_err = 2;
+        return;
+    }
+    int count = triesta_readdir(path, entries, 1024);
     if (count < 0)
     {
         cmd__err_errno_line("dir", errno, "cannot access '%s'", path);
+        free(entries);
+        free(shown);
         if (out_err)
             *out_err = 2;
         return;
@@ -275,7 +286,6 @@ static void list_dir(const char *path, const struct dir_opts *opts, bool *out_fi
         *out_first = false;
         printf("%s:\n", path);
     }
-    struct tin_dirent shown[128];
     int shown_cnt = 0;
     int file_count = 0;
     int dir_count = 0;
@@ -289,6 +299,7 @@ static void list_dir(const char *path, const struct dir_opts *opts, bool *out_fi
         else
             file_count++;
     }
+    free(entries);
     if (opts->is_wide_ && !opts->is_long_ && !opts->is_bare_)
         print_wide_entries(shown, shown_cnt, out_files, out_dirs, out_size);
     else
@@ -311,6 +322,7 @@ static void list_dir(const char *path, const struct dir_opts *opts, bool *out_fi
             list_dir(new_path, opts, out_first, out_files, out_dirs, out_size, out_err);
         }
     }
+    free(shown);
 }
 static void print_usage(void)
 {
@@ -323,8 +335,7 @@ static void print_usage(void)
         {"-w, /w", "use wide list format"},
         {"-F, /F", "append indicator (/ for dirs, * for executables)"},
         {"-s, /s, -r, -R", "recurse into subdirectories"},
-        {"-h, --help, /?, /h", "display this help and exit"}
-    };
+        {"-h, --help, /?, /h", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"dir", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -391,36 +402,36 @@ int main(int argc, char **argv)
             {
                 switch (arg[k])
                 {
-                    case 'a':
-                    case 'A':
-                        opts.is_show_all_ = true;
-                        break;
-                    case 'l':
-                    case 'L':
-                        opts.is_long_ = true;
-                        break;
-                    case 'n':
-                        opts.is_numeric_ = true;
-                        opts.is_long_ = true;
-                        break;
-                    case 'b':
-                    case '1':
-                        opts.is_bare_ = true;
-                        break;
-                    case 'w':
-                        opts.is_wide_ = true;
-                        break;
-                    case 'F':
-                        opts.is_classify_ = true;
-                        break;
-                    case 's':
-                    case 'r':
-                    case 'R':
-                        opts.is_recursive_ = true;
-                        break;
-                    default:
-                        is_unknown = true;
-                        break;
+                case 'a':
+                case 'A':
+                    opts.is_show_all_ = true;
+                    break;
+                case 'l':
+                case 'L':
+                    opts.is_long_ = true;
+                    break;
+                case 'n':
+                    opts.is_numeric_ = true;
+                    opts.is_long_ = true;
+                    break;
+                case 'b':
+                case '1':
+                    opts.is_bare_ = true;
+                    break;
+                case 'w':
+                    opts.is_wide_ = true;
+                    break;
+                case 'F':
+                    opts.is_classify_ = true;
+                    break;
+                case 's':
+                case 'r':
+                case 'R':
+                    opts.is_recursive_ = true;
+                    break;
+                default:
+                    is_unknown = true;
+                    break;
                 }
             }
             if (!is_unknown)
