@@ -1,21 +1,48 @@
 // env.c
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
-#define MAX_ENV 64
-static char env_keys__[MAX_ENV][64];
-static char env_values__[MAX_ENV][256];
-static char *env_ptrs__[MAX_ENV + 1];
-static char env_entries__[MAX_ENV][320];
+static char *empty_env__[1] = {0};
+static char **env_list__ = 0;
 static int env_cnt__ = 0;
+static int env_cap__ = 0;
 static bool is_env_init__ = false;
-char **environ = env_ptrs__;
+char **environ = empty_env__;
 char *__progname = (char *)"triesta";
 static const char *progname__ = 0;
+static bool env_ensure_cap(int need)
+{
+    if (need < env_cap__)
+        return true;
+    int new_cap = env_cap__ ? (env_cap__ * 2) : 64;
+    while (new_cap <= need)
+        new_cap *= 2;
+    char **nl = (char **)realloc(env_list__, (usize)(new_cap + 1) * sizeof(char *));
+    if (!nl)
+    {
+        errno = ENOMEM;
+        return false;
+    }
+    env_list__ = nl;
+    env_cap__ = new_cap;
+    env_list__[env_cnt__] = 0;
+    environ = env_list__;
+    return true;
+}
+static int env_find_idx(const char *name, usize nlen)
+{
+    for (int i = 0; i < env_cnt__; i++)
+    {
+        const char *e = env_list__[i];
+        if (e && strncmp(e, name, nlen) == 0 && e[nlen] == '=')
+            return i;
+    }
+    return -1;
+}
 static void init_env_defaults(void)
 {
     if (is_env_init__)
@@ -36,8 +63,13 @@ static void init_env_defaults(void)
 }
 void __libc_init_environ(char **envp)
 {
+    for (int i = 0; i < env_cnt__; i++)
+        free(env_list__[i]);
     env_cnt__ = 0;
-    env_ptrs__[0] = 0;
+    if (env_list__)
+        env_list__[0] = 0;
+    else
+        environ = empty_env__;
     is_env_init__ = true;
     if (!envp)
     {
@@ -45,29 +77,31 @@ void __libc_init_environ(char **envp)
         init_env_defaults();
         return;
     }
-    for (int i = 0; envp[i] && env_cnt__ < MAX_ENV; i++)
+    for (int i = 0; envp[i]; i++)
     {
         const char *eq = strchr(envp[i], '=');
         if (!eq || eq == envp[i])
             continue;
         usize klen = (usize)(eq - envp[i]);
-        if (klen >= sizeof(env_keys__[0]))
-            klen = sizeof(env_keys__[0]) - 1;
-        char kbuf[64];
+        char *kbuf = (char *)malloc(klen + 1);
+        if (!kbuf)
+            break;
         memcpy(kbuf, envp[i], klen);
         kbuf[klen] = '\0';
         setenv(kbuf, eq + 1, 1);
+        free(kbuf);
     }
 }
 char *getenv(const char *name)
 {
-    if (!name || name[0] == '\0')
+    if (!name || name[0] == '\0' || strchr(name, '='))
         return 0;
     init_env_defaults();
-    for (int i = 0; i < env_cnt__; i++)
-        if (strcmp(env_keys__[i], name) == 0)
-            return env_values__[i];
-    return 0;
+    usize nlen = strlen(name);
+    int idx = env_find_idx(name, nlen);
+    if (idx < 0)
+        return 0;
+    return env_list__[idx] + nlen + 1;
 }
 int putenv(char *string)
 {
@@ -80,70 +114,80 @@ int putenv(char *string)
     if (!eq)
         return unsetenv(string);
     usize klen = (usize)(eq - string);
-    if (klen == 0 || klen >= 64)
+    if (klen == 0)
     {
         errno = EINVAL;
         return -1;
     }
-    char kbuf[64];
+    char *kbuf = (char *)malloc(klen + 1);
+    if (!kbuf)
+    {
+        errno = ENOMEM;
+        return -1;
+    }
     memcpy(kbuf, string, klen);
     kbuf[klen] = '\0';
-    return setenv(kbuf, eq + 1, 1);
+    int rc = setenv(kbuf, eq + 1, 1);
+    free(kbuf);
+    return rc;
 }
 int setenv(const char *name, const char *value, int overwrite)
 {
     if (!name || name[0] == '\0' || strchr(name, '='))
+    {
+        errno = EINVAL;
         return -1;
+    }
     if (!value)
         value = "";
     if (!is_env_init__ && strcmp(name, "PATH") != 0 && strcmp(name, "USER") != 0)
         init_env_defaults();
-    for (int i = 0; i < env_cnt__; i++)
+    usize nlen = strlen(name);
+    usize vlen = strlen(value);
+    int idx = env_find_idx(name, nlen);
+    if (idx >= 0 && !overwrite)
+        return 0;
+    char *entry = (char *)malloc(nlen + 1 + vlen + 1);
+    if (!entry)
     {
-        if (strcmp(env_keys__[i], name) == 0)
-        {
-            if (!overwrite)
-                return 0;
-            strncpy(env_values__[i], value, sizeof(env_values__[i]) - 1);
-            env_values__[i][sizeof(env_values__[i]) - 1] = '\0';
-            snprintf(env_entries__[i], sizeof(env_entries__[i]), "%s=%s", env_keys__[i], env_values__[i]);
-            env_ptrs__[i] = env_entries__[i];
-            return 0;
-        }
-    }
-    if (env_cnt__ >= MAX_ENV)
+        errno = ENOMEM;
         return -1;
-    strncpy(env_keys__[env_cnt__], name, sizeof(env_keys__[env_cnt__]) - 1);
-    env_keys__[env_cnt__][sizeof(env_keys__[env_cnt__]) - 1] = '\0';
-    strncpy(env_values__[env_cnt__], value, sizeof(env_values__[env_cnt__]) - 1);
-    env_values__[env_cnt__][sizeof(env_values__[env_cnt__]) - 1] = '\0';
-    snprintf(env_entries__[env_cnt__], sizeof(env_entries__[env_cnt__]), "%s=%s", env_keys__[env_cnt__], env_values__[env_cnt__]);
-    env_ptrs__[env_cnt__] = env_entries__[env_cnt__];
-    env_cnt__++;
-    env_ptrs__[env_cnt__] = 0;
+    }
+    memcpy(entry, name, nlen);
+    entry[nlen] = '=';
+    memcpy(entry + nlen + 1, value, vlen + 1);
+    if (idx >= 0)
+    {
+        free(env_list__[idx]);
+        env_list__[idx] = entry;
+        return 0;
+    }
+    if (!env_ensure_cap(env_cnt__ + 1))
+    {
+        free(entry);
+        return -1;
+    }
+    env_list__[env_cnt__++] = entry;
+    env_list__[env_cnt__] = 0;
     return 0;
 }
 int unsetenv(const char *name)
 {
     if (!name || name[0] == '\0' || strchr(name, '='))
-        return -1;
-    init_env_defaults();
-    for (int i = 0; i < env_cnt__; i++)
     {
-        if (strcmp(env_keys__[i], name) == 0)
-        {
-            for (int j = i; j < env_cnt__ - 1; j++)
-            {
-                strcpy(env_keys__[j], env_keys__[j + 1]);
-                strcpy(env_values__[j], env_values__[j + 1]);
-                strcpy(env_entries__[j], env_entries__[j + 1]);
-                env_ptrs__[j] = env_entries__[j];
-            }
-            env_cnt__--;
-            env_ptrs__[env_cnt__] = 0;
-            return 0;
-        }
+        errno = EINVAL;
+        return -1;
     }
+    init_env_defaults();
+    usize nlen = strlen(name);
+    int idx = env_find_idx(name, nlen);
+    if (idx < 0)
+        return 0;
+    free(env_list__[idx]);
+    for (int j = idx; j < env_cnt__ - 1; j++)
+        env_list__[j] = env_list__[j + 1];
+    env_cnt__--;
+    env_list__[env_cnt__] = 0;
     return 0;
 }
 void setprogname(const char *progname)
