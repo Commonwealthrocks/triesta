@@ -1,0 +1,16 @@
+NAME
+    jobs - display active and completed background jobs
+
+SYNOPSIS
+    jobs [options]
+
+DESCRIPTION
+    Lists jobs that are running or recently completed in the background
+    of the current shell session.
+
+OPTIONS
+    -h, /?, --help  Show help information
+
+EXAMPLES
+    jobs
+
