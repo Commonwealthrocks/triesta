@@ -1,5 +1,5 @@
 // grep.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -151,7 +151,7 @@ static int grp_re_atom_len(const char *p)
     }
     return 1;
 }
-#define GREP_RE_MAX_STEPS 200000U
+#define GREP_RE_MAX_STEPS 2000000U
 static const char *grp_re_here(const char *pat, const char *s, bool is_nocase, bool is_ere, u32 *steps)
 {
     if (*steps >= GREP_RE_MAX_STEPS)
@@ -239,7 +239,7 @@ static char *grp_re_branch(const char *pat, const char *line, bool is_nocase, bo
 static char *grp_re_match(const char *pat, const char *line, bool is_nocase, bool is_ere, int *out_len)
 {
     const char *p = pat;
-    char branch[1024];
+    char branch[4096];
     for (;;)
     {
         usize bi = 0;
@@ -371,9 +371,16 @@ int main(int argc, char **argv)
     bool is_files_only = false;
     int force_filename = 0;
     bool end_opts = false;
-    const char *terms[64];
+    usize arg_cap = (usize)(argc > 1 ? argc : 1);
+    const char **terms = (const char **)malloc(sizeof(char *) * arg_cap);
+    const char **filenames = (const char **)malloc(sizeof(char *) * arg_cap);
+    if (!terms || !filenames)
+    {
+        free(terms);
+        free(filenames);
+        return 2;
+    }
     int num_terms = 0;
-    const char *filenames[256];
     int num_files = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -403,8 +410,7 @@ int main(int argc, char **argv)
             }
             if (strcmp(argv[i], "-e") == 0 && i + 1 < argc)
             {
-                if (num_terms < 64)
-                    terms[num_terms++] = argv[++i];
+                terms[num_terms++] = argv[++i];
                 continue;
             }
             if (argv[i][0] == '-' && argv[i][1] != '\0' && argv[i][1] != '-')
@@ -449,15 +455,9 @@ int main(int argc, char **argv)
                         else if (c == 'e')
                         {
                             if (argv[i][j + 1])
-                            {
-                                if (num_terms < 64)
-                                    terms[num_terms++] = &argv[i][j + 1];
-                            }
+                                terms[num_terms++] = &argv[i][j + 1];
                             else if (i + 1 < argc)
-                            {
-                                if (num_terms < 64)
-                                    terms[num_terms++] = argv[++i];
-                            }
+                                terms[num_terms++] = argv[++i];
                             break;
                         }
                     }
@@ -467,7 +467,7 @@ int main(int argc, char **argv)
         }
         if (num_terms == 0)
             terms[num_terms++] = argv[i];
-        else if (num_files < 256)
+        else
             filenames[num_files++] = argv[i];
     }
     if (num_terms == 0)
