@@ -1,5 +1,6 @@
 // mman.c
 // last updated: 17/11/2026
+#include <errno.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <triesta_types.h>
@@ -13,11 +14,17 @@ void *mmap(void *addr, u64 length, int prot, int flags, int fd, i64 offset)
     args.flags = flags;
     args.fd = fd;
     args.offset = offset;
-    return (void *)syscall1(SYS_MMAP, (i64)&args);
+    i64 ret = syscall1(SYS_MMAP, (i64)&args);
+    if (ret < 0 && ret >= -4095)
+    {
+        errno = (int)(-ret);
+        return MAP_FAILED;
+    }
+    return (void *)ret;
 }
 int munmap(void *addr, u64 length)
 {
-    return (int)syscall2(SYS_MUNMAP, (i64)addr, (i64)length);
+    return (int)__syscall_ret(syscall2(SYS_MUNMAP, (i64)addr, (i64)length));
 }
 int mprotect(void *addr, u64 length, int prot)
 {
