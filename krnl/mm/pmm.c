@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 16/12/2026
+// last updated: 26/12/2026
 #include "pmm.h"
 #include "e820.h"
 #include "arch/smp.h"
@@ -18,12 +18,66 @@ static u64 pmm_last_page__ = 0;
 static u64 pmm_dma32_last__ = 0;
 static u64 pmm_used_pages__ = 0;
 static u64 pmm_prot_pages__ = 0x800000ULL / PAGE_SIZE;
+static u64 pmm_low_watermark__ = 512ULL;
+static volatile u64 pmm_reclaimed_pages__ = 0;
 static smp_spinlock_t pmm_lock__ = 0;
 static bool is_pmm_mag_ready__ = false;
 static volatile i32 pmm_in_reclaim__ = 0;
-extern int bcache__shrink(int max_blocks);
+extern int bcache__shrink_ex(int max_blocks, bool allow_dirty_io);
 extern int page_cache__shrink(int max_pages);
+extern int slab__shrink(int max_pages);
+extern int elf__exec_cache_shrink(int max_pages);
+extern int elf__dyn_cache_shrink(int max_pages);
+extern int ext4__pcache_shrink(void);
 extern int task__oom_kill_largest(void);
+static int pmm__drain_local_mag(void);
+static u64 pmm__calc_low_watermark(u64 limit_pages)
+{
+    u64 wm = limit_pages / 32ULL;
+    if (wm < 512ULL)
+        wm = 512ULL;
+    if (wm > 4096ULL)
+        wm = 4096ULL;
+    if (limit_pages > 256ULL && wm > limit_pages / 4ULL)
+        wm = limit_pages / 4ULL;
+    return wm;
+}
+static int pmm__reclaim_caches(int target_pages, bool allow_dirty_io)
+{
+    if (target_pages <= 0)
+        return 0;
+    int freed = pmm__drain_local_mag();
+    if (freed < target_pages)
+        freed += page_cache__shrink(target_pages - freed);
+    if (freed < target_pages)
+        freed += bcache__shrink_ex(target_pages - freed, false);
+    if (freed < target_pages)
+        freed += slab__shrink(target_pages - freed);
+    if (freed < target_pages)
+        freed += elf__exec_cache_shrink(target_pages - freed);
+    if (freed < target_pages)
+        freed += elf__dyn_cache_shrink(target_pages - freed);
+    if (allow_dirty_io && freed < target_pages)
+        freed += ext4__pcache_shrink();
+    if (allow_dirty_io && freed < target_pages)
+        freed += bcache__shrink_ex(target_pages - freed, true);
+    if (freed > 0)
+        __atomic_add_fetch(&pmm_reclaimed_pages__, (u64)freed, __ATOMIC_RELAXED);
+    return freed;
+}
+static void pmm__soft_reclaim(u32 alloc_flags)
+{
+    if ((alloc_flags & PMM_NO_RECLAIM) != 0)
+        return;
+    if (!is_irq_enabled())
+        return;
+    if (pmm__fetch_free_pages() >= __atomic_load_n(&pmm_low_watermark__, __ATOMIC_RELAXED))
+        return;
+    if (__atomic_exchange_n(&pmm_in_reclaim__, 1, __ATOMIC_ACQ_REL) != 0)
+        return;
+    (void)pmm__reclaim_caches(32, false);
+    __atomic_store_n(&pmm_in_reclaim__, 0, __ATOMIC_RELEASE);
+}
 static int pmm__try_reclaim(int pages, u32 alloc_flags, irq_flags_t entry_rflags)
 {
     if ((alloc_flags & PMM_NO_RECLAIM) != 0)
@@ -32,9 +86,7 @@ static int pmm__try_reclaim(int pages, u32 alloc_flags, irq_flags_t entry_rflags
         return 0;
     if (__atomic_exchange_n(&pmm_in_reclaim__, 1, __ATOMIC_ACQ_REL) != 0)
         return 0;
-    int freed = bcache__shrink(pages);
-    if (freed < pages)
-        freed += page_cache__shrink(pages - freed);
+    int freed = pmm__reclaim_caches(pages, true);
     if (freed == 0)
         task__oom_kill_largest();
     __atomic_store_n(&pmm_in_reclaim__, 0, __ATOMIC_RELEASE);
@@ -46,7 +98,10 @@ void pmm__set_high_mem_ready(u64 mapped_bytes)
     if (limit > pmm_total_pages__)
         limit = pmm_total_pages__;
     if (limit > pmm_alloc_limit__)
+    {
         __atomic_store_n(&pmm_alloc_limit__, limit, __ATOMIC_RELEASE);
+        __atomic_store_n(&pmm_low_watermark__, pmm__calc_low_watermark(limit), __ATOMIC_RELEASE);
+    }
 }
 void pmm__enable_magazines(void)
 {
@@ -188,6 +243,7 @@ void pmm__init(void)
     }
     u64 low4g_pages = 0x100000000ULL / PAGE_SIZE;
     pmm_alloc_limit__ = (pmm_total_pages__ < low4g_pages) ? pmm_total_pages__ : low4g_pages;
+    pmm_low_watermark__ = pmm__calc_low_watermark(pmm_alloc_limit__);
     pmm_last_page__ = pmm_prot_pages__ < pmm_alloc_limit__ ? pmm_prot_pages__ : 0;
     pmm_dma32_last__ = pmm_last_page__;
 }
@@ -281,7 +337,8 @@ static int pmm__drain_local_mag(void)
 }
 static void pmm__push_free_page(u64 page)
 {
-    if (!__atomic_load_n(&is_pmm_mag_ready__, __ATOMIC_ACQUIRE))
+    if (!__atomic_load_n(&is_pmm_mag_ready__, __ATOMIC_ACQUIRE) ||
+        pmm__fetch_free_pages() < __atomic_load_n(&pmm_low_watermark__, __ATOMIC_RELAXED))
     {
         pmm__bitmap_put_batch(&page, 1);
         return;
@@ -327,6 +384,7 @@ void *pmm__malloc_page_raw_flags(u32 alloc_flags)
 {
     if (pmm_total_pages__ == 0 || !pmm_refcnt__)
         return 0;
+    pmm__soft_reclaim(alloc_flags);
     if (__atomic_load_n(&is_pmm_mag_ready__, __ATOMIC_ACQUIRE))
     {
         irq_flags_t f = irq_save();
@@ -340,17 +398,19 @@ void *pmm__malloc_page_raw_flags(u32 alloc_flags)
             return (void *)(page * PAGE_SIZE);
         }
         irq_restore(f);
+        bool is_low_mem = (pmm__fetch_free_pages() < __atomic_load_n(&pmm_low_watermark__, __ATOMIC_RELAXED));
+        int want_batch = is_low_mem ? 1 : PMM_MAG_BATCH;
         u64 batch[PMM_MAG_BATCH];
         int got = 0;
         for (int attempt = 0; attempt < 2; attempt++)
         {
             irq_flags_t flags;
             spin_lock_irqsave(&pmm_lock__, &flags);
-            got = pmm__bitmap_take_batch__(batch, PMM_MAG_BATCH);
+            got = pmm__bitmap_take_batch__(batch, want_batch);
             spin_unlock_irqrestore(&pmm_lock__, flags);
             if (got > 0)
                 break;
-            if (attempt == 0 && pmm__try_reclaim(PMM_MAG_BATCH + 16, alloc_flags, flags) > 0)
+            if (attempt == 0 && pmm__try_reclaim(PMM_MAG_BATCH + 32, alloc_flags, flags) > 0)
                 continue;
             break;
         }
@@ -644,6 +704,14 @@ u64 pmm__fetch_free_pages(void)
     u64 used = __atomic_load_n(&pmm_used_pages__, __ATOMIC_RELAXED);
     return (lim > used) ? (lim - used) : 0;
 }
+u64 pmm__fetch_low_watermark(void)
+{
+    return __atomic_load_n(&pmm_low_watermark__, __ATOMIC_RELAXED);
+}
+u64 pmm__fetch_reclaimed_pages(void)
+{
+    return __atomic_load_n(&pmm_reclaimed_pages__, __ATOMIC_RELAXED);
+}
 int pmm__reclaim_now(int pages)
 {
     if (pages <= 0)
@@ -651,9 +719,7 @@ int pmm__reclaim_now(int pages)
     int freed = pmm__drain_local_mag();
     if (__atomic_exchange_n(&pmm_in_reclaim__, 1, __ATOMIC_ACQ_REL) == 0)
     {
-        freed += bcache__shrink(pages);
-        if (freed < pages)
-            freed += page_cache__shrink(pages - freed);
+        freed += pmm__reclaim_caches(pages, true);
         __atomic_store_n(&pmm_in_reclaim__, 0, __ATOMIC_RELEASE);
     }
     return freed;
