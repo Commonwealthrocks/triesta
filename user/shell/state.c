@@ -447,7 +447,14 @@ void shell__set_trap(int sig, const char *action, bool is_clear)
         free(shell_traps__[sig]);
         shell_traps__[sig] = strdup(action ? action : "");
         if (sig > 0)
-            signal(sig, (action && action[0] == '\0') ? SIG_IGN : trap__sig_handler);
+        {
+            struct sigaction sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.sa_handler = (action && action[0] == '\0') ? SIG_IGN : trap__sig_handler;
+            sigemptyset(&sa.sa_mask);
+            sa.sa_flags = 0;
+            sigaction(sig, &sa, NULL);
+        }
     }
 }
 
