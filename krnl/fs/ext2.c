@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 01/12/2026
+// last updated: 03/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -333,8 +333,8 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
     fh->fs_ = fs;
     fh->ino_ = ino;
     fh->ic_ = ic;
-    strncpy(fh->path_, path, 127);
-    fh->path_[127] = '\0';
+    strncpy(fh->path_, path, 255);
+    fh->path_[255] = '\0';
     const char *base = path;
     for (int i = 0; path[i]; i++)
     {
@@ -505,6 +505,7 @@ static int ext2__mkdir__(struct vfs_mount *mount, const char *path, u32 mode)
     }
     parent_inode.i_links_count_++;
     ext2__write_inode(fs, parent_ino, &parent_inode);
+    custody__update_ino(fs, parent_ino, &parent_inode);
     custody__inval_prefix(fs, path);
     custody__insert(fs, path, new_ino, &new_inode);
     return 0;
@@ -561,6 +562,7 @@ static int ext2__unlink__(struct vfs_mount *mount, const char *path)
         if (parent_inode.i_links_count_ > 2)
             parent_inode.i_links_count_--;
         ext2__write_inode(fs, parent_ino, &parent_inode);
+        custody__update_ino(fs, parent_ino, &parent_inode);
     }
     if (ext2__dir_rm_entry(fs, parent_ino, &parent_inode, name) != 0)
         return -err_io;
@@ -725,8 +727,10 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
         if (p_old_inode.i_links_count_ > 2)
             p_old_inode.i_links_count_--;
         ext2__write_inode(fs, p_old_ino, &p_old_inode);
+        custody__update_ino(fs, p_old_ino, &p_old_inode);
         p_new_inode.i_links_count_++;
         ext2__write_inode(fs, p_new_ino, &p_new_inode);
+        custody__update_ino(fs, p_new_ino, &p_new_inode);
     }
     if (target_type == EXT2_FT_SYMLINK)
         custody__clear();
@@ -752,6 +756,7 @@ static void ext2__commit_inode__(struct ext2_fs_info *fs, const char *path, u32 
     struct ext2_incore_inode *live = ext2__find_incore__(fs, ino);
     if (live)
         live->inode_ = *inode;
+    custody__update_ino(fs, ino, inode);
     custody__insert(fs, path, ino, inode);
 }
 static int ext2__chmod(struct vfs_mount *mount, const char *path, u32 mode)
