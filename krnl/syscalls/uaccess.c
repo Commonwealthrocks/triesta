@@ -1,5 +1,5 @@
 // uaccess.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -133,17 +133,26 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
         return -err_fault;
     u64 addr = (u64)user_src;
     if (addr < 0x400000000ULL || addr >= 0x8000000000ULL)
+    {
+        out_kdst[0] = '\0';
         return -err_fault;
+    }
     u64 i = 0;
     while (i < max_len)
     {
         u64 curr_addr = addr + i;
         if (curr_addr >= 0x8000000000ULL)
+        {
+            out_kdst[0] = '\0';
             return -err_fault;
+        }
         if (i == 0 || (curr_addr & 0xFFFULL) == 0)
         {
             if (!is_user_mem_ok(pml4, curr_addr, 1, false))
+            {
+                out_kdst[0] = '\0';
                 return -err_fault;
+            }
         }
         u64 rem = max_len - i;
         u64 page_rem = 4096ULL - (curr_addr & 0xFFFULL);
@@ -153,7 +162,10 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
         if (curr_addr + chunk > 0x8000000000ULL)
             chunk = 0x8000000000ULL - curr_addr;
         if (uaccess_copy_safe(out_kdst + i, user_src + i, chunk) != 0)
+        {
+            out_kdst[0] = '\0';
             return -err_fault;
+        }
         for (u64 k = 0; k < chunk; k++)
         {
             if (out_kdst[i + k] == '\0')
@@ -186,6 +198,31 @@ int uaccess__copy_ext(void *out_kdst, usize known_sz, const void *user_src, usiz
     {
         memset(out_kdst, 0, known_sz);
         return -err_inval;
+    }
+    if (user_sz > known_sz)
+    {
+        const u8 *tail_ptr = (const u8 *)user_src + known_sz;
+        usize tail_rem = user_sz - known_sz;
+        u8 zbuf[64];
+        while (tail_rem > 0)
+        {
+            usize chunk = (tail_rem > sizeof(zbuf)) ? sizeof(zbuf) : tail_rem;
+            if (uaccess__from_user(zbuf, tail_ptr, chunk) != 0)
+            {
+                memset(out_kdst, 0, known_sz);
+                return -err_fault;
+            }
+            for (usize k = 0; k < chunk; k++)
+            {
+                if (zbuf[k] != 0)
+                {
+                    memset(out_kdst, 0, known_sz);
+                    return -err_2big;
+                }
+            }
+            tail_ptr += chunk;
+            tail_rem -= chunk;
+        }
     }
     return 0;
 }
