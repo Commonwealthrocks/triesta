@@ -1,5 +1,5 @@
 // ctrl_flow.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -195,7 +195,7 @@ int ctrl__exec_for(const char *s)
     char *items_exp = (char *)malloc(SHELL_LINE_MAX);
     char *items_glob = (char *)malloc(SHELL_LINE_MAX);
     char *arg_store = (char *)malloc(SHELL_LINE_MAX);
-    char **items = (char **)malloc(512 * sizeof(char *));
+    char **items = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
     if (!hdr || !body || !items_buf || !items_exp || !items_glob || !arg_store || !items)
     {
         free(hdr);
@@ -211,7 +211,7 @@ int ctrl__exec_for(const char *s)
     if (hdr[0] == '\0')
     {
         usize spos = 0;
-        for (int i = 0; i < shell_pos_argc__ && nitems < 511; i++)
+        for (int i = 0; i < shell_pos_argc__ && nitems < SHELL_MAX_ARGS - 1; i++)
         {
             const char *src_a = shell_pos_argv__[i] ? shell_pos_argv__[i] : "";
             usize al = strlen(src_a);
@@ -238,7 +238,7 @@ int ctrl__exec_for(const char *s)
             shell__expand_cmdsub(p, items_buf, SHELL_LINE_MAX);
             shell__expand_vars(items_buf, items_exp, SHELL_LINE_MAX);
             shell__expand_globs(items_exp, items_glob, SHELL_LINE_MAX);
-            nitems = shell__split_ifs(items_glob, arg_store, SHELL_LINE_MAX, items, 512);
+            nitems = shell__split_ifs(items_glob, arg_store, SHELL_LINE_MAX, items, SHELL_MAX_ARGS);
         }
     }
     int rc = 0;
