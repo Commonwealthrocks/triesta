@@ -1,5 +1,5 @@
 // xhci.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "drivers/usb/usb_internal.h"
 #include "arch/tsc.h"
 #include "core/serial.h"
@@ -262,34 +262,54 @@ bool xhci__reset_root_port(struct xhci_ctrl *c, u8 port, u8 *out_speed)
         return false;
     u32 port_off = 0x400U + (u32)(port - 1U) * 0x10U;
     u32 sc = xhci__r32(c->op_, port_off);
-    if (!(sc & 1U))
+    if (sc == 0xFFFFFFFFU || !(sc & 1U))
         return false;
     if (!(sc & (1U << 9)))
     {
         xhci__w32(c->op_, port_off, xhci__portsc_rw_preserve(sc) | (1U << 9));
         tsc__delay_ms(20ULL);
         sc = xhci__r32(c->op_, port_off);
-        if (!(sc & 1U))
+        if (sc == 0xFFFFFFFFU || !(sc & 1U))
             return false;
     }
     if (!(sc & 2U))
     {
-        u32 wr = xhci__portsc_rw_preserve(sc) | (1U << 4);
+        u8 cur_spd = (u8)((sc >> 10) & 0xFU);
+        u32 reset_bit = (cur_spd >= 4U) ? (1U << 31) : (1U << 4);
+        u32 wr = xhci__portsc_rw_preserve(sc) | reset_bit;
         xhci__w32(c->op_, port_off, wr);
         u64 start = tsc__fetch_us();
-        while ((tsc__fetch_us() - start) < 200000ULL)
+        while ((tsc__fetch_us() - start) < 250000ULL)
         {
             sc = xhci__r32(c->op_, port_off);
+            if (sc == 0xFFFFFFFFU)
+                return false;
             if ((sc & 2U) && !(sc & (1U << 4)))
                 break;
             tsc__delay_us(200ULL);
         }
-        if (!(sc & 2U))
+        if (!(sc & 2U) && reset_bit == (1U << 31))
+        {
+            xhci__w32(c->op_, port_off, xhci__portsc_rw_preserve(sc) | (1U << 4));
+            start = tsc__fetch_us();
+            while ((tsc__fetch_us() - start) < 250000ULL)
+            {
+                sc = xhci__r32(c->op_, port_off);
+                if (sc == 0xFFFFFFFFU)
+                    return false;
+                if ((sc & 2U) && !(sc & (1U << 4)))
+                    break;
+                tsc__delay_us(200ULL);
+            }
+        }
+        if (!(sc & 1U) || !(sc & 2U))
             return false;
-        u32 clr = xhci__portsc_rw_preserve(sc) | (1U << 21) | (1U << 17);
+        u32 clr = xhci__portsc_rw_preserve(sc) | (1U << 21) | (1U << 19) | (1U << 17);
         xhci__w32(c->op_, port_off, clr);
         tsc__delay_ms(10ULL);
         sc = xhci__r32(c->op_, port_off);
+        if (sc == 0xFFFFFFFFU || !(sc & 1U))
+            return false;
     }
     if (out_speed)
         *out_speed = (u8)((sc >> 10) & 0xFU);
@@ -331,9 +351,9 @@ static void xhci__bios_handoff(volatile u8 *mmio, u64 bar_sz, u32 hcc1)
         u32 cap = xhci__r32(mmio, xecp);
         if ((cap & 0xFFU) == 1U)
         {
+            xhci__w32(mmio, xecp, cap | (1U << 24));
             if (cap & (1U << 16))
             {
-                xhci__w32(mmio, xecp, cap | (1U << 24));
                 u64 start = tsc__fetch_us();
                 while ((tsc__fetch_us() - start) < 1000000ULL)
                 {
@@ -341,8 +361,14 @@ static void xhci__bios_handoff(volatile u8 *mmio, u64 bar_sz, u32 hcc1)
                         break;
                     tsc__delay_us(500ULL);
                 }
+                u32 cur = xhci__r32(mmio, xecp);
+                if (cur & (1U << 16))
+                    xhci__w32(mmio, xecp, (cur & ~(1U << 16)) | (1U << 24));
             }
-            xhci__w32(mmio, xecp + 4U, 0xE0000000U);
+            u32 ctl = xhci__r32(mmio, xecp + 4U);
+            // disable legacy smi enables and clear rw1c status bits
+            ctl = (ctl & 0x000E0000U) | 0xE0000000U;
+            xhci__w32(mmio, xecp + 4U, ctl);
         }
         u32 nxt = ((cap >> 8) & 0xFFU) * 4U;
         if (!nxt)
