@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 21/11/2026
+// last updated: 30/11/2026
 #pragma once
 #define SYS_PRINT 1
 #define SYS_EXIT 2
@@ -134,6 +134,7 @@ struct sys_mmap_args
 #define SYS_READLINK 129
 #define SYS_LSTAT 130
 #define SYS_POSIX_CTRL 131
+#define SYS_MSYNC 132
 #define POSIX_CTRL_CHECK 1
 #define POSIX_CTRL_RELOAD 2
 #define POSIX_CTRL_STATUS 3
