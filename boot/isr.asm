@@ -1,5 +1,5 @@
 ;; isr.asm
-;; last updated: 28/11/2026
+;; last updated: 30/11/2026
 [bits 64]
 section .text
 global isr32
@@ -456,9 +456,15 @@ syscall_entry:
     pop rax
     and r11, ~0x77500
     or r11, 0x202
-    pop rsp
+    cli
+    pop qword [gs:0x18]
+    push qword 0x23
+    push qword [gs:0x18]
+    push r11
+    push qword 0x2B
+    push rcx
     swapgs
-    o64 sysret
+    iretq
 .sigret_iretq:
     cli
     lea rsp, [rbx - 32]
