@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 24/11/2026
+// last updated: 05/12/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -86,6 +86,28 @@ void exception_handler(struct exc_regs *regs)
     // keeping the kernel alive; this proved to be harder than expected
     if ((regs->cs_ & 3) == 3)
     {
+        int sig = 11;
+        if (regs->exc_num_ == 0 || regs->exc_num_ == 16 || regs->exc_num_ == 19)
+            sig = 8;
+        else if (regs->exc_num_ == 6)
+            sig = 4;
+        else if (regs->exc_num_ == 1 || regs->exc_num_ == 3)
+            sig = 5;
+        else if (regs->exc_num_ == 4 || regs->exc_num_ == 5 || regs->exc_num_ == 7)
+            sig = 7;
+        if (cur_task)
+        {
+            if (sig != 11)
+            {
+                if (cur_task->sig_handlers_[sig] != 0 && cur_task->sig_handlers_[sig] != (void (*)(int))1 && sig__deliver_frame(cur_task, (u64 *)regs, 2, sig, cur_task->sig_handlers_[sig]) != 0)
+                    return;
+            }
+            else if (cur_task->sig_handlers_[11] != 0 && cur_task->sig_handlers_[11] != (void (*)(int))1 && regs->rip_ >= 0x400000000ULL && regs->rsp_ >= 0x400000000ULL && regs->rsp_ < 0x8000000000ULL)
+            {
+                if (sig__deliver_frame(cur_task, (u64 *)regs, 2, 11, cur_task->sig_handlers_[11]) != 0)
+                    return;
+            }
+        }
         extern void term__print(const char *str);
         extern void video__flush(void);
         char rip_str[20];
@@ -132,33 +154,7 @@ void exception_handler(struct exc_regs *regs)
         term__print(" - process terminated]\n");
         video__flush();
         if (cur_task)
-        {
-            int sig = 11;
-            if (regs->exc_num_ == 0 || regs->exc_num_ == 16 || regs->exc_num_ == 19)
-                sig = 8;
-            else if (regs->exc_num_ == 6)
-                sig = 4;
-            else if (regs->exc_num_ == 1 || regs->exc_num_ == 3)
-                sig = 5;
-            else if (regs->exc_num_ == 4 || regs->exc_num_ == 5 || regs->exc_num_ == 7)
-                sig = 7;
-            if (sig != 11)
-            {
-                if (cur_task->sig_handlers_[sig] != 0 &&
-                    cur_task->sig_handlers_[sig] != (void (*)(int))1 &&
-                    sig__deliver_frame(cur_task, (u64 *)regs, 2, sig, cur_task->sig_handlers_[sig]) != 0)
-                    return;
-            }
-            else if (cur_task->sig_handlers_[11] != 0 &&
-                     cur_task->sig_handlers_[11] != (void (*)(int))1 &&
-                     regs->rip_ >= 0x400000000ULL &&
-                     regs->rsp_ >= 0x400000000ULL && regs->rsp_ < 0x8000000000ULL)
-            {
-                if (sig__deliver_frame(cur_task, (u64 *)regs, 2, 11, cur_task->sig_handlers_[11]) != 0)
-                    return;
-            }
             task__terminate_cur(128 + sig, sig);
-        }
         smp__send_ipi(smp__fetch_cpu_id(), 0xFD);
         while (1)
             __asm__ __volatile__("sti\n\thlt\n\tcli");
