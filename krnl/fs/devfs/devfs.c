@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -450,8 +450,13 @@ static int dev__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf
     {
     case _dev_nul:
     case _dev_zero:
-    case _dev_csprng:
         return (int)sz;
+    case _dev_csprng:
+    {
+        u32 mix_len = (sz > 4096U) ? 4096U : sz;
+        csprng__add_entropy(buf, mix_len);
+        return (int)sz;
+    }
     case _dev_con:
     {
         char temp[256];
