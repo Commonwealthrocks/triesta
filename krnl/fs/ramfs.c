@@ -1,15 +1,17 @@
 // ramfs.c
-// last updated: 02/12/2026
+// last updated: 03/12/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
 #include "core/task.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
+#include "mm/pmm.h"
 #include "fs/ext2.h"
 #define RAMFS_MAX_NODES 4096
 #define RAMFS_MAX_DENTRIES 8192
-#define RAMFS_INITIAL_CAP 1024
+#define RAMFS_CHUNK_PAGES 256U
+#define RAMFS_MAX_CHUNKS 128U
 #define RAMFS_MAX_BYTES (128ULL * 1024ULL * 1024ULL)
 #define RAMFS_MAX_SYMLINK_DEPTH 8
 extern u32 ext2__fetch_unix_time(void);
@@ -22,6 +24,8 @@ struct ramfs_inode
     u32 size_;
     u32 cap_;
     u8 *data_;
+    u8 ***chunks_;
+    u16 chunk_cap_;
     u32 mode_;
     u32 flags_;
     u32 uid_;
@@ -115,9 +119,33 @@ static int ramfs__check_sticky__(int parent_ino, int target_ino)
     }
     return 0;
 }
-static void ramfs__free_inode_storage__(int ino_idx)
+static void ramfs__free_file_pages__(struct ramfs_inode *e)
 {
-    struct ramfs_inode *e = &ramfs_inodes__[ino_idx];
+    if (e->chunks_)
+    {
+        for (u16 c = 0; c < e->chunk_cap_; c++)
+        {
+            if (!e->chunks_[c])
+                continue;
+            for (u32 p = 0; p < RAMFS_CHUNK_PAGES; p++)
+            {
+                if (e->chunks_[c][p])
+                {
+                    pmm__mfree_page(e->chunks_[c][p]);
+                    e->chunks_[c][p] = 0;
+                    if (ramfs_total_bytes__ >= PAGE_SIZE)
+                        ramfs_total_bytes__ -= PAGE_SIZE;
+                    if (e->cap_ >= PAGE_SIZE)
+                        e->cap_ -= PAGE_SIZE;
+                }
+            }
+            mfree_kern(e->chunks_[c]);
+            e->chunks_[c] = 0;
+        }
+        mfree_kern(e->chunks_);
+        e->chunks_ = 0;
+    }
+    e->chunk_cap_ = 0;
     if (e->cap_ > 0 && ramfs_total_bytes__ >= e->cap_)
         ramfs_total_bytes__ -= e->cap_;
     if (e->data_)
@@ -125,8 +153,85 @@ static void ramfs__free_inode_storage__(int ino_idx)
         mfree_kern(e->data_);
         e->data_ = 0;
     }
-    e->size_ = 0;
     e->cap_ = 0;
+}
+static u8 *ramfs__fetch_page__(struct ramfs_inode *e, u32 pg_idx, bool is_alloc, int *out_err)
+{
+    u32 c = pg_idx / RAMFS_CHUNK_PAGES;
+    u32 p = pg_idx % RAMFS_CHUNK_PAGES;
+    if (c >= RAMFS_MAX_CHUNKS)
+    {
+        if (out_err)
+            *out_err = -err_nospc;
+        return 0;
+    }
+    if (!is_alloc)
+    {
+        if (!e->chunks_ || c >= e->chunk_cap_ || !e->chunks_[c])
+            return 0;
+        return e->chunks_[c][p];
+    }
+    if (!e->chunks_ || c >= e->chunk_cap_)
+    {
+        u16 new_cc = e->chunk_cap_ ? e->chunk_cap_ : 4U;
+        while ((u32)new_cc <= c)
+            new_cc = (u16)(new_cc * 2U);
+        if ((u32)new_cc > RAMFS_MAX_CHUNKS)
+            new_cc = (u16)RAMFS_MAX_CHUNKS;
+        u8 ***new_chunks = (u8 ***)malloc_kern((usize)new_cc * sizeof(u8 **));
+        if (!new_chunks)
+        {
+            if (out_err)
+                *out_err = -err_nomem;
+            return 0;
+        }
+        memset(new_chunks, 0, (usize)new_cc * sizeof(u8 **));
+        if (e->chunks_ && e->chunk_cap_ > 0)
+        {
+            memcpy(new_chunks, e->chunks_, (usize)e->chunk_cap_ * sizeof(u8 **));
+            mfree_kern(e->chunks_);
+        }
+        e->chunks_ = new_chunks;
+        e->chunk_cap_ = new_cc;
+    }
+    if (!e->chunks_[c])
+    {
+        u8 **tbl = (u8 **)malloc_kern((usize)RAMFS_CHUNK_PAGES * sizeof(u8 *));
+        if (!tbl)
+        {
+            if (out_err)
+                *out_err = -err_nomem;
+            return 0;
+        }
+        memset(tbl, 0, (usize)RAMFS_CHUNK_PAGES * sizeof(u8 *));
+        e->chunks_[c] = tbl;
+    }
+    if (!e->chunks_[c][p])
+    {
+        if (ramfs_total_bytes__ + PAGE_SIZE > RAMFS_MAX_BYTES)
+        {
+            if (out_err)
+                *out_err = -err_nospc;
+            return 0;
+        }
+        u8 *pg = (u8 *)pmm__malloc_page();
+        if (!pg)
+        {
+            if (out_err)
+                *out_err = -err_nomem;
+            return 0;
+        }
+        e->chunks_[c][p] = pg;
+        e->cap_ += PAGE_SIZE;
+        ramfs_total_bytes__ += PAGE_SIZE;
+    }
+    return e->chunks_[c][p];
+}
+static void ramfs__free_inode_storage__(int ino_idx)
+{
+    struct ramfs_inode *e = &ramfs_inodes__[ino_idx];
+    ramfs__free_file_pages__(e);
+    e->size_ = 0;
     e->is_used_ = false;
     e->is_dir_ = false;
     e->is_symlink_ = false;
@@ -435,12 +540,25 @@ static int ramfs__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
     }
     u32 avail = e->size_ - (u32)off;
     u32 to_read = (sz < avail) ? sz : avail;
-    if (e->data_ && to_read > 0)
-        memcpy(out_buf, e->data_ + off, to_read);
-    else
-        to_read = 0;
+    u32 done = 0;
+    u32 cur_off = (u32)off;
+    while (done < to_read)
+    {
+        u32 pg_idx = cur_off / PAGE_SIZE;
+        u32 pg_off = cur_off % PAGE_SIZE;
+        u32 chunk = PAGE_SIZE - pg_off;
+        if (chunk > to_read - done)
+            chunk = to_read - done;
+        u8 *pg = ramfs__fetch_page__(e, pg_idx, false, 0);
+        if (pg)
+            memcpy(out_buf + done, pg + pg_off, chunk);
+        else
+            memset(out_buf + done, 0, chunk);
+        done += chunk;
+        cur_off += chunk;
+    }
     spin_unlock_irqrestore(&ramfs_lock__, flags);
-    return (int)to_read;
+    return (int)done;
 }
 static bool is_ramfs_write_blocked(u32 fl, bool is_append_write)
 {
@@ -477,49 +595,33 @@ static int ramfs__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
         spin_unlock_irqrestore(&ramfs_lock__, flags);
         return -err_nospc;
     }
-    u64 needed = off + sz;
-    if (needed > e->cap_)
+    u32 done = 0;
+    u32 cur_off = (u32)off;
+    int err = 0;
+    while (done < sz)
     {
-        u32 new_cap = e->cap_ ? e->cap_ * 2 : RAMFS_INITIAL_CAP;
-        while (new_cap < needed)
-        {
-            if (new_cap > (64U * 1024U * 1024U))
-            {
-                spin_unlock_irqrestore(&ramfs_lock__, flags);
-                return -err_nospc;
-            }
-            new_cap *= 2;
-        }
-        u64 delta = (u64)(new_cap - e->cap_);
-        if (ramfs_total_bytes__ + delta > RAMFS_MAX_BYTES)
-        {
-            spin_unlock_irqrestore(&ramfs_lock__, flags);
-            return -err_nospc;
-        }
-        u8 *new_data = (u8 *)malloc_kern(new_cap);
-        if (!new_data)
-        {
-            spin_unlock_irqrestore(&ramfs_lock__, flags);
-            return -err_nomem;
-        }
-        memset(new_data, 0, new_cap);
-        if (e->data_ && e->size_ > 0)
-        {
-            memcpy(new_data, e->data_, e->size_);
-            mfree_kern(e->data_);
-        }
-        ramfs_total_bytes__ += delta;
-        e->data_ = new_data;
-        e->cap_ = new_cap;
+        u32 pg_idx = cur_off / PAGE_SIZE;
+        u32 pg_off = cur_off % PAGE_SIZE;
+        u32 chunk = PAGE_SIZE - pg_off;
+        if (chunk > sz - done)
+            chunk = sz - done;
+        u8 *pg = ramfs__fetch_page__(e, pg_idx, true, &err);
+        if (!pg)
+            break;
+        memcpy(pg + pg_off, buf + done, chunk);
+        done += chunk;
+        cur_off += chunk;
     }
-    memcpy(e->data_ + off, buf, sz);
-    if (off + sz > e->size_)
-        e->size_ = (u32)(off + sz);
-    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
-        e->mode_ &= ~06000U;
-    node->size_ = e->size_;
+    if (done > 0)
+    {
+        if (off + done > e->size_)
+            e->size_ = (u32)(off + done);
+        if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+            e->mode_ &= ~06000U;
+        node->size_ = e->size_;
+    }
     spin_unlock_irqrestore(&ramfs_lock__, flags);
-    return (int)sz;
+    return (done > 0) ? (int)done : err;
 }
 static void ramfs__node_close(struct vfs_node *node)
 {
@@ -561,20 +663,37 @@ static int ramfs__node_truncate(struct vfs_node *node, u32 new_sz)
     }
     if (new_sz == 0)
     {
-        if (e->cap_ > 0 && ramfs_total_bytes__ >= e->cap_)
-            ramfs_total_bytes__ -= e->cap_;
-        if (e->data_)
-        {
-            mfree_kern(e->data_);
-            e->data_ = 0;
-        }
+        ramfs__free_file_pages__(e);
         e->size_ = 0;
-        e->cap_ = 0;
     }
     else if (new_sz <= e->size_)
     {
-        if (e->data_ && new_sz < e->size_)
-            memset(e->data_ + new_sz, 0, e->size_ - new_sz);
+        u32 keep_pages = (new_sz + PAGE_SIZE - 1U) / PAGE_SIZE;
+        u32 tail_off = new_sz % PAGE_SIZE;
+        if (tail_off != 0)
+        {
+            u8 *pg = ramfs__fetch_page__(e, new_sz / PAGE_SIZE, false, 0);
+            if (pg)
+                memset(pg + tail_off, 0, PAGE_SIZE - tail_off);
+        }
+        if (e->chunks_)
+        {
+            u32 max_p = (u32)e->chunk_cap_ * RAMFS_CHUNK_PAGES;
+            for (u32 p = keep_pages; p < max_p; p++)
+            {
+                u32 c = p / RAMFS_CHUNK_PAGES;
+                u32 k = p % RAMFS_CHUNK_PAGES;
+                if (e->chunks_[c] && e->chunks_[c][k])
+                {
+                    pmm__mfree_page(e->chunks_[c][k]);
+                    e->chunks_[c][k] = 0;
+                    if (ramfs_total_bytes__ >= PAGE_SIZE)
+                        ramfs_total_bytes__ -= PAGE_SIZE;
+                    if (e->cap_ >= PAGE_SIZE)
+                        e->cap_ -= PAGE_SIZE;
+                }
+            }
+        }
         e->size_ = new_sz;
     }
     else
@@ -583,45 +702,6 @@ static int ramfs__node_truncate(struct vfs_node *node, u32 new_sz)
         {
             spin_unlock_irqrestore(&ramfs_lock__, flags);
             return -err_nospc;
-        }
-        if (new_sz > e->cap_)
-        {
-            u32 new_cap = e->cap_ ? e->cap_ : RAMFS_INITIAL_CAP;
-            while (new_cap < new_sz)
-            {
-                if (new_cap > (u32)(RAMFS_MAX_BYTES / 2U))
-                {
-                    new_cap = (u32)RAMFS_MAX_BYTES;
-                    break;
-                }
-                new_cap *= 2U;
-            }
-            if (new_cap < new_sz)
-            {
-                spin_unlock_irqrestore(&ramfs_lock__, flags);
-                return -err_nospc;
-            }
-            u64 delta = (u64)(new_cap - e->cap_);
-            if (ramfs_total_bytes__ + delta > RAMFS_MAX_BYTES)
-            {
-                spin_unlock_irqrestore(&ramfs_lock__, flags);
-                return -err_nospc;
-            }
-            u8 *new_data = (u8 *)malloc_kern(new_cap);
-            if (!new_data)
-            {
-                spin_unlock_irqrestore(&ramfs_lock__, flags);
-                return -err_nomem;
-            }
-            memset(new_data, 0, new_cap);
-            if (e->data_ && e->size_ > 0)
-            {
-                memcpy(new_data, e->data_, e->size_);
-                mfree_kern(e->data_);
-            }
-            ramfs_total_bytes__ += delta;
-            e->data_ = new_data;
-            e->cap_ = new_cap;
         }
         e->size_ = new_sz;
     }
@@ -726,15 +806,8 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
         }
         if (flags & O_TRUNC)
         {
-            if (ramfs_inodes__[idx].cap_ > 0 && ramfs_total_bytes__ >= ramfs_inodes__[idx].cap_)
-                ramfs_total_bytes__ -= ramfs_inodes__[idx].cap_;
-            if (ramfs_inodes__[idx].data_)
-            {
-                mfree_kern(ramfs_inodes__[idx].data_);
-                ramfs_inodes__[idx].data_ = 0;
-            }
+            ramfs__free_file_pages__(&ramfs_inodes__[idx]);
             ramfs_inodes__[idx].size_ = 0;
-            ramfs_inodes__[idx].cap_ = 0;
         }
     }
     struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
