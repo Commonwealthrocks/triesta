@@ -1,6 +1,6 @@
 #!/bin/sh
 ## sysroot.sh
-## last updated: 28/11/2026
+## last updated: 29/11/2026
 set -eu
 sysroot="${SYSROOT:?}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -13,7 +13,7 @@ cp -r pkgs/mbedtls/include/mbedtls pkgs/mbedtls/include/psa "$sysroot/usr/includ
 cp $CURL_PUB_HDRS "$sysroot/usr/include/curl/"
 cp $NCURSES_PUB_HDRS "$sysroot/usr/include/"
 cp $NCURSES_PUB_HDRS "$sysroot/usr/include/ncursesw/"
-cp "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" "$LIBNCURSES_A" "$LIBNCURSES_SO" \
+cp "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" "$LIBSSP_A" "$LIBSSP_NS_A" "$LIBNCURSES_A" "$LIBNCURSES_SO" \
    "$LIBPANEL_A" "$LIBPANEL_SO" "$LIBMENU_A" "$LIBMENU_SO" "$LIBFORM_A" "$LIBFORM_SO" \
    $CRT_OBJS "$LIBC_SO" $CRYPTO_PKG_A $CRYPTO_PKG_SO "$LIBCRYPTO_A" "$LIBCRYPTO_SO" \
    "$LIBZ_A" "$LIBZ_SO" "$LIBCURL_A" "$LIBCURL_SO" "$sysroot/usr/lib/"
