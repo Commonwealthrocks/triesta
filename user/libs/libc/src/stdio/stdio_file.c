@@ -1,5 +1,5 @@
 // stdio_file.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "stdio_internal.h"
 #include "../tcb.h"
 #include <errno.h>
@@ -166,7 +166,7 @@ static void untrack_stream(struct _FILE *f)
     }
     unlock_streams();
 }
-static int flush_write_buf(struct _FILE *f)
+int __stdio_flush_write_locked(struct _FILE *f)
 {
     if (!f || !(f->flags_ & _F_WRITE))
         return 0;
@@ -187,6 +187,10 @@ static int flush_write_buf(struct _FILE *f)
         f->buf_pos_ = 0;
     }
     return 0;
+}
+static int flush_write_buf(struct _FILE *f)
+{
+    return __stdio_flush_write_locked(f);
 }
 static int flush_stream(struct _FILE *f)
 {
@@ -518,22 +522,72 @@ char *fgets(char *s, int size, FILE *stream)
     if (!f)
         return 0;
     flockfile(f);
-    int i = 0;
-    while (i < size - 1)
+    if (!(f->flags_ & _F_READ))
     {
-        int c = fgetc_unlocked__(f);
-        if (c == EOF)
-        {
-            if (i == 0)
-            {
-                funlockfile(f);
-                return 0;
-            }
-            break;
-        }
+        funlockfile(f);
+        return 0;
+    }
+    if (f->last_op_ == _OP_WRITE)
+        flush_write_buf(f);
+    f->last_op_ = _OP_READ;
+    int i = 0;
+    int lim = size - 1;
+    if (i < lim && f->ungetc_ch_ >= 0)
+    {
+        int c = f->ungetc_ch_;
+        f->ungetc_ch_ = -1;
+        f->flags_ &= ~_F_EOF;
         s[i++] = (char)c;
         if (c == '\n')
+        {
+            s[i] = '\0';
+            funlockfile(f);
+            return s;
+        }
+    }
+    while (i < lim)
+    {
+        int avail = f->buf_len_ - f->buf_pos_;
+        if (avail <= 0)
+        {
+            if (f == &__stdio_stdin && __stdio_stdout.buf_pos_ > 0)
+            {
+                flockfile(&__stdio_stdout);
+                flush_write_buf(&__stdio_stdout);
+                funlockfile(&__stdio_stdout);
+            }
+            int req = (f->flags_ & _F_UNBUF) ? 1 : (int)sizeof(f->buf_);
+            int n = read(f->fd_, (char *)f->buf_, req);
+            if (n == 0)
+            {
+                f->flags_ |= _F_EOF;
+                break;
+            }
+            if (n < 0)
+            {
+                f->flags_ |= _F_ERR;
+                break;
+            }
+            f->buf_pos_ = 0;
+            f->buf_len_ = n;
+            avail = n;
+        }
+        int want = lim - i;
+        if (want > avail)
+            want = avail;
+        u8 *p = f->buf_ + f->buf_pos_;
+        void *nl = memchr(p, '\n', (size_t)want);
+        int take = nl ? (int)((const u8 *)nl - p + 1) : want;
+        memcpy(s + i, p, (size_t)take);
+        f->buf_pos_ += take;
+        i += take;
+        if (nl)
             break;
+    }
+    if (i == 0)
+    {
+        funlockfile(f);
+        return 0;
     }
     s[i] = '\0';
     funlockfile(f);
@@ -743,6 +797,21 @@ size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
     }
     while (done < total)
     {
+        size_t rem = total - done;
+        if (rem >= sizeof(f->buf_))
+        {
+            if (f->buf_pos_ > 0 && flush_write_buf(f) == EOF)
+                break;
+            size_t chunk = (rem > 0x7FFF0000U) ? 0x7FFF0000U : rem;
+            int w = write(f->fd_, src + done, (int)chunk);
+            if (w <= 0)
+            {
+                f->flags_ |= _F_ERR;
+                break;
+            }
+            done += (size_t)w;
+            continue;
+        }
         int space = (int)sizeof(f->buf_) - f->buf_pos_;
         if (space == 0)
         {
@@ -750,14 +819,15 @@ size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
                 break;
             space = (int)sizeof(f->buf_);
         }
-        size_t chunk = total - done;
+        size_t chunk = rem;
         if (chunk > (size_t)space)
             chunk = (size_t)space;
         memcpy(f->buf_ + f->buf_pos_, src + done, chunk);
         f->buf_pos_ += (int)chunk;
         done += chunk;
     }
-    if (f == &__stdio_stdout && is_stdout_linebuf() && memchr(src, '\n', total) != NULL)
+    if (f == &__stdio_stdout && f->buf_pos_ > 0 && is_stdout_linebuf() &&
+        memchr(src, '\n', total) != NULL)
     {
         if (flush_write_buf(f) == EOF)
         {
