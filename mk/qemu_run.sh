@@ -127,13 +127,13 @@ storage_mode="${QEMU_STORAGE:-ide}"
 net_flags="-netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1 -device virtio-rng-pci"
 case "$storage_mode" in
     virtio)
-        bios_disk_flags="-drive format=raw,file=$(to_host_path os.bin) -drive format=raw,file=$(to_host_path rootfs.ext2),if=none,id=vd0 -device virtio-blk-pci,drive=vd0 -drive format=raw,file=$(to_host_path fat32.img),if=none,id=vd1 -device virtio-blk-pci,drive=vd1"
+        bios_disk_flags="-drive format=raw,file=$(to_host_path os.bin) -drive format=raw,file=$(to_host_path rootfs.ext4),if=none,id=vd0 -device virtio-blk-pci,drive=vd0 -drive format=raw,file=$(to_host_path fat32.img),if=none,id=vd1 -device virtio-blk-pci,drive=vd1"
         ;;
     ahci)
-        bios_disk_flags="-drive format=raw,file=$(to_host_path os.bin) -device ahci,id=ahci -drive format=raw,file=$(to_host_path rootfs.ext2),if=none,id=d0 -device ide-hd,drive=d0,bus=ahci.0 -drive format=raw,file=$(to_host_path fat32.img),if=none,id=d1 -device ide-hd,drive=d1,bus=ahci.1"
+        bios_disk_flags="-drive format=raw,file=$(to_host_path os.bin) -device ahci,id=ahci -drive format=raw,file=$(to_host_path rootfs.ext4),if=none,id=d0 -device ide-hd,drive=d0,bus=ahci.0 -drive format=raw,file=$(to_host_path fat32.img),if=none,id=d1 -device ide-hd,drive=d1,bus=ahci.1"
         ;;
     ide|*)
-        bios_disk_flags="-drive format=raw,file=$(to_host_path os.bin) -drive format=raw,file=$(to_host_path rootfs.ext2),index=1 -drive format=raw,file=$(to_host_path fat32.img),index=2"
+        bios_disk_flags="-drive format=raw,file=$(to_host_path os.bin) -drive format=raw,file=$(to_host_path rootfs.ext4),index=1 -drive format=raw,file=$(to_host_path fat32.img),index=2"
         ;;
 esac
 case "$mode" in
@@ -156,14 +156,14 @@ case "$mode" in
     vga)
         exec "$qemu_bin" $accel_flags -vga std -m "$mem_size" -smp "$smp_cores" \
             -drive "format=raw,file=$(to_host_path os.bin)" \
-            -drive "format=raw,file=$(to_host_path rootfs.ext2),index=1" \
+            -drive "format=raw,file=$(to_host_path rootfs.ext4),index=1" \
             -drive "format=raw,file=$(to_host_path fat32.img),index=2" \
             -no-reboot -serial mon:stdio $net_flags
         ;;
     debug)
         exec "$qemu_bin" -accel tcg,thread=multi -nographic -d int,cpu_reset -m "$mem_size" -smp "$smp_cores" \
             -drive "format=raw,file=$(to_host_path os.bin)" \
-            -drive "format=raw,file=$(to_host_path rootfs.ext2),index=1" \
+            -drive "format=raw,file=$(to_host_path rootfs.ext4),index=1" \
             -drive "format=raw,file=$(to_host_path fat32.img),index=2" \
             -no-reboot -serial mon:stdio $net_flags 2>qemu_debug.log
         ;;
