@@ -1,5 +1,5 @@
 // io.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -233,6 +233,10 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     if ((fd == 1 || fd == 2) && !is_vfs_redirected(fd))
     {
+        int bg_rc = console__check_bg_write();
+        if (bg_rc < 0)
+            return (u64)bg_rc;
+        console__wait_unpaused();
         int written = 0;
         u8 temp[1024];
         char clean[1024];
@@ -569,12 +573,10 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
     void *arg = (void *)arg3;
     if (fd < 0 || fd >= MAX_FD)
         return (u64)-err_badf;
-    if (req == TCFLSH || req == TIOCSCTTY || req == BLKFLSBUF ||
-        req == BLKRRPART || req == LOOP_CLR_FD || req == LOOP_SET_FD)
+    if (req == TCFLSH || req == TCXONC || req == TIOCSCTTY || req == BLKFLSBUF || req == BLKRRPART || req == LOOP_CLR_FD || req == LOOP_SET_FD)
     {
         struct vfs_node **fds = vfs__fetch_cur_fds();
-        if (req == TCFLSH && ((fd == 0 && !is_vfs_redirected(0)) ||
-                              (fds && fds[fd] && dev__is_tty(fds[fd]))))
+        if (req == TCFLSH && ((fd == 0 && !is_vfs_redirected(0)) || (fds && fds[fd] && dev__is_tty(fds[fd]))))
         {
             int sel = (int)arg3;
             if (sel == TCIFLUSH || sel == TCIOFLUSH)
