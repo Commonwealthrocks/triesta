@@ -1,5 +1,7 @@
 // exit.c
-// last updated: 17/11/2026
+// last updated: 29/11/2026
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/syscall.h>
@@ -79,7 +81,14 @@ void _Exit(int status)
 }
 void abort(void)
 {
-    exit(134);
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGABRT);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    raise(SIGABRT);
+    signal(SIGABRT, SIG_DFL);
+    raise(SIGABRT);
+    _Exit(134);
 }
 void __assert_fail(const char *expr, const char *file, int line, const char *func)
 {
@@ -88,20 +97,24 @@ void __assert_fail(const char *expr, const char *file, int line, const char *fun
 }
 int system(const char *command)
 {
+    const char *sh = (access("/bin/sh", X_OK) == 0) ? "/bin/sh" : "/System/shell.elf";
     if (!command)
-        return (access("/System/shell.elf", X_OK) == 0) ? 1 : 0;
+        return (access(sh, X_OK) == 0) ? 1 : 0;
     int pid = fork();
     if (pid < 0)
         return -1;
     if (pid == 0)
     {
-        char *c_argv[] = {"/System/shell.elf", "-c", (char *)command, NULL};
-        execve("/System/shell.elf", c_argv, environ);
-        exit(127);
+        char *c_argv[] = {(char *)sh, "-c", (char *)command, NULL};
+        execve(sh, c_argv, environ);
+        _exit(127);
     }
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0)
-        return -1;
+    while (waitpid(pid, &status, 0) < 0)
+    {
+        if (errno != EINTR)
+            return -1;
+    }
     return status;
 }
 
