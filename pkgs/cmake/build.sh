@@ -1,7 +1,8 @@
 #!/bin/sh
 ## pkgs/cmake/build.sh
-## last updated: 27/11/2026
+## last updated: 02/12/2026
 set -eu
+unset MAKEFLAGS MFLAGS
 PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$PKG_DIR/../.." && pwd)"
 OBJ_DIR="${OBJ_DIR:-$ROOT_DIR/binary_files}"
@@ -88,7 +89,12 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT "-L$LIBSTDCXX_DIR/usr/lib")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "-L$LIBSTDCXX_DIR/usr/lib")
 set(CMAKE_CXX_STANDARD_LIBRARIES "-llzma -lz")
 EOF
+GEN_ARGS=""
+if command -v ninja >/dev/null 2>&1; then
+    GEN_ARGS="-G Ninja"
+fi
 cmake -S "$SRC" -B "$BLD" \
+    $GEN_ARGS \
     -DCMAKE_TOOLCHAIN_FILE="$BLD/triesta-toolchain.cmake" \
     -DCMAKE_MODULE_PATH="$PKG_DIR/overlay/Modules" \
     -DCMAKE_INSTALL_PREFIX=/usr \
