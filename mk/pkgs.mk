@@ -430,7 +430,7 @@ $(PCRE2_STAMP): pkgs/pcre2/VERSION pkgs/pcre2/SHA256 pkgs/pcre2/build.sh | $(LIB
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/pcre2/build.sh
 	@touch $@
-$(SQLITE3_STAMP): pkgs/sqlite3/VERSION pkgs/sqlite3/SHA256 pkgs/sqlite3/build.sh | $(LIBC_SO)
+$(SQLITE3_STAMP): pkgs/sqlite3/VERSION pkgs/sqlite3/SHA256 pkgs/sqlite3/build.sh | $(READLINE_STAMP) $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/sqlite3/build.sh
 	@touch $@
