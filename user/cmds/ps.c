@@ -1,20 +1,23 @@
 // ps.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: ps [options]\n");
-    printf("       tasklist [options]\n");
-    printf("display currently running processes and system tasks.\n\n");
-    printf("Options:\n");
-    printf("  -a, /a        display all processes including kernel threads\n");
-    printf("  -u, /u USER   filter processes by specified username\n");
-    printf("  -h, /?        display this help message\n\n");
+    static const char *const usage[] = {
+        "ps [options]",
+        "tasklist [options]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-a, /a", "display all processes including kernel threads"},
+        {"-u, /u <user>", "filter processes by specified username"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"ps", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
@@ -22,7 +25,7 @@ int main(int argc, char **argv)
     const char *filter_user = NULL;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "--help") == 0)
+        if (is_help_flag(argv[i]))
         {
             print_help();
             return 0;
@@ -35,7 +38,7 @@ int main(int argc, char **argv)
     int fd = open("/System/Process/tasks", O_RDONLY);
     if (fd < 0)
     {
-        printf("\033[31mps:\033[0m could not access /System/Process/tasks filesystem.\n\n");
+        cmd__err("ps", "could not access /System/Process/tasks filesystem");
         return 1;
     }
     char buf[4096];
@@ -43,11 +46,11 @@ int main(int argc, char **argv)
     close(fd);
     if (bytes <= 0)
     {
-        printf("ps: no active tasks found.\n\n");
+        cmd__info("ps", "no active tasks found");
         return 0;
     }
     buf[bytes] = '\0';
-    printf("\n PID   PPID  USER      STATE     RING  COMMAND\n");
+    printf(" PID   PPID  USER      STATE     RING  COMMAND\n");
     printf(" ----  ----  --------  --------  ----  ------------------\n");
     char *line = buf;
     int line_num = 0;
@@ -76,7 +79,7 @@ int main(int argc, char **argv)
             break;
         line = eol + 1;
     }
-    printf("\n\n");
+    printf("\n");
     return 0;
 }
 
