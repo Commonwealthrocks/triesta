@@ -1,5 +1,5 @@
 // service.c
-// last updated: 29/11/2026
+// last updated: 05/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -121,7 +121,7 @@ static void print_usage(void)
         {"check", "validate /System/Configuration/asi.ini"},
         {"reload", "validate and reload /System/Configuration/asi.ini"},
         {"shutdown", "gracefully stop all running services"},
-        {"posix check|reload|status", "validate, reload, or inspect posix.ini policy"},
+        {"posix check|reload|restart|status", "validate, reload, or inspect posix.ini policy"},
         {"tz reload", "validate and reload /System/Configuration/timezone.conf"},
         {"<service> status|start|stop", "query or control a service at runtime"},
         {"<service> restart", "restart a running service"},
@@ -191,11 +191,11 @@ static int handle_posix_subcmd(const char *sub)
         op = POSIX_CTRL_STATUS;
     else if (strcmp(sub, "check") == 0)
         op = POSIX_CTRL_CHECK;
-    else if (strcmp(sub, "reload") == 0)
+    else if (strcmp(sub, "reload") == 0 || strcmp(sub, "restart") == 0)
         op = POSIX_CTRL_RELOAD;
     else
     {
-        cmd__err("service", "unknown POSIX subcommand '%s' (expected check|reload|status)", sub);
+        cmd__err("service", "unknown POSIX subcommand '%s' (expected check|reload|restart|status)", sub);
         return 1;
     }
     if (op != POSIX_CTRL_STATUS && getuid() != 0)
@@ -365,6 +365,8 @@ int main(int argc, char **argv)
         return show_svc_list();
     if (strcmp(argv[1], "posix") == 0)
         return handle_posix_subcmd(argc >= 3 ? argv[2] : "status");
+    if (argc >= 3 && strcmp(argv[2], "posix") == 0 && (strcmp(argv[1], "reload") == 0 || strcmp(argv[1], "restart") == 0 || strcmp(argv[1], "check") == 0 || strcmp(argv[1], "status") == 0))
+        return handle_posix_subcmd(argv[1]);
     if (strcmp(argv[1], "tz") == 0 && argc >= 3 && strcmp(argv[2], "reload") == 0)
         return handle_tz_reload();
     if (strcmp(argv[1], "check") == 0)
