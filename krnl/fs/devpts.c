@@ -1,5 +1,5 @@
 // devpts.c
-// last updated: 29/11/2026
+// last updated: 01/12/2026
 #include "devpts.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -52,6 +52,8 @@ static int devpts__open_node(struct vfs_mount *mount, const char *path, int flag
     struct pty_pair *pty = pty__fetch_by_id(id);
     if (!pty)
         return -err_noent;
+    if (!is_pty_slave_unlocked(id))
+        return -err_io;
     if (cur_task && cur_task->is_ring3_ &&
         cur_task->euid_ != 0 && pty->owner_uid_ != (u32)cur_task->euid_)
         return -err_acces;
