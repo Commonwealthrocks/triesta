@@ -1,5 +1,5 @@
 // unistd_fd.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -10,8 +10,8 @@
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
-#define MAX_FD_PATH_SLOTS 256
-#define FD_PATH_BUF_MAX 512
+#define MAX_FD_PATH_SLOTS 1024
+#define FD_PATH_BUF_MAX 4096
 void __libc_fd_path_atfork_prepare(void)
 {
 }
