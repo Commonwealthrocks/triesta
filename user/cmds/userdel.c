@@ -1,5 +1,5 @@
 // userdel.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <ini.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,18 +26,30 @@ static int rm_recursive(const char *path)
         return unlink(path);
     if (st.is_dir)
     {
-        struct tin_dirent entries[64];
-        int count = triesta_readdir(path, entries, 64);
-        if (count > 0)
+        struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
+        if (entries)
         {
-            for (int i = 0; i < count; i++)
+            for (;;)
             {
-                if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
-                    continue;
-                char subpath[256];
-                cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
-                rm_recursive(subpath);
+                int count = triesta_readdir(path, entries, 1024);
+                if (count <= 0)
+                    break;
+                int attempted = 0;
+                int had_err = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
+                        continue;
+                    attempted++;
+                    char subpath[512];
+                    cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
+                    if (rm_recursive(subpath) != 0)
+                        had_err = 1;
+                }
+                if (count < 1024 || attempted == 0 || had_err)
+                    break;
             }
+            free(entries);
         }
     }
     return unlink(path);
