@@ -1,5 +1,5 @@
 // chkdsk.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +36,7 @@ static void scan_tree(const char *path)
     {
         if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0 || strcmp(entries[i].name, "lost+found") == 0)
             continue;
-        char subpath[512];
+        char subpath[PATH_MAX];
         cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
         struct stat cst;
         if (lstat(subpath, &cst) != 0)
@@ -85,22 +85,10 @@ static void grp_mount_info(const char *canon_path, char *out_mp, usize mp_cap, c
     int fd = open("/proc/mounts", O_RDONLY);
     if (fd < 0)
         return;
-    char *buf = (char *)malloc(16384);
-    if (!buf)
-    {
-        close(fd);
-        return;
-    }
-    usize tot = 0;
-    while (tot + 1 < 16384)
-    {
-        isize r = read(fd, buf + tot, 16383 - tot);
-        if (r <= 0)
-            break;
-        tot += (usize)r;
-    }
+    char *buf = cmd__read_all_fd(fd, NULL);
     close(fd);
-    buf[tot] = '\0';
+    if (!buf)
+        return;
     usize best_len = 0;
     char *p = buf;
     while (*p)
@@ -108,8 +96,8 @@ static void grp_mount_info(const char *canon_path, char *out_mp, usize mp_cap, c
         char *nl = strchr(p, '\n');
         if (nl)
             *nl = '\0';
-        char dev[64] = {0}, mp[128] = {0}, fs[32] = {0};
-        if (sscanf(p, "%63s %127s %31s", dev, mp, fs) == 3)
+        char dev[64] = {0}, mp[256] = {0}, fs[32] = {0};
+        if (sscanf(p, "%63s %255s %31s", dev, mp, fs) == 3)
         {
             usize mlen = strlen(mp);
             bool is_hit = (mlen == 1 && mp[0] == '/') || (strncmp(canon_path, mp, mlen) == 0 && (canon_path[mlen] == '\0' || canon_path[mlen] == '/'));
@@ -131,22 +119,10 @@ static void load_storage_meta(const char *mount_pt, char *out_label, usize lcap,
     int sfd = open("/System/Drivers/storage", O_RDONLY);
     if (sfd < 0)
         return;
-    char *sbuf = (char *)malloc(16384);
-    if (!sbuf)
-    {
-        close(sfd);
-        return;
-    }
-    usize tot = 0;
-    while (tot + 1 < 16384)
-    {
-        isize r = read(sfd, sbuf + tot, 16383 - tot);
-        if (r <= 0)
-            break;
-        tot += (usize)r;
-    }
+    char *sbuf = cmd__read_all_fd(sfd, NULL);
     close(sfd);
-    sbuf[tot] = '\0';
+    if (!sbuf)
+        return;
     const char *cur = sbuf;
     while (cur)
     {
@@ -154,7 +130,7 @@ static void load_storage_meta(const char *mount_pt, char *out_label, usize lcap,
         if (!hdr)
             break;
         const char *next_hdr = strstr(hdr + 8, "[drive: ");
-        char mp[128] = {0};
+        char mp[256] = {0};
         fetch_kv_str(hdr, next_hdr, "mount:", mp, sizeof(mp));
         if (mp[0] && strcmp(mp, mount_pt) == 0)
         {
@@ -197,15 +173,16 @@ int main(int argc, char **argv)
         else if (!target_arg)
             target_arg = argv[i];
     }
-    char canon[256];
-    if (!realpath(target_arg ? target_arg : ".", canon))
+    char *canon = realpath(target_arg ? target_arg : ".", NULL);
+    if (!canon)
     {
         cmd__err_errno("chkdsk", errno, "cannot access '%s'", target_arg ? target_arg : ".");
         return 1;
     }
-    char mount_pt[128];
+    char mount_pt[256];
     char fs_type[32];
     grp_mount_info(canon, mount_pt, sizeof(mount_pt), fs_type, sizeof(fs_type));
+    free(canon);
     struct stat root_st;
     if (stat(mount_pt, &root_st) != 0)
     {
