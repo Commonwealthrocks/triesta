@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -166,7 +166,7 @@ int vfs__resolve_canon(const char *path, bool follow_last, char *out_safe, int s
                             int rl = m->ops_->readlink_(m, rel_p, target, (int)sizeof(target) - 1);
                             vfs__mount_dec_ref(m);
                             if (rl < 0)
-                                break;
+                                return rl;
                             if (rl >= (int)sizeof(target))
                                 rl = (int)sizeof(target) - 1;
                             target[rl] = '\0';
@@ -327,12 +327,16 @@ int vfs__read_node(struct vfs_node *node, u8 *buf, int count)
 {
     if (!node)
         return -err_badf;
+    if (!buf || count < 0)
+        return -err_inval;
     if ((node->flags_ & 3) == O_WRONLY)
         return -err_badf;
     if ((node->mode_ & 0xF000) == 0040000)
         return -err_isdir;
     if (!node->read_)
         return -err_inval;
+    if (count == 0)
+        return 0;
     u64 read_off = node->position_;
     int read_bytes = node->read_(node, read_off, (u32)count, buf);
     if (read_bytes > 0 && !node->is_socket_ && !node->is_pty_)
@@ -388,12 +392,16 @@ int vfs__write_node(struct vfs_node *node, const u8 *buf, int count)
 {
     if (!node)
         return -err_badf;
+    if (!buf || count < 0)
+        return -err_inval;
     if ((node->flags_ & (O_WRONLY | O_RDWR)) == 0)
         return -err_badf;
     if (node->mount_ && (node->mount_->flags_ & MNT_RDONLY))
         return -err_rofs;
     if (!node->write_)
         return -err_inval;
+    if (count == 0)
+        return 0;
     if (node->flags_ & O_APPEND)
         node->position_ = node->size_;
     u64 write_off = node->position_;
