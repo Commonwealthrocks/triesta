@@ -1,9 +1,10 @@
 // vfs_fd.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
 #include "drivers/terminal.h"
+#include "exec/elf.h"
 #include "fs/devfs.h"
 #include "mm/heap.h"
 #include "core/lock.h"
@@ -62,9 +63,17 @@ struct vfs_node *vfs__open_node_detached(const char *path, int flags)
         vfs__mount_dec_ref(m);
         return 0;
     }
+    if (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND))
+    {
+        elf__exec_cache_inval_path(safe_path);
+        elf__dyn_cache_inval_path(safe_path);
+    }
     node->mount_ = m;
     node->refcount_ = 1;
     node->flags_ = (u32)flags;
+    strncpy(node->vfs_path_, safe_path, sizeof(node->vfs_path_) - 1);
+    node->vfs_path_[sizeof(node->vfs_path_) - 1] = '\0';
+    node->dev_ = m->mount_id_ ? m->mount_id_ : 1U;
     return node;
 }
 void vfs__rel_node(struct vfs_node *node)
