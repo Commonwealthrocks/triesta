@@ -1,5 +1,5 @@
 // chkdsk.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,31 +11,38 @@ static int scanned_files__ = 0;
 static int scanned_dirs__ = 0;
 static u64 scanned_bytes__ = 0;
 static bool is_verbose__ = false;
+static struct cmd_dir_guard chkdsk_guard__;
 static void scan_tree(const char *path)
 {
+    if (!cmd__walk_enter(&chkdsk_guard__, path, chkdsk_guard__.depth_ == 0))
+        return;
+    bool in_drives_dir = cmd__is_drives_root_dir(path);
     struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
     if (!entries)
+    {
+        cmd__walk_leave(&chkdsk_guard__);
         return;
+    }
     int count = triesta_readdir(path, entries, 1024);
     if (count <= 0)
     {
         free(entries);
+        cmd__walk_leave(&chkdsk_guard__);
         return;
     }
     for (int i = 0; i < count; i++)
     {
         if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0 || strcmp(entries[i].name, "lost+found") == 0)
             continue;
-        char subpath[256];
-        int plen = (int)strlen(path);
-        bool need_slash = (plen > 0 && path[plen - 1] != '/' && path[plen - 1] != '\\');
-        snprintf(subpath, sizeof(subpath), "%s%s%s", path, need_slash ? "/" : "", entries[i].name);
+        char subpath[512];
+        cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
         if (entries[i].is_dir)
         {
             scanned_dirs__++;
             if (is_verbose__)
                 printf("  dir:  %s\n", subpath);
-            scan_tree(subpath);
+            if (!in_drives_dir)
+                scan_tree(subpath);
         }
         else
         {
@@ -46,6 +53,7 @@ static void scan_tree(const char *path)
         }
     }
     free(entries);
+    cmd__walk_leave(&chkdsk_guard__);
 }
 static bool fetch_kv_u64(const char *sec, const char *end, const char *key, u64 *out_val)
 {
