@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #pragma once
 #define SYS_PRINT 1
 #define SYS_EXIT 2
@@ -154,6 +154,14 @@ struct sys_mmap_args
 #define SYS_PWRITE 149
 #define SYS_LCHOWN 150
 #define SYS_FDPATH 151
+#define SYS_READDIR_OFF 152
+struct sys_readdir_off_args
+{
+    const char *path_;
+    void *entries_;
+    unsigned long long max_entries_;
+    unsigned long long offset_;
+};
 #define POSIX_CTRL_CHECK 1
 #define POSIX_CTRL_RELOAD 2
 #define POSIX_CTRL_STATUS 3
