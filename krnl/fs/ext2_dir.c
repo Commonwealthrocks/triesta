@@ -1,5 +1,5 @@
 // ext2_dir.c
-// last updated: 20/11/2026
+// last updated: 25/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "custody.h"
@@ -19,6 +19,17 @@ static bool is_ext2_in_group(u16 gid, const struct task *task)
             return true;
     }
     return false;
+}
+static int ext2__check_dir_exec(const struct ext2_inode *inode, struct task *task)
+{
+    if (!task || !task->is_ring3_ || task->euid_ == 0)
+        return 0;
+    u16 mode = inode->i_mode_;
+    if ((u16)task->euid_ == inode->i_uid_)
+        return ((mode >> 6) & 01) ? 0 : -err_acces;
+    if (is_ext2_in_group(inode->i_gid_, task))
+        return ((mode >> 3) & 01) ? 0 : -err_acces;
+    return (mode & 01) ? 0 : -err_acces;
 }
 int ext2__check_perm(const struct ext2_inode *inode, int flags, struct task *task)
 {
@@ -204,6 +215,8 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
         bool is_last = (*rem == '\0');
         if (!(curr_inode.i_mode_ & EXT2_S_IFDIR))
             return -err_notdir;
+        if (ext2__check_dir_exec(&curr_inode, cur_task) != 0)
+            return -err_acces;
         u32 next_ino = 0;
         u8 type = 0;
         if (ext2__grp_dir(fs, &curr_inode, token, &next_ino, &type) != 0)
