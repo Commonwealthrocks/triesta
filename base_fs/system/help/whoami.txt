@@ -1,0 +1,6 @@
+NAME
+    whoami - print the effective user name
+
+SYNOPSIS
+    whoami
+
