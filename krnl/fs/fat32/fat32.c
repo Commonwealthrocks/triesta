@@ -1,14 +1,14 @@
 // fat32.c
-// last updated: 13/12/2026
-#include "fat32.h"
+// last updated: 14/12/2026
+#include "fs/fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
 #include "core/lock.h"
 #include "dlib/string.h"
 #include "drivers/blkdev.h"
 #include "mm/heap.h"
-#include "path_handler.h"
-#include "vfs.h"
+#include "fs/path_handler.h"
+#include "fs/vfs.h"
 struct fat32_file_handle
 {
     struct fat32_fs_info *fs_;
