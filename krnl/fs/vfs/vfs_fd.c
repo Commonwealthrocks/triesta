@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -9,6 +9,7 @@
 #include "fs/epoll.h"
 #include "fs/flock.h"
 #include "mm/heap.h"
+#include "mm/pmm.h"
 #include "mm/page_cache.h"
 #include "core/lock.h"
 #define FD_STD_CLOSED 0x80U
@@ -42,7 +43,7 @@ void vfs__init(void)
 }
 char *vfs__path_alloc(void)
 {
-    char *p = (char *)malloc_kern((usize)VFS_PATH_MAX);
+    char *p = (char *)pmm__malloc_page_raw();
     if (p)
         p[0] = '\0';
     return p;
@@ -50,7 +51,7 @@ char *vfs__path_alloc(void)
 void vfs__path_free(char *buf)
 {
     if (buf)
-        mfree_kern(buf);
+        pmm__mfree_page(buf);
 }
 void vfs__node_set_path(struct vfs_node *node, const char *path)
 {
