@@ -1,8 +1,9 @@
 // video.c
-// last updated: 07/12/2026
+// last updated: 14/12/2026
 #include "drivers/video.h"
 #include "core/lock.h"
 #include "dlib/string.h"
+#include "mm/e820.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
 static u8 *backbuf__ = 0;
@@ -17,13 +18,61 @@ static int clip_y1__ = 0;
 static int clip_x2__ = 0;
 static int clip_y2__ = 0;
 static u64 cached_fb_addr__ = 0;
+static u64 cached_fb_size__ = 0;
 static u8 *fb_va__ = 0;
 static u16 cached_fb_pitch__ = 0;
 static u8 cached_fb_bpp__ = 0;
+static u32 fb_fmt__ = BOOT_FB_FMT_BGRX;
+static u32 fb_rmask__ = 0x00FF0000U;
+static u32 fb_gmask__ = 0x0000FF00U;
+static u32 fb_bmask__ = 0x000000FFU;
+static u8 fb_rshift__ = 16;
+static u8 fb_gshift__ = 8;
+static u8 fb_bshift__ = 0;
+static u8 fb_rbits__ = 8;
+static u8 fb_gbits__ = 8;
+static u8 fb_bbits__ = 8;
 static int cached_w__ = 1024;
 static int cached_h__ = 768;
 static int scroll_y__ = 0;
 static bool video__ensure_backbuf(void);
+static void video__mask_geom(u32 mask, u8 *out_shift, u8 *out_bits)
+{
+    if (mask == 0)
+    {
+        *out_shift = 0;
+        *out_bits = 0;
+        return;
+    }
+    u8 sh = (u8)__builtin_ctz(mask);
+    u32 shifted = mask >> sh;
+    u8 bits = 0;
+    while (shifted & 1U)
+    {
+        bits++;
+        shifted >>= 1;
+    }
+    *out_shift = sh;
+    *out_bits = bits;
+}
+static inline u32 video__scale_chan(u32 val8, u8 shift, u8 bits, u32 mask)
+{
+    if (bits == 0 || mask == 0)
+        return 0;
+    u32 scaled = (bits >= 8) ? (val8 << (bits - 8)) : (val8 >> (8 - bits));
+    return (scaled << shift) & mask;
+}
+static inline u32 video__pack_color(u32 color)
+{
+    if (fb_fmt__ == BOOT_FB_FMT_BGRX)
+        return color;
+    if (fb_fmt__ == BOOT_FB_FMT_RGBX)
+        return ((color & 0x00FF0000U) >> 16) | (color & 0xFF00FF00U) | ((color & 0x000000FFU) << 16);
+    u32 r = (color >> 16) & 0xFFU;
+    u32 g = (color >> 8) & 0xFFU;
+    u32 b = color & 0xFFU;
+    return video__scale_chan(r, fb_rshift__, fb_rbits__, fb_rmask__) | video__scale_chan(g, fb_gshift__, fb_gbits__, fb_gmask__) | video__scale_chan(b, fb_bshift__, fb_bbits__, fb_bmask__);
+}
 static inline int video__phys_y(int y)
 {
     int py = y + scroll_y__;
@@ -72,29 +121,16 @@ static void mark_dirty_rect(int x, int y, int w, int h)
         dirty_max_y__ = y + h - 1;
     irq_restore(flags);
 }
-static void video__setup_wc(u64 fb_phys_addr)
+void video__init_pat_cpu(void)
 {
-    u32 pat_lo, pat_hi;
-    __asm__ __volatile__("rdmsr" : "=a"(pat_lo), "=d"(pat_hi) : "c"(0x277));
-    pat_lo = (pat_lo & ~0xFF00U) | (0x01U << 8);
-    __asm__ __volatile__("wrmsr" : : "c"(0x277), "a"(pat_lo), "d"(pat_hi));
-    if (fb_phys_addr >= 0x100000000ULL)
+    u32 eax = 0, ebx = 0, ecx = 0, edx = 0;
+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1U));
+    if ((edx & (1U << 16)) == 0)
         return;
-    u64 fb = fb_phys_addr;
-    u64 fb_end = fb + ((u64)SCREEN_W * SCREEN_H * 4);
-    for (u64 addr = fb; addr < fb_end; addr += 0x200000ULL)
-    {
-        if ((addr >> 32) == 0)
-        {
-            u64 pd_base = 0x3000 + ((addr >> 30) & 3) * 0x1000;
-            u32 pd_idx = (u32)((addr >> 21) & 0x1FF);
-            volatile u64 *pd_entry = (volatile u64 *)(pd_base + pd_idx * 8);
-            *pd_entry |= (1ULL << 3);
-        }
-    }
-    u64 cr3;
-    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
-    __asm__ __volatile__("mov %0, %%cr3" : : "r"(cr3));
+    u32 pat_lo = 0, pat_hi = 0;
+    __asm__ __volatile__("rdmsr" : "=a"(pat_lo), "=d"(pat_hi) : "c"(0x277U));
+    pat_lo = (pat_lo & ~0xFF00U) | (0x01U << 8);
+    __asm__ __volatile__("wrmsr" : : "c"(0x277U), "a"(pat_lo), "d"(pat_hi) : "memory");
 }
 static bool video__ensure_backbuf(void)
 {
@@ -137,29 +173,44 @@ void video__fetch_fb_info(u64 *out_phys, u8 **out_va, u32 *out_w, u32 *out_h, u3
 }
 void video__init(void)
 {
-    u64 fb64 = (*(const volatile u32 *)0x090C == 0x54524945U) ? *(const volatile u64 *)0x0918 : 0ULL;
+    bool has_ext = (*(const volatile u32 *)0x090C == BOOT_EXT_MAGIC);
+    u64 fb64 = has_ext ? *(const volatile u64 *)0x0918 : 0ULL;
     cached_fb_addr__ = fb64 ? fb64 : (u64)FB_ADDR;
     cached_fb_pitch__ = FB_PITCH;
     cached_fb_bpp__ = FB_BPP;
     cached_w__ = SCREEN_W;
     cached_h__ = SCREEN_H;
+    cached_fb_size__ = 0;
+    fb_fmt__ = BOOT_FB_FMT_BGRX;
+    fb_rmask__ = 0x00FF0000U;
+    fb_gmask__ = 0x0000FF00U;
+    fb_bmask__ = 0x000000FFU;
+    if (has_ext && BOOT_EXT_INFO_PTR->version_ >= 1U)
+    {
+        fb_fmt__ = BOOT_EXT_INFO_PTR->fb_fmt_;
+        fb_rmask__ = BOOT_EXT_INFO_PTR->fb_red_mask_;
+        fb_gmask__ = BOOT_EXT_INFO_PTR->fb_green_mask_;
+        fb_bmask__ = BOOT_EXT_INFO_PTR->fb_blue_mask_;
+        cached_fb_size__ = BOOT_EXT_INFO_PTR->fb_size_;
+    }
+    video__mask_geom(fb_rmask__, &fb_rshift__, &fb_rbits__);
+    video__mask_geom(fb_gmask__, &fb_gshift__, &fb_gbits__);
+    video__mask_geom(fb_bmask__, &fb_bshift__, &fb_bbits__);
     scroll_y__ = 0;
+    video__init_pat_cpu();
     if (cached_fb_addr__ == 0 || cached_fb_bpp__ == 0)
     {
         is_video_init__ = false;
         return;
     }
-    u64 fb_sz = (u64)cached_h__ * (u64)(cached_fb_pitch__ ? cached_fb_pitch__ : (u16)(cached_w__ * 4));
-    if (cached_fb_addr__ >= 0x100000000ULL)
-        fb_va__ = (u8 *)vmm__map_wc(cached_fb_addr__, fb_sz);
-    else
+    u64 min_sz = (u64)cached_h__ * (u64)(cached_fb_pitch__ ? cached_fb_pitch__ : (u16)(cached_w__ * 4));
+    u64 fb_sz = (cached_fb_size__ > min_sz) ? cached_fb_size__ : min_sz;
+    fb_va__ = (u8 *)vmm__map_wc(cached_fb_addr__, fb_sz);
+    if (!fb_va__ && cached_fb_addr__ < 0x100000000ULL)
         fb_va__ = (u8 *)cached_fb_addr__;
     is_video_init__ = (fb_va__ != 0);
     if (is_video_init__)
-    {
-        video__setup_wc(cached_fb_addr__);
         mark_dirty_rect(0, 0, cached_w__, cached_h__);
-    }
 }
 void video__save_screen(u8 *out_dst)
 {
@@ -240,16 +291,14 @@ void video__flush(void)
         int first_bytes = first_rows * row_bytes;
         int dst_off = min_y * row_bytes;
         int src_off = py * row_bytes;
-        if (dst_off + first_bytes <= max_fb_bytes &&
-            ((u64)fb >= 0x100000000ULL || (u64)(fb + dst_off + first_bytes) <= 0x100000000ULL))
+        if (dst_off + first_bytes <= max_dst_bytes && src_off + first_bytes <= max_fb_bytes)
             memcpy(fb + dst_off, backbuf__ + src_off, (usize)first_bytes);
         int rem_rows = h - first_rows;
         if (rem_rows > 0)
         {
             int rem_bytes = rem_rows * row_bytes;
             int rem_dst = (min_y + first_rows) * row_bytes;
-            if (rem_dst + rem_bytes <= max_fb_bytes &&
-                ((u64)fb >= 0x100000000ULL || (u64)(fb + rem_dst + rem_bytes) <= 0x100000000ULL))
+            if (rem_dst + rem_bytes <= max_dst_bytes && rem_bytes <= max_fb_bytes)
                 memcpy(fb + rem_dst, backbuf__, (usize)rem_bytes);
         }
     }
@@ -274,11 +323,12 @@ void put_pixel(int x, int y, u32 color)
         return;
     int bpp_bytes = cached_fb_bpp__ / 8;
     int off = (video__phys_y(y) * cached_w__ * bpp_bytes) + (x * bpp_bytes);
-    backbuf__[off] = (u8)(color & 0xFF);
-    backbuf__[off + 1] = (u8)((color >> 8) & 0xFF);
-    backbuf__[off + 2] = (u8)((color >> 16) & 0xFF);
+    u32 packed = video__pack_color(color);
+    backbuf__[off] = (u8)(packed & 0xFF);
+    backbuf__[off + 1] = (u8)((packed >> 8) & 0xFF);
+    backbuf__[off + 2] = (u8)((packed >> 16) & 0xFF);
     if (cached_fb_bpp__ == 32)
-        backbuf__[off + 3] = (u8)((color >> 24) & 0xFF);
+        backbuf__[off + 3] = (u8)((packed >> 24) & 0xFF);
     mark_dirty_rect(x, y, 1, 1);
 }
 void put_pixel_no_dirty(int x, int y, u32 color)
@@ -289,11 +339,12 @@ void put_pixel_no_dirty(int x, int y, u32 color)
         return;
     int bpp_bytes = cached_fb_bpp__ / 8;
     int off = (video__phys_y(y) * cached_w__ * bpp_bytes) + (x * bpp_bytes);
-    backbuf__[off] = (u8)(color & 0xFF);
-    backbuf__[off + 1] = (u8)((color >> 8) & 0xFF);
-    backbuf__[off + 2] = (u8)((color >> 16) & 0xFF);
+    u32 packed = video__pack_color(color);
+    backbuf__[off] = (u8)(packed & 0xFF);
+    backbuf__[off + 1] = (u8)((packed >> 8) & 0xFF);
+    backbuf__[off + 2] = (u8)((packed >> 16) & 0xFF);
     if (cached_fb_bpp__ == 32)
-        backbuf__[off + 3] = (u8)((color >> 24) & 0xFF);
+        backbuf__[off + 3] = (u8)((packed >> 24) & 0xFF);
 }
 void video__mark_dirty(int x, int y, int w, int h)
 {
@@ -326,9 +377,10 @@ void video__draw_glyph(int x, int y, int w, int h, const u8 *bmp, u32 color)
         return;
     int bpp_bytes = cached_fb_bpp__ / 8;
     int row_bytes = cached_w__ * bpp_bytes;
-    u8 r = (u8)(color & 0xFF);
-    u8 g = (u8)((color >> 8) & 0xFF);
-    u8 b = (u8)((color >> 16) & 0xFF);
+    u32 packed = video__pack_color(color);
+    u8 c0 = (u8)(packed & 0xFF);
+    u8 c1 = (u8)((packed >> 8) & 0xFF);
+    u8 c2 = (u8)((packed >> 16) & 0xFF);
     int bmp_off_y = start_y - y;
     int bmp_off_x = start_x - x;
     for (int cy = start_y; cy < end_y; cy++)
@@ -340,19 +392,19 @@ void video__draw_glyph(int x, int y, int w, int h, const u8 *bmp, u32 color)
             u32 alpha = bmp[src_off];
             if (alpha == 255)
             {
-                backbuf__[dst_off] = r;
-                backbuf__[dst_off + 1] = g;
-                backbuf__[dst_off + 2] = b;
+                backbuf__[dst_off] = c0;
+                backbuf__[dst_off + 1] = c1;
+                backbuf__[dst_off + 2] = c2;
             }
             else if (alpha > 0)
             {
                 u32 inv_alpha = 255 - alpha;
-                u32 bg_r = backbuf__[dst_off];
-                u32 bg_g = backbuf__[dst_off + 1];
-                u32 bg_b = backbuf__[dst_off + 2];
-                backbuf__[dst_off] = (u8)((r * alpha + bg_r * inv_alpha) / 255);
-                backbuf__[dst_off + 1] = (u8)((g * alpha + bg_g * inv_alpha) / 255);
-                backbuf__[dst_off + 2] = (u8)((b * alpha + bg_b * inv_alpha) / 255);
+                u32 bg0 = backbuf__[dst_off];
+                u32 bg1 = backbuf__[dst_off + 1];
+                u32 bg2 = backbuf__[dst_off + 2];
+                backbuf__[dst_off] = (u8)((c0 * alpha + bg0 * inv_alpha) / 255);
+                backbuf__[dst_off + 1] = (u8)((c1 * alpha + bg1 * inv_alpha) / 255);
+                backbuf__[dst_off + 2] = (u8)((c2 * alpha + bg2 * inv_alpha) / 255);
             }
             dst_off += bpp_bytes;
             src_off++;
@@ -376,6 +428,8 @@ void video__draw_cell_mono(int x, int y, int cell_w, int cell_h, int gx, int gy,
     int row_bytes = cached_w__ * 4;
     int gx_rel = gx - x;
     int gy_rel = gy - y;
+    u32 p_fg = video__pack_color(fg);
+    u32 p_bg = video__pack_color(bg);
     for (int ry = 0; ry < cell_h; ry++)
     {
         u32 *dst = (u32 *)(backbuf__ + (video__phys_y(y + ry) * row_bytes) + (x * 4));
@@ -386,13 +440,13 @@ void video__draw_cell_mono(int x, int y, int cell_w, int cell_h, int gx, int gy,
             for (int rx = 0; rx < cell_w; rx++)
             {
                 int bx = rx - gx_rel;
-                dst[rx] = (bx >= 0 && bx < gw && src[bx] >= 128) ? fg : bg;
+                dst[rx] = (bx >= 0 && bx < gw && src[bx] >= 128) ? p_fg : p_bg;
             }
         }
         else
         {
             for (int rx = 0; rx < cell_w; rx++)
-                dst[rx] = bg;
+                dst[rx] = p_bg;
         }
     }
     mark_dirty_rect(x, y, cell_w, cell_h);
@@ -443,13 +497,9 @@ void fill_rect(int rx, int ry, int rw, int rh, u32 color)
     int bpp_bytes = cached_fb_bpp__ / 8;
     int row_bytes = cached_w__ * bpp_bytes;
     int span = end_x - start_x;
-    u8 r = (u8)(color & 0xFF);
-    u8 g = (u8)((color >> 8) & 0xFF);
-    u8 b = (u8)((color >> 16) & 0xFF);
-    u8 a = (u8)((color >> 24) & 0xFF);
+    u32 pixel = video__pack_color(color);
     if (cached_fb_bpp__ == 32)
     {
-        u32 pixel = r | ((u32)g << 8) | ((u32)b << 16) | ((u32)a << 24);
         for (int y = start_y; y < end_y; y++)
         {
             u32 *row = (u32 *)(backbuf__ + (video__phys_y(y) * row_bytes) + (start_x * 4));
@@ -459,14 +509,17 @@ void fill_rect(int rx, int ry, int rw, int rh, u32 color)
     }
     else
     {
+        u8 c0 = (u8)(pixel & 0xFF);
+        u8 c1 = (u8)((pixel >> 8) & 0xFF);
+        u8 c2 = (u8)((pixel >> 16) & 0xFF);
         for (int y = start_y; y < end_y; y++)
         {
             int off = (video__phys_y(y) * row_bytes) + (start_x * bpp_bytes);
             for (int x = 0; x < span; x++)
             {
-                backbuf__[off++] = r;
-                backbuf__[off++] = g;
-                backbuf__[off++] = b;
+                backbuf__[off++] = c0;
+                backbuf__[off++] = c1;
+                backbuf__[off++] = c2;
             }
         }
     }
