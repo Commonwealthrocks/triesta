@@ -1,5 +1,5 @@
 // ext2.h
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #pragma once
 #include "vfs.h"
 #include "core/lock.h"
@@ -113,7 +113,9 @@ struct ext2_fs_info
     u32 num_groups_;
     u32 inode_sz_;
     struct ext2_bgd *bgd_;
+    u8 *dir_scratch_;
 };
 extern struct vfs_fs_ops ext2_fs_ops__;
+bool is_ext2_canon_cached(struct vfs_mount *mount, const char *rel_path, bool is_follow_last);
 
 // end
