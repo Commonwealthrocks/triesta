@@ -1,16 +1,81 @@
 // stdio_file.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "stdio_internal.h"
+#include "../tcb.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <fcntl.h>
-#include <errno.h>
 #include <triesta_types.h>
 #include <unistd.h>
-struct _FILE __stdio_stdin = {0, _F_READ | _F_STATIC, -1, 0, 0, _OP_NONE, {0}};
-struct _FILE __stdio_stdout = {1, _F_WRITE | _F_STATIC, -1, 0, 0, _OP_NONE, {0}};
-struct _FILE __stdio_stderr = {2, _F_WRITE | _F_STATIC | _F_UNBUF, -1, 0, 0, _OP_NONE, {0}};
+struct _FILE __stdio_stdin = {0, _F_READ | _F_STATIC, -1, 0, 0, _OP_NONE, 0, 0, 0, {0}};
+struct _FILE __stdio_stdout = {1, _F_WRITE | _F_STATIC, -1, 0, 0, _OP_NONE, 0, 0, 0, {0}};
+struct _FILE __stdio_stderr = {2, _F_WRITE | _F_STATIC | _F_UNBUF, -1, 0, 0, _OP_NONE, 0, 0, 0, {0}};
 static int stdout_buf_mode__ = -1;
+static unsigned long cur_owner_id(void)
+{
+    return (unsigned long)(uintptr_t)__libc_cur_tcb();
+}
+void flockfile(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return;
+    unsigned long me = cur_owner_id();
+    if (__atomic_load_n(&f->lock_state_, __ATOMIC_ACQUIRE) != 0 &&
+        __atomic_load_n(&f->lock_owner_, __ATOMIC_RELAXED) == me)
+    {
+        f->lock_depth_++;
+        return;
+    }
+    while (__atomic_exchange_n(&f->lock_state_, 1, __ATOMIC_ACQUIRE) != 0)
+        while (__atomic_load_n(&f->lock_state_, __ATOMIC_RELAXED) != 0)
+            sched_yield();
+    __atomic_store_n(&f->lock_owner_, me, __ATOMIC_RELAXED);
+    f->lock_depth_ = 1;
+}
+int ftrylockfile(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return -1;
+    unsigned long me = cur_owner_id();
+    if (__atomic_load_n(&f->lock_state_, __ATOMIC_ACQUIRE) != 0 &&
+        __atomic_load_n(&f->lock_owner_, __ATOMIC_RELAXED) == me)
+    {
+        f->lock_depth_++;
+        return 0;
+    }
+    if (__atomic_exchange_n(&f->lock_state_, 1, __ATOMIC_ACQUIRE) == 0)
+    {
+        __atomic_store_n(&f->lock_owner_, me, __ATOMIC_RELAXED);
+        f->lock_depth_ = 1;
+        return 0;
+    }
+    return -1;
+}
+void funlockfile(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return;
+    if (f->lock_depth_ > 1)
+    {
+        f->lock_depth_--;
+        return;
+    }
+    f->lock_depth_ = 0;
+    __atomic_store_n(&f->lock_owner_, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&f->lock_state_, 0, __ATOMIC_RELEASE);
+}
+static void reset_file_lock(struct _FILE *f)
+{
+    f->lock_depth_ = 0;
+    __atomic_store_n(&f->lock_owner_, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&f->lock_state_, 0, __ATOMIC_RELAXED);
+}
 static bool is_stdout_linebuf(void)
 {
     if (stdout_buf_mode__ < 0)
@@ -28,6 +93,32 @@ static inline void lock_streams(void)
 static inline void unlock_streams(void)
 {
     __atomic_clear(&streams_lock__, __ATOMIC_RELEASE);
+}
+void __libc_stdio_atfork_prepare(void)
+{
+    lock_streams();
+    flockfile(&__stdio_stdin);
+    flockfile(&__stdio_stdout);
+    flockfile(&__stdio_stderr);
+}
+void __libc_stdio_atfork_parent(void)
+{
+    funlockfile(&__stdio_stderr);
+    funlockfile(&__stdio_stdout);
+    funlockfile(&__stdio_stdin);
+    unlock_streams();
+}
+void __libc_stdio_atfork_child(void)
+{
+    reset_file_lock(&__stdio_stdin);
+    reset_file_lock(&__stdio_stdout);
+    reset_file_lock(&__stdio_stderr);
+    for (int i = 0; i < MAX_STREAM_TRACK; i++)
+    {
+        if (open_streams__[i])
+            reset_file_lock(open_streams__[i]);
+    }
+    __atomic_store_n(&streams_lock__, 0, __ATOMIC_RELAXED);
 }
 struct _FILE *__stdio_resolve_file(FILE *stream)
 {
@@ -113,8 +204,12 @@ int fflush(FILE *stream)
 {
     if (!stream)
     {
+        flockfile(&__stdio_stdout);
         flush_stream(&__stdio_stdout);
+        funlockfile(&__stdio_stdout);
+        flockfile(&__stdio_stderr);
         flush_stream(&__stdio_stderr);
+        funlockfile(&__stdio_stderr);
         struct _FILE *snap[MAX_STREAM_TRACK];
         int cnt = 0;
         lock_streams();
@@ -126,18 +221,20 @@ int fflush(FILE *stream)
         unlock_streams();
         for (int i = 0; i < cnt; i++)
         {
+            flockfile(snap[i]);
             if (snap[i]->last_op_ == _OP_WRITE)
                 flush_stream(snap[i]);
+            funlockfile(snap[i]);
         }
         return 0;
     }
-    if (stream == &__stdio_stdout || stream == (FILE *)1)
-        return flush_stream(&__stdio_stdout);
-    if (stream == &__stdio_stderr || stream == (FILE *)2)
-        return flush_stream(&__stdio_stderr);
-    if (stream == &__stdio_stdin || stream == (FILE *)0)
-        return flush_stream(&__stdio_stdin);
-    return flush_stream(__stdio_resolve_file(stream));
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return 0;
+    flockfile(f);
+    int rc = flush_stream(f);
+    funlockfile(f);
+    return rc;
 }
 int fpurge(FILE *stream)
 {
@@ -152,10 +249,12 @@ int fpurge(FILE *stream)
         errno = EBADF;
         return EOF;
     }
+    flockfile(f);
     f->ungetc_ch_ = -1;
     f->buf_pos_ = 0;
     f->buf_len_ = 0;
     f->last_op_ = _OP_NONE;
+    funlockfile(f);
     return 0;
 }
 static int parse_fopen_mode(const char *mode, int *out_open_flags, int *out_file_flags)
@@ -210,6 +309,9 @@ FILE *fdopen(int fd, const char *mode)
     f->buf_pos_ = 0;
     f->buf_len_ = 0;
     f->last_op_ = _OP_NONE;
+    f->lock_state_ = 0;
+    f->lock_depth_ = 0;
+    f->lock_owner_ = 0;
     track_stream(f);
     return f;
 }
@@ -238,6 +340,7 @@ FILE *freopen(const char *pathname, const char *mode, FILE *stream)
         errno = EINVAL;
         return 0;
     }
+    flockfile(f);
     flush_write_buf(f);
     if (f->fd_ >= 0 && !(f->flags_ & _F_STATIC))
         close(f->fd_);
@@ -245,12 +348,16 @@ FILE *freopen(const char *pathname, const char *mode, FILE *stream)
     int file_flags = 0;
     if (parse_fopen_mode(mode, &open_flags, &file_flags) != 0)
     {
+        funlockfile(f);
         errno = EINVAL;
         return 0;
     }
     int fd = open(pathname, open_flags, 0644);
     if (fd < 0)
+    {
+        funlockfile(f);
         return 0;
+    }
     if (f->flags_ & _F_STATIC)
     {
         if (fd != f->fd_)
@@ -258,6 +365,7 @@ FILE *freopen(const char *pathname, const char *mode, FILE *stream)
             if (dup2(fd, f->fd_) < 0)
             {
                 close(fd);
+                funlockfile(f);
                 return 0;
             }
             close(fd);
@@ -275,6 +383,7 @@ FILE *freopen(const char *pathname, const char *mode, FILE *stream)
     f->buf_pos_ = 0;
     f->buf_len_ = 0;
     f->last_op_ = _OP_NONE;
+    funlockfile(f);
     return stream;
 }
 int fclose(FILE *stream)
@@ -282,10 +391,12 @@ int fclose(FILE *stream)
     struct _FILE *f = __stdio_resolve_file(stream);
     if (!f)
         return EOF;
+    flockfile(f);
     int err = flush_write_buf(f);
     int r = (f->fd_ >= 0) ? close(f->fd_) : 0;
     if (!(f->flags_ & _F_STATIC))
     {
+        funlockfile(f);
         untrack_stream(f);
         free(f);
     }
@@ -294,12 +405,12 @@ int fclose(FILE *stream)
         f->buf_pos_ = 0;
         f->buf_len_ = 0;
         f->ungetc_ch_ = -1;
+        funlockfile(f);
     }
     return (err == EOF || r < 0) ? EOF : 0;
 }
-int fgetc(FILE *stream)
+static int fgetc_unlocked__(struct _FILE *f)
 {
-    struct _FILE *f = __stdio_resolve_file(stream);
     if (!f || !(f->flags_ & _F_READ))
         return EOF;
     if (f->last_op_ == _OP_WRITE)
@@ -315,7 +426,11 @@ int fgetc(FILE *stream)
     if (f->buf_pos_ >= f->buf_len_)
     {
         if (f == &__stdio_stdin && __stdio_stdout.buf_pos_ > 0)
+        {
+            flockfile(&__stdio_stdout);
             flush_write_buf(&__stdio_stdout);
+            funlockfile(&__stdio_stdout);
+        }
         int n = read(f->fd_, (char *)f->buf_, sizeof(f->buf_));
         if (n == 0)
         {
@@ -332,6 +447,24 @@ int fgetc(FILE *stream)
     }
     return (unsigned char)f->buf_[f->buf_pos_++];
 }
+int getc_unlocked(FILE *stream)
+{
+    return fgetc_unlocked__(__stdio_resolve_file(stream));
+}
+int getchar_unlocked(void)
+{
+    return fgetc_unlocked__(&__stdio_stdin);
+}
+int fgetc(FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return EOF;
+    flockfile(f);
+    int c = fgetc_unlocked__(f);
+    funlockfile(f);
+    return c;
+}
 int getc(FILE *stream)
 {
     return fgetc(stream);
@@ -343,24 +476,39 @@ int getchar(void)
 int ungetc(int c, FILE *stream)
 {
     struct _FILE *f = __stdio_resolve_file(stream);
-    if (!f || c == EOF || f->ungetc_ch_ >= 0)
+    if (!f || c == EOF)
         return EOF;
+    flockfile(f);
+    if (f->ungetc_ch_ >= 0)
+    {
+        funlockfile(f);
+        return EOF;
+    }
     f->ungetc_ch_ = (unsigned char)c;
     f->flags_ &= ~_F_EOF;
-    return f->ungetc_ch_;
+    int res = f->ungetc_ch_;
+    funlockfile(f);
+    return res;
 }
 char *fgets(char *s, int size, FILE *stream)
 {
     if (!s || size <= 0)
         return 0;
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return 0;
+    flockfile(f);
     int i = 0;
     while (i < size - 1)
     {
-        int c = fgetc(stream);
+        int c = fgetc_unlocked__(f);
         if (c == EOF)
         {
             if (i == 0)
+            {
+                funlockfile(f);
                 return 0;
+            }
             break;
         }
         s[i++] = (char)c;
@@ -368,6 +516,7 @@ char *fgets(char *s, int size, FILE *stream)
             break;
     }
     s[i] = '\0';
+    funlockfile(f);
     return s;
 }
 static void discard_read_buf(struct _FILE *f)
@@ -379,9 +528,8 @@ static void discard_read_buf(struct _FILE *f)
     f->buf_len_ = 0;
     f->ungetc_ch_ = -1;
 }
-int fputc(int c, FILE *stream)
+static int fputc_unlocked__(int c, struct _FILE *f)
 {
-    struct _FILE *f = __stdio_resolve_file(stream);
     if (!f || !(f->flags_ & _F_WRITE))
         return EOF;
     if (f->last_op_ == _OP_READ)
@@ -410,6 +558,24 @@ int fputc(int c, FILE *stream)
     }
     return ch;
 }
+int putc_unlocked(int c, FILE *stream)
+{
+    return fputc_unlocked__(c, __stdio_resolve_file(stream));
+}
+int putchar_unlocked(int c)
+{
+    return fputc_unlocked__(c, &__stdio_stdout);
+}
+int fputc(int c, FILE *stream)
+{
+    struct _FILE *f = __stdio_resolve_file(stream);
+    if (!f)
+        return EOF;
+    flockfile(f);
+    int r = fputc_unlocked__(c, f);
+    funlockfile(f);
+    return r;
+}
 int putc(int c, FILE *stream)
 {
     return fputc(c, stream);
@@ -429,20 +595,28 @@ int fputs(const char *s, FILE *stream)
 }
 int puts(const char *s)
 {
-    if (fputs(s, stdout) == EOF)
-        return EOF;
-    if (fputc('\n', stdout) == EOF)
-        return EOF;
-    return 0;
+    flockfile(stdout);
+    int rc = 0;
+    if (fputs(s, stdout) == EOF || fputc_unlocked__('\n', &__stdio_stdout) == EOF)
+        rc = EOF;
+    funlockfile(stdout);
+    return rc;
 }
 size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream)
 {
     struct _FILE *f = __stdio_resolve_file(stream);
-    if (!f || !ptr || size == 0 || nmemb == 0 || !(f->flags_ & _F_READ))
+    if (!f || !ptr || size == 0 || nmemb == 0)
         return 0;
+    flockfile(f);
+    if (!(f->flags_ & _F_READ))
+    {
+        funlockfile(f);
+        return 0;
+    }
     if (nmemb > ((size_t)-1) / size)
     {
         f->flags_ |= _F_ERR;
+        funlockfile(f);
         errno = EOVERFLOW;
         return 0;
     }
@@ -502,16 +676,24 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream)
             f->buf_len_ = n;
         }
     }
+    funlockfile(f);
     return done / size;
 }
 size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
 {
     struct _FILE *f = __stdio_resolve_file(stream);
-    if (!f || !ptr || size == 0 || nmemb == 0 || !(f->flags_ & _F_WRITE))
+    if (!f || !ptr || size == 0 || nmemb == 0)
         return 0;
+    flockfile(f);
+    if (!(f->flags_ & _F_WRITE))
+    {
+        funlockfile(f);
+        return 0;
+    }
     if (nmemb > ((size_t)-1) / size)
     {
         f->flags_ |= _F_ERR;
+        funlockfile(f);
         errno = EOVERFLOW;
         return 0;
     }
@@ -536,6 +718,7 @@ size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
             }
             done += (size_t)w;
         }
+        funlockfile(f);
         return done / size;
     }
     while (done < total)
@@ -557,8 +740,12 @@ size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
     if (f == &__stdio_stdout && is_stdout_linebuf() && memchr(src, '\n', total) != NULL)
     {
         if (flush_write_buf(f) == EOF)
+        {
+            funlockfile(f);
             return 0;
+        }
     }
+    funlockfile(f);
     return done / size;
 }
 int fseek(FILE *stream, long offset, int whence)
@@ -566,10 +753,14 @@ int fseek(FILE *stream, long offset, int whence)
     struct _FILE *f = __stdio_resolve_file(stream);
     if (!f)
         return -1;
+    flockfile(f);
     if (f->last_op_ == _OP_WRITE)
     {
         if (flush_write_buf(f) == EOF)
+        {
+            funlockfile(f);
             return -1;
+        }
     }
     else if (f->last_op_ == _OP_READ && whence == SEEK_CUR)
         offset -= (long)(f->buf_len_ - f->buf_pos_ + (f->ungetc_ch_ >= 0 ? 1 : 0));
@@ -578,20 +769,27 @@ int fseek(FILE *stream, long offset, int whence)
     f->ungetc_ch_ = -1;
     f->last_op_ = _OP_NONE;
     f->flags_ &= ~_F_EOF;
-    return (lseek(f->fd_, (long long)offset, whence) < 0) ? -1 : 0;
+    int rc = (lseek(f->fd_, (long long)offset, whence) < 0) ? -1 : 0;
+    funlockfile(f);
+    return rc;
 }
 long ftell(FILE *stream)
 {
     struct _FILE *f = __stdio_resolve_file(stream);
     if (!f)
         return -1L;
+    flockfile(f);
     long long pos = lseek(f->fd_, 0, SEEK_CUR);
     if (pos < 0)
+    {
+        funlockfile(f);
         return -1L;
+    }
     if (f->last_op_ == _OP_READ)
         pos -= (long long)(f->buf_len_ - f->buf_pos_ + (f->ungetc_ch_ >= 0 ? 1 : 0));
     else if (f->last_op_ == _OP_WRITE)
         pos += (long long)f->buf_pos_;
+    funlockfile(f);
     return (long)pos;
 }
 void rewind(FILE *stream)
@@ -599,24 +797,39 @@ void rewind(FILE *stream)
     struct _FILE *f = __stdio_resolve_file(stream);
     if (!f)
         return;
+    flockfile(f);
     fseek(stream, 0L, SEEK_SET);
     f->flags_ &= ~(_F_ERR | _F_EOF);
+    funlockfile(f);
 }
 int feof(FILE *stream)
 {
     struct _FILE *f = __stdio_resolve_file(stream);
-    return f ? ((f->flags_ & _F_EOF) != 0) : 0;
+    if (!f)
+        return 0;
+    flockfile(f);
+    int r = (f->flags_ & _F_EOF) != 0;
+    funlockfile(f);
+    return r;
 }
 int ferror(FILE *stream)
 {
     struct _FILE *f = __stdio_resolve_file(stream);
-    return f ? ((f->flags_ & _F_ERR) != 0) : 0;
+    if (!f)
+        return 0;
+    flockfile(f);
+    int r = (f->flags_ & _F_ERR) != 0;
+    funlockfile(f);
+    return r;
 }
 void clearerr(FILE *stream)
 {
     struct _FILE *f = __stdio_resolve_file(stream);
-    if (f)
-        f->flags_ &= ~(_F_EOF | _F_ERR);
+    if (!f)
+        return;
+    flockfile(f);
+    f->flags_ &= ~(_F_EOF | _F_ERR);
+    funlockfile(f);
 }
 int fileno(FILE *stream)
 {
@@ -658,12 +871,14 @@ int setvbuf(FILE *stream, char *buf, int mode, size_t size)
     struct _FILE *f = __stdio_resolve_file(stream);
     if (!f)
         return -1;
+    flockfile(f);
     if (mode == _IONBF)
         f->flags_ |= _F_UNBUF;
     else
         f->flags_ &= ~_F_UNBUF;
     if (f == &__stdio_stdout)
         stdout_buf_mode__ = mode;
+    funlockfile(f);
     return 0;
 }
 void setbuf(FILE *stream, char *buf)
