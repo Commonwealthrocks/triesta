@@ -1,5 +1,5 @@
 // vt_console.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/video.h"
@@ -20,6 +20,7 @@
 #define LINE_HEIGHT 16
 #define TERM_CELL_W 9
 #define TERM_COLS (CLIENT_W / TERM_CELL_W)
+#define TERM_ROWS (CLIENT_H / LINE_HEIGHT)
 #define TERM_MAX_X (CLIENT_X + (TERM_COLS - 1) * TERM_CELL_W)
 #define INPUT_BUF_SIZE 256
 static smp_spinlock_t term_lock__ = SMP_SPINLOCK_INIT;
@@ -405,6 +406,17 @@ void term__print(const char *str)
     term__serial_puts(str);
     if (is_serial_console() && is_console_raw())
         return;
+    if (__builtin_expect(alt_screen_buf__ == 0 && SCREEN_W > 0 && SCREEN_H > 0, 0))
+    {
+        for (const char *q = str; *q; q++)
+        {
+            if (q[0] == '\033' && q[1] == '[' && q[2] == '?')
+            {
+                alt_screen_buf__ = (u8 *)malloc_kern((u64)SCREEN_W * SCREEN_H * 4);
+                break;
+            }
+        }
+    }
     char cpr_reply[32];
     bool send_cpr = false;
     irq_flags_t tflags;
@@ -437,7 +449,12 @@ void term__print(const char *str)
                     else
                     {
                         has_any = true;
-                        params[p_idx] = params[p_idx] * 10 + (*str - '0');
+                        if (params[p_idx] < 4096)
+                        {
+                            params[p_idx] = params[p_idx] * 10 + (*str - '0');
+                            if (params[p_idx] > 4096)
+                                params[p_idx] = 4096;
+                        }
                         str++;
                     }
                 }
@@ -569,6 +586,8 @@ void term__print(const char *str)
                 else if (cmd == 'S')
                 {
                     int n = params[0] ? params[0] : 1;
+                    if (n > TERM_ROWS)
+                        n = TERM_ROWS;
                     while (n-- > 0)
                         vt__scroll_one_line();
                 }
