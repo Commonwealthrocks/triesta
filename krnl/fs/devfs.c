@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include "devfs.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -434,10 +434,13 @@ static int dev__open_node(struct vfs_mount *mount, const char *path, int flags, 
     {
         int minor = name[4] - '0';
         node->inode_ = (u32)minor;
+        node->mode_ = 0060660U;
         u64 lsz = 0;
         if (loop__fetch_sz(minor, &lsz) == 0)
             node->size_ = (u32)lsz;
     }
+    else
+        node->mode_ = 0020666U;
     node->read_ = dev__node_read;
     node->write_ = dev__node_write;
     node->close_ = dev__node_close;
@@ -483,6 +486,7 @@ static int dev__stat(struct vfs_mount *mount, const char *path, struct stat *out
     if (name[0] == '\0')
     {
         out_st->is_dir_ = 1;
+        out_st->mode_ = 0040555U;
         out_st->size_ = 0;
         return 0;
     }
@@ -504,12 +508,14 @@ static int dev__stat(struct vfs_mount *mount, const char *path, struct stat *out
         dev__strcasecmp(name, "LOG") == 0 || dev__strcasecmp(name, "KMSG") == 0)
     {
         out_st->is_dir_ = 0;
+        out_st->mode_ = 0020666U;
         out_st->size_ = 0;
         return 0;
     }
     if (is_loop_name(name))
     {
         out_st->is_dir_ = 0;
+        out_st->mode_ = 0060660U;
         out_st->size_ = 0;
         u64 lsz = 0;
         if (loop__fetch_sz(name[4] - '0', &lsz) == 0)
