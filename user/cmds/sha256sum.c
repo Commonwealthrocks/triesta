@@ -1,5 +1,5 @@
 // sha256sum.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #define CMD_NO_FS_PROBE 1
 #include "cmd_common.h"
 #include <crypto/sha256.h>
@@ -67,13 +67,15 @@ static bool hash_file_path(const char *path, char out_hex[65])
 }
 static int check_list_stream(FILE *f, const char *src_name, bool is_quiet, bool is_status)
 {
-    char line[4096];
+    char *line = NULL;
+    size_t lcap = 0;
     int failed = 0;
     int read_err = 0;
     int valid_lines = 0;
-    while (fgets(line, (int)sizeof(line), f))
+    ssize_t lrd;
+    while ((lrd = getline(&line, &lcap, f)) >= 0)
     {
-        usize len = strlen(line);
+        usize len = (usize)lrd;
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
         if (len < 67)
@@ -117,6 +119,7 @@ static int check_list_stream(FILE *f, const char *src_name, bool is_quiet, bool 
                 printf("%s: FAILED\n", target);
         }
     }
+    free(line);
     if (valid_lines == 0)
     {
         if (!is_status)
