@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #pragma once
 #define SYS_PRINT 1
 #define SYS_EXIT 2
@@ -58,7 +58,7 @@
 #define SYS_TCP_ACCEPT 62
 #define SYS_CHMOD 63
 #define SYS_CHOWN 64
-#define SYS_OPENPTY 65
+// 65 reserved
 #define SYS_IOCTL 66
 #define SYS_PLEDGE 67
 #define SYS_UNVEIL 68
