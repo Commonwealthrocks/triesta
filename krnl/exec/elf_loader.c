@@ -1,0 +1,697 @@
+// elf_loader.c
+// last updated: 17/11/2026
+#include "elf_internal.h"
+#include "mm/heap.h"
+#include "drivers/terminal.h"
+#include "dlib/string.h"
+static int write_user_virt(u64 *pml4, u64 vaddr, const void *src, u64 len)
+{
+    if (!is_elf_user_range_valid(vaddr, len))
+        return -err_fault;
+    const u8 *s = (const u8 *)src;
+    while (len > 0)
+    {
+        u64 page_off = vaddr & 0xFFFULL;
+        u64 chunk = 4096ULL - page_off;
+        if (chunk > len)
+            chunk = len;
+        u64 *pte = vmm__fetch_pte(pml4, vaddr);
+        if (!pte || !(*pte & PAGE_PRESENT))
+        {
+            u64 page_vaddr = vaddr & ~0xFFFULL;
+            if (page_vaddr >= (ELF_USER_STACK_TOP - ELF_USER_STACK_MAX) &&
+                page_vaddr < ELF_USER_STACK_TOP)
+            {
+                u64 p = (u64)pmm__malloc_page();
+                if (!p || !vmm__map_page(pml4, page_vaddr, p, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
+                {
+                    if (p)
+                        pmm__mfree_page((void *)p);
+                    return -err_nomem;
+                }
+                memset((void *)p, 0, 4096);
+                pte = vmm__fetch_pte(pml4, vaddr);
+            }
+            if (!pte || !(*pte & PAGE_PRESENT))
+                return -err_fault;
+        }
+        if (!(*pte & PAGE_USER))
+            return -err_fault;
+        u64 phys = *pte & PTE_ADDR_MASK;
+        memcpy((u8 *)(phys + page_off), s, chunk);
+        s += chunk;
+        vaddr += chunk;
+        len -= chunk;
+    }
+    return 0;
+}
+static inline void elf_wrmsr(u32 msr, u64 val)
+{
+    u32 lo = (u32)(val & 0xFFFFFFFFU);
+    u32 hi = (u32)(val >> 32);
+    __asm__ __volatile__("wrmsr" : : "c"(msr), "a"(lo), "d"(hi));
+}
+static int map_pt_tls(u64 *pml4, int fd, const struct elf64_phdr *tls_phdr, u64 *out_fs_base)
+{
+    *out_fs_base = 0;
+    if (!tls_phdr || tls_phdr->p_memsz_ == 0 ||
+        tls_phdr->p_memsz_ > 16ULL * 1024ULL * 1024ULL)
+        return 0;
+    u64 align = tls_phdr->p_align_ ? tls_phdr->p_align_ : 1;
+    if (align > 4096ULL || (align & (align - 1ULL)) != 0)
+        align = 4096ULL;
+    u64 aligned_memsz = (tls_phdr->p_memsz_ + align - 1) & ~(align - 1);
+    u64 tcb_align = (align < 16) ? 16 : align;
+    u64 tcb_size = 64;
+    u64 tls_base = 0x0F00000000ULL;
+    u64 tcb_vaddr = (tls_base + aligned_memsz + tcb_align - 1) & ~(tcb_align - 1);
+    u64 tls_data_vaddr = tcb_vaddr - aligned_memsz;
+    u64 total_size = (tcb_vaddr + tcb_size) - tls_base;
+    if (!is_elf_user_range_valid(tls_base, total_size))
+        return -err_noexec;
+    u32 pages = (u32)((total_size + 4095ULL) / 4096ULL);
+    for (u32 i = 0; i < pages; i++)
+    {
+        u64 phys = (u64)pmm__malloc_page();
+        if (!phys || !vmm__map_page(pml4, tls_base + ((u64)i * 4096ULL), phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
+        {
+            if (phys)
+                pmm__mfree_page((void *)phys);
+            return -err_nomem;
+        }
+        memset((void *)phys, 0, 4096);
+    }
+    if (tls_phdr->p_filesz_ > 0)
+    {
+        u64 to_copy = tls_phdr->p_filesz_;
+        if (to_copy > tls_phdr->p_memsz_)
+            to_copy = tls_phdr->p_memsz_;
+        vfs__seek(fd, (int)tls_phdr->p_offset_);
+        u8 buf[1024];
+        u64 copied = 0;
+        while (copied < to_copy)
+        {
+            u64 chunk = to_copy - copied;
+            if (chunk > sizeof(buf))
+                chunk = sizeof(buf);
+            int r = vfs__read(fd, buf, (int)chunk);
+            if (r <= 0)
+                break;
+            write_user_virt(pml4, tls_data_vaddr + copied, buf, (u64)r);
+            copied += (u64)r;
+        }
+    }
+    write_user_virt(pml4, tcb_vaddr, &tcb_vaddr, sizeof(tcb_vaddr));
+    *out_fs_base = tcb_vaddr;
+    return 0;
+}
+static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 *out_fs_base, struct elf_init_fini_info *out_initfini, u64 *out_stack_top)
+{
+    *out_pml4 = 0;
+    *out_entry = 0;
+    *out_fs_base = 0;
+    *out_stack_top = ELF_USER_STACK_TOP;
+    if (out_initfini)
+        memset(out_initfini, 0, sizeof(struct elf_init_fini_info));
+    if (cur_task && cur_task->is_ring3_)
+    {
+        if (vfs__access(path, 1) != 0)
+            return -err_acces;
+    }
+    int fd = vfs__open(path, 0);
+    if (fd < 0)
+        return fd;
+    struct elf64_ehdr header;
+    if (vfs__read(fd, (u8 *)&header, (int)sizeof(struct elf64_ehdr)) !=
+        (int)sizeof(struct elf64_ehdr))
+    {
+        term__print("elf: failed to read header\n");
+        vfs__close(fd);
+        return -err_noexec;
+    }
+    if (header.e_ident_[0] != 0x7F || header.e_ident_[1] != 'E' ||
+        header.e_ident_[2] != 'L' || header.e_ident_[3] != 'F' ||
+        header.e_ident_[4] != 2 || header.e_phnum_ == 0 ||
+        header.e_phnum_ > 128 || !is_elf_user_range_valid(header.e_entry_, 1))
+    {
+        vfs__close(fd);
+        return -err_noexec;
+    }
+    struct stat st;
+    bool has_stat = (vfs__fstat(fd, &st) == 0 && st.size_ > 0);
+    struct exec_cache_entry *cached = has_stat ? elf__grp_pin_exec_cache(path, &st, &header) : 0;
+    u64 *new_pml4 = mk_pml4();
+    if (!new_pml4)
+    {
+        if (cached)
+            elf__unpin_exec_cache(cached);
+        vfs__close(fd);
+        return -err_nomem;
+    }
+    struct elf64_phdr *phdrs = 0;
+    const struct elf64_phdr *tls_phdr = 0;
+    if (cached)
+    {
+        int mres = elf__map_cached_exec(new_pml4, cached);
+        if (mres != 0)
+        {
+            elf__unpin_exec_cache(cached);
+            vfs__close(fd);
+            rm_pml4(new_pml4);
+            return mres;
+        }
+        phdrs = cached->phdrs_;
+        tls_phdr = cached->tls_phdr_;
+    }
+    else
+    {
+        phdrs = (struct elf64_phdr *)malloc_kern(
+            header.e_phnum_ * sizeof(struct elf64_phdr));
+        if (!phdrs)
+        {
+            vfs__close(fd);
+            rm_pml4(new_pml4);
+            return -err_nomem;
+        }
+        vfs__seek(fd, (int)header.e_phoff_);
+        int phdr_bytes = (int)(header.e_phnum_ * sizeof(struct elf64_phdr));
+        if (vfs__read(fd, (u8 *)phdrs, phdr_bytes) != phdr_bytes)
+        {
+            mfree_kern(phdrs);
+            vfs__close(fd);
+            rm_pml4(new_pml4);
+            return -err_noexec;
+        }
+        for (int i = 0; i < header.e_phnum_; i++)
+        {
+            struct elf64_phdr *phdr = &phdrs[i];
+            if (phdr->p_type_ == PT_TLS)
+            {
+                tls_phdr = phdr;
+                continue;
+            }
+            if (phdr->p_type_ != PT_LOAD)
+                continue;
+            u64 mem_size = phdr->p_memsz_;
+            u64 file_size = phdr->p_filesz_;
+            if (mem_size == 0)
+                continue;
+            if (file_size > mem_size)
+                file_size = mem_size;
+            u64 seg_vaddr = phdr->p_vaddr_;
+            u64 page_offset = seg_vaddr & 0xFFFULL;
+            if (!is_elf_user_range_valid(seg_vaddr, mem_size) ||
+                mem_size > (256ULL * 1024ULL * 1024ULL) ||
+                (page_offset + mem_size) < mem_size)
+            {
+                mfree_kern(phdrs);
+                vfs__close(fd);
+                rm_pml4(new_pml4);
+                return -err_noexec;
+            }
+            u64 aligned_start = seg_vaddr & ~0xFFFULL;
+            u32 pages = (u32)((page_offset + mem_size + 4095ULL) / 4096ULL);
+            u64 page_flags = PAGE_PRESENT | PAGE_USER;
+            if (phdr->p_flags_ & 2U)
+                page_flags |= PAGE_WRITE;
+            if (!(phdr->p_flags_ & 1U))
+                page_flags |= PAGE_NX;
+            for (u32 j = 0; j < pages; j++)
+            {
+                u64 curr_vaddr = aligned_start + ((u64)j * 4096ULL);
+                u64 *existing_pte = vmm__fetch_pte(new_pml4, curr_vaddr);
+                if (existing_pte && (*existing_pte & PAGE_PRESENT))
+                {
+                    if (page_flags & PAGE_WRITE)
+                        *existing_pte |= PAGE_WRITE;
+                    if (!(page_flags & PAGE_NX))
+                        *existing_pte &= ~PAGE_NX;
+                }
+                else
+                {
+                    u64 phys = (u64)pmm__malloc_page();
+                    if (!phys || !vmm__map_page(new_pml4, curr_vaddr, phys, page_flags))
+                    {
+                        if (phys)
+                            pmm__mfree_page((void *)phys);
+                        mfree_kern(phdrs);
+                        vfs__close(fd);
+                        rm_pml4(new_pml4);
+                        return -err_nomem;
+                    }
+                    memset((void *)phys, 0, 4096);
+                }
+            }
+            if (file_size > 0)
+            {
+                vfs__seek(fd, (int)phdr->p_offset_);
+                u64 remaining = file_size;
+                u64 cur_dest = seg_vaddr;
+                u8 stack_chunk[1024];
+                usize chunk_cap = 65536;
+                u8 *heap_chunk = (u8 *)malloc_kern(chunk_cap);
+                u8 *chunk_buf = heap_chunk ? heap_chunk : stack_chunk;
+                if (!heap_chunk)
+                    chunk_cap = sizeof(stack_chunk);
+                while (remaining > 0)
+                {
+                    u64 chunk = remaining > chunk_cap ? chunk_cap : remaining;
+                    int r = vfs__read(fd, chunk_buf, (int)chunk);
+                    if (r <= 0)
+                        break;
+                    if (write_user_virt(new_pml4, cur_dest, chunk_buf, (u64)r) != 0)
+                        break;
+                    cur_dest += (u64)r;
+                    remaining -= (u64)r;
+                }
+                if (heap_chunk)
+                    mfree_kern(heap_chunk);
+            }
+        }
+        if (has_stat)
+            elf__add_exec_cache(path, &st, &header, phdrs, new_pml4);
+    }
+    if (tls_phdr)
+    {
+        int tres = map_pt_tls(new_pml4, fd, tls_phdr, out_fs_base);
+        if (tres != 0)
+        {
+            if (cached)
+                elf__unpin_exec_cache(cached);
+            else
+                mfree_kern(phdrs);
+            vfs__close(fd);
+            rm_pml4(new_pml4);
+            return tres;
+        }
+    }
+    if (out_initfini && out_initfini->num_dl_objs_ < MAX_DL_OBJS)
+    {
+        struct elf_dl_obj_info *dobj =
+            &out_initfini->dl_objs_[out_initfini->num_dl_objs_++];
+        memset(dobj, 0, sizeof(*dobj));
+        dobj->base_vaddr_ = 0;
+        u16 cnt = (header.e_phnum_ > MAX_DL_OBJ_PHDRS) ? MAX_DL_OBJ_PHDRS : header.e_phnum_;
+        dobj->phnum_ = cnt;
+        memcpy(dobj->phdrs_, phdrs, cnt * sizeof(struct elf64_phdr));
+    }
+    if (is_elf_dynamic(phdrs, header.e_phnum_))
+    {
+        int dres = elf__load_dyn_deps(new_pml4, fd, &header, phdrs, out_initfini);
+        if (dres != 0)
+        {
+            if (cached)
+                elf__unpin_exec_cache(cached);
+            else
+                mfree_kern(phdrs);
+            vfs__close(fd);
+            rm_pml4(new_pml4);
+            return dres;
+        }
+    }
+    if (cached)
+        elf__unpin_exec_cache(cached);
+    else
+        mfree_kern(phdrs);
+    vfs__close(fd);
+    u64 user_stack_top = ELF_USER_STACK_TOP;
+    u64 stack_pages = ELF_INIT_STACK_PAGES;
+    u64 stack_size = stack_pages * 4096ULL;
+    for (u64 i = 0; i < stack_pages; i++)
+    {
+        u64 p = (u64)pmm__malloc_page();
+        if (!p || !vmm__map_page(new_pml4, user_stack_top - stack_size + (i * 4096ULL), p, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
+        {
+            if (p)
+                pmm__mfree_page((void *)p);
+            rm_pml4(new_pml4);
+            return -err_nomem;
+        }
+        memset((void *)p, 0, 4096);
+    }
+    *out_pml4 = new_pml4;
+    *out_entry = header.e_entry_;
+    *out_stack_top = user_stack_top;
+    return 0;
+}
+static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const argv[], int envc, char *const envp[], const struct elf_init_fini_info *initfini, int uid, int euid, int gid, bool is_secure)
+{
+    u64 sp = stack_top;
+    u64 init_list_ptr = 0;
+    u64 fini_list_ptr = 0;
+    if (initfini && initfini->num_inits_ > 0)
+    {
+        int n = initfini->num_inits_;
+        u64 bytes = (u64)(n + 1) * 8ULL;
+        sp -= bytes;
+        init_list_ptr = sp;
+        for (int i = 0; i < n; i++)
+        {
+            write_user_virt(pml4, sp + ((u64)i * 8ULL), &initfini->init_fns_[i], 8);
+        }
+        u64 zero = 0;
+        write_user_virt(pml4, sp + ((u64)n * 8ULL), &zero, 8);
+    }
+    if (initfini && initfini->num_finis_ > 0)
+    {
+        int n = initfini->num_finis_;
+        u64 bytes = (u64)(n + 1) * 8ULL;
+        sp -= bytes;
+        fini_list_ptr = sp;
+        for (int i = 0; i < n; i++)
+        {
+            write_user_virt(pml4, sp + ((u64)i * 8ULL), &initfini->fini_fns_[i], 8);
+        }
+        u64 zero = 0;
+        write_user_virt(pml4, sp + ((u64)n * 8ULL), &zero, 8);
+    }
+    u64 dl_objs_ptr = 0;
+    u64 exec_phdr_ptr = 0;
+    u64 exec_phnum = 0;
+    if (initfini && initfini->num_dl_objs_ > 0)
+    {
+        struct triesta_dl_obj_aux
+        {
+            u64 addr_;
+            u64 name_ptr_;
+            u64 phdr_;
+            u64 phnum_;
+        };
+        int dcount = initfini->num_dl_objs_;
+        if (dcount > MAX_DL_OBJS)
+            dcount = MAX_DL_OBJS;
+        u64 name_ptrs[MAX_DL_OBJS];
+        u64 phdr_ptrs[MAX_DL_OBJS];
+        for (int k = 0; k < dcount; k++)
+        {
+            u64 nlen = (u64)strlen(initfini->dl_objs_[k].name_) + 1ULL;
+            sp -= nlen;
+            write_user_virt(pml4, sp, initfini->dl_objs_[k].name_, nlen);
+            name_ptrs[k] = sp;
+            sp &= ~7ULL;
+            u64 pbytes = (u64)initfini->dl_objs_[k].phnum_ * sizeof(struct elf64_phdr);
+            if (pbytes > 0)
+            {
+                sp -= pbytes;
+                write_user_virt(pml4, sp, initfini->dl_objs_[k].phdrs_, pbytes);
+                phdr_ptrs[k] = sp;
+            }
+            else
+            {
+                phdr_ptrs[k] = 0;
+            }
+        }
+        sp &= ~7ULL;
+        sp -= (u64)(dcount + 1) * sizeof(struct triesta_dl_obj_aux);
+        dl_objs_ptr = sp;
+        for (int k = 0; k < dcount; k++)
+        {
+            struct triesta_dl_obj_aux rec;
+            rec.addr_ = initfini->dl_objs_[k].base_vaddr_;
+            rec.name_ptr_ = name_ptrs[k];
+            rec.phdr_ = phdr_ptrs[k];
+            rec.phnum_ = (u64)initfini->dl_objs_[k].phnum_;
+            write_user_virt(pml4, dl_objs_ptr + ((u64)k * sizeof(rec)), &rec, sizeof(rec));
+        }
+        struct triesta_dl_obj_aux end_rec;
+        memset(&end_rec, 0, sizeof(end_rec));
+        write_user_virt(pml4, dl_objs_ptr + ((u64)dcount * sizeof(end_rec)), &end_rec, sizeof(end_rec));
+        exec_phdr_ptr = phdr_ptrs[0];
+        exec_phnum = (u64)initfini->dl_objs_[0].phnum_;
+    }
+    u64 *arg_ptrs = argc > 0 ? (u64 *)malloc_kern((u64)argc * 8ULL) : 0;
+    u64 *env_ptrs = envc > 0 ? (u64 *)malloc_kern((u64)envc * 8ULL) : 0;
+    for (int i = envc - 1; i >= 0; i--)
+    {
+        u64 len = (u64)strlen(envp[i]) + 1ULL;
+        sp -= len;
+        write_user_virt(pml4, sp, envp[i], len);
+        if (env_ptrs)
+            env_ptrs[i] = sp;
+    }
+    for (int i = argc - 1; i >= 0; i--)
+    {
+        u64 len = (u64)strlen(argv[i]) + 1ULL;
+        sp -= len;
+        write_user_virt(pml4, sp, argv[i], len);
+        if (arg_ptrs)
+            arg_ptrs[i] = sp;
+    }
+    sp &= ~0xFULL;
+    int aux_pairs = 7;
+    if (init_list_ptr)
+        aux_pairs++;
+    if (fini_list_ptr)
+        aux_pairs++;
+    if (dl_objs_ptr)
+        aux_pairs++;
+    if (exec_phdr_ptr)
+        aux_pairs += 3;
+    u64 total_qwords = 1ULL + (u64)argc + 1ULL + (u64)envc + 1ULL + ((u64)aux_pairs * 2ULL);
+    if (total_qwords & 1ULL)
+        sp -= 8ULL;
+    u64 table_bytes = total_qwords * 8ULL;
+    sp -= table_bytes;
+    u64 cur = sp;
+    u64 q_argc = (u64)argc;
+    write_user_virt(pml4, cur, &q_argc, 8);
+    cur += 8;
+    for (int i = 0; i < argc; i++)
+    {
+        u64 p = arg_ptrs ? arg_ptrs[i] : 0;
+        write_user_virt(pml4, cur, &p, 8);
+        cur += 8;
+    }
+    u64 zero = 0;
+    write_user_virt(pml4, cur, &zero, 8);
+    cur += 8;
+    for (int i = 0; i < envc; i++)
+    {
+        u64 p = env_ptrs ? env_ptrs[i] : 0;
+        write_user_virt(pml4, cur, &p, 8);
+        cur += 8;
+    }
+    write_user_virt(pml4, cur, &zero, 8);
+    cur += 8;
+    u64 aux[2];
+    if (init_list_ptr)
+    {
+        aux[0] = AT_TRIESTA_INITS;
+        aux[1] = init_list_ptr;
+        write_user_virt(pml4, cur, aux, 16);
+        cur += 16;
+    }
+    if (fini_list_ptr)
+    {
+        aux[0] = AT_TRIESTA_FINIS;
+        aux[1] = fini_list_ptr;
+        write_user_virt(pml4, cur, aux, 16);
+        cur += 16;
+    }
+    if (dl_objs_ptr)
+    {
+        aux[0] = AT_TRIESTA_DLOBJS;
+        aux[1] = dl_objs_ptr;
+        write_user_virt(pml4, cur, aux, 16);
+        cur += 16;
+    }
+    if (exec_phdr_ptr)
+    {
+        aux[0] = AT_PHDR;
+        aux[1] = exec_phdr_ptr;
+        write_user_virt(pml4, cur, aux, 16);
+        cur += 16;
+        aux[0] = AT_PHENT;
+        aux[1] = sizeof(struct elf64_phdr);
+        write_user_virt(pml4, cur, aux, 16);
+        cur += 16;
+        aux[0] = AT_PHNUM;
+        aux[1] = exec_phnum;
+        write_user_virt(pml4, cur, aux, 16);
+        cur += 16;
+    }
+    aux[0] = AT_UID;
+    aux[1] = (u64)(u32)uid;
+    write_user_virt(pml4, cur, aux, 16);
+    cur += 16;
+    aux[0] = AT_EUID;
+    aux[1] = (u64)(u32)euid;
+    write_user_virt(pml4, cur, aux, 16);
+    cur += 16;
+    aux[0] = AT_GID;
+    aux[1] = (u64)(u32)gid;
+    write_user_virt(pml4, cur, aux, 16);
+    cur += 16;
+    aux[0] = AT_EGID;
+    aux[1] = (u64)(u32)gid;
+    write_user_virt(pml4, cur, aux, 16);
+    cur += 16;
+    aux[0] = AT_SECURE;
+    aux[1] = (u64)(is_secure ? 1 : 0);
+    write_user_virt(pml4, cur, aux, 16);
+    cur += 16;
+    aux[0] = AT_PAGESZ;
+    aux[1] = 4096;
+    write_user_virt(pml4, cur, aux, 16);
+    cur += 16;
+    aux[0] = AT_NULL;
+    aux[1] = 0;
+    write_user_virt(pml4, cur, aux, 16);
+    if (arg_ptrs)
+        mfree_kern(arg_ptrs);
+    if (env_ptrs)
+        mfree_kern(env_ptrs);
+    return sp;
+}
+struct task *elf__load_exec(const char *path, const char *args)
+{
+    u64 *new_pml4 = 0;
+    u64 entry = 0;
+    u64 fs_base = 0;
+    u64 stack_top = ELF_USER_STACK_TOP;
+    struct elf_init_fini_info *initfini =
+        (struct elf_init_fini_info *)malloc_kern(sizeof(struct elf_init_fini_info));
+    if (!initfini)
+        return 0;
+    if (load_elf_image(path, &new_pml4, &entry, &fs_base, initfini, &stack_top) != 0)
+    {
+        mfree_kern(initfini);
+        return 0;
+    }
+    int sp_euid = cur_task ? cur_task->euid_ : 0;
+    int sp_suid = cur_task ? cur_task->suid_ : 0;
+    bool sp_secure = false;
+    elf__check_setuid(path, cur_task, &sp_euid, &sp_suid, &sp_secure);
+    u64 initial_rsp = build_initial_stack(new_pml4, stack_top, 0, 0, 0, 0, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, sp_secure);
+    mfree_kern(initfini);
+    struct task *t = mk_task((void (*)())entry, 1, initial_rsp, (u64)new_pml4);
+    if (!t)
+    {
+        rm_pml4(new_pml4);
+        return 0;
+    }
+    t->heap_end_ = 0x800000000ULL;
+    t->user_fs_base_ = fs_base;
+    const char *parent_cwd = vfs__getcwd();
+    if (parent_cwd && parent_cwd[0])
+    {
+        strncpy(t->cwd_, parent_cwd, 255);
+        t->cwd_[255] = '\0';
+    }
+    else
+    {
+        strcpy(t->cwd_, "/Users/Common");
+    }
+    struct vfs_node **parent_fds = vfs__fetch_cur_fds();
+    if (parent_fds)
+    {
+        for (int i = 0; i < MAX_FD; i++)
+        {
+            u8 fflags = cur_task ? cur_task->fd_flags_[i] : 0;
+            if (parent_fds[i] && !(fflags & FD_CLOEXEC))
+            {
+                t->fds_[i] = parent_fds[i];
+                t->fd_flags_[i] = fflags;
+                __sync_add_and_fetch(&t->fds_[i]->refcount_, 1);
+            }
+            else
+            {
+                t->fds_[i] = 0;
+                t->fd_flags_[i] = 0;
+            }
+        }
+    }
+    elf__apply_setuid_and_posix(t, cur_task, path);
+    const char *effective_cmd = (args && args[0]) ? args : path;
+    strncpy(t->cmdline_, effective_cmd, sizeof(t->cmdline_) - 1);
+    t->cmdline_[sizeof(t->cmdline_) - 1] = '\0';
+    task__enq(t);
+    return t;
+}
+int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, char *const envp[], const char *flat_cmdline)
+{
+    if (!cur_task || !cur_task->is_ring3_)
+        return -err_perm;
+    if (argc <= 0 || !argv || !argv[0])
+        return -err_inval;
+    u64 *new_pml4 = 0;
+    u64 entry = 0;
+    u64 fs_base = 0;
+    u64 stack_top = ELF_USER_STACK_TOP;
+    struct elf_init_fini_info *initfini =
+        (struct elf_init_fini_info *)malloc_kern(sizeof(struct elf_init_fini_info));
+    if (!initfini)
+        return -err_nomem;
+    int lres = load_elf_image(path, &new_pml4, &entry, &fs_base, initfini, &stack_top);
+    if (lres != 0)
+    {
+        mfree_kern(initfini);
+        return lres;
+    }
+    int new_euid = cur_task->euid_;
+    int new_suid = cur_task->suid_;
+    bool is_secure = false;
+    elf__check_setuid(path, cur_task, &new_euid, &new_suid, &is_secure);
+    char **clean_envp = 0;
+    char *const *eff_envp = envp;
+    int eff_envc = envc;
+    if (is_secure && envc > 0 && envp)
+    {
+        clean_envp = (char **)malloc_kern((u64)envc * sizeof(char *));
+        if (clean_envp)
+        {
+            int ce = 0;
+            for (int i = 0; i < envc; i++)
+            {
+                if (!is_elf_unsafe_env(envp[i]))
+                    clean_envp[ce++] = envp[i];
+            }
+            eff_envp = clean_envp;
+            eff_envc = ce;
+        }
+    }
+    u64 initial_rsp = build_initial_stack(
+        new_pml4, stack_top, argc, argv, eff_envc, eff_envp, initfini,
+        cur_task->uid_, new_euid, cur_task->gid_, is_secure);
+    if (clean_envp)
+        mfree_kern(clean_envp);
+    mfree_kern(initfini);
+    for (int i = 0; i < MAX_FD; i++)
+    {
+        if (cur_task->fds_[i] && (cur_task->fd_flags_[i] & FD_CLOEXEC))
+            vfs__close(i);
+    }
+    for (int s = 0; s < 32; s++)
+    {
+        if (cur_task->sig_handlers_[s] != (void (*)(int))1)
+        {
+            cur_task->sig_handlers_[s] = 0;
+            cur_task->sig_restorers_[s] = 0;
+        }
+    }
+    cur_task->pending_signals_ = 0;
+    cur_task->blocked_signals_ = 0;
+    u64 *old_pml4 = (u64 *)cur_task->cr3_;
+    cur_task->entry_ = (void (*)(void))entry;
+    cur_task->heap_end_ = 0x800000000ULL;
+    cur_task->mmap_end_ = 0x1000000000ULL;
+    cur_task->user_fs_base_ = fs_base;
+    elf_wrmsr(0xC0000100U, fs_base);
+    const char *cmd = (flat_cmdline && flat_cmdline[0]) ? flat_cmdline : path;
+    strncpy(cur_task->cmdline_, cmd, sizeof(cur_task->cmdline_) - 1);
+    cur_task->cmdline_[sizeof(cur_task->cmdline_) - 1] = '\0';
+    elf__apply_setuid_and_posix(cur_task, cur_task, path);
+    cur_task->cr3_ = (u64)new_pml4;
+    vmm__set_pml4(new_pml4);
+    if (old_pml4)
+        rm_pml4(old_pml4);
+    u64 *kstack = (u64 *)cur_task->kernel_stack_;
+    kstack[-1] = initial_rsp;
+    kstack[-2] = 0x202ULL;
+    kstack[-3] = entry;
+    for (int r = 5; r <= 16; r++)
+        kstack[-r] = 0;
+    return 0;
+}
+
+// end
