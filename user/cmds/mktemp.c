@@ -1,5 +1,5 @@
 // mktemp.c
-// last updated: 29/11/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -69,7 +69,7 @@ int main(int argc, char **argv)
         use_tmpdir = true;
     }
     char path[1024];
-    if (use_tmpdir && strchr(tmpl, '/') == NULL && strchr(tmpl, '\\') == NULL)
+    if (use_tmpdir && strchr(tmpl, '/') == NULL)
     {
         const char *td = dir_override ? dir_override : getenv("TMPDIR");
         if (!td || !td[0])
