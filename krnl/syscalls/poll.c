@@ -1,5 +1,5 @@
 // poll.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -116,7 +116,7 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)ready;
     }
     u64 start_tick = timer_ticks__;
-    u64 wait_ticks = (timeout_ms > 0) ? (u64)((timeout_ms + 3) / 4) : 0ULL;
+    u64 wait_ticks = (timeout_ms > 0) ? (((u64)(u32)timeout_ms + 3ULL) / 4ULL) : 0ULL;
     while (timeout_ms < 0 || (timer_ticks__ - start_tick) < wait_ticks)
     {
         if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
