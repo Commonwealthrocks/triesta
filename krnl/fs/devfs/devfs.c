@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -338,7 +338,7 @@ static int dev__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
         }
         while ((inb(0x3F8 + 5) & 1) == 0)
         {
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_) != 0)
+            if (cur_task && task__pending_unblocked(cur_task) != 0)
                 return -err_intr;
             __asm__ __volatile__("hlt");
         }
@@ -488,8 +488,7 @@ static int dev__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf
         u32 len = (sz < 127) ? sz : 127;
         memcpy(cmd, buf, len);
         cmd[len] = '\0';
-        while (len > 0 && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r' ||
-                           cmd[len - 1] == ' ' || cmd[len - 1] == '\t'))
+        while (len > 0 && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r' || cmd[len - 1] == ' ' || cmd[len - 1] == '\t'))
             cmd[--len] = '\0';
         char *p = cmd;
         while (*p == ' ' || *p == '\t')
