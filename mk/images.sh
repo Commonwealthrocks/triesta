@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 26/12/2026
+## last updated: 27/12/2026
 set -eu
 mode="${1:?usage: images.sh <ext4|fat32|uefi>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -427,6 +427,34 @@ mk_rootfs() {
     rsync_pkg="$OBJ_DIR/pkgs/rsync/usr"
     if [ -f "$rsync_pkg/bin/rsync" ]; then
         cp "$rsync_pkg/bin/rsync" "$stg/System/Commands/rsync"
+    fi
+    socat_pkg="$OBJ_DIR/pkgs/socat/usr"
+    if [ -f "$socat_pkg/bin/socat" ]; then
+        cp "$socat_pkg/bin/socat" "$stg/System/Commands/socat"
+        [ -f "$socat_pkg/bin/procan" ] && cp "$socat_pkg/bin/procan" "$stg/System/Commands/procan"
+        [ -f "$socat_pkg/bin/filan" ] && cp "$socat_pkg/bin/filan" "$stg/System/Commands/filan"
+    fi
+    iperf3_pkg="$OBJ_DIR/pkgs/iperf3/usr"
+    if [ -f "$iperf3_pkg/bin/iperf3" ]; then
+        cp "$iperf3_pkg/bin/iperf3" "$stg/System/Commands/iperf3"
+        if [ -f "$iperf3_pkg/lib/libiperf.a" ]; then
+            mkdir -p "$stg/System/Libraries/iperf3/include" "$stg/System/Libraries/iperf3/lib"
+            cp -a "$iperf3_pkg/include/"*.h "$stg/System/Libraries/iperf3/include/"
+            cp -a "$iperf3_pkg/lib/libiperf.a" "$stg/System/Libraries/iperf3/lib/"
+            cp -alf "$stg/System/Libraries/iperf3/include/"* "$stg/System/POSIX/Include/"
+            cp -alf "$stg/System/Libraries/iperf3/lib/libiperf.a" "$stg/System/POSIX/Lib/"
+        fi
+    fi
+    lighttpd_pkg="$OBJ_DIR/pkgs/lighttpd/usr"
+    if [ -f "$lighttpd_pkg/sbin/lighttpd" ]; then
+        cp "$lighttpd_pkg/sbin/lighttpd" "$stg/System/Commands/lighttpd"
+        [ -f "$lighttpd_pkg/sbin/lighttpd-angel" ] && cp "$lighttpd_pkg/sbin/lighttpd-angel" "$stg/System/Commands/lighttpd-angel"
+    fi
+    valkey_pkg="$OBJ_DIR/pkgs/valkey/usr"
+    if [ -f "$valkey_pkg/bin/valkey-server" ]; then
+        cp "$valkey_pkg/bin/valkey-server" "$stg/System/Commands/valkey-server"
+        [ -f "$valkey_pkg/bin/valkey-cli" ] && cp "$valkey_pkg/bin/valkey-cli" "$stg/System/Commands/valkey-cli"
+        [ -f "$valkey_pkg/bin/valkey-benchmark" ] && cp "$valkey_pkg/bin/valkey-benchmark" "$stg/System/Commands/valkey-benchmark"
     fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
