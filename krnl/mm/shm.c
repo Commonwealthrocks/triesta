@@ -1,5 +1,5 @@
 // shm.c
-// last updated: 19/11/2026
+// last updated: 25/11/2026
 #include "shm.h"
 #include "pmm.h"
 #include "vmm.h"
@@ -77,20 +77,25 @@ void *shm__map(int shm_id)
         return (void *)vaddr;
     }
     int mapped = 0;
+    bool map_failed = false;
     for (int i = 0; i < pages; i++)
     {
         u64 paddr = (u64)phys + (u64)i * 4096;
         if (!vmm__map_page(pml4, vaddr + (u64)i * 4096, paddr, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX | PAGE_SHARED))
         {
-            for (int j = 0; j < mapped; j++)
-                vmm__unmap_page(pml4, vaddr + (u64)j * 4096);
-            spin_unlock_irqrestore(&shm_lock__, flags);
-            return 0;
+            map_failed = true;
+            break;
         }
         pmm__inc_ref(paddr);
         mapped++;
     }
     spin_unlock_irqrestore(&shm_lock__, flags);
+    if (map_failed)
+    {
+        for (int j = 0; j < mapped; j++)
+            vmm__unmap_page(pml4, vaddr + (u64)j * 4096);
+        return 0;
+    }
     return (void *)vaddr;
 }
 int rm_shm(int shm_id)
