@@ -1,10 +1,12 @@
 // main.c
-// last updated: 24/11/2026
+// last updated: 01/12/2026
 #include "asi.h"
 struct service asi_svcs__[ASI_MAX_SERVICES];
 int asi_num_svcs__ = 0;
 bool asi_quiet_boot__ = true;
 bool asi_shutting_down__ = false;
+bool asi_shutdown_reboot__ = false;
+u64 asi_shutdown_deadline_ns__ = 0ULL;
 const tin_startinfo *asi_si__ = (const tin_startinfo *)0;
 tin_handle asi_root_h__ = TIN_HANDLE_INVALID;
 void asi__print(const char *s)
@@ -256,6 +258,12 @@ static u64 compute_wait_timeout(u64 now_ns)
         if (wait_ns == TIN_WAIT_FOREVER || rem < wait_ns)
             wait_ns = rem;
     }
+    if (asi_shutting_down__ && asi_shutdown_deadline_ns__ > 0ULL)
+    {
+        u64 rem = (asi_shutdown_deadline_ns__ > now_ns) ? (asi_shutdown_deadline_ns__ - now_ns) : 1000000ULL;
+        if (wait_ns == TIN_WAIT_FOREVER || rem < wait_ns)
+            wait_ns = rem;
+    }
     return wait_ns;
 }
 int main(int argc, char **argv, char **envp)
@@ -318,6 +326,26 @@ int main(int argc, char **argv, char **envp)
         }
         if (status_dirty)
             asi__write_status();
+        while (tin_raw_call3(60, -1, 0, 1) > 0)
+        {
+        }
+        if (asi_shutting_down__)
+        {
+            bool any_alive = false;
+            for (int i = 0; i < asi_num_svcs__; i++)
+            {
+                if (asi_svcs__[i].proc_h_ != TIN_HANDLE_INVALID)
+                {
+                    any_alive = true;
+                    break;
+                }
+            }
+            if (!any_alive || now_ns >= asi_shutdown_deadline_ns__)
+            {
+                asi__complete_power_transition(asi_shutdown_reboot__);
+                asi_shutting_down__ = false;
+            }
+        }
         tin_handle wait_hs[ASI_MAX_SERVICES + 1];
         usize wait_cnt = 0;
         for (int i = 0; i < asi_num_svcs__; i++)
