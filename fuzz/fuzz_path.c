@@ -1,7 +1,8 @@
 // fuzz_path.c
-// last updated: 28/11/2026
+// last updated: 02/12/2026
 #include "fuzz_common.h"
 #include "fs/path_handler.h"
+#include "../user/cmds/cmd_policy.h"
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>
@@ -111,6 +112,36 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     char id[16];
     int pfx_len = 0;
     path__parse_drive_prefix(in_path, &pfx_len, label, (int)sizeof(label), id, (int)sizeof(id));
+    enum cmd_path_divisor pdiv = CMD_DIV_HYBRID;
+    (void)cmd__parse_path_divisor(in_path, &pdiv);
+    enum cmd_path_display pdisp = CMD_DISP_DOS;
+    (void)cmd__parse_path_display(in_path, &pdisp);
+    assert(!cmd__is_slash_switch_token_ex(in_path, CMD_DIV_SLASH, false));
+    assert(!cmd__is_slash_switch_token_ex(in_path, CMD_DIV_SLASH, true));
+    bool has_inner_sep = (in_path[0] == '/' && (strchr(in_path + 1, '/') != NULL || strchr(in_path + 1, '\\') != NULL));
+    if (has_inner_sep)
+    {
+        assert(!cmd__is_slash_switch_token_ex(in_path, CMD_DIV_BACKSLASH, false));
+        assert(!cmd__is_slash_switch_token_ex(in_path, CMD_DIV_HYBRID, false));
+        assert(!cmd__is_slash_switch_token_ex(in_path, CMD_DIV_HYBRID, true));
+    }
+    if (strcmp(in_path, "/?") == 0)
+    {
+        assert(cmd__is_slash_switch_token_ex(in_path, CMD_DIV_HYBRID, true));
+        assert(cmd__is_slash_switch_token_ex(in_path, CMD_DIV_BACKSLASH, true));
+    }
+    else if (in_path[0] == '/' && in_path[1] != '\0' && !has_inner_sep)
+    {
+        assert(!cmd__is_slash_switch_token_ex(in_path, CMD_DIV_HYBRID, true));
+        assert(cmd__is_slash_switch_token_ex(in_path, CMD_DIV_HYBRID, false));
+        assert(cmd__is_slash_switch_token_ex(in_path, CMD_DIV_BACKSLASH, true));
+    }
+    char hbuf[128];
+    size_t hcap = 1 + (size_t)(data[0] % sizeof(hbuf));
+    (void)cmd__fmt_help_flags_ex(in_path, false, hbuf, hcap);
+    assert(strnlen(hbuf, hcap) < hcap);
+    (void)cmd__fmt_help_flags_ex(in_path, true, hbuf, hcap);
+    assert(strnlen(hbuf, hcap) < hcap);
     return 0;
 }
 
