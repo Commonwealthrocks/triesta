@@ -1,5 +1,5 @@
 // ext2_dir.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "fs/custody.h"
@@ -86,37 +86,16 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
                 break;
             if ((u32)entry->name_len_ + 8U > entry->rec_len_)
                 break;
-            if (entry->inode_ != 0 && entry->name_len_ == target_len)
+            if (entry->inode_ != 0 && entry->name_len_ == target_len &&
+                strncmp(entry->name_, name, target_len) == 0)
             {
-                bool is_match = (strncmp(entry->name_, name, target_len) == 0);
-                if (!is_match)
-                {
-                    is_match = true;
-                    for (usize k = 0; k < target_len; k++)
-                    {
-                        char c1 = entry->name_[k];
-                        char c2 = name[k];
-                        if (c1 >= 'A' && c1 <= 'Z')
-                            c1 += 32;
-                        if (c2 >= 'A' && c2 <= 'Z')
-                            c2 += 32;
-                        if (c1 != c2)
-                        {
-                            is_match = false;
-                            break;
-                        }
-                    }
-                }
-                if (is_match)
-                {
-                    if (out_ino)
-                        *out_ino = entry->inode_;
-                    if (out_type)
-                        *out_type = entry->file_type_;
-                    if (is_owned_buf)
-                        mfree_kern(block_buf);
-                    return 0;
-                }
+                if (out_ino)
+                    *out_ino = entry->inode_;
+                if (out_type)
+                    *out_type = entry->file_type_;
+                if (is_owned_buf)
+                    mfree_kern(block_buf);
+                return 0;
             }
             in_block_off += entry->rec_len_;
         }
@@ -465,59 +444,31 @@ int ext2__dir_replace_entry(struct ext2_fs_info *fs, struct ext2_inode *dir_inod
         return -err_nomem;
     u32 dir_sz = dir_inode->i_size_;
     u32 num_blocks = (dir_sz + fs->blk_sz_ - 1) / fs->blk_sz_;
-    for (int pass = 0; pass < 2; pass++)
+    for (u32 b = 0; b < num_blocks; b++)
     {
-        for (u32 b = 0; b < num_blocks; b++)
+        u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
+        if (phys_blk == 0)
+            continue;
+        if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
+            continue;
+        u32 in_block = 0;
+        while (in_block + 8 <= fs->blk_sz_)
         {
-            u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
-            if (phys_blk == 0)
-                continue;
-            if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
-                continue;
-            u32 in_block = 0;
-            while (in_block + 8 <= fs->blk_sz_)
+            struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
+            if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
+                break;
+            if ((u32)entry->name_len_ + 8U > entry->rec_len_)
+                break;
+            if (entry->inode_ != 0 && entry->name_len_ == target_len &&
+                strncmp(entry->name_, name, target_len) == 0)
             {
-                struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
-                if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
-                    break;
-                if ((u32)entry->name_len_ + 8U > entry->rec_len_)
-                    break;
-                bool is_match = false;
-                if (entry->inode_ != 0 && entry->name_len_ == target_len)
-                {
-                    if (pass == 0)
-                    {
-                        is_match = (strncmp(entry->name_, name, target_len) == 0);
-                    }
-                    else
-                    {
-                        is_match = true;
-                        for (usize k = 0; k < target_len; k++)
-                        {
-                            char c1 = entry->name_[k];
-                            char c2 = name[k];
-                            if (c1 >= 'A' && c1 <= 'Z')
-                                c1 += 32;
-                            if (c2 >= 'A' && c2 <= 'Z')
-                                c2 += 32;
-                            if (c1 != c2)
-                            {
-                                is_match = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (is_match)
-                {
-                    entry->inode_ = target_ino;
-                    entry->file_type_ = file_type;
-                    ext2__write_blk(fs, phys_blk, block_buf);
-                    mfree_kern(block_buf);
-                    return 0;
-                }
-                in_block += entry->rec_len_;
+                entry->inode_ = target_ino;
+                entry->file_type_ = file_type;
+                ext2__write_blk(fs, phys_blk, block_buf);
+                mfree_kern(block_buf);
+                return 0;
             }
+            in_block += entry->rec_len_;
         }
     }
     mfree_kern(block_buf);
@@ -532,63 +483,35 @@ int ext2__dir_rm_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode *
         return -err_nomem;
     u32 dir_sz = dir_inode->i_size_;
     u32 num_blocks = (dir_sz + fs->blk_sz_ - 1) / fs->blk_sz_;
-    for (int pass = 0; pass < 2; pass++)
+    for (u32 b = 0; b < num_blocks; b++)
     {
-        for (u32 b = 0; b < num_blocks; b++)
+        u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
+        if (phys_blk == 0)
+            continue;
+        if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
+            continue;
+        u32 in_block = 0;
+        struct ext2_dir_entry_2 *prev = 0;
+        while (in_block + 8 <= fs->blk_sz_)
         {
-            u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
-            if (phys_blk == 0)
-                continue;
-            if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
-                continue;
-            u32 in_block = 0;
-            struct ext2_dir_entry_2 *prev = 0;
-            while (in_block + 8 <= fs->blk_sz_)
+            struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
+            if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
+                break;
+            if ((u32)entry->name_len_ + 8U > entry->rec_len_)
+                break;
+            if (entry->inode_ != 0 && entry->name_len_ == target_len &&
+                strncmp(entry->name_, name, target_len) == 0)
             {
-                struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
-                if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
-                    break;
-                if ((u32)entry->name_len_ + 8U > entry->rec_len_)
-                    break;
-                bool is_match = false;
-                if (entry->inode_ != 0 && entry->name_len_ == target_len)
-                {
-                    if (pass == 0)
-                    {
-                        is_match = (strncmp(entry->name_, name, target_len) == 0);
-                    }
-                    else
-                    {
-                        is_match = true;
-                        for (usize k = 0; k < target_len; k++)
-                        {
-                            char c1 = entry->name_[k];
-                            char c2 = name[k];
-                            if (c1 >= 'A' && c1 <= 'Z')
-                                c1 += 32;
-                            if (c2 >= 'A' && c2 <= 'Z')
-                                c2 += 32;
-                            if (c1 != c2)
-                            {
-                                is_match = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (is_match)
-                {
-                    if (prev)
-                        prev->rec_len_ += entry->rec_len_;
-                    else
-                        entry->inode_ = 0;
-                    ext2__write_blk(fs, phys_blk, block_buf);
-                    mfree_kern(block_buf);
-                    return 0;
-                }
-                prev = entry;
-                in_block += entry->rec_len_;
+                if (prev)
+                    prev->rec_len_ += entry->rec_len_;
+                else
+                    entry->inode_ = 0;
+                ext2__write_blk(fs, phys_blk, block_buf);
+                mfree_kern(block_buf);
+                return 0;
             }
+            prev = entry;
+            in_block += entry->rec_len_;
         }
     }
     mfree_kern(block_buf);
