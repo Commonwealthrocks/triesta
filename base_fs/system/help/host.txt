@@ -1,0 +1,6 @@
+NAME
+    host, nslookup - resolve domain name to IPv4 address
+
+SYNOPSIS
+    host <domain>
+
