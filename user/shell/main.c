@@ -25,7 +25,7 @@ static int main__run_stdin_script(void)
         if (len + 1024 >= cap)
         {
             usize ncap = cap * 2;
-            if (ncap > 1024 * 1024)
+            if (ncap > 16 * 1024 * 1024)
                 break;
             char *nb = (char *)realloc(buf, ncap);
             if (!nb)
@@ -195,7 +195,10 @@ int main(int argc, char **argv)
         shell__set_path_divisor("slash");
         shell__set_path_display("posix-like");
         int rc = shell__exec_posix_block(cmd_to_eval);
-        return has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc);
+        int final_rc = has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc);
+        shell_last_exit__ = final_rc;
+        shell__run_exit_trap();
+        return has_shell_exit__ ? shell_exit_code__ : final_rc;
     }
     if (script_file)
     {
@@ -209,14 +212,20 @@ int main(int argc, char **argv)
             shell__set_path_display("posix-like");
         }
         int rc = shell__exec_script(script_file);
-        return has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc);
+        int final_rc = has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc);
+        shell_last_exit__ = final_rc;
+        shell__run_exit_trap();
+        return has_shell_exit__ ? shell_exit_code__ : final_rc;
     }
     if (read_stdin || (shell_posix_mode__ && !isatty(0)))
     {
         shell_posix_mode__ = true;
         shell__set_path_divisor("slash");
         shell__set_path_display("posix-like");
-        return main__run_stdin_script();
+        int final_rc = main__run_stdin_script();
+        shell_last_exit__ = final_rc;
+        shell__run_exit_trap();
+        return has_shell_exit__ ? shell_exit_code__ : final_rc;
     }
     if (isatty(0))
     {
@@ -270,6 +279,7 @@ int main(int argc, char **argv)
         if (has_shell_exit__ || shell_last_exit__ == 999)
             break;
     }
+    shell__run_exit_trap();
     hist__save();
     return has_shell_exit__ ? shell_exit_code__ : 0;
 }
