@@ -1,5 +1,5 @@
 // main.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
@@ -52,7 +52,21 @@ int main(int argc, char **argv)
     const char *prog = main__basename(argc > 0 ? argv[0] : "shell");
     shell_arg0__ = (argc > 0 && argv[0]) ? argv[0] : "shell";
     if (strcmp(prog, "sh") == 0 || strcmp(prog, "sh.elf") == 0)
+    {
         shell_posix_mode__ = true;
+        shell__set_path_divisor("slash");
+        shell__set_path_display("posix-like");
+    }
+    else
+    {
+        const char *env_div = getenv("TRIESTA_PATH_DIVISOR");
+        const char *env_disp = getenv("TRIESTA_PATH_DISPLAY");
+        if (env_div)
+            shell__set_path_divisor(env_div);
+        if (env_disp)
+            shell__set_path_display(env_disp);
+        shell__sync_path_policy_env();
+    }
     for (int i = 1; i < argc; i++)
     {
         const char *a = argv[i];
@@ -82,12 +96,12 @@ int main(int argc, char **argv)
             cmd__print_help(&spec);
             return 0;
         }
-        if (!shell_posix_mode__ && (strcmp(a, "-u") == 0 || strcmp(a, "/u") == 0) && i + 1 < argc)
+        if (!shell_posix_mode__ && (strcmp(a, "-u") == 0 || cmd__match_slash_ci(a, "u")) && i + 1 < argc)
         {
             switch_user = argv[++i];
             continue;
         }
-        if ((strcmp(a, "-c") == 0 || strcmp(a, "/c") == 0) && i + 1 < argc)
+        if ((strcmp(a, "-c") == 0 || cmd__match_slash_ci(a, "c")) && i + 1 < argc)
         {
             cmd_to_eval = argv[++i];
             if (i + 1 < argc)
@@ -178,6 +192,8 @@ int main(int argc, char **argv)
     if (cmd_to_eval)
     {
         shell_posix_mode__ = true;
+        shell__set_path_divisor("slash");
+        shell__set_path_display("posix-like");
         int rc = shell__exec_posix_block(cmd_to_eval);
         return has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc);
     }
@@ -187,13 +203,19 @@ int main(int argc, char **argv)
         if (sl >= 4 && strcmp(script_file + sl - 4, ".bat") == 0)
             shell__source_rc(false);
         else
+        {
             shell_posix_mode__ = true;
+            shell__set_path_divisor("slash");
+            shell__set_path_display("posix-like");
+        }
         int rc = shell__exec_script(script_file);
         return has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc);
     }
     if (read_stdin || (shell_posix_mode__ && !isatty(0)))
     {
         shell_posix_mode__ = true;
+        shell__set_path_divisor("slash");
+        shell__set_path_display("posix-like");
         return main__run_stdin_script();
     }
     if (isatty(0))
@@ -210,24 +232,23 @@ int main(int argc, char **argv)
     shell__probe_winsize();
     printf("TriestaOS user space shell\n");
     printf("Type 'help' for commands\n\n");
-    shell__source_rc(true);
+    if (!shell_posix_mode__)
+        shell__source_rc(true);
     hist__set_persist(true);
     hist__load();
     jobs__init();
     char *input = (char *)malloc(SHELL_LINE_MAX);
     if (!input)
         return 1;
-    char cwd_buf[256];
+    char prompt_buf[280];
     for (;;)
     {
         jobs__poll();
         shell__restore_termios();
-        if (__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
-            printf("\033[32m%s>\033[0m ", cwd_buf);
-        else
-            printf("\033[32mC:\\>\033[0m ");
+        shell__fmt_prompt(prompt_buf, sizeof(prompt_buf));
+        printf("\033[32m%s>\033[0m ", prompt_buf);
         fflush(stdout);
-        shell__readline(input, SHELL_LINE_MAX, cwd_buf);
+        shell__readline(input, SHELL_LINE_MAX, prompt_buf);
         char *exp_buf = (char *)malloc(SHELL_LINE_MAX);
         bool did_expand = false;
         if (exp_buf && hist__expand_line(input, exp_buf, SHELL_LINE_MAX, &did_expand) < 0)
