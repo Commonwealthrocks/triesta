@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 26/11/2026
+// last updated: 28/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -115,7 +115,7 @@ int vfs__access(const char *path, int mode)
         req |= 2;
     if (mode & 1)
         req |= 1;
-    if (cur_task->euid_ == st.uid_)
+    if (cur_task->euid_ >= 0 && (u32)cur_task->euid_ == st.uid_)
         return (((st.mode_ >> 6) & req) == req) ? 0 : -err_acces;
     if (cur_task->egid_ == (int)st.gid_ || cur_task->gid_ == (int)st.gid_)
         return (((st.mode_ >> 3) & req) == req) ? 0 : -err_acces;
