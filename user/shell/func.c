@@ -15,6 +15,10 @@ bool has_shell_funcs(void)
 {
     return shell_func_cnt__ > 0;
 }
+int shell__func_count(void)
+{
+    return shell_func_cnt__;
+}
 static bool is_func_ident_char(char c, bool is_first)
 {
     return is_first ? (isalpha((u8)c) || c == '_') : (isalnum((u8)c) || c == '_');
@@ -180,7 +184,7 @@ bool ctrl__parse_func_def(const char *s, char *out_name, usize name_cap, int *ou
         }
         if (c == '{' && ctrl__is_kw_delim(s[i + 1]) && (i == brace_open + 1 || ctrl__is_kw_delim(s[i - 1])))
             depth++;
-        else if (c == '}' && (depth == 1 || (ctrl__is_kw_delim(s[i + 1]) && ctrl__is_kw_delim(s[i - 1]))))
+        else if (c == '}' && ctrl__is_kw_delim(s[i + 1]) && (i == brace_open + 1 || ctrl__is_kw_delim(s[i - 1])))
             depth--;
         i++;
     }
