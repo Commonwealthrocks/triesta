@@ -57,22 +57,40 @@ static const char *find_env_val(int envc, char *const envp[], const char *key)
     }
     return 0;
 }
-static int try_open_lib_path(const char *cand, char *out_path, usize found_cap)
+static struct vfs_node *try_open_lib_path(const char *cand, char *out_path, usize found_cap, int *out_err)
 {
     if (!cand || !cand[0] || !out_path || found_cap < 4)
-        return -err_inval;
+    {
+        if (out_err)
+            *out_err = -err_inval;
+        return 0;
+    }
     char canon[300];
-    if (vfs__resolve_canon(cand, true, canon, (int)sizeof(canon)) != 0)
-        return -err_noent;
+    int cres = vfs__resolve_canon(cand, true, canon, (int)sizeof(canon));
+    if (cres != 0)
+    {
+        if (out_err)
+            *out_err = cres;
+        return 0;
+    }
     if (!is_unveil_ok(cur_task, canon, UNVEIL_READ))
-        return -err_acces;
-    int fd = vfs__open(canon, 0);
-    if (fd >= 0)
+    {
+        if (out_err)
+            *out_err = -err_acces;
+        return 0;
+    }
+    struct vfs_node *node = vfs__open_node_abs(canon, 0);
+    if (node)
     {
         strncpy(out_path, canon, found_cap - 1);
         out_path[found_cap - 1] = '\0';
+        if (out_err)
+            *out_err = 0;
+        return node;
     }
-    return fd;
+    if (out_err)
+        *out_err = -err_noent;
+    return 0;
 }
 static bool expand_origin_dir(const char *seg, usize seg_len, const char *origin, bool allow_origin, char *out_dir, usize cap)
 {
@@ -109,10 +127,10 @@ static bool expand_origin_dir(const char *seg, usize seg_len, const char *origin
     out_dir[out_len] = '\0';
     return true;
 }
-static int try_open_lib_in_list(const char *list, const char *origin, bool allow_origin, const char *lib_name, char *out_path, usize found_cap)
+static struct vfs_node *try_open_lib_in_list(const char *list, const char *origin, bool allow_origin, const char *lib_name, char *out_path, usize found_cap)
 {
     if (!list || !list[0])
-        return -err_noent;
+        return 0;
     usize lib_len = strlen(lib_name);
     const char *p = list;
     while (*p)
@@ -144,21 +162,27 @@ static int try_open_lib_in_list(const char *list, const char *origin, bool allow
                     dir_buf[dlen] = '\0';
                 }
                 strcat(dir_buf, lib_name);
-                int fd = try_open_lib_path(dir_buf, out_path, found_cap);
-                if (fd >= 0)
-                    return fd;
+                struct vfs_node *node = try_open_lib_path(dir_buf, out_path, found_cap, 0);
+                if (node)
+                    return node;
             }
         }
         if (*colon == '\0')
             break;
         p = colon + 1;
     }
-    return -err_noent;
+    return 0;
 }
-static int open_shared_lib(const char *lib_name, const struct loaded_shared_lib *req, const struct loaded_shared_lib *exec_obj, const char *ld_lib_path, bool is_secure, char *out_path, usize found_cap)
+static struct vfs_node *open_shared_lib(const char *lib_name, const struct loaded_shared_lib *req, const struct loaded_shared_lib *exec_obj, const char *ld_lib_path, bool is_secure, char *out_path, usize found_cap, int *out_err)
 {
+    if (out_err)
+        *out_err = -err_noent;
     if (!lib_name || !*lib_name || !out_path || found_cap < 300)
-        return -err_inval;
+    {
+        if (out_err)
+            *out_err = -err_inval;
+        return 0;
+    }
     bool has_slash = false;
     for (const char *s = lib_name; *s; s++)
     {
@@ -169,34 +193,39 @@ static int open_shared_lib(const char *lib_name, const struct loaded_shared_lib 
         }
     }
     if (has_slash)
-        return try_open_lib_path(lib_name, out_path, found_cap);
+        return try_open_lib_path(lib_name, out_path, found_cap, out_err);
     usize lib_len = strlen(lib_name);
     if (lib_len >= 200 || strstr(lib_name, "..") != 0)
-        return -err_acces;
+    {
+        if (out_err)
+            *out_err = -err_acces;
+        return 0;
+    }
     bool allow_origin = !is_secure;
+    struct vfs_node *node = 0;
     if (req && req->rpath_[0] && !req->runpath_[0])
     {
-        int fd = try_open_lib_in_list(req->rpath_, req->dir_, allow_origin, lib_name, out_path, found_cap);
-        if (fd >= 0)
-            return fd;
+        node = try_open_lib_in_list(req->rpath_, req->dir_, allow_origin, lib_name, out_path, found_cap);
+        if (node)
+            return node;
     }
     if (exec_obj && exec_obj != req && exec_obj->rpath_[0] && !exec_obj->runpath_[0])
     {
-        int fd = try_open_lib_in_list(exec_obj->rpath_, exec_obj->dir_, allow_origin, lib_name, out_path, found_cap);
-        if (fd >= 0)
-            return fd;
+        node = try_open_lib_in_list(exec_obj->rpath_, exec_obj->dir_, allow_origin, lib_name, out_path, found_cap);
+        if (node)
+            return node;
     }
     if (!is_secure && ld_lib_path && ld_lib_path[0])
     {
-        int fd = try_open_lib_in_list(ld_lib_path, 0, false, lib_name, out_path, found_cap);
-        if (fd >= 0)
-            return fd;
+        node = try_open_lib_in_list(ld_lib_path, 0, false, lib_name, out_path, found_cap);
+        if (node)
+            return node;
     }
     if (req && req->runpath_[0])
     {
-        int fd = try_open_lib_in_list(req->runpath_, req->dir_, allow_origin, lib_name, out_path, found_cap);
-        if (fd >= 0)
-            return fd;
+        node = try_open_lib_in_list(req->runpath_, req->dir_, allow_origin, lib_name, out_path, found_cap);
+        if (node)
+            return node;
     }
     static const char *const direct_prefixes__[] =
         {
@@ -209,14 +238,18 @@ static int open_shared_lib(const char *lib_name, const struct loaded_shared_lib 
     {
         strcpy(cand, direct_prefixes__[p]);
         strcat(cand, lib_name);
-        int fd = try_open_lib_path(cand, out_path, found_cap);
-        if (fd >= 0)
-            return fd;
+        node = try_open_lib_path(cand, out_path, found_cap, 0);
+        if (node)
+            return node;
     }
     struct vfs_dirent *entries =
         (struct vfs_dirent *)malloc_kern(sizeof(struct vfs_dirent) * 64);
     if (!entries)
-        return -err_nomem;
+    {
+        if (out_err)
+            *out_err = -err_nomem;
+        return 0;
+    }
     int count = vfs__readdir("/System/Libraries", entries, 64);
     for (int i = 0; i < count; i++)
     {
@@ -232,40 +265,41 @@ static int open_shared_lib(const char *lib_name, const struct loaded_shared_lib 
         strcat(cand, entries[i].name_);
         strcat(cand, "/");
         strcat(cand, lib_name);
-        int fd = try_open_lib_path(cand, out_path, found_cap);
-        if (fd >= 0)
+        node = try_open_lib_path(cand, out_path, found_cap, 0);
+        if (node)
         {
             mfree_kern(entries);
-            return fd;
+            return node;
         }
         strcpy(cand, "/System/Libraries/");
         strcat(cand, entries[i].name_);
         strcat(cand, "/lib/");
         strcat(cand, lib_name);
-        fd = try_open_lib_path(cand, out_path, found_cap);
-        if (fd >= 0)
+        node = try_open_lib_path(cand, out_path, found_cap, 0);
+        if (node)
         {
             mfree_kern(entries);
-            return fd;
+            return node;
         }
     }
     mfree_kern(entries);
-    return -err_noent;
+    return 0;
 }
 static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loaded_shared_lib *req, const struct loaded_shared_lib *exec_obj, const char *ld_lib_path, bool is_secure, const struct loaded_shared_lib *loaded_libs, int num_loaded_libs, int slot_idx, u64 lib_base, struct loaded_shared_lib *out_lib, struct dyn_sym_cache **out_owned_sym, const struct shared_lib_cache_entry **out_cached_entry, struct needed_req *needed_queue, int *queue_len, int queue_cap, struct elf_init_fini_info *out_initfini)
 {
     *out_owned_sym = 0;
     *out_cached_entry = 0;
     char found_path[300];
-    int fd = open_shared_lib(lib_name, req, exec_obj, ld_lib_path, is_secure, found_path, sizeof(found_path));
-    if (fd < 0)
+    int open_err = -err_noent;
+    struct vfs_node *node = open_shared_lib(lib_name, req, exec_obj, ld_lib_path, is_secure, found_path, sizeof(found_path), &open_err);
+    if (!node)
     {
         elf__log("err: failed to find shared library: ", lib_name, 0);
-        return fd;
+        return open_err;
     }
     struct stat st;
     memset(&st, 0, sizeof(st));
-    bool has_stat = (vfs__fstat(fd, &st) == 0);
+    bool has_stat = (vfs__node_stat(node, &st) == 0);
     if (has_stat && st.st_ino_ != 0)
     {
         for (int existing = 1; existing <= num_loaded_libs; existing++)
@@ -273,7 +307,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
             if (loaded_libs[existing].st_dev_ == st.st_dev_ &&
                 loaded_libs[existing].st_ino_ == st.st_ino_)
             {
-                vfs__close(fd);
+                vfs__rel_node(node);
                 return 1;
             }
         }
@@ -283,7 +317,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
         struct shared_lib_cache_entry *cached = elf__grp_shared_cache(found_path, &st);
         if (cached)
         {
-            vfs__close(fd);
+            vfs__rel_node(node);
             int res = elf__map_cached_shared_lib(pml4, cached, lib_name, slot_idx, lib_base, out_lib, needed_queue, queue_len, queue_cap, out_initfini);
             if (res != 0)
             {
@@ -296,32 +330,35 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
         }
     }
     struct elf64_ehdr ehdr;
-    if (vfs__read(fd, (u8 *)&ehdr, (int)sizeof(struct elf64_ehdr)) !=
+    if (vfs__node_pread(node, 0, (u8 *)&ehdr, (int)sizeof(struct elf64_ehdr)) !=
         (int)sizeof(struct elf64_ehdr))
     {
-        vfs__close(fd);
+        vfs__rel_node(node);
         return -err_noexec;
     }
     if (ehdr.e_ident_[0] != 0x7F || ehdr.e_ident_[1] != 'E' ||
         ehdr.e_ident_[2] != 'L' || ehdr.e_ident_[3] != 'F' ||
-        ehdr.e_ident_[4] != 2 || ehdr.e_phnum_ == 0 || ehdr.e_phnum_ > 128)
+        ehdr.e_ident_[4] != 2 || ehdr.e_ident_[5] != 1 ||
+        ehdr.e_machine_ != 62 || ehdr.e_type_ != 3U ||
+        ehdr.e_phentsize_ != sizeof(struct elf64_phdr) ||
+        ehdr.e_phnum_ == 0 || ehdr.e_phnum_ > 128 ||
+        ehdr.e_phoff_ > 0x7FFFFFFFULL)
     {
-        vfs__close(fd);
+        vfs__rel_node(node);
         return -err_noexec;
     }
     struct elf64_phdr *phdrs =
         (struct elf64_phdr *)malloc_kern(ehdr.e_phnum_ * sizeof(struct elf64_phdr));
     if (!phdrs)
     {
-        vfs__close(fd);
+        vfs__rel_node(node);
         return -err_nomem;
     }
-    vfs__seek(fd, (int)ehdr.e_phoff_);
     int phdr_bytes = (int)(ehdr.e_phnum_ * sizeof(struct elf64_phdr));
-    if (vfs__read(fd, (u8 *)phdrs, phdr_bytes) != phdr_bytes)
+    if (vfs__node_pread(node, ehdr.e_phoff_, (u8 *)phdrs, phdr_bytes) != phdr_bytes)
     {
         mfree_kern(phdrs);
-        vfs__close(fd);
+        vfs__rel_node(node);
         return -err_noexec;
     }
     memset(out_lib, 0, sizeof(struct loaded_shared_lib));
@@ -343,7 +380,8 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
             out_lib->relro_vaddr_ = phdrs[i].p_vaddr_;
             out_lib->relro_memsz_ = phdrs[i].p_memsz_;
         }
-        else if (phdrs[i].p_type_ == PT_TLS && phdrs[i].p_memsz_ > 0)
+        else if (phdrs[i].p_type_ == PT_TLS && phdrs[i].p_memsz_ > 0 &&
+                 phdrs[i].p_memsz_ <= 16ULL * 1024ULL * 1024ULL)
         {
             u64 align = phdrs[i].p_align_ ? phdrs[i].p_align_ : 1;
             if (align > 4096ULL || (align & (align - 1ULL)) != 0)
@@ -351,14 +389,13 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
             out_lib->tls_block_sz_ = (phdrs[i].p_memsz_ + align - 1ULL) & ~(align - 1ULL);
         }
         else if (phdrs[i].p_type_ == PT_DYNAMIC && phdrs[i].p_filesz_ > 0 &&
-                 phdrs[i].p_filesz_ <= 65536)
+                 phdrs[i].p_filesz_ <= 65536 && phdrs[i].p_offset_ <= 0x7FFFFFFFULL)
         {
             int num_dyn = (int)(phdrs[i].p_filesz_ / sizeof(struct elf64_dyn));
             struct elf64_dyn *dyns = (struct elf64_dyn *)malloc_kern(phdrs[i].p_filesz_);
             if (dyns)
             {
-                vfs__seek(fd, (int)phdrs[i].p_offset_);
-                if (vfs__read(fd, (u8 *)dyns, (int)phdrs[i].p_filesz_) ==
+                if (vfs__node_pread(node, phdrs[i].p_offset_, (u8 *)dyns, (int)phdrs[i].p_filesz_) ==
                     (int)phdrs[i].p_filesz_)
                 {
                     elf__parse_dyn_entries(dyns, num_dyn, out_lib, lib_needed_offsets, &lib_num_needed, &has_textrel);
@@ -370,7 +407,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
     if (has_stat && !has_textrel)
     {
         struct shared_lib_cache_entry *built = mk_shared_cache_entry(
-            fd, found_path, &st, &ehdr, phdrs, out_lib,
+            node, found_path, &st, &ehdr, phdrs, out_lib,
             lib_needed_offsets, lib_num_needed);
         if (built)
         {
@@ -379,7 +416,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
             {
                 int map_res = elf__map_cached_shared_lib(pml4, stored, lib_name, slot_idx, lib_base, out_lib, needed_queue, queue_len, queue_cap, out_initfini);
                 mfree_kern(phdrs);
-                vfs__close(fd);
+                vfs__rel_node(node);
                 if (map_res != 0)
                 {
                     elf__unpin_shared_cache(stored);
@@ -417,7 +454,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
             if (heap_chunk)
                 mfree_kern(heap_chunk);
             mfree_kern(phdrs);
-            vfs__close(fd);
+            vfs__rel_node(node);
             return -err_noexec;
         }
         u64 page_offset = seg_vaddr & 0xFFFULL;
@@ -428,7 +465,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
             if (heap_chunk)
                 mfree_kern(heap_chunk);
             mfree_kern(phdrs);
-            vfs__close(fd);
+            vfs__rel_node(node);
             return -err_noexec;
         }
         if ((phdr->p_flags_ & 3U) == 3U)
@@ -436,7 +473,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
             if (heap_chunk)
                 mfree_kern(heap_chunk);
             mfree_kern(phdrs);
-            vfs__close(fd);
+            vfs__rel_node(node);
             return -err_noexec;
         }
         u32 pages = (u32)((total_size + 4095ULL) / 4096ULL);
@@ -457,7 +494,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
                     if (heap_chunk)
                         mfree_kern(heap_chunk);
                     mfree_kern(phdrs);
-                    vfs__close(fd);
+                    vfs__rel_node(node);
                     return -err_noexec;
                 }
                 if (page_flags & PAGE_WRITE)
@@ -467,9 +504,7 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
             }
             else
             {
-                bool full_file_pg = (file_size > 0 &&
-                                     curr_vaddr >= seg_vaddr &&
-                                     curr_vaddr + 4096ULL <= seg_vaddr + file_size);
+                bool full_file_pg = (file_size > 0 && curr_vaddr >= seg_vaddr && curr_vaddr + 4096ULL <= seg_vaddr + file_size);
                 u64 phys = full_file_pg ? (u64)pmm__malloc_page_raw() : (u64)pmm__malloc_page();
                 if (!phys || !vmm__map_page(pml4, curr_vaddr, phys, page_flags))
                 {
@@ -478,36 +513,37 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
                     if (heap_chunk)
                         mfree_kern(heap_chunk);
                     mfree_kern(phdrs);
-                    vfs__close(fd);
+                    vfs__rel_node(node);
                     return -err_nomem;
                 }
             }
         }
         if (file_size > 0)
         {
-            if (phdr->p_offset_ > 0x7FFFFFFFULL ||
-                vfs__seek2(fd, (i64)phdr->p_offset_, SEEK_SET) < 0)
+            if (phdr->p_offset_ > 0x7FFFFFFFULL)
             {
                 if (heap_chunk)
                     mfree_kern(heap_chunk);
                 mfree_kern(phdrs);
-                vfs__close(fd);
+                vfs__rel_node(node);
                 return -err_noexec;
             }
+            u64 file_off = phdr->p_offset_;
             u64 remaining = file_size;
             u64 cur_dest = seg_vaddr;
             while (remaining > 0)
             {
                 u64 want = remaining > chunk_cap ? chunk_cap : remaining;
-                int r = vfs__read(fd, chunk_buf, (int)want);
+                int r = vfs__node_pread(node, file_off, chunk_buf, (int)want);
                 if (r <= 0 || elf__write_vmm_virt(pml4, cur_dest, chunk_buf, (u64)r) != 0)
                 {
                     if (heap_chunk)
                         mfree_kern(heap_chunk);
                     mfree_kern(phdrs);
-                    vfs__close(fd);
+                    vfs__rel_node(node);
                     return -err_io;
                 }
+                file_off += (u64)r;
                 cur_dest += (u64)r;
                 remaining -= (u64)r;
             }
@@ -559,13 +595,13 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, const struct loa
         memcpy(dobj->phdrs_, phdrs, cnt * sizeof(struct elf64_phdr));
     }
     mfree_kern(phdrs);
-    vfs__close(fd);
+    vfs__rel_node(node);
     elf__dbg("loaded shared library: ", lib_name, lib_base);
     return 0;
 }
-int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, u64 exec_base, int envc, char *const envp[], bool is_secure, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, struct elf_init_fini_info *out_initfini)
+int elf__load_dyn_deps(u64 *pml4, struct vfs_node *exec_node, const char *exec_path, u64 exec_base, int envc, char *const envp[], bool is_secure, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, struct elf_init_fini_info *out_initfini)
 {
-    if (!pml4 || exec_fd < 0 || !ehdr || !phdrs)
+    if (!pml4 || !exec_node || !ehdr || !phdrs)
         return -err_inval;
     if (out_initfini)
     {
@@ -575,23 +611,31 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, u64 exec_b
     const struct elf64_phdr *dyn_phdr = 0;
     const struct elf64_phdr *relro_phdr = 0;
     const struct elf64_phdr *tls_phdr = 0;
+    u64 exec_end = exec_base;
     for (int i = 0; i < ehdr->e_phnum_; i++)
     {
         if (phdrs[i].p_type_ == PT_DYNAMIC)
             dyn_phdr = &phdrs[i];
         else if (phdrs[i].p_type_ == PT_GNU_RELRO && phdrs[i].p_memsz_ > 0)
             relro_phdr = &phdrs[i];
-        else if (phdrs[i].p_type_ == PT_TLS && phdrs[i].p_memsz_ > 0)
+        else if (phdrs[i].p_type_ == PT_TLS && phdrs[i].p_memsz_ > 0 &&
+                 phdrs[i].p_memsz_ <= 16ULL * 1024ULL * 1024ULL)
             tls_phdr = &phdrs[i];
+        else if (phdrs[i].p_type_ == PT_LOAD && phdrs[i].p_memsz_ > 0)
+        {
+            u64 seg_end = (exec_base + phdrs[i].p_vaddr_ + phdrs[i].p_memsz_ + 4095ULL) & ~4095ULL;
+            if (seg_end > exec_end)
+                exec_end = seg_end;
+        }
     }
-    if (!dyn_phdr || dyn_phdr->p_filesz_ == 0 || dyn_phdr->p_filesz_ > 65536)
+    if (!dyn_phdr || dyn_phdr->p_filesz_ == 0 || dyn_phdr->p_filesz_ > 65536 ||
+        dyn_phdr->p_offset_ > 0x7FFFFFFFULL)
         return 0;
     int num_dyn = (int)(dyn_phdr->p_filesz_ / sizeof(struct elf64_dyn));
     struct elf64_dyn *dyns = (struct elf64_dyn *)malloc_kern(dyn_phdr->p_filesz_);
     if (!dyns)
         return -err_nomem;
-    vfs__seek(exec_fd, (int)dyn_phdr->p_offset_);
-    if (vfs__read(exec_fd, (u8 *)dyns, (int)dyn_phdr->p_filesz_) !=
+    if (vfs__node_pread(exec_node, dyn_phdr->p_offset_, (u8 *)dyns, (int)dyn_phdr->p_filesz_) !=
         (int)dyn_phdr->p_filesz_)
     {
         mfree_kern(dyns);
@@ -631,13 +675,10 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, u64 exec_b
     memset(needed_queue, 0, sizeof(struct needed_req) * (usize)queue_cap);
     strcpy(loaded_libs[0].name_, "<exec>");
     loaded_libs[0].base_vaddr_ = exec_base;
+    loaded_libs[0].end_vaddr_ = exec_end;
     if (exec_path && exec_path[0])
     {
-        char canon_exec[300];
-        if (vfs__resolve_canon(exec_path, true, canon_exec, (int)sizeof(canon_exec)) == 0)
-            dyn_copy_parent_dir(canon_exec, loaded_libs[0].dir_, sizeof(loaded_libs[0].dir_));
-        else
-            dyn_copy_parent_dir(exec_path, loaded_libs[0].dir_, sizeof(loaded_libs[0].dir_));
+        dyn_copy_parent_dir(exec_path, loaded_libs[0].dir_, sizeof(loaded_libs[0].dir_));
     }
     else
     {
@@ -765,27 +806,31 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, u64 exec_b
             goto cleanup;
         }
     }
+    u64 exec_symtab = (loaded_libs[0].dt_symtab_ && loaded_libs[0].dt_symtab_ <= ELF_USER_VADDR_MAX - exec_base) ? (exec_base + loaded_libs[0].dt_symtab_) : 0;
+    u64 exec_strtab = (loaded_libs[0].dt_strtab_ && loaded_libs[0].dt_strtab_ <= ELF_USER_VADDR_MAX - exec_base) ? (exec_base + loaded_libs[0].dt_strtab_) : 0;
+    u64 exec_jmprel = (loaded_libs[0].dt_jmprel_ && loaded_libs[0].dt_jmprel_ <= ELF_USER_VADDR_MAX - exec_base) ? (exec_base + loaded_libs[0].dt_jmprel_) : 0;
+    u64 exec_rela = (loaded_libs[0].dt_rela_ && loaded_libs[0].dt_rela_ <= ELF_USER_VADDR_MAX - exec_base) ? (exec_base + loaded_libs[0].dt_rela_) : 0;
     ret = elf__apply_rela_table(
-        pml4, exec_base,
-        loaded_libs[0].dt_jmprel_ ? (exec_base + loaded_libs[0].dt_jmprel_) : 0,
+        pml4, exec_base, loaded_libs[0].end_vaddr_, loaded_libs[0].tls_block_sz_,
+        exec_jmprel,
         loaded_libs[0].dt_pltrelsz_,
         sizeof(struct elf64_rela),
-        loaded_libs[0].dt_symtab_ ? (exec_base + loaded_libs[0].dt_symtab_) : 0,
+        exec_symtab,
         loaded_libs[0].dt_syment_,
-        loaded_libs[0].dt_strtab_ ? (exec_base + loaded_libs[0].dt_strtab_) : 0,
+        exec_strtab,
         loaded_libs[0].dt_strsz_,
         &exec_sym_cache, 0, 0,
         &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
     if (ret != 0)
         goto cleanup;
     ret = elf__apply_rela_table(
-        pml4, exec_base,
-        loaded_libs[0].dt_rela_ ? (exec_base + loaded_libs[0].dt_rela_) : 0,
+        pml4, exec_base, loaded_libs[0].end_vaddr_, loaded_libs[0].tls_block_sz_,
+        exec_rela,
         loaded_libs[0].dt_relasz_,
         loaded_libs[0].dt_relaent_,
-        loaded_libs[0].dt_symtab_ ? (exec_base + loaded_libs[0].dt_symtab_) : 0,
+        exec_symtab,
         loaded_libs[0].dt_syment_,
-        loaded_libs[0].dt_strtab_ ? (exec_base + loaded_libs[0].dt_strtab_) : 0,
+        exec_strtab,
         loaded_libs[0].dt_strsz_,
         &exec_sym_cache, 0, 0,
         &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
@@ -795,8 +840,13 @@ int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, u64 exec_b
     {
         if (loaded_libs[l].relro_memsz_ == 0)
             continue;
-        u64 r_start = (loaded_libs[l].base_vaddr_ + loaded_libs[l].relro_vaddr_) & ~0xFFFULL;
-        u64 r_end = (loaded_libs[l].base_vaddr_ + loaded_libs[l].relro_vaddr_ + loaded_libs[l].relro_memsz_) & ~0xFFFULL;
+        if (loaded_libs[l].relro_vaddr_ > ELF_USER_VADDR_MAX - loaded_libs[l].base_vaddr_)
+            continue;
+        u64 r_va = loaded_libs[l].base_vaddr_ + loaded_libs[l].relro_vaddr_;
+        if (loaded_libs[l].relro_memsz_ > ELF_USER_VADDR_MAX - r_va)
+            continue;
+        u64 r_start = r_va & ~0xFFFULL;
+        u64 r_end = (r_va + loaded_libs[l].relro_memsz_) & ~0xFFFULL;
         if (r_end > r_start && is_elf_user_range_valid(r_start, r_end - r_start))
             vmm__mprotect_pages(pml4, r_start, (r_end - r_start) / 4096ULL, false, false);
     }
