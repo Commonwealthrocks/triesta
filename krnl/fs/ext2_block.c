@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -112,13 +112,15 @@ static void ext2__sync_meta(struct ext2_fs_info *fs)
 }
 int ext2__read_inode(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *out_inode)
 {
-    if (ino < 1 || ino > fs->sb_.s_inodes_count_)
+    if (!fs || fs->sb_.s_inodes_per_group_ == 0 || ino < 1 || ino > fs->sb_.s_inodes_count_)
         return -err_inval;
     u32 group = (ino - 1) / fs->sb_.s_inodes_per_group_;
     u32 index = (ino - 1) % fs->sb_.s_inodes_per_group_;
+    if (group >= fs->num_groups_)
+        return -err_inval;
     u32 table_blk = fs->bgd_[group].bg_inode_table_ + ((index * fs->inode_sz_) / fs->blk_sz_);
     u32 off = (index * fs->inode_sz_) % fs->blk_sz_;
-    if (table_blk == 0)
+    if (table_blk == 0 || off + sizeof(struct ext2_inode) > fs->blk_sz_)
         return -err_inval;
     u32 lba = table_blk * fs->sects_per_blk_;
     if (bcache__read_bytes(fs->drive_, lba, off, sizeof(struct ext2_inode), (u8 *)out_inode) != 0)
@@ -127,12 +129,16 @@ int ext2__read_inode(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *out_in
 }
 int ext2__write_inode(struct ext2_fs_info *fs, u32 ino, const struct ext2_inode *in_inode)
 {
-    if (ino < 1 || ino > fs->sb_.s_inodes_count_)
+    if (!fs || fs->sb_.s_inodes_per_group_ == 0 || ino < 1 || ino > fs->sb_.s_inodes_count_)
         return -err_inval;
     u32 group = (ino - 1) / fs->sb_.s_inodes_per_group_;
     u32 index = (ino - 1) % fs->sb_.s_inodes_per_group_;
+    if (group >= fs->num_groups_)
+        return -err_inval;
     u32 table_blk = fs->bgd_[group].bg_inode_table_ + ((index * fs->inode_sz_) / fs->blk_sz_);
     u32 off = (index * fs->inode_sz_) % fs->blk_sz_;
+    if (table_blk == 0 || off + sizeof(struct ext2_inode) > fs->blk_sz_)
+        return -err_inval;
     u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
     if (!block_buf)
         return -err_nomem;
