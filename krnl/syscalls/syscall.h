@@ -127,6 +127,11 @@
 #define SYS_SYMLINK 128
 #define SYS_READLINK 129
 #define SYS_LSTAT 130
+#define SYS_TIN_HANDLE_CLOSE 160
+#define SYS_TIN_HANDLE_DUP 161
+#define SYS_TIN_HANDLE_INFO 162
+#define SYS_TIN_EVENT_CREATE 163
+#define SYS_TIN_EVENT_SIGNAL 164
 struct sys_thread_args
 {
     u64 entry_;
