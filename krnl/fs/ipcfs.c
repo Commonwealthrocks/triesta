@@ -1,5 +1,5 @@
 // ipcfs.c
-// last updated: 18/11/2026
+// last updated: 25/11/2026
 #include "ipcfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -221,6 +221,8 @@ static int ipcfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_
     if (*path != '\0')
         return -err_notdir;
     int count = 0;
+    irq_flags_t flags_irq;
+    spin_lock_irqsave(&ipc_lock__, &flags_irq);
     for (int i = 0; i < MAX_IPC_CHANNELS && count < max_entries; i++)
     {
         if (channels__[i].is_used_)
@@ -232,6 +234,7 @@ static int ipcfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_
             count++;
         }
     }
+    spin_unlock_irqrestore(&ipc_lock__, flags_irq);
     return count;
 }
 static int ipcfs__stat(struct vfs_mount *mount, const char *path, struct stat *out_st)
@@ -248,15 +251,19 @@ static int ipcfs__stat(struct vfs_mount *mount, const char *path, struct stat *o
         out_st->size_ = 0;
         return 0;
     }
+    irq_flags_t flags_irq;
+    spin_lock_irqsave(&ipc_lock__, &flags_irq);
     for (int i = 0; i < MAX_IPC_CHANNELS; i++)
     {
         if (channels__[i].is_used_ && strcmp(channels__[i].name_, path) == 0)
         {
             out_st->is_dir_ = 0;
             out_st->size_ = channels__[i].cnt_;
+            spin_unlock_irqrestore(&ipc_lock__, flags_irq);
             return 0;
         }
     }
+    spin_unlock_irqrestore(&ipc_lock__, flags_irq);
     return -err_noent;
 }
 static int ipcfs__unlink(struct vfs_mount *mount, const char *path)
