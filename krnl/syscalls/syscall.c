@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 02/12/2026
+// last updated: 05/12/2026
 #include "syscalls/syscall.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
@@ -380,20 +380,29 @@ void syscall__init_core(void)
 }
 static bool is_posix_subsys_syscall(u64 sys_num)
 {
+    if (sys_num >= 160)
+        return false;
     switch (sys_num)
     {
-    case SYS_FORK:
-    case SYS_EXECVE:
-    case SYS_SETSID:
-    case SYS_SETPGID:
-    case SYS_SOCKET:
-    case SYS_SOCKETPAIR:
-    case SYS_SIGACTION:
-    case SYS_FCNTL:
-        return true;
-    default:
+    case SYS_EXIT:
+    case SYS_SIGRETURN:
+    case SYS_THREAD_EXIT:
+    case SYS_SET_TLS:
         return false;
+    default:
+        return true;
     }
+}
+static void posix__abort_disallowed(struct task *task, u64 sys_num)
+{
+    serial__puts("\nposix: disallowed POSIX API '");
+    serial__puts(task->cmdline_);
+    serial__puts("' (PID ");
+    serial__put_dec(task->pid_);
+    serial__puts(") syscall #");
+    serial__put_dec(sys_num);
+    serial__puts(" (not in [omission_zone])\n");
+    task__terminate_cur(128 + 9, 9);
 }
 u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *frame)
 {
@@ -418,7 +427,11 @@ u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *
         return (u64)-err_perm;
     }
     if (is_posix_subsys_syscall(sys_num) && posix__check_perm(cur_task) != 0)
+    {
+        if (cur_task)
+            posix__abort_disallowed(cur_task, sys_num);
         return (u64)-err_perm;
+    }
     if (sys_num < 256 && syscall_handlers__[sys_num])
     {
         u64 ret = syscall_handlers__[sys_num](arg1, arg2, arg3);
