@@ -237,7 +237,10 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, st
             }
             else
             {
-                u64 phys = (u64)pmm__malloc_page();
+                bool full_file_pg = (file_size > 0 &&
+                                     curr_vaddr >= seg_vaddr &&
+                                     curr_vaddr + 4096ULL <= seg_vaddr + file_size);
+                u64 phys = full_file_pg ? (u64)pmm__malloc_page_raw() : (u64)pmm__malloc_page();
                 if (!phys || !vmm__map_page(pml4, curr_vaddr, phys, page_flags))
                 {
                     if (phys)
@@ -248,7 +251,6 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, st
                     vfs__close(fd);
                     return -err_nomem;
                 }
-                memset((void *)phys, 0, 4096);
             }
         }
         if (file_size > 0)
@@ -260,9 +262,14 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, st
             {
                 u64 want = remaining > chunk_cap ? chunk_cap : remaining;
                 int r = vfs__read(fd, chunk_buf, (int)want);
-                if (r <= 0)
-                    break;
-                elf__write_vmm_virt(pml4, cur_dest, chunk_buf, (u64)r);
+                if (r <= 0 || elf__write_vmm_virt(pml4, cur_dest, chunk_buf, (u64)r) != 0)
+                {
+                    if (heap_chunk)
+                        mfree_kern(heap_chunk);
+                    mfree_kern(phdrs);
+                    vfs__close(fd);
+                    return -err_io;
+                }
                 cur_dest += (u64)r;
                 remaining -= (u64)r;
             }
