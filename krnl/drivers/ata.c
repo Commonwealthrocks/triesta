@@ -1,5 +1,5 @@
 // ata.c
-// last updated: 25/11/2026
+// last updated: 30/11/2026
 #include "ata.h"
 #include "blkdev.h"
 #include "core/io.h"
@@ -97,7 +97,7 @@ void ata__init_bmide(u16 bm_base)
 // locked: caller holds ata_lock__ ->
 static int ata__dma_rw__(int drive, u32 lba, u8 sec_cnt, void *buf, bool is_write, bool contig_ok)
 {
-    if (!bmide_base__ || !bmide_prdt__ || !bmide_bounce__ || sec_cnt < 2 || sec_cnt > 128)
+    if (!bmide_base__ || !bmide_prdt__ || !bmide_bounce__ || sec_cnt < 1 || sec_cnt > 128)
         return -err_inval;
     u32 total_bytes = (u32)sec_cnt * 512U;
     u64 buf_addr = (u64)buf;
@@ -176,7 +176,7 @@ static int ata__read_sects_opt__(int drive, u32 lba, u8 sec_cnt, u8 *buf, bool c
         return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ata_lock__, &flags);
-    if (sec_cnt >= 2 && sec_cnt <= 128 &&
+    if (sec_cnt >= 1 && sec_cnt <= 128 &&
         ata__dma_rw__(drive, lba, sec_cnt, buf, false, contig_ok) == 0)
     {
         spin_unlock_irqrestore(&ata_lock__, flags);
@@ -223,7 +223,7 @@ int ata__write_sects(int drive, u32 lba, u8 sec_cnt, const u8 *buf)
         return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ata_lock__, &flags);
-    if (sec_cnt >= 2 && sec_cnt <= 128 &&
+    if (sec_cnt >= 1 && sec_cnt <= 128 &&
         ata__dma_rw__(drive, lba, sec_cnt, (void *)buf, true, false) == 0)
     {
         spin_unlock_irqrestore(&ata_lock__, flags);
