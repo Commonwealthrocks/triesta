@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -235,7 +235,7 @@ static void ext2__node_close(struct vfs_node *node)
         if (should_free)
         {
             ext2__inode_trunc(fh->fs_, fh->ino_, &ic->inode_);
-            ext2__free_inode(fh->fs_, fh->ino_, (ic->inode_.i_mode_ & EXT2_S_IFDIR) != 0);
+            ext2__free_inode(fh->fs_, fh->ino_, (ic->inode_.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFDIR);
             was_dirty = true;
             spin_lock_irqsave(&ext2_icache_lock__, &iflags);
             ext2__icache_drop_locked__(ic);
@@ -394,7 +394,7 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
         int pres = ext2__resolve_path(fs, parent_path, &parent_ino, &parent_inode);
         if (pres != 0)
             return pres;
-        if (!(parent_inode.i_mode_ & EXT2_S_IFDIR))
+        if ((parent_inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR)
             return -err_notdir;
         if (ext2__check_perm(&parent_inode, O_WRONLY, cur_task) != 0)
             return -err_acces;
@@ -426,7 +426,7 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
     {
         if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
             return -err_exist;
-        if ((inode.i_mode_ & EXT2_S_IFDIR) && (flags & (O_WRONLY | O_RDWR | O_TRUNC)))
+        if ((inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFDIR && (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_CREAT)))
             return -err_isdir;
         if (ext2__check_perm(&inode, flags, cur_task) != 0)
             return -err_acces;
@@ -436,7 +436,7 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
             if (is_ext2_write_blocked(inode.i_flags_, is_app))
                 return -err_perm;
         }
-        if ((flags & O_TRUNC) && !(inode.i_mode_ & EXT2_S_IFDIR))
+        if ((flags & O_TRUNC) && (inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR)
         {
             if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
                 inode.i_mode_ &= (u16)~06000U;
@@ -517,7 +517,7 @@ static int ext2__readdir__(struct vfs_mount *mount, const char *path, struct vfs
     int dres = ext2__resolve_path(fs, path, &dir_ino, &dir_inode);
     if (dres != 0)
         return dres;
-    if (!(dir_inode.i_mode_ & EXT2_S_IFDIR))
+    if ((dir_inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR)
         return -err_notdir;
     if (ext2__check_perm(&dir_inode, O_RDONLY, cur_task) != 0)
         return -err_acces;
@@ -581,7 +581,7 @@ static int ext2__mkdir__(struct vfs_mount *mount, const char *path, u32 mode)
     int pres = ext2__resolve_path(fs, parent_path, &parent_ino, &parent_inode);
     if (pres != 0)
         return pres;
-    if (!(parent_inode.i_mode_ & EXT2_S_IFDIR))
+    if ((parent_inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR)
         return -err_notdir;
     if (ext2__check_perm(&parent_inode, O_WRONLY, cur_task) != 0)
         return -err_acces;
@@ -1112,7 +1112,7 @@ static int ext2__stat__(struct vfs_mount *mount, const char *path, struct stat *
     if (sres != 0)
         return sres;
     out_st->size_ = inode.i_size_;
-    out_st->is_dir_ = (inode.i_mode_ & EXT2_S_IFDIR) ? 1 : 0;
+    out_st->is_dir_ = ((inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFDIR) ? 1 : 0;
     out_st->mode_ = inode.i_mode_;
     out_st->uid_ = inode.i_uid_;
     out_st->gid_ = inode.i_gid_;
@@ -1133,7 +1133,7 @@ static int ext2__lstat__(struct vfs_mount *mount, const char *path, struct stat 
     if (sres != 0)
         return sres;
     out_st->size_ = inode.i_size_;
-    out_st->is_dir_ = (inode.i_mode_ & EXT2_S_IFDIR) ? 1 : 0;
+    out_st->is_dir_ = ((inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFDIR) ? 1 : 0;
     out_st->mode_ = inode.i_mode_;
     out_st->uid_ = inode.i_uid_;
     out_st->gid_ = inode.i_gid_;
@@ -1167,7 +1167,7 @@ static int ext2__link__(struct vfs_mount *mount, const char *old_path, const cha
     int pres = ext2__resolve_path(fs, new_parent, &parent_ino, &parent_inode);
     if (pres != 0)
         return pres;
-    if (!(parent_inode.i_mode_ & EXT2_S_IFDIR))
+    if ((parent_inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR)
         return -err_notdir;
     if (ext2__check_perm(&parent_inode, O_WRONLY, cur_task) != 0)
         return -err_acces;
@@ -1211,7 +1211,7 @@ static int ext2__symlink__(struct vfs_mount *mount, const char *target, const ch
     int pres = ext2__resolve_path(fs, parent_path, &parent_ino, &parent_inode);
     if (pres != 0)
         return pres;
-    if (!(parent_inode.i_mode_ & EXT2_S_IFDIR))
+    if ((parent_inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR)
         return -err_notdir;
     if (ext2__check_perm(&parent_inode, O_WRONLY, cur_task) != 0)
         return -err_acces;
