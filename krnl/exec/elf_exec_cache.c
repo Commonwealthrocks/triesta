@@ -1,5 +1,5 @@
 // elf_exec_cache.c
-// last updated: 18/11/2026
+// last updated: 09/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -7,6 +7,42 @@ static struct exec_cache_entry exec_cache__[MAX_CACHED_EXECS];
 static smp_spinlock_t exec_cache_lock__ = SMP_SPINLOCK_INIT;
 static u64 exec_cache_seq__ = 0;
 static int exec_cache_total_pages__ = 0;
+static u64 exec_ino_bloom__ = 0;
+static u64 exec_zero_page__ = 0;
+static inline u64 exec_ino_bloom_bit(u32 dev, u32 ino)
+{
+    u32 h = (ino * 2654435761U) ^ (dev * 2246822519U);
+    return (1ULL << (h & 63U)) | (1ULL << ((h >> 6) & 63U));
+}
+// locked: caller must hold exec_cache_lock__ ->
+static void rebuild_exec_bloom__(void)
+{
+    u64 mask = 0;
+    for (int i = 0; i < MAX_CACHED_EXECS; i++)
+    {
+        if (exec_cache__[i].is_valid_)
+            mask |= exec_ino_bloom_bit(exec_cache__[i].st_dev_, exec_cache__[i].st_ino_);
+    }
+    __atomic_store_n(&exec_ino_bloom__, mask, __ATOMIC_RELEASE);
+}
+static u64 ensure_exec_zero_page(void)
+{
+    u64 zp = __atomic_load_n(&exec_zero_page__, __ATOMIC_ACQUIRE);
+    if (zp)
+        return zp;
+    void *pg = pmm__malloc_page();
+    if (!pg)
+        return 0;
+    pmm__inc_ref((u64)pg);
+    u64 expected = 0;
+    if (!__atomic_compare_exchange_n(&exec_zero_page__, &expected, (u64)pg, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    {
+        pmm__mfree_page(pg);
+        pmm__mfree_page(pg);
+        return expected;
+    }
+    return (u64)pg;
+}
 static int fetch_exec_cache_budget(void)
 {
     u64 total_mem = pmm__fetch_total_mem();
@@ -48,14 +84,33 @@ static void rm_exec_cache_entry__(struct exec_cache_entry *e)
     if (exec_cache_total_pages__ < 0)
         exec_cache_total_pages__ = 0;
     e->is_valid_ = false;
+    e->is_stale_ = false;
+    e->is_static_pie_ = false;
     e->pin_count_ = 0;
     e->num_chunks_ = 0;
     e->num_pages_ = 0;
     e->tls_phdr_ = 0;
+    rebuild_exec_bloom__();
+}
+// locked: caller must hold exec_cache_lock__ ->
+static void inval_exec_entry__(struct exec_cache_entry *e)
+{
+    if (!e || !e->is_valid_)
+        return;
+    if (e->pin_count_ > 0)
+    {
+        e->is_valid_ = false;
+        e->is_stale_ = true;
+        rebuild_exec_bloom__();
+        return;
+    }
+    rm_exec_cache_entry__(e);
 }
 void elf__exec_cache_inval_path(const char *path)
 {
     if (!path || path[0] == '\0')
+        return;
+    if (__atomic_load_n(&exec_ino_bloom__, __ATOMIC_ACQUIRE) == 0)
         return;
     const char *base = path;
     for (const char *p = path; *p; p++)
@@ -68,7 +123,7 @@ void elf__exec_cache_inval_path(const char *path)
     for (int i = 0; i < MAX_CACHED_EXECS; i++)
     {
         struct exec_cache_entry *e = &exec_cache__[i];
-        if (!e->is_valid_ || e->pin_count_ > 0)
+        if (!e->is_valid_)
             continue;
         const char *ebase = e->path_;
         for (const char *p = e->path_; *p; p++)
@@ -77,7 +132,38 @@ void elf__exec_cache_inval_path(const char *path)
                 ebase = p + 1;
         }
         if (strcmp(e->path_, path) == 0 || strcmp(ebase, base) == 0)
-            rm_exec_cache_entry__(e);
+            inval_exec_entry__(e);
+    }
+    spin_unlock_irqrestore(&exec_cache_lock__, flags);
+}
+void elf__exec_cache_inval_ino(u32 dev, u32 ino)
+{
+    if (ino == 0)
+        return;
+    u64 bit = exec_ino_bloom_bit(dev, ino);
+    if ((__atomic_load_n(&exec_ino_bloom__, __ATOMIC_ACQUIRE) & bit) != bit)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&exec_cache_lock__, &flags);
+    for (int i = 0; i < MAX_CACHED_EXECS; i++)
+    {
+        struct exec_cache_entry *e = &exec_cache__[i];
+        if (e->is_valid_ && e->st_dev_ == dev && e->st_ino_ == ino)
+            inval_exec_entry__(e);
+    }
+    spin_unlock_irqrestore(&exec_cache_lock__, flags);
+}
+void elf__exec_cache_inval_dev(u32 dev)
+{
+    if (__atomic_load_n(&exec_ino_bloom__, __ATOMIC_ACQUIRE) == 0)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&exec_cache_lock__, &flags);
+    for (int i = 0; i < MAX_CACHED_EXECS; i++)
+    {
+        struct exec_cache_entry *e = &exec_cache__[i];
+        if (e->is_valid_ && e->st_dev_ == dev)
+            inval_exec_entry__(e);
     }
     spin_unlock_irqrestore(&exec_cache_lock__, flags);
 }
@@ -104,6 +190,7 @@ struct exec_cache_entry *elf__grp_pin_exec_cache(const char *path, const struct 
             continue;
         if (e->st_ino_ == st->st_ino_ && e->st_dev_ == st->st_dev_ &&
             e->size_ == st->size_ && e->mtime_ == st->mtime_ &&
+            e->ehdr_.e_type_ == ehdr->e_type_ &&
             e->ehdr_.e_entry_ == ehdr->e_entry_ &&
             e->ehdr_.e_phnum_ == ehdr->e_phnum_ &&
             strcmp(e->path_, path) == 0)
@@ -125,15 +212,23 @@ void elf__unpin_exec_cache(struct exec_cache_entry *entry)
     spin_lock_irqsave(&exec_cache_lock__, &flags);
     if (entry->pin_count_ > 0)
         entry->pin_count_--;
+    if (entry->pin_count_ == 0 && entry->is_stale_)
+        rm_exec_cache_entry__(entry);
     spin_unlock_irqrestore(&exec_cache_lock__, flags);
 }
-int elf__map_cached_exec(u64 *new_pml4, const struct exec_cache_entry *entry)
+int elf__map_cached_exec(u64 *new_pml4, const struct exec_cache_entry *entry, u64 pie_bias)
 {
+    u64 zero_pg = ensure_exec_zero_page();
     for (int i = 0; i < entry->num_pages_; i++)
     {
         const struct cached_exec_page *cp =
             &entry->chunks_[i / EXEC_PAGE_CHUNK_CAP][i % EXEC_PAGE_CHUNK_CAP];
-        u64 curr_vaddr = cp->meta_ & ~0xFFFULL;
+        u64 rel_vaddr = cp->meta_ & ~0xFFFULL;
+        u64 curr_vaddr = pie_bias + rel_vaddr;
+        if (curr_vaddr < pie_bias ||
+            !is_elf_user_range_valid(curr_vaddr, 4096ULL) ||
+            curr_vaddr + 4096ULL > (ELF_USER_STACK_TOP - 0x800000ULL))
+            return -err_noexec;
         u64 page_flags = (cp->meta_ & 0x7FFULL) | ((cp->meta_ & (1ULL << 11)) ? PAGE_NX : 0ULL);
         if (!(page_flags & PAGE_WRITE) && cp->phys_)
         {
@@ -161,15 +256,29 @@ int elf__map_cached_exec(u64 *new_pml4, const struct exec_cache_entry *entry)
         }
         else
         {
-            u64 p = cp->phys_ ? (u64)pmm__malloc_page_raw() : (u64)pmm__malloc_page();
-            if (!p)
-                return -err_nomem;
-            if (cp->phys_)
-                memcpy((void *)p, (const void *)cp->phys_, 4096);
-            if (!vmm__map_page(new_pml4, curr_vaddr, p, page_flags))
+            u64 cow_src = cp->phys_ ? cp->phys_ : zero_pg;
+            if (cow_src && pmm__fetch_ref(cow_src) < 60000U)
             {
-                pmm__mfree_page((void *)p);
-                return -err_nomem;
+                pmm__inc_ref(cow_src);
+                u64 cow_flags = (page_flags & ~PAGE_WRITE) | PAGE_COW;
+                if (!vmm__map_page(new_pml4, curr_vaddr, cow_src, cow_flags))
+                {
+                    pmm__mfree_page((void *)cow_src);
+                    return -err_nomem;
+                }
+            }
+            else
+            {
+                u64 p = cp->phys_ ? (u64)pmm__malloc_page_raw() : (u64)pmm__malloc_page();
+                if (!p)
+                    return -err_nomem;
+                if (cp->phys_)
+                    memcpy((void *)p, (const void *)cp->phys_, 4096);
+                if (!vmm__map_page(new_pml4, curr_vaddr, p, page_flags))
+                {
+                    pmm__mfree_page((void *)p);
+                    return -err_nomem;
+                }
             }
         }
     }
@@ -201,7 +310,7 @@ static void mfree_exec_staging(struct cached_exec_page **chunks, int num_chunks,
         pmm__mfree_page((void *)chunks[c]);
     mfree_kern(phdrs_copy);
 }
-void elf__add_exec_cache(const char *path, const struct stat *st, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, u64 *src_pml4)
+void elf__add_exec_cache(const char *path, const struct stat *st, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, u64 *src_pml4, u64 pie_bias, bool is_static_pie)
 {
     int budget = fetch_exec_cache_budget();
     if (budget <= 0 || !path || !st || st->size_ == 0 || strlen(path) >= 256)
@@ -269,7 +378,7 @@ void elf__add_exec_cache(const char *path, const struct stat *st, const struct e
         {
             if (is_seg_page_seen(phdrs, i, pv))
                 continue;
-            u64 *pte = vmm__fetch_pte(src_pml4, pv);
+            u64 *pte = vmm__fetch_pte(src_pml4, pie_bias + pv);
             if (!pte || !(*pte & PAGE_PRESENT))
             {
                 is_ok = false;
@@ -357,7 +466,7 @@ void elf__add_exec_cache(const char *path, const struct stat *st, const struct e
     int slot = -1;
     for (int i = 0; i < MAX_CACHED_EXECS; i++)
     {
-        if (!exec_cache__[i].is_valid_)
+        if (!exec_cache__[i].is_valid_ && !exec_cache__[i].is_stale_ && exec_cache__[i].pin_count_ == 0)
         {
             slot = i;
             break;
@@ -386,6 +495,8 @@ void elf__add_exec_cache(const char *path, const struct stat *st, const struct e
     struct exec_cache_entry *dst = &exec_cache__[slot];
     memset(dst, 0, sizeof(*dst));
     dst->is_valid_ = true;
+    dst->is_stale_ = false;
+    dst->is_static_pie_ = is_static_pie;
     dst->pin_count_ = 0;
     dst->last_use_ = ++exec_cache_seq__;
     strcpy(dst->path_, path);
@@ -401,6 +512,7 @@ void elf__add_exec_cache(const char *path, const struct stat *st, const struct e
     for (int c = 0; c < need_chunks; c++)
         dst->chunks_[c] = chunks[c];
     exec_cache_total_pages__ += page_idx;
+    rebuild_exec_bloom__();
     spin_unlock_irqrestore(&exec_cache_lock__, flags);
 }
 
