@@ -50,6 +50,9 @@ mk_rootfs() {
     if [ -f "$stg/System/Commands/test" ]; then
         ln -f "$stg/System/Commands/test" "$stg/System/Commands/["
     fi
+    if [ -f "$stg/System/Commands/cls" ]; then
+        ln -f "$stg/System/Commands/cls" "$stg/System/Commands/clear"
+    fi
     cp pkgs/nano/syntax/*.nanorc "$stg/System/Libraries/nano/nano/"
     cp -r user/libs/libc/include/* "$stg/System/Libraries/libc/include/"
     cp -r user/libs/libtin32b/include/* "$stg/System/Libraries/tin32b/include/"
