@@ -1,5 +1,5 @@
 // task.h
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -141,6 +141,7 @@ struct task
     bool is_cont_pending_;
     bool is_auto_reap_;
     bool is_being_reaped_;
+    bool is_exec_killed_;
     u64 last_syscall_num_;
     bool syscall_restartable_;
     struct task *next_;
@@ -195,6 +196,8 @@ static inline u32 task__pending_unblocked(const struct task *t)
 }
 int task__pop_deliverable_sig(struct task *t);
 void task__fatal_sig(int signum);
+void task__stop_cur(int signum);
+int task__exec_quiesce_threads(void);
 int task__send_sig_tgkill(int tgid, int tid, int signum);
 struct task_vm *task_vm__create(u64 cr3, int tgid, u64 heap_end, u64 mmap_end);
 void task_vm__release(struct task *t);
