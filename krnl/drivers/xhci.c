@@ -1,5 +1,5 @@
 // xhci.c
-// last updated: 25/11/2026
+// last updated: 26/11/2026
 #include "xhci.h"
 #include "blkdev.h"
 #include "keyboard.h"
@@ -801,6 +801,33 @@ void xhci__poll(void)
         smp__unlock(&c->lock_);
         irq_restore(flags);
     }
+}
+int xhci__fetch_info(int *out_ctrl_cnt, struct xhci_dev_summary *out_devs, int max_devs)
+{
+    if (out_ctrl_cnt)
+        *out_ctrl_cnt = xhci_ctrl_cnt__;
+    if (!out_devs || max_devs <= 0)
+        return 0;
+    int count = 0;
+    for (int ci = 0; ci < xhci_ctrl_cnt__ && count < max_devs; ci++)
+    {
+        struct xhci_ctrl *c = &xhci_ctrls__[ci];
+        for (int di = 0; di < XHCI_MAX_DEVS && count < max_devs; di++)
+        {
+            if (!c->devs_[di].is_used_)
+                continue;
+            struct xhci_dev_summary *s = &out_devs[count++];
+            s->ctrl_idx_ = (u8)ci;
+            s->slot_id_ = c->devs_[di].slot_id_;
+            s->port_ = c->devs_[di].port_;
+            s->speed_ = c->devs_[di].speed_;
+            s->is_kbd_ = c->devs_[di].is_kbd_;
+            s->is_msc_ = c->devs_[di].is_msc_;
+            s->sectors_ = c->devs_[di].sectors_;
+            s->sect_sz_ = c->devs_[di].sect_sz_;
+        }
+    }
+    return count;
 }
 
 // end
