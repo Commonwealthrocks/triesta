@@ -1,5 +1,5 @@
 // panic.c
-// last updated: 17/11/2026
+// last updated: 28/11/2026
 #include "core/panic.h"
 #include "core/serial.h"
 #include "core/io.h"
@@ -300,6 +300,13 @@ void panic__regs(struct exc_regs *regs, const char *reason)
         }
         __asm__ __volatile__("pause");
     }
+}
+u64 __stack_chk_guard = 0x595E9FB7A3D14200ULL;
+__attribute__((noreturn, no_stack_protector)) void __stack_chk_fail(void)
+{
+    panic("kernel stack smashing detected");
+    for (;;)
+        __asm__ __volatile__("cli; hlt");
 }
 void panic(const char *fmt, ...)
 {
