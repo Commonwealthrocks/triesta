@@ -1,5 +1,5 @@
 // e1000.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "e1000.h"
 #include "pci.h"
 #include "crypto/random.h"
@@ -115,6 +115,7 @@ void e1000__init_dev(u8 bus, u8 slot, u8 func)
     }
     mmio_base__ = (u8 *)(u64)(bar0 & ~0xFU);
     e1000__read_mac();
+    csprng__add_entropy(mac__, 6);
     for (int i = 0; i < 128; i++)
         mmio_write_32(E1000_REG_MTA + (u32)(i * 4), 0);
     e1000__init_rx();
