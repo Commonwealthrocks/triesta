@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 12/12/2026
+// last updated: 14/12/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -145,6 +145,8 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         if (earliest != ~0ULL)
             sched__arm_sleep_tick(earliest);
     }
+    if (my_cpu->preempt_cnt_ > 0 && cur_task->state_ == _task_running && !cur_task->is_stopped_)
+        return current_rsp;
     struct task *next = 0;
     irq_flags_t qlock_flags;
     spin_lock_irqsave(&my_cpu->queue_lock__, &qlock_flags);
@@ -172,13 +174,13 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
                 break;
             if (curr->state_ == _task_running && !curr->is_stopped_)
             {
-                bool is_running_remote = false;
-                for (int c = 0; c < total_online; c++)
+                bool is_running_remote = (curr != cur_task && __atomic_load_n(&curr->on_cpu_, __ATOMIC_ACQUIRE) != 0);
+                for (int c = 0; !is_running_remote && c < total_online; c++)
                 {
                     if (c == cpu_id)
                         continue;
                     struct per_cpu *other = smp__fetch_cpu(c);
-                    if (other && other->run_task_ == curr)
+                    if (other && (other->run_task_ == curr || other->prev_leaving_ == curr))
                     {
                         is_running_remote = true;
                         break;
@@ -219,11 +221,11 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
                                 cand = cand->next_;
                                 continue;
                             }
-                            bool is_running_anywhere = false;
-                            for (int c = 0; c < total_online; c++)
+                            bool is_running_anywhere = (__atomic_load_n(&cand->on_cpu_, __ATOMIC_ACQUIRE) != 0);
+                            for (int c = 0; !is_running_anywhere && c < total_online; c++)
                             {
                                 struct per_cpu *cpu = smp__fetch_cpu(c);
-                                if (cpu && cpu->run_task_ == cand)
+                                if (cpu && (cpu->run_task_ == cand || cpu->prev_leaving_ == cand))
                                 {
                                     is_running_anywhere = true;
                                     break;
