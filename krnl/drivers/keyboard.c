@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "keyboard.h"
 #include "arch/acpi.h"
 #include "arch/apic.h"
@@ -322,9 +322,19 @@ void kbd__hid_emit_key(u8 code, u8 mod, bool is_caps, bool is_numlock)
     else if (code == 0x4C)
         kbd__inject_csi(0, '3');
     else if (code == 0x4B)
-        kbd__inject_csi(0, '5');
+    {
+        if (shift)
+            term__scroll_view(12);
+        else
+            kbd__inject_csi(0, '5');
+    }
     else if (code == 0x4E)
-        kbd__inject_csi(0, '6');
+    {
+        if (shift)
+            term__scroll_view(-12);
+        else
+            kbd__inject_csi(0, '6');
+    }
     else
     {
         char c = 0;
@@ -466,9 +476,19 @@ void kbd__irq(void)
             kbd__inject_csi(0, '3');
         }
         else if (sc == 0x49)
-            kbd__inject_csi(0, '5');
+        {
+            if (is_shift__)
+                term__scroll_view(12);
+            else
+                kbd__inject_csi(0, '5');
+        }
         else if (sc == 0x51)
-            kbd__inject_csi(0, '6');
+        {
+            if (is_shift__)
+                term__scroll_view(-12);
+            else
+                kbd__inject_csi(0, '6');
+        }
         else if (is_ext_key__ && sc == 0x35)
         {
             irq_flags_t kflags;
