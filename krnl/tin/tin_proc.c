@@ -1,5 +1,5 @@
 // tin_proc.c
-// last updated: 13/12/2026
+// last updated: 21/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "crypto/random.h"
@@ -127,7 +127,8 @@ static void lazy_seed_cur_startinfo(void)
     }
     const char *cwd = (cur_task->cwd_[0] != '\0') ? cur_task->cwd_ : "/";
     tin_rights dir_r = TIN_RIGHT_READ | TIN_RIGHT_WRITE | TIN_RIGHT_EXEC | TIN_RIGHT_STAT | TIN_RIGHT_LOOKUP | TIN_RIGHT_CREATE | TIN_RIGHT_UNLINK | TIN_RIGHT_ADMIN | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER;
-    tin_vfs__wrap_node(tbl, 0, _tin_kind_dir, cwd, resolve_mnt_safe(cwd), dir_r, 0, &cur_task->tin_slots_[3]);
+    if (!cur_task->is_unveil_active_ || is_unveil_ok(cur_task, cwd, UNVEIL_READ))
+        tin_vfs__wrap_node(tbl, 0, _tin_kind_dir, cwd, resolve_mnt_safe(cwd), dir_r, 0, &cur_task->tin_slots_[3]);
     if (!cur_task->is_unveil_active_ || is_unveil_ok(cur_task, "/", UNVEIL_READ))
     {
         tin_rights root_r = dir_r | TIN_RIGHT_CROSS_MOUNT;
@@ -246,11 +247,14 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
                     return (u64)-err_inval;
             }
             raw_root[opts.root_dir_len_] = '\0';
-            vfs__norm_task_path(raw_root, vfs__fetch_cur_cwd(), cred.root_dir_, (int)sizeof(cred.root_dir_));
-            if (!is_unveil_ok(cur_task, raw_root, UNVEIL_READ))
-                return (u64)-err_acces;
+            int uerr = -err_acces;
+            if (!is_unveil_canon_ok(cur_task, raw_root, true, UNVEIL_READ, &uerr))
+                return (u64)uerr;
+            int rrc = vfs__resolve_canon(raw_root, true, cred.root_dir_, (int)sizeof(cred.root_dir_));
+            if (rrc != 0)
+                return (u64)rrc;
             struct stat rst;
-            if (vfs__stat(cred.root_dir_, &rst) != 0)
+            if (vfs__stat_abs(cred.root_dir_, &rst) != 0)
                 return (u64)-err_noent;
             if (!rst.is_dir_)
                 return (u64)-err_notdir;
@@ -287,17 +291,20 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
                         host_cwd[pos++] = cred.cwd_[j];
                 }
                 host_cwd[pos] = '\0';
+                if (!is_unveil_safe_ok(cur_task, host_cwd, UNVEIL_READ))
+                    return (u64)-err_acces;
                 struct stat cst;
-                if (vfs__stat(host_cwd, &cst) != 0)
+                if (vfs__stat_abs(host_cwd, &cst) != 0)
                     return (u64)-err_noent;
                 if (!cst.is_dir_)
                     return (u64)-err_notdir;
             }
             else
             {
+                int uerr = -err_acces;
+                if (!is_unveil_canon_ok(cur_task, raw_cwd, true, UNVEIL_READ, &uerr))
+                    return (u64)uerr;
                 vfs__norm_task_path(raw_cwd, vfs__fetch_cur_cwd(), cred.cwd_, (int)sizeof(cred.cwd_));
-                if (!is_unveil_ok(cur_task, raw_cwd, UNVEIL_READ))
-                    return (u64)-err_acces;
                 struct stat cst;
                 if (vfs__stat(cred.cwd_, &cst) != 0)
                     return (u64)-err_noent;
@@ -326,6 +333,11 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
     {
         tin_kobj__unref(exe_kobj);
         return (u64)-err_noexec;
+    }
+    if (exe_label[0] && !is_unveil_safe_ok(cur_task, exe_label, UNVEIL_EXEC))
+    {
+        tin_kobj__unref(exe_kobj);
+        return (u64)-err_acces;
     }
     usize total_blob = opts.argv_blob_len_ + opts.env_blob_len_;
     u8 *kblob = 0;
@@ -484,8 +496,14 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
                     struct vfs_node *bn = tin_vfs__borrow_node(sobj);
                     if (bn)
                     {
-                        __sync_add_and_fetch(&bn->refcount_, 1);
-                        slot_fds[inh[i].dst_slot_] = bn;
+                        u32 acc = bn->flags_ & 3U;
+                        bool is_r_ok = (acc != O_WRONLY) ? ((granted & TIN_RIGHT_READ) != 0) : true;
+                        bool is_w_ok = (acc != O_RDONLY) ? ((granted & TIN_RIGHT_WRITE) != 0) : true;
+                        if (is_r_ok && is_w_ok)
+                        {
+                            __sync_add_and_fetch(&bn->refcount_, 1);
+                            slot_fds[inh[i].dst_slot_] = bn;
+                        }
                     }
                 }
                 tin_kobj__unref(sobj);
@@ -610,6 +628,9 @@ u64 sys_tin__sandbox_apply(u64 arg1, u64 arg2, u64 arg3)
     {
         cur_task->pledge_flags_ &= mask;
     }
+    if (cur_task->has_exec_pledge_)
+        cur_task->exec_pledge_flags_ &= cur_task->pledge_flags_;
+    task__sync_tgid_sandbox(cur_task);
     return 0;
 }
 u64 sys_tin__rand_fill(u64 arg1, u64 arg2, u64 arg3)
@@ -709,7 +730,9 @@ u64 sys_tin__proc_signal(u64 arg1, u64 arg2, u64 arg3)
     tin_kobj__unref(obj);
     if (pid <= 1)
         return (u64)-err_perm;
-    if ((flags & TIN_ABI_SIG_GROUP) && pgid > 1)
+    if (done)
+        return 0;
+    if ((flags & TIN_ABI_SIG_GROUP) && pgid > 1 && pgid == pid)
     {
         int targets[64];
         int tcnt = 0;
@@ -907,26 +930,7 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
     child->exec_pledge_flags_ = cur_task->exec_pledge_flags_;
     child->is_unveil_active_ = cur_task->is_unveil_active_;
     child->is_unveil_locked_ = cur_task->is_unveil_locked_;
-    child->unveil_count_ = cur_task->unveil_count_;
-    for (int i = 0; i < 16; i++)
-        child->unveil_perms_[i] = cur_task->unveil_perms_[i];
-    if (cur_task->is_unveil_active_ && cur_task->unveil_paths_)
-    {
-        child->unveil_paths_ = (char (*)[256])malloc_kern(16 * 256);
-        if (!child->unveil_paths_)
-        {
-            tin_kobj__unref(&th->base_);
-            task_vm__release(child);
-            mfree_kern((void *)child_kstack);
-            mfree_kern(child);
-            return (u64)-err_nomem;
-        }
-        for (int i = 0; i < 16; i++)
-        {
-            strncpy(child->unveil_paths_[i], cur_task->unveil_paths_[i], 255);
-            child->unveil_paths_[i][255] = '\0';
-        }
-    }
+    child->unveil_paths_ = 0;
     void (**cur_sh)(int) = task__sig_handlers(cur_task);
     void (**cur_sr)(void) = task__sig_restorers(cur_task);
     for (int i = 0; i < 32; i++)
@@ -983,7 +987,16 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
         mfree_kern(child);
         return (u64)(rc ? rc : -err_fault);
     }
-    task__enq(child);
+    if (task__enq_thread_synced(child, cur_task) != 0)
+    {
+        hnd__close(tbl, out_h);
+        child->thread_obj_ = 0;
+        tin_kobj__unref(&th->base_);
+        task_vm__release(child);
+        mfree_kern((void *)child_kstack);
+        mfree_kern(child);
+        return (u64)-err_again;
+    }
     return 0;
 }
 
