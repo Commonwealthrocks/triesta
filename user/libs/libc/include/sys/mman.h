@@ -1,6 +1,7 @@
 // mman.h
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #pragma once
+#include <stddef.h>
 #include <sys/syscall.h>
 #define PROT_NONE 0x0
 #define PROT_READ 0x1
@@ -12,6 +13,16 @@
 #define MAP_ANONYMOUS 0x20
 #define MAP_ANON MAP_ANONYMOUS
 #define MAP_FAILED ((void *)-1)
+#define MADV_NORMAL 0
+#define MADV_RANDOM 1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED 3
+#define MADV_DONTNEED 4
+#define MCL_CURRENT 1
+#define MCL_FUTURE 2
+#define MS_ASYNC 1
+#define MS_INVALIDATE 2
+#define MS_SYNC 4
 #ifdef __cplusplus
 extern "C"
 {
@@ -19,6 +30,12 @@ extern "C"
     void *mmap(void *addr, unsigned long long length, int prot, int flags, int fd, long long offset);
     int munmap(void *addr, unsigned long long length);
     int mprotect(void *addr, unsigned long long length, int prot);
+    int madvise(void *addr, size_t length, int advice);
+    int mlock(const void *addr, size_t len);
+    int munlock(const void *addr, size_t len);
+    int mlockall(int flags);
+    int munlockall(void);
+    int msync(void *addr, size_t length, int flags);
 #ifdef __cplusplus
 }
 #endif
