@@ -1,5 +1,5 @@
 // socket.c
-// last updated: 12/12/2026
+// last updated: 20/12/2026
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ifaddrs.h>
@@ -141,6 +141,15 @@ int listen(int sockfd, int backlog)
 int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
 {
     return (int)__syscall_ret(syscall3(SYS_ACCEPT, (i64)sockfd, (i64)addr, (i64)addrlen));
+}
+int accept4(int sockfd, struct sockaddr *addr, socklen_t *addrlen, int flags)
+{
+    struct sys_accept4_args args;
+    args.fd = sockfd;
+    args.flags = flags;
+    args.addr = addr;
+    args.addrlen = addrlen;
+    return (int)__syscall_ret(syscall1(SYS_ACCEPT4, (i64)&args));
 }
 int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
 {
