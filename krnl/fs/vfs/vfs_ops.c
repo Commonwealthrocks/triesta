@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -229,52 +229,40 @@ int vfs__create(const char *path)
     }
     return fd;
 }
+int vfs__read_node(struct vfs_node *node, u8 *buf, int count)
+{
+    if (!node)
+        return -err_badf;
+    if ((node->flags_ & 3) == O_WRONLY)
+        return -err_badf;
+    if ((node->mode_ & 0xF000) == 0040000)
+        return -err_isdir;
+    if (!node->read_)
+        return -err_inval;
+    int read_bytes = node->read_(node, node->position_, (u32)count, buf);
+    if (read_bytes > 0 && !node->is_socket_ && !node->is_pty_)
+        node->position_ += (u64)read_bytes;
+    return read_bytes;
+}
 int vfs__read(int fd, u8 *buf, int count)
 {
     struct vfs_node *node = vfs__get_fd(fd);
     if (!node)
         return -err_badf;
-    if ((node->flags_ & 3) == O_WRONLY)
-    {
-        vfs__rel_node(node);
-        return -err_badf;
-    }
-    if ((node->mode_ & 0xF000) == 0040000)
-    {
-        vfs__rel_node(node);
-        return -err_isdir;
-    }
-    if (!node->read_)
-    {
-        vfs__rel_node(node);
-        return -err_inval;
-    }
-    int read_bytes = node->read_(node, node->position_, (u32)count, buf);
-    if (read_bytes > 0 && !node->is_socket_ && !node->is_pty_)
-        node->position_ += (u64)read_bytes;
+    int read_bytes = vfs__read_node(node, buf, count);
     vfs__rel_node(node);
     return read_bytes;
 }
-int vfs__write(int fd, const u8 *buf, int count)
+int vfs__write_node(struct vfs_node *node, const u8 *buf, int count)
 {
-    struct vfs_node *node = vfs__get_fd(fd);
     if (!node)
         return -err_badf;
     if ((node->flags_ & (O_WRONLY | O_RDWR)) == 0)
-    {
-        vfs__rel_node(node);
         return -err_badf;
-    }
     if (node->mount_ && (node->mount_->flags_ & MNT_RDONLY))
-    {
-        vfs__rel_node(node);
         return -err_rofs;
-    }
     if (!node->write_)
-    {
-        vfs__rel_node(node);
         return -err_inval;
-    }
     if (node->flags_ & O_APPEND)
         node->position_ = node->size_;
     int written_bytes = node->write_(node, node->position_, (u32)count, buf);
@@ -289,6 +277,14 @@ int vfs__write(int fd, const u8 *buf, int count)
             elf__dyn_cache_inval_ino(node->dev_, node->inode_);
         }
     }
+    return written_bytes;
+}
+int vfs__write(int fd, const u8 *buf, int count)
+{
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
+        return -err_badf;
+    int written_bytes = vfs__write_node(node, buf, count);
     vfs__rel_node(node);
     return written_bytes;
 }
