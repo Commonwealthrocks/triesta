@@ -148,6 +148,104 @@ void kbd__init(void)
     outb(0x3F8 + 1, 0x01);
     outb(0x21, inb(0x21) & ~((1 << 1) | (1 << 4)));
 }
+void kbd__handle_hid_boot(const u8 report[8])
+{
+    static u8 prev_keys__[6] = {0, 0, 0, 0, 0, 0};
+    static const char hid_map__[] =
+        {
+            0, 0, 0, 0,
+            'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
+            'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+            '1', '2', '3', '4', '5', '6', '7', '8', '9', '0',
+            '\r', 27, '\b', '\t', ' ', '-', '=', '[', ']', '\\', 0, ';', '\'', '`', ',', '.', '/'};
+    static const char hid_shift__[] =
+        {
+            0, 0, 0, 0,
+            'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+            'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+            '!', '@', '#', '$', '%', '^', '&', '*', '(', ')',
+            '\r', 27, '\b', '\t', ' ', '_', '+', '{', '}', '|', 0, ':', '"', '~', '<', '>', '?'};
+    if (!report)
+        return;
+    u8 mod = report[0];
+    bool shift = (mod & 0x22U) != 0;
+    bool ctrl = (mod & 0x11U) != 0;
+    bool alt = (mod & 0x44U) != 0;
+    for (int i = 2; i < 8; i++)
+    {
+        u8 code = report[i];
+        if (code < 4)
+            continue;
+        bool was_down = false;
+        for (int p = 0; p < 6; p++)
+        {
+            if (prev_keys__[p] == code)
+            {
+                was_down = true;
+                break;
+            }
+        }
+        if (was_down)
+            continue;
+        is_serial_active__ = 0;
+        is_shift__ = shift;
+        is_ctrl__ = ctrl;
+        is_alt__ = alt;
+        if (code == 0x4F)
+            kbd__inject_csi('C', 0);
+        else if (code == 0x50)
+            kbd__inject_csi('D', 0);
+        else if (code == 0x51)
+            kbd__inject_csi('B', 0);
+        else if (code == 0x52)
+            kbd__inject_csi('A', 0);
+        else if (code == 0x4A)
+            kbd__inject_csi('H', 0);
+        else if (code == 0x4D)
+            kbd__inject_csi('F', 0);
+        else if (code == 0x49)
+            kbd__inject_csi(0, '2');
+        else if (code == 0x4C)
+            kbd__inject_csi(0, '3');
+        else if (code == 0x4B)
+            kbd__inject_csi(0, '5');
+        else if (code == 0x4E)
+            kbd__inject_csi(0, '6');
+        else if (code < sizeof(hid_map__))
+        {
+            char c = shift ? hid_shift__[code] : hid_map__[code];
+            if (ctrl && code >= 0x04 && code <= 0x1D)
+                c = (char)(code - 0x04 + 1);
+            bool drop = false;
+            c = kbd__filter_in_char__(c, &drop);
+            if (!drop && c)
+            {
+                if (c == 3 && is_console_sig() && fg_task__ && fg_task__->state_ != _task_dead)
+                {
+                    if (fg_task__->sig_handlers_[2] != 0 && fg_task__->sig_handlers_[2] != (void (*)(int))1)
+                        task__send_sig(fg_task__, 2);
+                    else if (fg_task__->sig_handlers_[2] != (void (*)(int))1)
+                    {
+                        if (is_console_echo())
+                        {
+                            term__print("^C\n");
+                            video__flush();
+                        }
+                        task__kill(fg_task__);
+                    }
+                    continue;
+                }
+                irq_flags_t kflags;
+                spin_lock_irqsave(&kbd_lock__, &kflags);
+                kbd__push__(c);
+                kbd__wake_waiter__();
+                spin_unlock_irqrestore(&kbd_lock__, kflags);
+            }
+        }
+    }
+    for (int i = 0; i < 6; i++)
+        prev_keys__[i] = report[2 + i];
+}
 void kbd__irq(void)
 {
     u8 sc = inb(0x60);
