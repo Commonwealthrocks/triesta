@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 23/12/2026
+// last updated: 25/12/2026
 #include "keyboard.h"
 #include "fs/vfs.h"
 #include "arch/acpi.h"
@@ -304,6 +304,11 @@ void kbd__hid_emit_key(u8 code, u8 mod, bool is_caps, bool is_numlock)
     is_caps__ = is_caps;
     if (code >= 0x3AU && code <= 0x45U)
     {
+        if (alt && code <= 0x3DU)
+        {
+            term__switch_vt((int)(code - 0x3AU));
+            return;
+        }
         kbd__inject(hid_fkeys__[code - 0x3AU]);
         return;
     }
@@ -316,9 +321,19 @@ void kbd__hid_emit_key(u8 code, u8 mod, bool is_caps, bool is_numlock)
     else if (code == 0x52)
         kbd__inject_csi('A', 0);
     else if (code == 0x4A)
-        kbd__inject_csi('H', 0);
+    {
+        if (shift)
+            term__scroll_jump(true);
+        else
+            kbd__inject_csi('H', 0);
+    }
     else if (code == 0x4D)
-        kbd__inject_csi('F', 0);
+    {
+        if (shift)
+            term__scroll_jump(false);
+        else
+            kbd__inject_csi('F', 0);
+    }
     else if (code == 0x49)
         kbd__inject_csi(0, '2');
     else if (code == 0x4C)
@@ -326,14 +341,20 @@ void kbd__hid_emit_key(u8 code, u8 mod, bool is_caps, bool is_numlock)
     else if (code == 0x4B)
     {
         if (shift)
-            term__scroll_view(12);
+        {
+            int step = term__rows() / 2;
+            term__scroll_view(step > 1 ? step : 1);
+        }
         else
             kbd__inject_csi(0, '5');
     }
     else if (code == 0x4E)
     {
         if (shift)
-            term__scroll_view(-12);
+        {
+            int step = term__rows() / 2;
+            term__scroll_view(-(step > 1 ? step : 1));
+        }
         else
             kbd__inject_csi(0, '6');
     }
@@ -454,6 +475,8 @@ void kbd__irq(void)
             is_alt__ = true;
         else if (sc == 0x3A)
             is_caps__ = !is_caps__;
+        else if (!is_ext_key__ && is_alt__ && sc >= 0x3B && sc <= 0x3E)
+            term__switch_vt((int)(sc - 0x3B));
         else if (sc == 0x48)
             kbd__inject_csi('A', 0);
         else if (sc == 0x50)
@@ -463,9 +486,19 @@ void kbd__irq(void)
         else if (sc == 0x4B)
             kbd__inject_csi('D', 0);
         else if (sc == 0x47)
-            kbd__inject_csi('H', 0);
+        {
+            if (is_shift__)
+                term__scroll_jump(true);
+            else
+                kbd__inject_csi('H', 0);
+        }
         else if (sc == 0x4F)
-            kbd__inject_csi('F', 0);
+        {
+            if (is_shift__)
+                term__scroll_jump(false);
+            else
+                kbd__inject_csi('F', 0);
+        }
         else if (sc == 0x52)
             kbd__inject_csi(0, '2');
         else if (sc == 0x53)
@@ -480,14 +513,20 @@ void kbd__irq(void)
         else if (sc == 0x49)
         {
             if (is_shift__)
-                term__scroll_view(12);
+            {
+                int step = term__rows() / 2;
+                term__scroll_view(step > 1 ? step : 1);
+            }
             else
                 kbd__inject_csi(0, '5');
         }
         else if (sc == 0x51)
         {
             if (is_shift__)
-                term__scroll_view(-12);
+            {
+                int step = term__rows() / 2;
+                term__scroll_view(-(step > 1 ? step : 1));
+            }
             else
                 kbd__inject_csi(0, '6');
         }
