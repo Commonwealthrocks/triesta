@@ -1,7 +1,8 @@
 // mman.c
-// last updated: 13/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -34,12 +35,34 @@ int mprotect(void *addr, u64 length, int prot)
 {
     return (int)__syscall_ret(syscall3(SYS_MPROTECT, (i64)addr, (i64)length, (i64)prot));
 }
+void *mremap(void *old_address, size_t old_size, size_t new_size, int flags, ...)
+{
+    void *new_address = 0;
+    if (flags & MREMAP_FIXED)
+    {
+        va_list ap;
+        va_start(ap, flags);
+        new_address = va_arg(ap, void *);
+        va_end(ap);
+    }
+    struct sys_mremap_args args;
+    args.old_addr_ = old_address;
+    args.old_size_ = (unsigned long long)old_size;
+    args.new_size_ = (unsigned long long)new_size;
+    args.flags_ = flags;
+    args.pad_ = 0;
+    args.new_addr_ = new_address;
+    i64 ret = syscall1(SYS_MREMAP, (i64)&args);
+    if (ret < 0 && ret >= -4095)
+    {
+        errno = (int)(-ret);
+        return MAP_FAILED;
+    }
+    return (void *)ret;
+}
 int madvise(void *addr, size_t length, int advice)
 {
-    (void)addr;
-    (void)length;
-    (void)advice;
-    return 0;
+    return (int)__syscall_ret(syscall3(SYS_MADVISE, (i64)addr, (i64)length, (i64)advice));
 }
 int mlock(const void *addr, size_t len)
 {
