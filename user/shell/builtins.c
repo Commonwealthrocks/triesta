@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 02/12/2026
+// last updated: 03/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -112,10 +112,10 @@ static int dir_stack_cnt__ = 0;
 static char shell_ro_vars__[SHELL_MAX_READONLY][64];
 static int shell_ro_cnt__ = 0;
 #define SHELL_MAX_TRAPS 32
-static char shell_traps__[SHELL_MAX_TRAPS][4096];
+static char *shell_traps__[SHELL_MAX_TRAPS];
 static bool shell_trap_set__[SHELL_MAX_TRAPS];
 static volatile sig_atomic_t shell_trap_pending__[SHELL_MAX_TRAPS];
-static bool shell_exit_trap_ran__ = false;
+static bool has_exit_trap_ran__ = false;
 bool has_shell_cmdsub__ = false;
 int shell_cmdsub_rc__ = 0;
 static char **pos_owned_base__ = NULL;
@@ -231,7 +231,7 @@ void shell__poll_signal_traps(void)
         if (shell_trap_pending__[sig])
         {
             shell_trap_pending__[sig] = 0;
-            if (shell_trap_set__[sig] && shell_traps__[sig][0])
+            if (shell_trap_set__[sig] && shell_traps__[sig] && shell_traps__[sig][0])
             {
                 char *act = strdup(shell_traps__[sig]);
                 if (act)
@@ -245,10 +245,10 @@ void shell__poll_signal_traps(void)
 }
 void shell__run_exit_trap(void)
 {
-    if (shell_exit_trap_ran__)
+    if (has_exit_trap_ran__)
         return;
-    shell_exit_trap_ran__ = true;
-    if (!shell_trap_set__[0] || shell_traps__[0][0] == '\0')
+    has_exit_trap_ran__ = true;
+    if (!shell_trap_set__[0] || !shell_traps__[0] || shell_traps__[0][0] == '\0')
         return;
     bool prev_exit = has_shell_exit__;
     int prev_code = shell_exit_code__;
@@ -1110,7 +1110,7 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
                 strncpy(varname, &in[start], (usize)vlen);
                 varname[vlen] = '\0';
                 char lnbuf[32];
-            expand__append_str(out_buf, &o, max_out, expand__lookup_var(varname, lnbuf));
+                expand__append_str(out_buf, &o, max_out, expand__lookup_var(varname, lnbuf));
                 i = end + 1;
             }
             else
@@ -2106,7 +2106,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             for (int s = 0; s < SHELL_MAX_TRAPS; s++)
             {
                 if (shell_trap_set__[s])
-                    printf("trap -- '%s' %s\n", shell_traps__[s], trap__sig_name(s));
+                    printf("trap -- '%s' %s\n", shell_traps__[s] ? shell_traps__[s] : "", trap__sig_name(s));
             }
             *out_exit_code = 0;
             return true;
@@ -2147,14 +2147,16 @@ bool shell__try_builtin(char *input, int *out_exit_code)
                 if (is_reset)
                 {
                     shell_trap_set__[sig] = false;
-                    shell_traps__[sig][0] = '\0';
+                    free(shell_traps__[sig]);
+                    shell_traps__[sig] = NULL;
                     if (sig > 0)
                         signal(sig, SIG_DFL);
                 }
                 else
                 {
                     shell_trap_set__[sig] = true;
-                    snprintf(shell_traps__[sig], sizeof(shell_traps__[0]), "%s", action ? action : "");
+                    free(shell_traps__[sig]);
+                    shell_traps__[sig] = strdup(action ? action : "");
                     if (sig > 0)
                         signal(sig, (action && action[0] == '\0') ? SIG_IGN : trap__sig_handler);
                 }
@@ -2873,8 +2875,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         if (is_help_flag(arg))
         {
             static const char *const usage[] = {"reload"};
-            static const struct cmd_opt_doc opts[] = {
-                {"-h, --help, /?", "display this help and exit"}};
+            static const struct cmd_opt_doc opts[] = {{"-h, --help, /?", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"reload", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             *out_exit_code = 0;
