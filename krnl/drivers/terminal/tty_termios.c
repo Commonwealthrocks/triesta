@@ -1,5 +1,5 @@
 // tty_termios.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
@@ -28,6 +28,15 @@ static int canon_pos__ = 0;
 static bool is_canon_ready__ = false;
 static smp_spinlock_t canon_lock__ = SMP_SPINLOCK_INIT;
 static bool is_canon_busy__ = false;
+static volatile int console_fg_pgrp__ = 0;
+void console__set_fg_pgrp(int pgid)
+{
+    __atomic_store_n(&console_fg_pgrp__, pgid, __ATOMIC_RELEASE);
+}
+int console__fetch_fg_pgrp(void)
+{
+    return __atomic_load_n(&console_fg_pgrp__, __ATOMIC_ACQUIRE);
+}
 int console__tcgets(struct termios *out_dst)
 {
     if (!out_dst)
@@ -137,8 +146,14 @@ int console__set_winsize(const struct winsize *ws)
         bool is_changed = (ws_row__ != ws->ws_row || ws_col__ != ws->ws_col);
         ws_row__ = ws->ws_row;
         ws_col__ = ws->ws_col;
-        if (is_changed && fg_task__ && fg_task__->state_ != _task_dead)
-            task__send_sig(fg_task__, 28);
+        if (is_changed)
+        {
+            int fg_pgid = console__fetch_fg_pgrp();
+            if (fg_pgid > 1)
+                task__send_sig_pgrp(fg_pgid, 28);
+            else if (fg_task__ && fg_task__->state_ != _task_dead)
+                task__send_sig(fg_task__, 28);
+        }
     }
     return 0;
 }
