@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -859,9 +859,13 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
                 pipe__find_str_unquoted(cmd1, ">") ||
                 pipe__find_str_unquoted(cmd1, "<"))
             {
+                fflush(stdout);
+                fflush(stderr);
                 int pid = fork();
                 if (pid == 0)
                 {
+                    is_shell_interactive__ = false;
+                    setpgid(0, 0);
                     extern char **environ;
                     char *sh_argv[4] = {(char *)"sh", (char *)"-c", cmd1, NULL};
                     execve("/System/shell.elf", sh_argv, environ);
@@ -869,6 +873,7 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
                 }
                 if (pid > 0)
                 {
+                    setpgid(pid, pid);
                     jobs__add(pid, cmd1);
                     ret = 0;
                 }
@@ -913,6 +918,58 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
     char *pipe_ptr = pipe__find_pipe_unquoted(input);
     if (pipe_ptr)
     {
+        if (is_shell_interactive__)
+        {
+            fflush(stdout);
+            fflush(stderr);
+            int job_pid = fork();
+            if (job_pid == 0)
+            {
+                is_shell_interactive__ = false;
+                setpgid(0, 0);
+                signal(SIGINT, SIG_DFL);
+                signal(SIGQUIT, SIG_DFL);
+                signal(SIGTSTP, SIG_DFL);
+                signal(SIGTTIN, SIG_DFL);
+                signal(SIGTTOU, SIG_DFL);
+                if (isatty(0))
+                    tcsetpgrp(0, getpid());
+                int rc = pipe__exec_cmd_core(input, should_try_ctrl);
+                fflush(stdout);
+                _exit(has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc));
+            }
+            if (job_pid > 0)
+            {
+                setpgid(job_pid, job_pid);
+                int self_pgrp = getpgrp();
+                if (isatty(0))
+                    tcsetpgrp(0, job_pid);
+                int st = 0;
+                int wr = -1;
+                for (;;)
+                {
+                    wr = waitpid(job_pid, &st, WUNTRACED);
+                    if (wr < 0 && errno == EINTR)
+                        continue;
+                    break;
+                }
+                if (isatty(0) && self_pgrp > 0)
+                    tcsetpgrp(0, self_pgrp);
+                if (wr < 0)
+                    return -err_io;
+                if (WIFEXITED(st))
+                    return WEXITSTATUS(st);
+                if (WIFSIGNALED(st))
+                    return 128 + WTERMSIG(st);
+                if (WIFSTOPPED(st))
+                {
+                    jobs__add_stopped(job_pid, input);
+                    return 128 + WSTOPSIG(st);
+                }
+                return st;
+            }
+            return -err_again;
+        }
         *pipe_ptr = '\0';
         char *cmd1 = input;
         char *cmd2 = pipe_ptr + 1;
@@ -921,9 +978,12 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
         int pipefd[2];
         if (pipe(pipefd) == 0)
         {
+            fflush(stdout);
+            fflush(stderr);
             int pid1 = fork();
             if (pid1 == 0)
             {
+                is_shell_interactive__ = false;
                 close(pipefd[0]);
                 dup2(pipefd[1], 1);
                 close(pipefd[1]);
@@ -1001,22 +1061,60 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
         input[--len] = '\0';
     if (is_enclosing_subshell(input, len))
     {
+        bool is_jobctl = is_shell_interactive__;
         input[len - 1] = '\0';
+        fflush(stdout);
+        fflush(stderr);
         int pid = fork();
         if (pid == 0)
         {
+            is_shell_interactive__ = false;
+            if (is_jobctl)
+            {
+                setpgid(0, 0);
+                signal(SIGINT, SIG_DFL);
+                signal(SIGQUIT, SIG_DFL);
+                signal(SIGTSTP, SIG_DFL);
+                signal(SIGTTIN, SIG_DFL);
+                signal(SIGTTOU, SIG_DFL);
+                if (isatty(0))
+                    tcsetpgrp(0, getpid());
+            }
             int rc = shell__exec_posix_block(input + 1);
             fflush(stdout);
             _exit(has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc));
         }
         if (pid > 0)
         {
+            int self_pgrp = is_jobctl ? getpgrp() : 0;
+            if (is_jobctl)
+            {
+                setpgid(pid, pid);
+                if (isatty(0))
+                    tcsetpgrp(0, pid);
+            }
             int st = 0;
-            waitpid(pid, &st, 0);
+            int wr = -1;
+            for (;;)
+            {
+                wr = waitpid(pid, &st, is_jobctl ? WUNTRACED : 0);
+                if (wr < 0 && errno == EINTR)
+                    continue;
+                break;
+            }
+            if (is_jobctl && isatty(0) && self_pgrp > 0)
+                tcsetpgrp(0, self_pgrp);
+            if (wr < 0)
+                return -err_io;
             if (WIFEXITED(st))
                 return WEXITSTATUS(st);
             if (WIFSIGNALED(st))
                 return 128 + WTERMSIG(st);
+            if (is_jobctl && WIFSTOPPED(st))
+            {
+                jobs__add_stopped(pid, input + 1);
+                return 128 + WSTOPSIG(st);
+            }
             return -err_io;
         }
         return -err_again;
