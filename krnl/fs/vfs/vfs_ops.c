@@ -1,9 +1,10 @@
 // vfs_ops.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
 #include "drivers/bcache.h"
+#include "fs/ext2.h"
 #include "fs/path_handler.h"
 #include "mm/heap.h"
 #include "exec/elf.h"
@@ -45,6 +46,21 @@ int vfs__resolve_canon(const char *path, bool follow_last, char *out_safe, int s
         return -err_inval;
     char cur_safe[256];
     vfs__norm_task_path(path, vfs__fetch_cur_cwd(), cur_safe, 256);
+    {
+        const char *fast_rel = 0;
+        struct vfs_mount *fm = vfs__resolve_mount_ref(cur_safe, &fast_rel);
+        if (fm)
+        {
+            bool is_fast_hit = (fm->ops_ && fm->ops_->name_ && strcmp(fm->ops_->name_, "ext2") == 0 && is_ext2_canon_cached(fm, fast_rel, follow_last));
+            vfs__mount_dec_ref(fm);
+            if (is_fast_hit)
+            {
+                strncpy(out_safe, cur_safe, (usize)(safe_cap - 1));
+                out_safe[safe_cap - 1] = '\0';
+                return 0;
+            }
+        }
+    }
     for (int depth = 0; depth < 8; depth++)
     {
         char accum[256];
