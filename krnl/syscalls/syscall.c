@@ -1,6 +1,7 @@
 // syscall.c
 // last updated: 20/11/2026
 #include "syscalls/syscall.h"
+#include "tin/tin_obj.h"
 #include "posix/errno.h"
 #include "security/sandbox.h"
 #include "drivers/terminal.h"
@@ -273,6 +274,46 @@ void syscall__init(void)
     syscall__reg(SYS_TIN_HANDLE_INFO, sys_tin__handle_info);
     syscall__reg(SYS_TIN_EVENT_CREATE, sys_tin__event_create);
     syscall__reg(SYS_TIN_EVENT_SIGNAL, sys_tin__event_signal);
+    syscall__reg(SYS_TIN_IO_READ, sys_tin__io_read);
+    syscall__reg(SYS_TIN_IO_WRITE, sys_tin__io_write);
+    syscall__reg(SYS_TIN_IO_PREAD, sys_tin__io_pread);
+    syscall__reg(SYS_TIN_IO_PWRITE, sys_tin__io_pwrite);
+    syscall__reg(SYS_TIN_PIPE_CREATE, sys_tin__pipe_create);
+    syscall__reg(SYS_TIN_FS_OPEN, sys_tin__fs_open);
+    syscall__reg(SYS_TIN_FS_STAT, sys_tin__fs_stat);
+    syscall__reg(SYS_TIN_FS_READDIR, sys_tin__fs_readdir);
+    syscall__reg(SYS_TIN_FS_MKDIR, sys_tin__fs_mkdir);
+    syscall__reg(SYS_TIN_FS_UNLINK, sys_tin__fs_unlink);
+    syscall__reg(SYS_TIN_FS_RENAME, sys_tin__fs_rename);
+    syscall__reg(SYS_TIN_FS_LINK, sys_tin__fs_link);
+    syscall__reg(SYS_TIN_FS_SYMLINK, sys_tin__fs_symlink);
+    syscall__reg(SYS_TIN_FS_READLINK, sys_tin__fs_readlink);
+    syscall__reg(SYS_TIN_FS_TRUNCATE, sys_tin__fs_truncate);
+    syscall__reg(SYS_TIN_FS_SYNC, sys_tin__fs_sync);
+    syscall__reg(SYS_TIN_FS_CHMOD, sys_tin__fs_chmod);
+    syscall__reg(SYS_TIN_FS_CHOWN, sys_tin__fs_chown);
+    syscall__reg(SYS_TIN_FS_CHFLAGS, sys_tin__fs_chflags);
+    syscall__reg(SYS_TIN_FS_STATVFS, sys_tin__fs_statvfs);
+    syscall__reg(SYS_TIN_SYS_MOUNT, sys_tin__sys_mount);
+    syscall__reg(SYS_TIN_SYS_UMOUNT, sys_tin__sys_umount);
+    syscall__reg(SYS_TIN_CON_GET_MODE, sys_tin__con_get_mode);
+    syscall__reg(SYS_TIN_CON_SET_MODE, sys_tin__con_set_mode);
+    syscall__reg(SYS_TIN_CON_GET_SIZE, sys_tin__con_get_size);
+    syscall__reg(SYS_TIN_WAIT, sys_tin__wait);
+    syscall__reg(SYS_TIN_EVENT_RESET, sys_tin__event_reset);
+    syscall__reg(SYS_TIN_TIMER_CREATE, sys_tin__timer_create);
+    syscall__reg(SYS_TIN_TIMER_SET, sys_tin__timer_set);
+    syscall__reg(SYS_TIN_CHAN_CREATE, sys_tin__chan_create);
+    syscall__reg(SYS_TIN_CHAN_SEND, sys_tin__chan_send);
+    syscall__reg(SYS_TIN_CHAN_RECV, sys_tin__chan_recv);
+    syscall__reg(SYS_TIN_STARTINFO, sys_tin__startinfo);
+    syscall__reg(SYS_TIN_PROC_SPAWN, sys_tin__proc_spawn);
+    syscall__reg(SYS_TIN_PROC_EXIT, sys_tin__proc_exit);
+    syscall__reg(SYS_TIN_PROC_EXIT_CODE, sys_tin__proc_exit_code);
+    syscall__reg(SYS_TIN_PROC_KILL, sys_tin__proc_kill);
+    syscall__reg(SYS_TIN_PROC_SELF, sys_tin__proc_self);
+    syscall__reg(SYS_TIN_PROC_LIST, sys_tin__proc_list);
+    syscall__reg(SYS_TIN_THREAD_CREATE, sys_tin__thread_create);
     syscall__init_core();
 }
 u64 sys_getppid_handler(u64 arg1, u64 arg2, u64 arg3)
