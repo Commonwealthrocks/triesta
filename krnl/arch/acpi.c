@@ -1,5 +1,5 @@
 // acpi.c
-// last updated: 19/11/2026
+// last updated: 14/12/2026
 #include "acpi.h"
 #include "apic.h"
 #include "core/serial.h"
@@ -11,6 +11,9 @@ static struct smp_cpu_info smp_cpus__[MAX_CPUS];
 static i32 smp_cpu_cnt__ = 0;
 static u64 lapic_phys_base__ = LAPIC_DEFAULT_BASE;
 static u64 ioapic_phys_base__ = 0;
+static u64 hpet_phys_base__ = 0;
+static u16 acpi_pm_tmr_port__ = 0;
+static bool is_pm_tmr_32__ = false;
 static u64 vmgenid_phys_base__ = 0;
 static void acpi_parse_fadt(const struct acpi_fadt *fadt);
 static bool is_checksum_ok(const u8 *ptr, int len)
@@ -19,6 +22,16 @@ static bool is_checksum_ok(const u8 *ptr, int len)
     for (int i = 0; i < len; i++)
         sum += ptr[i];
     return sum == 0;
+}
+static void acpi_parse_hpet(const struct acpi_sdt_hdr *hdr)
+{
+    if (!hdr || hdr->len_ < sizeof(struct acpi_hpet))
+        return;
+    if (!is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+        return;
+    const struct acpi_hpet *hp = (const struct acpi_hpet *)hdr;
+    if (hp->base_addr_.addr_space_id_ == 0 && hp->base_addr_.addr_ != 0)
+        hpet_phys_base__ = hp->base_addr_.addr_;
 }
 static struct acpi_rsdp *grp_rsdp_range(u64 start, u64 end)
 {
@@ -97,6 +110,8 @@ int acpi__init(void)
                     madt__ = (struct acpi_madt *)hdr;
                 else if (memcmp(hdr->sig_, "FACP", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
                     fadt = (const struct acpi_fadt *)hdr;
+                else if (memcmp(hdr->sig_, "HPET", 4) == 0)
+                    acpi_parse_hpet(hdr);
                 else if (memcmp(hdr->sig_, "VGIA", 4) == 0 &&
                          hdr->len_ >= sizeof(struct acpi_sdt_hdr) + 8 &&
                          is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
@@ -104,7 +119,7 @@ int acpi__init(void)
             }
         }
     }
-    if ((!madt__ || !fadt) && rsdp__->rsdt_addr_ != 0)
+    if ((!madt__ || !fadt || hpet_phys_base__ == 0) && rsdp__->rsdt_addr_ != 0)
     {
         struct acpi_sdt_hdr *rsdt = (struct acpi_sdt_hdr *)((u64)rsdp__->rsdt_addr_);
         if (!rsdt || memcmp(rsdt->sig_, "RSDT", 4) != 0 ||
@@ -124,6 +139,8 @@ int acpi__init(void)
                 madt__ = (struct acpi_madt *)hdr;
             else if (!fadt && memcmp(hdr->sig_, "FACP", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
                 fadt = (const struct acpi_fadt *)hdr;
+            else if (hpet_phys_base__ == 0 && memcmp(hdr->sig_, "HPET", 4) == 0)
+                acpi_parse_hpet(hdr);
             else if (memcmp(hdr->sig_, "VGIA", 4) == 0 &&
                      hdr->len_ >= sizeof(struct acpi_sdt_hdr) + 8 &&
                      is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
@@ -148,7 +165,15 @@ int acpi__init(void)
     lapic_phys_base__ = madt__->lapic_addr_;
     u32 bsp_apic_id = 0;
     if (is_apic_enabled())
+    {
         bsp_apic_id = (lapic__fetch(LAPIC_ID) >> 24) & 0xFF;
+    }
+    else
+    {
+        u32 eax = 0, ebx = 0, ecx = 0, edx = 0;
+        __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1U));
+        bsp_apic_id = (ebx >> 24) & 0xFFU;
+    }
     smp_cpu_cnt__ = 0;
     const u8 *p = (const u8 *)madt__ + sizeof(struct acpi_madt);
     const u8 *end = (const u8 *)madt__ + madt__->hdr_.len_;
@@ -210,6 +235,20 @@ u64 acpi__fetch_ioapic_addr(void)
 {
     return ioapic_phys_base__;
 }
+u64 acpi__fetch_hpet_addr(void)
+{
+    return hpet_phys_base__;
+}
+bool acpi__fetch_pm_tmr(u16 *out_port, bool *out_is_32bit)
+{
+    if (acpi_pm_tmr_port__ == 0)
+        return false;
+    if (out_port)
+        *out_port = acpi_pm_tmr_port__;
+    if (out_is_32bit)
+        *out_is_32bit = is_pm_tmr_32__;
+    return true;
+}
 static const struct acpi_fadt *fadt__ = 0;
 static u16 acpi_pm1a_cnt__ = 0;
 static u16 acpi_pm1b_cnt__ = 0;
@@ -230,6 +269,19 @@ static void acpi_parse_fadt(const struct acpi_fadt *fadt)
     acpi_pm1b_cnt__ = (u16)fadt->pm1b_cnt_blk_;
     acpi_smi_cmd__ = fadt->smi_cmd_;
     acpi_enable_cmd__ = fadt->acpi_enable_;
+    if (fadt->hdr_.len_ >= 220U &&
+        fadt->x_pm_tmr_blk_.addr_space_id_ == 1U &&
+        fadt->x_pm_tmr_blk_.addr_ != 0 &&
+        fadt->x_pm_tmr_blk_.addr_ <= 0xFFFFULL)
+    {
+        acpi_pm_tmr_port__ = (u16)fadt->x_pm_tmr_blk_.addr_;
+        is_pm_tmr_32__ = (fadt->flags_ & (1U << 8)) != 0;
+    }
+    else if (fadt->hdr_.len_ >= 96U && fadt->pm_tmr_blk_ != 0 && fadt->pm_tmr_len_ == 4U)
+    {
+        acpi_pm_tmr_port__ = (u16)fadt->pm_tmr_blk_;
+        is_pm_tmr_32__ = (fadt->hdr_.len_ >= 116U) && ((fadt->flags_ & (1U << 8)) != 0);
+    }
     if (fadt->hdr_.len_ >= 129U && (fadt->flags_ & (1U << 10)) &&
         fadt->reset_reg_.addr_space_id_ == 1U && fadt->reset_reg_.addr_ != 0)
     {
