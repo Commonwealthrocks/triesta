@@ -1,5 +1,5 @@
 // elf_security.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "elf_internal.h"
 #include "dlib/string.h"
 static bool is_elf_prefix(const char *s, const char *prefix)
@@ -64,8 +64,14 @@ bool is_elf_case_eq(const char *a, const char *b)
 static bool is_elf_nosuid_path(const char *safe_exec_path)
 {
     const char *rel = 0;
-    struct vfs_mount *mnt = vfs__resolve_mount(safe_exec_path, &rel);
-    return (mnt && (mnt->flags_ & MNT_NOSUID)) || is_elf_case_prefix(safe_exec_path, "/tmp/") || is_elf_case_prefix(safe_exec_path, "/temp/");
+    struct vfs_mount *mnt = vfs__resolve_mount_ref(safe_exec_path, &rel);
+    bool is_ns = false;
+    if (mnt)
+    {
+        is_ns = (mnt->flags_ & MNT_NOSUID) != 0;
+        vfs__mount_dec_ref(mnt);
+    }
+    return is_ns || is_elf_case_prefix(safe_exec_path, "/tmp/") || is_elf_case_prefix(safe_exec_path, "/temp/");
 }
 bool can_elf_honor_setuid(const struct task *cred, const char *safe_exec_path, const struct stat *st)
 {
