@@ -1,5 +1,5 @@
 // terminal.h
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #pragma once
 #include "types.h"
 struct termios;
@@ -14,11 +14,17 @@ int console__tcgets(struct termios *out_dst);
 int console__tcsets(const struct termios *src);
 int console__fetch_winsize(struct winsize *out_ws);
 int console__set_winsize(const struct winsize *ws);
+void console__flush_input(void);
+int console__tty_read(u8 *out_buf, u32 count, bool is_nonblock);
 bool is_console_raw(void);
 bool is_console_echo(void);
+bool is_console_echoe(void);
+bool is_console_echok(void);
+bool is_console_echonl(void);
 bool is_console_sig(void);
 bool is_console_icrnl(void);
 bool is_console_igncr(void);
+bool is_console_inlcr(void);
 bool is_console_onlcr(void);
 int console__fetch_vmin(void);
 int console__fetch_vtime(void);
