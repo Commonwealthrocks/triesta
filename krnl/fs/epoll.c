@@ -1,5 +1,5 @@
 // epoll.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "fs/epoll.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -20,7 +20,7 @@
 #define EPOLLRDHUP_BIT 0x2000U
 #define EPOLLONESHOT_BIT (1U << 30)
 #define EPOLLET_BIT (1U << 31)
-#define EPOLL_MAX_ITEMS 128
+#define EPOLL_MAX_ITEMS 4096
 #define EPOLL_MAX_DEPTH 4
 extern volatile u64 timer_ticks__;
 struct kepoll_event
@@ -485,24 +485,46 @@ u64 sys_epoll_wait_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_inval;
     }
     struct epoll_obj *ep = (struct epoll_obj *)ep_node->ptr_;
-    struct kepoll_event kout[EPOLL_MAX_ITEMS];
-    struct epoll_commit commits[EPOLL_MAX_ITEMS];
+    int cap = kargs.maxevents_;
+    if (cap > EPOLL_MAX_ITEMS)
+        cap = EPOLL_MAX_ITEMS;
+    struct kepoll_event stack_out[64];
+    struct epoll_commit stack_commits[64];
+    struct kepoll_event *kout = stack_out;
+    struct epoll_commit *commits = stack_commits;
+    bool is_heap = false;
+    if (cap > 64)
+    {
+        kout = (struct kepoll_event *)malloc_kern((usize)cap * sizeof(struct kepoll_event));
+        commits = (struct epoll_commit *)malloc_kern((usize)cap * sizeof(struct epoll_commit));
+        if (!kout || !commits)
+        {
+            if (kout)
+                mfree_kern(kout);
+            if (commits)
+                mfree_kern(commits);
+            vfs__rel_node(ep_node);
+            return (u64)-err_nomem;
+        }
+        is_heap = true;
+    }
+    u64 ret_val = 0;
     u64 seen_gen = poll__fetch_gen();
     u64 next_timer = 0;
-    int n = epoll__collect_events(ep, kout, commits, kargs.maxevents_, true, &next_timer);
+    int n = epoll__collect_events(ep, kout, commits, cap, true, &next_timer);
     if (n > 0 || kargs.timeout_ms_ == 0)
     {
         if (n > 0)
         {
             if (uaccess__to_user(kargs.events_, kout, (u64)n * sizeof(struct kepoll_event)) != 0)
             {
-                vfs__rel_node(ep_node);
-                return (u64)-err_fault;
+                ret_val = (u64)-err_fault;
+                goto ep_wait_done;
             }
             epoll__commit_events(ep, commits, n);
         }
-        vfs__rel_node(ep_node);
-        return (u64)n;
+        ret_val = (u64)n;
+        goto ep_wait_done;
     }
     u64 start_tick = timer_ticks__;
     u64 wait_ticks = (kargs.timeout_ms_ > 0) ? (((u64)(u32)kargs.timeout_ms_ + 3ULL) / 4ULL) : 0ULL;
@@ -511,8 +533,8 @@ u64 sys_epoll_wait_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         if (cur_task && task__pending_unblocked(cur_task))
         {
-            vfs__rel_node(ep_node);
-            return (u64)-err_intr;
+            ret_val = (u64)-err_intr;
+            goto ep_wait_done;
         }
         bool has_to = (kargs.timeout_ms_ > 0) || (next_timer != 0);
         u64 wake_t = deadline;
@@ -521,21 +543,27 @@ u64 sys_epoll_wait_handler(u64 arg1, u64 arg2, u64 arg3)
         poll__wait_gen(seen_gen, has_to, wake_t);
         seen_gen = poll__fetch_gen();
         next_timer = 0;
-        n = epoll__collect_events(ep, kout, commits, kargs.maxevents_, true, &next_timer);
+        n = epoll__collect_events(ep, kout, commits, cap, true, &next_timer);
         if (n > 0)
         {
             if (uaccess__to_user(kargs.events_, kout, (u64)n * sizeof(struct kepoll_event)) != 0)
             {
-                vfs__rel_node(ep_node);
-                return (u64)-err_fault;
+                ret_val = (u64)-err_fault;
+                goto ep_wait_done;
             }
             epoll__commit_events(ep, commits, n);
-            vfs__rel_node(ep_node);
-            return (u64)n;
+            ret_val = (u64)n;
+            goto ep_wait_done;
         }
     }
+ep_wait_done:
+    if (is_heap)
+    {
+        mfree_kern(kout);
+        mfree_kern(commits);
+    }
     vfs__rel_node(ep_node);
-    return 0;
+    return ret_val;
 }
 
 // end
