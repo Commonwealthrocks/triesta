@@ -1,5 +1,5 @@
 // fat32_write.inc
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 // locked fat32_lock__ ->
 static int fat32__write_fat_all__(struct fat32_fs_info *fs, u32 fat_sec_off, const u8 *fat_buf)
 {
@@ -1254,6 +1254,17 @@ static int fat32__vfs_statvfs(struct vfs_mount *mount, u64 *out_bsize, u64 *out_
     spin_unlock_irqrestore(&fs->lock_, lflags);
     return 0;
 }
+static int fat32__vfs_canon_path(struct vfs_mount *mount, const char *path, char *out_buf, int out_cap)
+{
+    if (!mount || !mount->fs_data_ || !path || !out_buf)
+        return -err_inval;
+    struct fat32_fs_info *fs = (struct fat32_fs_info *)mount->fs_data_;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&fs->lock_, &lflags);
+    int res = fat32__canon_path__(fs, path, out_buf, out_cap);
+    spin_unlock_irqrestore(&fs->lock_, lflags);
+    return res;
+}
 struct vfs_fs_ops fat32_fs_ops__ =
 {
     .name_ = "fat32",
@@ -1265,7 +1276,8 @@ struct vfs_fs_ops fat32_fs_ops__ =
     .unlink_ = fat32__vfs_unlink,
     .rename_ = fat32__vfs_rename,
     .stat_ = fat32__vfs_stat,
-    .statvfs_ = fat32__vfs_statvfs
+    .statvfs_ = fat32__vfs_statvfs,
+    .canon_path_ = fat32__vfs_canon_path
 };
 
 // end
