@@ -1,5 +1,5 @@
 // stdio.h
-// last updated: 29/11/2026
+// last updated: 09/12/2026
 #pragma once
 #define _STDIO_H 1
 #define __DEFINED_FILE 1
@@ -93,6 +93,13 @@ extern "C"
     int vscanf(const char *format, va_list args);
     FILE *popen(const char *command, const char *type);
     int pclose(FILE *stream);
+    void flockfile(FILE *stream);
+    int ftrylockfile(FILE *stream);
+    void funlockfile(FILE *stream);
+    int getc_unlocked(FILE *stream);
+    int getchar_unlocked(void);
+    int putc_unlocked(int c, FILE *stream);
+    int putchar_unlocked(int c);
 #ifdef __cplusplus
 }
 #endif
