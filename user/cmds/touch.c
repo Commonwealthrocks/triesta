@@ -1,5 +1,5 @@
 // touch.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -38,7 +38,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (!end_opts && (strcmp(arg, "/c") == 0 || strcmp(arg, "/no-create") == 0 || strcmp(arg, "--no-create") == 0))
+        if (!end_opts && (cmd__match_slash_ci(arg, "c") || cmd__match_slash_ci(arg, "no-create") || strcmp(arg, "--no-create") == 0))
         {
             is_no_create = true;
             continue;
