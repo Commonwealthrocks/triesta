@@ -1,5 +1,5 @@
 // keyboard.h
-// last updated: 07/12/2026
+// last updated: 15/12/2026
 #pragma once
 #include "types.h"
 struct kbd_info
@@ -15,6 +15,7 @@ struct kbd_info
 void kbd__init(void);
 void kbd__irq(void);
 void kbd__handle_hid_boot(const u8 report[8]);
+void kbd__hid_emit_key(u8 code, u8 mod, bool is_caps, bool is_numlock);
 char kbd__fetch_char(void);
 char kbd__fetch_char_block(void);
 int kbd__fetch_char_block_ex(char *out_c);
