@@ -1,5 +1,5 @@
 // line_editor.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "shell.h"
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -9,6 +9,7 @@ static int cpr_probe_state__ = 0;
 static char probe_pushback__[512];
 static int probe_pb_head__ = 0;
 static int probe_pb_tail__ = 0;
+static int raw_ungetc__ = -1;
 void shell__restore_termios(void)
 {
     if (isatty(1))
@@ -154,15 +155,21 @@ int shell__has_cpr_terminal(void)
 }
 static int editor__read_raw_byte(void)
 {
+    if (raw_ungetc__ >= 0)
+    {
+        int ch = raw_ungetc__;
+        raw_ungetc__ = -1;
+        return ch;
+    }
     if (probe_pb_head__ < probe_pb_tail__)
         return (u8)probe_pushback__[probe_pb_head__++];
     probe_pb_head__ = 0;
     probe_pb_tail__ = 0;
-    int r = read(0, probe_pushback__, sizeof(probe_pushback__));
+    u8 ch = 0;
+    int r = read(0, &ch, 1);
     if (r <= 0)
         return -1;
-    probe_pb_tail__ = r;
-    return (u8)probe_pushback__[probe_pb_head__++];
+    return (int)ch;
 }
 static char kill_buf__[2048];
 static int editor__append_fmt(char *out, int n, usize cap, const char *fmt, int arg)
@@ -1058,12 +1065,29 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
                 int batch_start = len;
                 out_buf[len++] = c;
                 cursor++;
-                while (len < max_len - 1 && probe_pb_head__ < probe_pb_tail__)
+                while (len < max_len - 1 && raw_ungetc__ < 0)
                 {
-                    u8 nc = (u8)probe_pushback__[probe_pb_head__];
-                    if (nc < 32 || nc > 126)
+                    if (probe_pb_head__ < probe_pb_tail__)
+                    {
+                        u8 nc = (u8)probe_pushback__[probe_pb_head__];
+                        if (nc < 32 || nc > 126)
+                            break;
+                        probe_pb_head__++;
+                        out_buf[len++] = (char)nc;
+                        cursor++;
+                        continue;
+                    }
+                    struct pollfd bpfd = {0, POLLIN, 0};
+                    if (poll(&bpfd, 1, 0) <= 0 || !(bpfd.revents & POLLIN))
                         break;
-                    probe_pb_head__++;
+                    u8 nc = 0;
+                    if (read(0, &nc, 1) <= 0)
+                        break;
+                    if (nc < 32 || nc > 126)
+                    {
+                        raw_ungetc__ = (int)nc;
+                        break;
+                    }
                     out_buf[len++] = (char)nc;
                     cursor++;
                 }
