@@ -1,10 +1,8 @@
 // syscall.c
-// last updated: 20/11/2026
+// last updated: 20/12/2026
 #include <sys/syscall.h>
 #include <triesta_types.h>
 #include "tcb.h"
-#undef errno
-int errno = 0;
 int *__errno_location(void)
 {
     return &__libc_cur_tcb()->errno_val_;
