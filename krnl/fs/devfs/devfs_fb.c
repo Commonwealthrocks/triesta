@@ -1,6 +1,7 @@
 // devfs_fb.c
-// last updated: 01/12/2026
+// last updated: 13/12/2026
 #include "devfs_internal.h"
+#include "core/task.h"
 #include "posix/errno.h"
 #include "posix/termios.h"
 #include "dlib/string.h"
@@ -122,6 +123,8 @@ int devfs__fb_open(int flags, struct vfs_node **out_node)
     (void)flags;
     if (!out_node)
         return -err_inval;
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        return -err_acces;
     u64 phys = 0;
     u8 *va = 0;
     u32 w = 0;
