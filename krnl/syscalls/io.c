@@ -365,7 +365,7 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
         int res = vfs__write_node(node, kbuf, chunk);
         if (res < 0)
         {
-            if (res == -err_pipe && total == 0 && cur_task && cur_task->is_ring3_)
+            if (res == -err_pipe && total == 0 && !node->is_socket_ && cur_task && cur_task->is_ring3_)
                 task__send_sig(cur_task, SIGPIPE);
             ret_val = total > 0 ? (u64)total : (u64)res;
             goto write_done;
