@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -1211,15 +1211,26 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         if (cur_fds[i] && (cur_fd_flags[i] & FD_CLOEXEC))
             vfs__close(i);
     }
+    void (**cur_handlers)(int) = task__sig_handlers(cur_task);
+    void (**cur_restorers)(void) = task__sig_restorers(cur_task);
+    u32 *cur_masks = task__sig_action_masks(cur_task);
+    int *cur_aflags = task__sig_action_flags(cur_task);
     for (int s = 0; s < 32; s++)
     {
-        if (cur_task->sig_handlers_[s] != (void (*)(int))1)
+        if (cur_handlers[s] != (void (*)(int))1)
         {
-            cur_task->sig_handlers_[s] = 0;
-            cur_task->sig_restorers_[s] = 0;
+            cur_handlers[s] = 0;
+            cur_restorers[s] = 0;
+            cur_masks[s] = 0;
+            cur_aflags[s] = 0;
         }
     }
     cur_task->pending_signals_ = 0;
+    if (cur_task->vm_)
+    {
+        cur_task->vm_->shared_pending_signals_ = 0;
+        cur_task->vm_->group_exit_sig_ = 0;
+    }
     cur_task->sig_depth_ = 0;
     u64 *old_pml4 = (u64 *)cur_task->cr3_;
     cur_task->entry_ = (void (*)(void))entry;
