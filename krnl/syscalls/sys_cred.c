@@ -1,5 +1,5 @@
 // sys_cred.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -84,7 +84,7 @@ static int grp_uid_username(int target_uid, char *out_buf, int out_sz)
     vfs__rel_node(node);
     return is_found ? 0 : -err_noent;
 }
-static void apply_euid_name(struct task *task, int new_euid, const char *explicit_name)
+void cred__apply_euid_name(struct task *task, int new_euid, const char *explicit_name)
 {
     if (!task)
         return;
@@ -157,7 +157,7 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
             kname[0] = '\0';
         kname[31] = '\0';
     }
-    apply_euid_name(cur_task, new_uid, kname[0] ? kname : 0);
+    cred__apply_euid_name(cur_task, new_uid, kname[0] ? kname : 0);
     cur_task->uid_ = new_uid;
     cur_task->euid_ = new_uid;
     cur_task->suid_ = new_uid;
@@ -246,7 +246,7 @@ u64 sys_setresuid_handler(u64 arg1, u64 arg2, u64 arg3)
         cur_task->uid_ = ruid;
     if (euid != -1)
     {
-        apply_euid_name(cur_task, euid, 0);
+        cred__apply_euid_name(cur_task, euid, 0);
         cur_task->euid_ = euid;
     }
     if (suid != -1)
