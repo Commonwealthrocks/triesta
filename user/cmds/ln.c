@@ -1,5 +1,5 @@
 // ln.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,9 +9,13 @@
 #include "cmd_common.h"
 static void print_usage(void)
 {
-    printf("Usage: ln [-sf] <target> [link_name]\n");
-    printf("  -s  create symbolic link instead of hard link\n");
-    printf("  -f  remove existing destination before linking\n");
+    static const char *const usage[] = {"ln [-sf] <target> [link_name]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-s", "create symbolic link instead of hard link"},
+        {"-f", "remove existing destination before linking"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"ln", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static const char *path_basename(const char *path)
 {
@@ -52,7 +56,7 @@ int main(int argc, char **argv)
                     is_force = true;
                 else
                 {
-                    fprintf(stderr, "ln: invalid option -- '%c'\n", a[j]);
+                    cmd__err("ln", "invalid option '-%c'", a[j]);
                     return 1;
                 }
             }
@@ -60,14 +64,14 @@ int main(int argc, char **argv)
         }
         if (npos >= 2)
         {
-            fprintf(stderr, "ln: too many arguments\n");
+            cmd__err("ln", "too many arguments");
             return 1;
         }
         pos[npos++] = a;
     }
     if (npos < 1)
     {
-        print_usage();
+        cmd__usage_err("ln", "missing target operand");
         return 1;
     }
     const char *target = pos[0];
@@ -75,7 +79,7 @@ int main(int argc, char **argv)
     const char *dest = (npos == 2) ? pos[1] : path_basename(target);
     if (!dest || dest[0] == '\0')
     {
-        fprintf(stderr, "ln: invalid destination\n");
+        cmd__err("ln", "invalid destination");
         return 1;
     }
     struct stat st;
@@ -84,7 +88,7 @@ int main(int argc, char **argv)
         const char *b = path_basename(target);
         if (!b || b[0] == '\0')
         {
-            fprintf(stderr, "ln: cannot derive link name from '%s'\n", target);
+            cmd__err("ln", "cannot derive link name from '%s'", target);
             return 1;
         }
         cmd__join_path(link_buf, sizeof(link_buf), dest, b);
@@ -95,14 +99,14 @@ int main(int argc, char **argv)
         struct stat lst;
         if (lstat(dest, &lst) == 0 && unlink(dest) != 0)
         {
-            fprintf(stderr, "ln: cannot remove '%s': %s\n", dest, strerror(errno));
+            cmd__err_errno("ln", errno, "cannot remove '%s'", dest);
             return 1;
         }
     }
     int res = is_symlink ? symlink(target, dest) : link(target, dest);
     if (res != 0)
     {
-        fprintf(stderr, "ln: failed to create %s link '%s': %s\n", is_symlink ? "symbolic" : "hard", dest, strerror(errno));
+        cmd__err_errno("ln", errno, "failed to create %s link '%s'", is_symlink ? "symbolic" : "hard", dest);
         return 1;
     }
     return 0;
