@@ -1,5 +1,5 @@
 // task.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -329,11 +329,13 @@ void task_vm__release(struct task *t)
     if (vm)
     {
         t->vm_ = 0;
-        if (t->is_ring3_ && vm->cr3_ && vmm__fetch_pml4() == (u64 *)vm->cr3_)
+        if (t == cur_task && t->is_ring3_ && vm->cr3_ && vmm__fetch_pml4() == (u64 *)vm->cr3_)
             vmm__set_pml4(kern_pml4__);
-        t->cr3_ = 0;
+        t->cr3_ = (u64)kern_pml4__;
         if (__sync_sub_and_fetch(&vm->refcount_, 1) <= 0)
         {
+            if (t->is_ring3_ && vm->cr3_ && vmm__fetch_pml4() == (u64 *)vm->cr3_)
+                vmm__set_pml4(kern_pml4__);
             if (t->is_ring3_ && vm->cr3_)
                 mmap__flush_vm_range(vm, (u64 *)vm->cr3_, 0, 0, true);
             else
@@ -820,7 +822,8 @@ static int send_sig_group_locked(int tgid, int signum, bool is_async, bool *out_
         {
             if (!rep || !curr->is_thread_)
                 rep = curr;
-            if ((signum == 9 || !(curr->blocked_signals_ & (1U << signum))) && (!unblocked || unblocked == cur_task))
+            if ((signum == 9 || !(curr->blocked_signals_ & (1U << signum))) &&
+                (!unblocked || unblocked == cur_task))
                 unblocked = curr;
         }
         curr = curr->global_next_;
@@ -979,6 +982,84 @@ bool task__pgrp_accepts_sig(int pgid, int signum)
     }
     spin_unlock_irqrestore(&global_task_lock__, flags);
     return is_accepted;
+}
+bool is_task_pgrp_settable(const struct task *caller, int pgid)
+{
+    if (pgid <= 1)
+        return false;
+    if (!caller || !caller->is_ring3_ || caller->euid_ == 0)
+        return true;
+    int c_sid = (caller->sid_ > 0) ? caller->sid_ : caller->pid_;
+    int c_euid = caller->euid_;
+    bool has_match = (pgid == caller->pgid_ || pgid == caller->pid_);
+    bool has_foreign_uid = false;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    if (task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr->state_ != _task_dead && curr->pid_ > 1 && curr->pgid_ == pgid)
+            {
+                if (curr->euid_ != c_euid && curr->uid_ != c_euid)
+                {
+                    has_foreign_uid = true;
+                    break;
+                }
+                int t_sid = (curr->sid_ > 0) ? curr->sid_ : curr->pid_;
+                if (t_sid == c_sid || curr->euid_ == c_euid)
+                    has_match = true;
+            }
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+    }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    return has_match && !has_foreign_uid;
+}
+bool is_task_pid_alive_unstopped(int pid)
+{
+    if (pid <= 0)
+        return false;
+    bool is_live = false;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    if (task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr->pid_ == pid)
+            {
+                is_live = (curr->state_ != _task_dead && !curr->is_stopped_);
+                break;
+            }
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+    }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    return is_live;
+}
+void task__restore_fg_pid(int prev_pid, const struct task *exclude)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    struct task *found = 0;
+    if (prev_pid > 0 && task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr != exclude && curr->pid_ == prev_pid && curr->state_ != _task_dead)
+            {
+                found = curr;
+                break;
+            }
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+    }
+    fg_task__ = found;
+    spin_unlock_irqrestore(&global_task_lock__, flags);
 }
 int task__send_sig_pid(int pid, int signum)
 {
