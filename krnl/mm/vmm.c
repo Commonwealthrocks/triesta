@@ -1,6 +1,7 @@
 // vmm.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "vmm.h"
+#include "heap.h"
 #include "page_cache.h"
 #include "pmm.h"
 #include "arch/smp.h"
@@ -520,15 +521,28 @@ void vmm__unmap_range(u64 *pml4, u64 addr, u64 num_pages)
         vmm__unmap_page(pml4, addr);
         return;
     }
+    u64 stack_free[256];
+    u64 *free_buf = stack_free;
+    u64 free_cap = 256ULL;
+    bool is_heap_buf = false;
+    if (num_pages > 256ULL && num_pages <= 65536ULL)
+    {
+        u64 *dyn = (u64 *)malloc_kern(num_pages * sizeof(u64));
+        if (dyn)
+        {
+            free_buf = dyn;
+            free_cap = num_pages;
+            is_heap_buf = true;
+        }
+    }
     u64 done = 0;
     while (done < num_pages)
     {
-        u64 free_list[64];
-        int free_cnt = 0;
+        u64 free_cnt = 0;
         bool was_present = false;
         u64 batch = num_pages - done;
-        if (batch > 64ULL)
-            batch = 64ULL;
+        if (batch > free_cap)
+            batch = free_cap;
         irq_flags_t flags;
         spin_lock_irqsave(&cow_lock__, &flags);
         for (u64 i = 0; i < batch; i++)
@@ -543,15 +557,17 @@ void vmm__unmap_range(u64 *pml4, u64 addr, u64 num_pages)
             if (old_pte & PAGE_PRESENT)
                 was_present = true;
             if (paddr && !(old_pte & PAGE_MMIO))
-                free_list[free_cnt++] = paddr;
+                free_buf[free_cnt++] = paddr;
         }
         spin_unlock_irqrestore(&cow_lock__, flags);
         if (was_present)
-            smp__tlb_shootdown((u64)pml4, 0);
-        for (int k = 0; k < free_cnt; k++)
-            pmm__mfree_page((void *)free_list[k]);
+            smp__tlb_shootdown_range((u64)pml4, addr + done * PAGE_SIZE, batch);
+        for (u64 k = 0; k < free_cnt; k++)
+            pmm__mfree_page((void *)free_buf[k]);
         done += batch;
     }
+    if (is_heap_buf)
+        mfree_kern(free_buf);
 }
 int vmm__mprotect_pages_opt(u64 *pml4, u64 addr, u64 num_pages, bool can_user, bool can_write, bool can_exec, bool can_unmapped)
 {
@@ -672,7 +688,7 @@ int vmm__mprotect_pages_opt(u64 *pml4, u64 addr, u64 num_pages, bool can_user, b
     }
     spin_unlock_irqrestore(&cow_lock__, flags);
     if (has_modified || df_cnt > 0)
-        smp__tlb_shootdown((u64)pml4, 0);
+        smp__tlb_shootdown_range((u64)pml4, addr, num_pages);
     for (int k = 0; k < df_cnt; k++)
         pmm__dec_ref(deferred_free[k]);
     return err;
@@ -724,7 +740,6 @@ void rm_pml4(u64 *pml4)
         pmm__mfree_page((void *)pdpt);
     }
     pmm__mfree_page((void *)pml4);
-    page_cache__reap_unused();
 }
 void vmm__init(void)
 {
