@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -144,6 +144,9 @@
 #define SYS_ACCEPT4 145
 #define SYS_SETITIMER 146
 #define SYS_GETITIMER 147
+#define SYS_PREAD 148
+#define SYS_PWRITE 149
+#define SYS_LCHOWN 150
 #define POSIX_CTRL_CHECK 1
 #define POSIX_CTRL_RELOAD 2
 #define POSIX_CTRL_STATUS 3
@@ -328,6 +331,14 @@ struct sys_accept4_args
     i32 flags_;
     void *addr_;
     u32 *addrlen_;
+};
+struct sys_pio_args
+{
+    i32 fd_;
+    u32 pad_;
+    void *buf_;
+    u64 count_;
+    i64 offset_;
 };
 extern bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write);
 static inline bool is_user_ptr_valid(const void *ptr, u64 len)
