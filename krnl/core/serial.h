@@ -1,5 +1,5 @@
 // serial.h
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #pragma once
 #include "types.h"
 #include "core/io.h"
@@ -27,9 +27,9 @@ static inline char serial__read_byte(void)
 // locked ->
 static inline void serial__putc_unlocked__(char c)
 {
-    int timeout = 100000;
+    int timeout = 2000000;
     while (((inb(0x3F8 + 5) & 0x20) == 0) && --timeout > 0)
-        ;
+        __asm__ __volatile__("pause");
     outb(0x3F8, (u8)c);
 }
 static inline void serial__putc(char c)
