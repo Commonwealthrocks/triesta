@@ -1,5 +1,5 @@
 // acpi.h
-// last updated: 17/11/2026
+// last updated: 14/12/2026
 #pragma once
 #include "types.h"
 #define MAX_CPUS 16
@@ -69,6 +69,15 @@ struct acpi_gas
     u8 access_size_;
     u64 addr_;
 } __attribute__((packed));
+struct acpi_hpet
+{
+    struct acpi_sdt_hdr hdr_;
+    u32 event_timer_block_id_;
+    struct acpi_gas base_addr_;
+    u8 hpet_number_;
+    u16 min_tick_;
+    u8 page_prot_;
+} __attribute__((packed));
 struct acpi_fadt
 {
     struct acpi_sdt_hdr hdr_;
@@ -116,6 +125,12 @@ struct acpi_fadt
     u8 fadt_minor_ver_;
     u64 x_firmware_ctrl_;
     u64 x_dsdt_addr_;
+    struct acpi_gas x_pm1a_evt_blk_;
+    struct acpi_gas x_pm1b_evt_blk_;
+    struct acpi_gas x_pm1a_cnt_blk_;
+    struct acpi_gas x_pm1b_cnt_blk_;
+    struct acpi_gas x_pm2_cnt_blk_;
+    struct acpi_gas x_pm_tmr_blk_;
 } __attribute__((packed));
 struct smp_cpu_info
 {
@@ -130,6 +145,8 @@ int acpi__fetch_cpu_cnt(void);
 struct smp_cpu_info *acpi__fetch_cpu(int idx);
 u64 acpi__fetch_lapic_addr(void);
 u64 acpi__fetch_ioapic_addr(void);
+u64 acpi__fetch_hpet_addr(void);
+bool acpi__fetch_pm_tmr(u16 *out_port, bool *out_is_32bit);
 u64 acpi__fetch_vmgenid_phys(void);
 bool acpi__shutdown(void);
 bool acpi__reboot(void);
