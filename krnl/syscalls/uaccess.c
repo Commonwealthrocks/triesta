@@ -1,5 +1,5 @@
 // uaccess.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -26,6 +26,11 @@ static int uaccess_copy_safe(void *dst, const void *src, u64 len)
     __asm__ __volatile__(
         "lea 1f(%%rip), %%rax\n\t"
         "movq %%rax, %3\n\t"
+        "movq %4, %%rcx\n\t"
+        "shrq $3, %%rcx\n\t"
+        "rep movsq\n\t"
+        "movq %4, %%rcx\n\t"
+        "andq $7, %%rcx\n\t"
         "rep movsb\n\t"
         "xorl %0, %0\n\t"
         "jmp 2f\n\t"
@@ -33,9 +38,9 @@ static int uaccess_copy_safe(void *dst, const void *src, u64 len)
         "movl $1, %0\n\t"
         "2:\n\t"
         "movq $0, %3\n\t"
-        : "=&r"(faulted), "+D"(dst), "+S"(src), "=m"(cur_task->uaccess_recover_rip_), "+c"(len)
-        :
-        : "rax", "memory", "cc");
+        : "=&r"(faulted), "+D"(dst), "+S"(src), "=m"(cur_task->uaccess_recover_rip_)
+        : "r"(len)
+        : "rax", "rcx", "memory", "cc");
     uaccess_end();
     return faulted ? -err_fault : 0;
 }
@@ -68,6 +73,38 @@ int uaccess__to_user(void *user_dst, const void *kern_src, u64 len)
     }
     u64 *pml4 = (u64 *)cur_task->cr3_;
     if (!pml4 || !is_user_mem_ok(pml4, (u64)user_dst, len, true))
+        return -err_fault;
+    return uaccess_copy_safe(user_dst, kern_src, len);
+}
+int uaccess__from_user_checked(void *out_kdst, const void *user_src, u64 len)
+{
+    if (len == 0)
+        return 0;
+    if (!out_kdst || !user_src)
+        return -err_fault;
+    if (!cur_task || !cur_task->is_ring3_)
+    {
+        memcpy(out_kdst, user_src, len);
+        return 0;
+    }
+    u64 addr = (u64)user_src;
+    if (addr < 0x400000000ULL || addr + len < addr || addr + len > 0x8000000000ULL)
+        return -err_fault;
+    return uaccess_copy_safe(out_kdst, user_src, len);
+}
+int uaccess__to_user_checked(void *user_dst, const void *kern_src, u64 len)
+{
+    if (len == 0)
+        return 0;
+    if (!user_dst || !kern_src)
+        return -err_fault;
+    if (!cur_task || !cur_task->is_ring3_)
+    {
+        memcpy(user_dst, kern_src, len);
+        return 0;
+    }
+    u64 addr = (u64)user_dst;
+    if (addr < 0x400000000ULL || addr + len < addr || addr + len > 0x8000000000ULL)
         return -err_fault;
     return uaccess_copy_safe(user_dst, kern_src, len);
 }
