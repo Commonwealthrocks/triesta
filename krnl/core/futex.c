@@ -1,5 +1,5 @@
 // futex.c
-// last updated: 30/11/2026
+// last updated: 09/12/2026
 #include "core/futex.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -136,15 +136,27 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
             sent_resched = true;
             smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
         }
+        irq_flags_t wf = irq_save();
         if ((cur_task->state_ == _task_waiting || cur_task->state_ == _task_sleeping) &&
             !__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE))
+        {
             __asm__ __volatile__("sti\n\thlt\n\tcli");
+            irq_restore(wf);
+        }
         else if (!__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE) && !has_timeout)
+        {
+            irq_restore(wf);
             break;
+        }
         else if (!__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE) && has_timeout && timer_ticks__ < deadline)
         {
             cur_task->state_ = _task_sleeping;
             sched__arm_sleep_tick(deadline);
+            irq_restore(wf);
+        }
+        else
+        {
+            irq_restore(wf);
         }
     }
     irq_flags_t end_flags;
