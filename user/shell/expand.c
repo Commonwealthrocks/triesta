@@ -1,5 +1,5 @@
 // expand.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -566,7 +566,7 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
         return;
     }
     int k = 0;
-    if (expr[0] == '?' || expr[0] == '$' || expr[0] == '#' || expr[0] == '@' || expr[0] == '*' || expr[0] == '-')
+    if (expr[0] == '?' || expr[0] == '$' || expr[0] == '!' || expr[0] == '#' || expr[0] == '@' || expr[0] == '*' || expr[0] == '-')
         k = 1;
     else if (expr[0] >= '0' && expr[0] <= '9')
     {
@@ -594,6 +594,15 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
     else if (strcmp(varname, "$") == 0)
     {
         snprintf(num_tmp, sizeof(num_tmp), "%d", shell_root_pid__ ? shell_root_pid__ : (int)getpid());
+        val = num_tmp;
+        is_special = true;
+    }
+    else if (strcmp(varname, "!") == 0)
+    {
+        if (shell_last_bg_pid__ > 0)
+            snprintf(num_tmp, sizeof(num_tmp), "%d", shell_last_bg_pid__);
+        else
+            num_tmp[0] = '\0';
         val = num_tmp;
         is_special = true;
     }
@@ -1025,8 +1034,7 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
                 out_buf[o++] = in[i++];
             continue;
         }
-        if (is_in_double && in[i] == '\\' &&
-            (in[i + 1] == '"' || in[i + 1] == '\\' || in[i + 1] == '$' || in[i + 1] == '`'))
+        if (is_in_double && in[i] == '\\' && (in[i + 1] == '"' || in[i + 1] == '\\' || in[i + 1] == '$' || in[i + 1] == '`'))
         {
             if (in[i + 1] == '$')
             {
@@ -1133,6 +1141,12 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
         else if (in[i] == '$' && in[i + 1] == '$')
         {
             expand__append_int(out_buf, &o, max_out, shell_root_pid__ ? shell_root_pid__ : (int)getpid());
+            i += 2;
+        }
+        else if (in[i] == '$' && in[i + 1] == '!')
+        {
+            if (shell_last_bg_pid__ > 0)
+                expand__append_int(out_buf, &o, max_out, shell_last_bg_pid__);
             i += 2;
         }
         else if (in[i] == '$' && in[i + 1] == '#')
@@ -1331,6 +1345,12 @@ void shell__expand_heredoc(const char *in, char *out_buf, int max_out)
         else if (in[i] == '$' && in[i + 1] == '$')
         {
             expand__append_int(out_buf, &o, max_out, shell_root_pid__ ? shell_root_pid__ : (int)getpid());
+            i += 2;
+        }
+        else if (in[i] == '$' && in[i + 1] == '!')
+        {
+            if (shell_last_bg_pid__ > 0)
+                expand__append_int(out_buf, &o, max_out, shell_last_bg_pid__);
             i += 2;
         }
         else if (in[i] == '$' && in[i + 1] == '#')
@@ -1541,6 +1561,12 @@ void shell__expand_word(const char *in, char *out_buf, int max_out)
         else if (in[i] == '$' && in[i + 1] == '$')
         {
             expand__append_int(out_buf, &o, max_out, shell_root_pid__ ? shell_root_pid__ : (int)getpid());
+            i += 2;
+        }
+        else if (in[i] == '$' && in[i + 1] == '!')
+        {
+            if (shell_last_bg_pid__ > 0)
+                expand__append_int(out_buf, &o, max_out, shell_last_bg_pid__);
             i += 2;
         }
         else if (in[i] == '$' && in[i + 1] == '#')
