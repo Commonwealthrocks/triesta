@@ -1,0 +1,15 @@
+NAME
+    stat - display file status, permissions, ownership, timestamps, and flags
+
+SYNOPSIS
+    stat [options] <file...>
+
+OPTIONS
+    -c, --format=FMT   Print formatted fields (%a octal, %A mode, %f flags,
+                       %u uid, %U user, %g gid, %G group, %s size, %n name)
+    -h, /?, --help     Show usage information
+
+EXAMPLES
+    stat test.c
+    stat C:\System\Commands\ls.elf
+
