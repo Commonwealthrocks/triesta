@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 02/12/2026
+// last updated: 06/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -656,7 +656,19 @@ static int dev__open_node(struct vfs_mount *mount, const char *path, int flags, 
     while (name[0] == '/')
         name++;
     if (name[0] == '\0' || devfs__strcasecmp(name, "pts") == 0)
-        return -err_isdir;
+    {
+        if (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND))
+            return -err_isdir;
+        struct vfs_node *dnode = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+        if (!dnode)
+            return -err_nomem;
+        memset(dnode, 0, sizeof(*dnode));
+        strncpy(dnode->name_, name[0] ? name : "/", sizeof(dnode->name_) - 1);
+        dnode->mode_ = 0040555U;
+        dnode->refcount_ = 1;
+        *out_node = dnode;
+        return 0;
+    }
     if (devfs__strcasecmp(name, "ptmx") == 0)
         return pty__alloc_ptmx(out_node);
     if (devfs__strcasecmp(name, "fb0") == 0)
