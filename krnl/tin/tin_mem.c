@@ -61,6 +61,21 @@ static void tin_shm__destroy(struct tin_kobj *obj)
 static const struct tin_kobj_ops tin_shm_ops__ = {
     .destroy_ = tin_shm__destroy,
     .is_ready_ = 0};
+static bool shm__try_inc_write_cnt(struct tin_shm_obj *shm)
+{
+    if (!shm)
+        return false;
+    irq_flags_t f;
+    spin_lock_irqsave(&shm->lock__, &f);
+    if (shm->sealed_)
+    {
+        spin_unlock_irqrestore(&shm->lock__, f);
+        return false;
+    }
+    shm->write_map_cnt_++;
+    spin_unlock_irqrestore(&shm->lock__, f);
+    return true;
+}
 static void shm__adj_write_cnt(struct tin_shm_obj *shm, int delta)
 {
     if (!shm)
@@ -434,21 +449,13 @@ u64 sys_tin__mem_map(u64 arg1, u64 arg2, u64 arg3)
         return (u64)rc;
     }
     bool writable = (req.prot_ & TIN_ABI_PROT_WRITE) != 0;
-    if (shm && writable)
+    if (shm && writable && !shm__try_inc_write_cnt(shm))
     {
-        irq_flags_t sf;
-        spin_lock_irqsave(&shm->lock__, &sf);
-        if (shm->sealed_)
-        {
-            spin_unlock_irqrestore(&shm->lock__, sf);
-            mmap__remove_vma_locked(vm, vaddr, aligned_len);
-            spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
-            mfree_kern(reg);
-            tin_kobj__unref(&shm->base_);
-            return (u64)-err_perm;
-        }
-        shm->write_map_cnt_++;
-        spin_unlock_irqrestore(&shm->lock__, sf);
+        mmap__remove_vma_locked(vm, vaddr, aligned_len);
+        spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
+        mfree_kern(reg);
+        tin_kobj__unref(&shm->base_);
+        return (u64)-err_perm;
     }
     u64 vmm_flags = PAGE_USER | (is_shm ? PAGE_SHARED : 0ULL);
     if (writable)
@@ -507,12 +514,11 @@ u64 sys_tin__mem_map(u64 arg1, u64 arg2, u64 arg3)
     void *mapped_ptr = (void *)vaddr;
     if (uaccess__to_user(req.out_addr_, &mapped_ptr, sizeof(mapped_ptr)) != 0)
     {
+        vmm__unmap_range((u64 *)vm->cr3_, vaddr, num_pages);
         spin_lock_irqsave(&vm->vm_lock__, &vm_flags);
         tin_mem__on_munmap(vm, vaddr, aligned_len);
         mmap__remove_vma_locked(vm, vaddr, aligned_len);
         spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
-        for (u64 i = 0; i < num_pages; i++)
-            vmm__unmap_page((u64 *)vm->cr3_, vaddr + i * 4096ULL);
         return (u64)-err_fault;
     }
     return 0;
@@ -534,13 +540,13 @@ u64 sys_tin__mem_unmap(u64 arg1, u64 arg2, u64 arg3)
     irq_flags_t vm_flags;
     spin_lock_irqsave(&vm->vm_lock__, &vm_flags);
     int um_res = tin_mem__on_munmap(vm, addr, aligned_len);
-    if (um_res == 0)
-        mmap__remove_vma_locked(vm, addr, aligned_len);
     spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
     if (um_res != 0)
         return (u64)um_res;
-    for (u64 i = 0; i < num_pages; i++)
-        vmm__unmap_page((u64 *)vm->cr3_, addr + i * 4096ULL);
+    vmm__unmap_range((u64 *)vm->cr3_, addr, num_pages);
+    spin_lock_irqsave(&vm->vm_lock__, &vm_flags);
+    mmap__remove_vma_locked(vm, addr, aligned_len);
+    spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
     return 0;
 }
 u64 sys_tin__mem_protect(u64 arg1, u64 arg2, u64 arg3)
@@ -579,23 +585,30 @@ u64 sys_tin__mem_protect(u64 arg1, u64 arg2, u64 arg3)
         spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
         return (u64)rc;
     }
-    rc = split_region_for_range(vm, reg, start, end);
-    if (rc != 0)
-    {
-        spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
-        return (u64)rc;
-    }
     bool allow_u = (prot & (TIN_ABI_PROT_READ | TIN_ABI_PROT_WRITE | TIN_ABI_PROT_EXEC)) != 0;
     bool allow_w = (prot & TIN_ABI_PROT_WRITE) != 0;
     bool allow_x = (prot & TIN_ABI_PROT_EXEC) != 0;
-    if (reg->shm_)
+    bool has_inc_w = false;
+    bool had_w = (reg->prot_ & TIN_ABI_PROT_WRITE) != 0;
+    if (reg->shm_ && !had_w && allow_w)
     {
-        bool had_w = (reg->prot_ & TIN_ABI_PROT_WRITE) != 0;
-        if (!had_w && allow_w)
-            shm__adj_write_cnt(reg->shm_, 1);
-        else if (had_w && !allow_w)
-            shm__adj_write_cnt(reg->shm_, -1);
+        if (!shm__try_inc_write_cnt(reg->shm_))
+        {
+            spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
+            return (u64)-err_perm;
+        }
+        has_inc_w = true;
     }
+    rc = split_region_for_range(vm, reg, start, end);
+    if (rc != 0)
+    {
+        if (has_inc_w)
+            shm__adj_write_cnt(reg->shm_, -1);
+        spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
+        return (u64)rc;
+    }
+    if (reg->shm_ && had_w && !allow_w)
+        shm__adj_write_cnt(reg->shm_, -1);
     u32 prev_prot = reg->prot_;
     reg->prot_ = prot;
     if (allow_x)
