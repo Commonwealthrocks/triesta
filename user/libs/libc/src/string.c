@@ -1,5 +1,5 @@
 // string.c
-// last updated: 17/11/2026
+// last updated: 28/11/2026
 #include <string.h>
 #include <triesta_types.h>
 extern void *malloc(unsigned long size);
@@ -8,7 +8,9 @@ void *memcpy(void *dest, const void *src, size_t n)
     void *d = dest;
     usize qwords = n / 8;
     usize rem = n % 8;
-    __asm__ __volatile__( "rep movsq\n\t" "mov %[rem], %%rcx\n\t" "rep movsb" : "+D"(dest), "+S"(src), "+c"(qwords) : [rem] "r"(rem) : "memory" );
+    __asm__ __volatile__("rep movsq\n\t"
+                         "mov %[rem], %%rcx\n\t"
+                         "rep movsb" : "+D"(dest), "+S"(src), "+c"(qwords) : [rem] "r"(rem) : "memory");
     return d;
 }
 void *memmove(void *dest, const void *src, size_t n)
@@ -38,7 +40,9 @@ void *memset(void *s, int c, size_t n)
     val8 |= val8 << 32;
     usize qwords = n / 8;
     usize rem = n % 8;
-    __asm__ __volatile__( "rep stosq\n\t" "mov %[rem], %%rcx\n\t" "rep stosb" : "+D"(p), "+c"(qwords) : "a"(val8), [rem] "r"(rem) : "memory" );
+    __asm__ __volatile__("rep stosq\n\t"
+                         "mov %[rem], %%rcx\n\t"
+                         "rep stosb" : "+D"(p), "+c"(qwords) : "a"(val8), [rem] "r"(rem) : "memory");
     return s;
 }
 void explicit_bzero(void *s, size_t n)
@@ -208,94 +212,94 @@ char *strerror(int errnum)
 {
     switch (errnum)
     {
-        case 0:
-            return "Success";
-        case 1:
-            return "Operation not permitted";
-        case 2:
-            return "No such file or directory";
-        case 3:
-            return "No such process";
-        case 4:
-            return "Interrupted system call";
-        case 5:
-            return "I/O error";
-        case 6:
-            return "No such device or address";
-        case 7:
-            return "Argument list too long";
-        case 8:
-            return "Exec format error";
-        case 9:
-            return "Bad file descriptor";
-        case 10:
-            return "No child processes";
-        case 11:
-            return "Resource temporarily unavailable";
-        case 12:
-            return "Out of memory";
-        case 13:
-            return "Permission denied";
-        case 14:
-            return "Bad address";
-        case 16:
-            return "Device or resource busy";
-        case 17:
-            return "File exists";
-        case 18:
-            return "Cross-device link";
-        case 19:
-            return "No such device";
-        case 20:
-            return "Not a directory";
-        case 21:
-            return "Is a directory";
-        case 22:
-            return "Invalid argument";
-        case 23:
-            return "File table overflow";
-        case 24:
-            return "Too many open files";
-        case 25:
-            return "Not a typewriter";
-        case 27:
-            return "File too large";
-        case 28:
-            return "No space left on device";
-        case 29:
-            return "Illegal seek";
-        case 30:
-            return "Read-only file system";
-        case 31:
-            return "Too many links";
-        case 32:
-            return "Broken pipe";
-        case 33:
-            return "Math argument out of domain";
-        case 34:
-            return "Result too large";
-        case 36:
-            return "File name too long";
-        case 37:
-            return "No locks available";
-        case 38:
-            return "Function not implemented";
-        case 39:
-            return "Directory not empty";
-        case 40:
-            return "Too many levels of symbolic links";
-        case 75:
-            return "Value too large for defined data type";
-        case 95:
-            return "Operation not supported";
-        case 110:
-            return "Connection timed out";
-        case 111:
-            return "Connection refused";
-        case 115:
-            return "Operation now in progress";
-        default:
-            return "Unknown error";
+    case 0:
+        return "Success";
+    case 1:
+        return "Operation not permitted";
+    case 2:
+        return "No such file or directory";
+    case 3:
+        return "No such process";
+    case 4:
+        return "Interrupted system call";
+    case 5:
+        return "I/O error";
+    case 6:
+        return "No such device or address";
+    case 7:
+        return "Argument list too long";
+    case 8:
+        return "Exec format error";
+    case 9:
+        return "Bad file descriptor";
+    case 10:
+        return "No child processes";
+    case 11:
+        return "Resource temporarily unavailable";
+    case 12:
+        return "Out of memory";
+    case 13:
+        return "Permission denied";
+    case 14:
+        return "Bad address";
+    case 16:
+        return "Device or resource busy";
+    case 17:
+        return "File exists";
+    case 18:
+        return "Cross-device link";
+    case 19:
+        return "No such device";
+    case 20:
+        return "Not a directory";
+    case 21:
+        return "Is a directory";
+    case 22:
+        return "Invalid argument";
+    case 23:
+        return "File table overflow";
+    case 24:
+        return "Too many open files";
+    case 25:
+        return "Not a typewriter";
+    case 27:
+        return "File too large";
+    case 28:
+        return "No space left on device";
+    case 29:
+        return "Illegal seek";
+    case 30:
+        return "Read-only file system";
+    case 31:
+        return "Too many links";
+    case 32:
+        return "Broken pipe";
+    case 33:
+        return "Math argument out of domain";
+    case 34:
+        return "Result too large";
+    case 36:
+        return "File name too long";
+    case 37:
+        return "No locks available";
+    case 38:
+        return "Function not implemented";
+    case 39:
+        return "Directory not empty";
+    case 40:
+        return "Too many levels of symbolic links";
+    case 75:
+        return "Value too large for defined data type";
+    case 95:
+        return "Operation not supported";
+    case 110:
+        return "Connection timed out";
+    case 111:
+        return "Connection refused";
+    case 115:
+        return "Operation now in progress";
+    default:
+        return "Unknown error";
     }
 }
 int strerror_r(int errnum, char *buf, size_t buflen)
@@ -451,6 +455,13 @@ char *strtok(char *str, const char *delim)
 {
     static char *save__ = NULL;
     return strtok_r(str, delim, &save__);
+}
+size_t strnlen(const char *s, size_t maxlen)
+{
+    size_t n = 0;
+    while (n < maxlen && s[n])
+        n++;
+    return n;
 }
 
 // end
