@@ -1,5 +1,5 @@
 // spawn.h
-// last updated: 28/11/2026
+// last updated: 26/12/2026
 #pragma once
 #include <signal.h>
 #include <sys/types.h>
@@ -8,7 +8,6 @@
 #define POSIX_SPAWN_SETSIGDEF 0x04
 #define POSIX_SPAWN_SETSIGMASK 0x08
 #define POSIX_SPAWN_SETSID 0x80
-#define POSIX_SPAWN_MAX_ACTIONS 64
 struct __spawn_action
 {
     int type_;
@@ -16,7 +15,7 @@ struct __spawn_action
     int newfd_;
     int oflag_;
     mode_t mode_;
-    char path_[256];
+    char *path_;
 };
 typedef struct
 {
@@ -28,7 +27,8 @@ typedef struct
 typedef struct
 {
     int count_;
-    struct __spawn_action acts_[POSIX_SPAWN_MAX_ACTIONS];
+    int cap_;
+    struct __spawn_action *acts_;
 } posix_spawn_file_actions_t;
 #ifdef __cplusplus
 extern "C"
