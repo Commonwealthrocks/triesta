@@ -1,5 +1,5 @@
 // elf.h
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #pragma once
 #include "types.h"
 #define EI_NIDENT 16
@@ -127,8 +127,20 @@ struct elf64_sym
 } __attribute__((packed));
 struct task;
 struct vfs_node;
+struct elf_spawn_cred
+{
+    bool set_cred_;
+    u32 uid_;
+    u32 gid_;
+    bool new_pgroup_;
+    bool set_root_;
+    char root_dir_[256];
+    bool set_cwd_;
+    char cwd_[256];
+};
 struct task *elf__load_exec(const char *path, const char *args);
 int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int argc, char *const argv[], int envc, char *const envp[], u32 profile_mask, struct task **out_task);
+int elf__load_exec_from_node_ex(struct vfs_node *exe_node, const char *label, int argc, char *const argv[], int envc, char *const envp[], u32 profile_mask, const struct elf_spawn_cred *cred, struct task **out_task);
 int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, char *const envp[], const char *flat_cmdline);
 void elf__exec_cache_inval_path(const char *path);
 
