@@ -1,0 +1,462 @@
+// vmm.c
+// last updated: 17/11/2026
+#include "vmm.h"
+#include "pmm.h"
+#include "arch/smp.h"
+#include "core/serial.h"
+#include "core/task.h"
+#include "drivers/terminal.h"
+#include "dlib/string.h"
+u64 *kern_pml4__ = 0;
+int kern_pdpt_cnt__ = 4;
+static smp_spinlock_t cow_lock__ = SMP_SPINLOCK_INIT;
+u64 *vmm__fetch_pml4(void)
+{
+    u64 cr3;
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
+    return (u64 *)(cr3 & ~0xFFFULL);
+}
+void vmm__set_pml4(u64 *pml4)
+{
+    __asm__ __volatile__("mov %0, %%cr3" : : "r"((u64)pml4));
+}
+u64 *mk_pml4(void)
+{
+    u64 *new_pml4 = (u64 *)pmm__malloc_page();
+    if (!new_pml4)
+        return 0;
+    memset(new_pml4, 0, PAGE_SIZE);
+    u64 *base_pml4 = kern_pml4__ ? kern_pml4__ : vmm__fetch_pml4();
+    if (base_pml4 && (base_pml4[0] & PAGE_PRESENT))
+    {
+        u64 *old_pdpt = (u64 *)(base_pml4[0] & ~0xFFFULL);
+        u64 *new_pdpt = (u64 *)pmm__malloc_page();
+        if (!new_pdpt)
+        {
+            pmm__mfree_page(new_pml4);
+            return 0;
+        }
+        memset(new_pdpt, 0, PAGE_SIZE);
+        for (int i = 0; i < kern_pdpt_cnt__; i++)
+            new_pdpt[i] = old_pdpt[i];
+        new_pml4[0] = ((u64)new_pdpt & ~0xFFFULL) | (base_pml4[0] & 0xFFFULL) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    }
+    return new_pml4;
+}
+u64 *vmm__fetch_pte(u64 *pml4, u64 vaddr)
+{
+    if (!pml4)
+        return 0;
+    u64 pml4_idx = (vaddr >> 39) & 0x1FF;
+    u64 pdpt_idx = (vaddr >> 30) & 0x1FF;
+    u64 pd_idx = (vaddr >> 21) & 0x1FF;
+    u64 pt_idx = (vaddr >> 12) & 0x1FF;
+    if (!(pml4[pml4_idx] & PAGE_PRESENT))
+        return 0;
+    u64 *pdpt = (u64 *)(pml4[pml4_idx] & PTE_ADDR_MASK);
+    if (!(pdpt[pdpt_idx] & PAGE_PRESENT))
+        return 0;
+    u64 *pd = (u64 *)(pdpt[pdpt_idx] & PTE_ADDR_MASK);
+    if (!(pd[pd_idx] & PAGE_PRESENT))
+        return 0;
+    if (pd[pd_idx] & (1ULL << 7))
+        return 0;
+    u64 *pt = (u64 *)(pd[pd_idx] & PTE_ADDR_MASK);
+    if (!(pt[pt_idx] & PAGE_PRESENT))
+        return 0;
+    return &pt[pt_idx];
+}
+u64 *mk_pml4_cow(u64 *parent_pml4)
+{
+    if (!parent_pml4)
+        return 0;
+    u64 *new_pml4 = (u64 *)pmm__malloc_page();
+    if (!new_pml4)
+        return 0;
+    memset(new_pml4, 0, PAGE_SIZE);
+    for (int i = 0; i < 512; i++)
+    {
+        if (!(parent_pml4[i] & PAGE_PRESENT))
+            continue;
+        u64 *old_pdpt = (u64 *)(parent_pml4[i] & PTE_ADDR_MASK);
+        u64 *new_pdpt = (u64 *)pmm__malloc_page();
+        if (!new_pdpt)
+        {
+            rm_pml4(new_pml4);
+            return 0;
+        }
+        memset(new_pdpt, 0, PAGE_SIZE);
+        int start_j = 0;
+        if (i == 0)
+        {
+            for (int j = 0; j < kern_pdpt_cnt__; j++)
+                new_pdpt[j] = old_pdpt[j];
+            start_j = kern_pdpt_cnt__;
+        }
+        for (int j = start_j; j < 512; j++)
+        {
+            if (!(old_pdpt[j] & PAGE_PRESENT))
+                continue;
+            u64 *old_pd = (u64 *)(old_pdpt[j] & PTE_ADDR_MASK);
+            u64 *new_pd = (u64 *)pmm__malloc_page();
+            if (!new_pd)
+            {
+                rm_pml4(new_pml4);
+                return 0;
+            }
+            memset(new_pd, 0, PAGE_SIZE);
+            for (int k = 0; k < 512; k++)
+            {
+                if (!(old_pd[k] & PAGE_PRESENT))
+                    continue;
+                if (old_pd[k] & (1ULL << 7))
+                {
+                    new_pd[k] = old_pd[k];
+                    continue;
+                }
+                u64 *old_pt = (u64 *)(old_pd[k] & PTE_ADDR_MASK);
+                u64 *new_pt = (u64 *)pmm__malloc_page();
+                if (!new_pt)
+                {
+                    rm_pml4(new_pml4);
+                    return 0;
+                }
+                memset(new_pt, 0, PAGE_SIZE);
+                for (int l = 0; l < 512; l++)
+                {
+                    if (!(old_pt[l] & PAGE_PRESENT))
+                        continue;
+                    u64 pte = old_pt[l];
+                    u64 paddr = pte & PTE_ADDR_MASK;
+                    if (pte & PAGE_MMIO)
+                    {
+                        new_pt[l] = pte;
+                    }
+                    else if (pte & PAGE_SHARED)
+                    {
+                        new_pt[l] = pte;
+                        pmm__inc_ref(paddr);
+                    }
+                    else if (pte & PAGE_USER)
+                    {
+                        if (pte & PAGE_WRITE)
+                        {
+                            pte &= ~PAGE_WRITE;
+                            pte |= PAGE_COW;
+                            old_pt[l] = pte;
+                        }
+                        new_pt[l] = pte;
+                        pmm__inc_ref(paddr);
+                    }
+                    else
+                    {
+                        new_pt[l] = pte;
+                    }
+                }
+                new_pd[k] = ((u64)new_pt & PTE_ADDR_MASK) | (old_pd[k] & ~PTE_ADDR_MASK);
+            }
+            new_pdpt[j] = ((u64)new_pd & PTE_ADDR_MASK) | (old_pdpt[j] & ~PTE_ADDR_MASK);
+        }
+        new_pml4[i] = ((u64)new_pdpt & PTE_ADDR_MASK) | (parent_pml4[i] & ~PTE_ADDR_MASK);
+    }
+    u64 cr3;
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
+    if ((cr3 & PTE_ADDR_MASK) == ((u64)parent_pml4 & PTE_ADDR_MASK))
+        __asm__ __volatile__("mov %0, %%cr3" : : "r"(cr3));
+    smp__tlb_shootdown((u64)parent_pml4, 0);
+    return new_pml4;
+}
+bool vmm__handle_cow(u64 *pml4, u64 fault_addr)
+{
+    if (!pml4)
+        return false;
+    u64 page_addr = fault_addr & ~0xFFFULL;
+    irq_flags_t flags;
+    spin_lock_irqsave(&cow_lock__, &flags);
+    u64 *pte_ptr = vmm__fetch_pte(pml4, page_addr);
+    if (!pte_ptr)
+    {
+        spin_unlock_irqrestore(&cow_lock__, flags);
+        return false;
+    }
+    u64 pte = *pte_ptr;
+    if (!(pte & PAGE_PRESENT) || !(pte & PAGE_COW))
+    {
+        spin_unlock_irqrestore(&cow_lock__, flags);
+        return (pte & PAGE_PRESENT) && (pte & PAGE_WRITE);
+    }
+    u64 old_paddr = pte & PTE_ADDR_MASK;
+    if (pmm__fetch_ref(old_paddr) > 1)
+    {
+        void *new_page = pmm__malloc_page();
+        if (!new_page)
+        {
+            spin_unlock_irqrestore(&cow_lock__, flags);
+            return false;
+        }
+        memcpy(new_page, (void *)old_paddr, PAGE_SIZE);
+        pmm__dec_ref(old_paddr);
+        u64 new_pte = ((u64)new_page & PTE_ADDR_MASK) | (pte & ~PTE_ADDR_MASK);
+        new_pte &= ~PAGE_COW;
+        new_pte |= PAGE_WRITE;
+        *pte_ptr = new_pte;
+    }
+    else
+    {
+        pte &= ~PAGE_COW;
+        pte |= PAGE_WRITE;
+        *pte_ptr = pte;
+    }
+    spin_unlock_irqrestore(&cow_lock__, flags);
+    smp__tlb_shootdown((u64)pml4, page_addr);
+    return true;
+}
+bool vmm__map_page(u64 *pml4, u64 vaddr, u64 paddr, u64 flags)
+{
+    u64 pml4_idx = (vaddr >> 39) & 0x1FF;
+    u64 pdpt_idx = (vaddr >> 30) & 0x1FF;
+    u64 pd_idx = (vaddr >> 21) & 0x1FF;
+    u64 pt_idx = (vaddr >> 12) & 0x1FF;
+    if (!(pml4[pml4_idx] & PAGE_PRESENT))
+    {
+        u64 *pdpt = (u64 *)pmm__malloc_page();
+        if (!pdpt)
+            return false;
+        memset(pdpt, 0, PAGE_SIZE);
+        pml4[pml4_idx] = ((u64)pdpt & ~0xFFFULL) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    }
+    else
+    {
+        if (flags & PAGE_USER)
+            pml4[pml4_idx] |= PAGE_USER;
+        if (flags & PAGE_WRITE)
+            pml4[pml4_idx] |= PAGE_WRITE;
+    }
+    u64 *pdpt = (u64 *)(pml4[pml4_idx] & PTE_ADDR_MASK);
+    if (!(pdpt[pdpt_idx] & PAGE_PRESENT))
+    {
+        u64 *pd = (u64 *)pmm__malloc_page();
+        if (!pd)
+            return false;
+        memset(pd, 0, PAGE_SIZE);
+        pdpt[pdpt_idx] = ((u64)pd & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    }
+    else
+    {
+        if (flags & PAGE_USER)
+            pdpt[pdpt_idx] |= PAGE_USER;
+        if (flags & PAGE_WRITE)
+            pdpt[pdpt_idx] |= PAGE_WRITE;
+    }
+    u64 *pd = (u64 *)(pdpt[pdpt_idx] & PTE_ADDR_MASK);
+    if (pd[pd_idx] & (1ULL << 7))
+        return false;
+    if (!(pd[pd_idx] & PAGE_PRESENT))
+    {
+        u64 *pt = (u64 *)pmm__malloc_page();
+        if (!pt)
+            return false;
+        memset(pt, 0, PAGE_SIZE);
+        pd[pd_idx] = ((u64)pt & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    }
+    else
+    {
+        if (flags & PAGE_USER)
+            pd[pd_idx] |= PAGE_USER;
+        if (flags & PAGE_WRITE)
+            pd[pd_idx] |= PAGE_WRITE;
+    }
+    u64 *pt = (u64 *)(pd[pd_idx] & PTE_ADDR_MASK);
+    pt[pt_idx] = (paddr & PTE_ADDR_MASK) | flags | PAGE_PRESENT;
+    __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
+    return true;
+}
+bool vmm__unmap_page(u64 *pml4, u64 vaddr)
+{
+    u64 pml4_idx = (vaddr >> 39) & 0x1FF;
+    u64 pdpt_idx = (vaddr >> 30) & 0x1FF;
+    u64 pd_idx = (vaddr >> 21) & 0x1FF;
+    u64 pt_idx = (vaddr >> 12) & 0x1FF;
+    if (!(pml4[pml4_idx] & PAGE_PRESENT))
+        return false;
+    u64 *pdpt = (u64 *)(pml4[pml4_idx] & PTE_ADDR_MASK);
+    if (!(pdpt[pdpt_idx] & PAGE_PRESENT))
+        return false;
+    u64 *pd = (u64 *)(pdpt[pdpt_idx] & PTE_ADDR_MASK);
+    if (pd[pd_idx] & (1ULL << 7))
+        return false;
+    if (!(pd[pd_idx] & PAGE_PRESENT))
+        return false;
+    u64 *pt = (u64 *)(pd[pd_idx] & PTE_ADDR_MASK);
+    if (!(pt[pt_idx] & PAGE_PRESENT))
+        return false;
+    u64 old_pte = pt[pt_idx];
+    u64 paddr = old_pte & PTE_ADDR_MASK;
+    pt[pt_idx] = 0;
+    smp__tlb_shootdown((u64)pml4, vaddr);
+    if (paddr && !(old_pte & PAGE_MMIO))
+        pmm__mfree_page((void *)paddr);
+    return true;
+}
+void rm_pml4(u64 *pml4)
+{
+    if (!pml4 || pml4 == kern_pml4__)
+        return;
+    for (int i = 0; i < 512; i++)
+    {
+        if (!(pml4[i] & PAGE_PRESENT))
+            continue;
+        u64 *pdpt = (u64 *)(pml4[i] & PTE_ADDR_MASK);
+        for (int j = 0; j < 512; j++)
+        {
+            if (i == 0 && j < kern_pdpt_cnt__)
+                continue;
+            if (!(pdpt[j] & PAGE_PRESENT))
+                continue;
+            u64 *pd = (u64 *)(pdpt[j] & PTE_ADDR_MASK);
+            for (int k = 0; k < 512; k++)
+            {
+                if (!(pd[k] & PAGE_PRESENT) || (pd[k] & (1ULL << 7)))
+                    continue;
+                u64 *pt = (u64 *)(pd[k] & PTE_ADDR_MASK);
+                for (int l = 0; l < 512; l++)
+                {
+                    u64 pte = pt[l];
+                    if ((pte & PAGE_PRESENT) && (pte & PAGE_USER) && !(pte & PAGE_MMIO))
+                    {
+                        u64 paddr = pte & PTE_ADDR_MASK;
+                        if (paddr)
+                            pmm__mfree_page((void *)paddr);
+                    }
+                    pt[l] = 0;
+                }
+                pmm__mfree_page((void *)pt);
+            }
+            pmm__mfree_page((void *)pd);
+        }
+        pmm__mfree_page((void *)pdpt);
+    }
+    pmm__mfree_page((void *)pml4);
+}
+void vmm__init(void)
+{
+    u64 *cur_pml4 = vmm__fetch_pml4();
+    kern_pml4__ = cur_pml4;
+    u64 total_phys = pmm__fetch_total_pages() * PAGE_SIZE;
+    int needed_gb = (int)((total_phys + 0x3FFFFFFFULL) >> 30);
+    if (needed_gb < 4)
+        needed_gb = 4;
+    if (needed_gb > 16)
+        needed_gb = 16;
+    u64 *pdpt = (u64 *)(cur_pml4[0] & PTE_ADDR_MASK);
+    for (int g = 4; g < needed_gb; g++)
+    {
+        if (!(pdpt[g] & PAGE_PRESENT))
+        {
+            u64 *pd = (u64 *)pmm__malloc_page();
+            if (!pd)
+                break;
+            memset(pd, 0, PAGE_SIZE);
+            u64 phys_base = (u64)g << 30;
+            for (int k = 0; k < 512; k++)
+                pd[k] = (phys_base + ((u64)k << 21)) | 0x83ULL;
+            pdpt[g] = ((u64)pd & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE;
+        }
+        kern_pdpt_cnt__ = g + 1;
+    }
+    __asm__ __volatile__("mov %0, %%cr3" : : "r"((u64)cur_pml4) : "memory");
+    term__print("VMM initializedk using Bootloader PML4 at 0x");
+    u64 addr = (u64)cur_pml4;
+    char hex[17];
+    hex[16] = 0;
+    const char *chars = "0123456789ABCDEF";
+    for (int i = 15; i >= 0; i--)
+    {
+        hex[i] = chars[addr & 0xF];
+        addr >>= 4;
+    }
+    term__print(hex);
+    term__print("\n");
+}
+bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write)
+{
+    if (!pml4 || len == 0)
+        return false;
+    if (vaddr < 0x400000000ULL || (vaddr + len < vaddr) || (vaddr + len > 0x8000000000ULL))
+        return false;
+    u64 start_page = vaddr & ~0xFFFULL;
+    u64 end_page = (vaddr + len - 1) & ~0xFFFULL;
+    for (u64 page = start_page; page <= end_page; page += PAGE_SIZE)
+    {
+        u64 pml4_idx = (page >> 39) & 0x1FF;
+        u64 pdpt_idx = (page >> 30) & 0x1FF;
+        u64 pd_idx = (page >> 21) & 0x1FF;
+        u64 pt_idx = (page >> 12) & 0x1FF;
+        if (!(pml4[pml4_idx] & PAGE_PRESENT) || !(pml4[pml4_idx] & PAGE_USER))
+            return false;
+        u64 *pdpt = (u64 *)(pml4[pml4_idx] & PTE_ADDR_MASK);
+        if (!(pdpt[pdpt_idx] & PAGE_PRESENT) || !(pdpt[pdpt_idx] & PAGE_USER))
+            return false;
+        u64 *pd = (u64 *)(pdpt[pdpt_idx] & PTE_ADDR_MASK);
+        if (pd[pd_idx] & (1ULL << 7))
+        {
+            if (!(pd[pd_idx] & PAGE_USER))
+                return false;
+            if (is_write && !(pd[pd_idx] & PAGE_WRITE))
+                return false;
+            continue;
+        }
+        bool is_stack = (page >= (0x8000000000ULL - 0x800000ULL) && page < 0x8000000000ULL);
+        bool is_heap = (cur_task && cur_task->heap_end_ > 0x800000000ULL && page >= 0x800000000ULL && page < cur_task->heap_end_);
+        if (!(pd[pd_idx] & PAGE_PRESENT) || !(pd[pd_idx] & PAGE_USER))
+        {
+            if (is_stack || is_heap)
+            {
+                void *phys = pmm__malloc_page();
+                if (!phys)
+                    return false;
+                memset(phys, 0, PAGE_SIZE);
+                if (!vmm__map_page(pml4, page, (u64)phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
+                {
+                    pmm__mfree_page(phys);
+                    return false;
+                }
+                continue;
+            }
+            return false;
+        }
+        u64 *pt = (u64 *)(pd[pd_idx] & PTE_ADDR_MASK);
+        if (!(pt[pt_idx] & PAGE_PRESENT) || !(pt[pt_idx] & PAGE_USER))
+        {
+            if (is_stack || is_heap)
+            {
+                void *phys = pmm__malloc_page();
+                if (!phys)
+                    return false;
+                memset(phys, 0, PAGE_SIZE);
+                if (!vmm__map_page(pml4, page, (u64)phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
+                {
+                    pmm__mfree_page(phys);
+                    return false;
+                }
+                continue;
+            }
+            return false;
+        }
+        if (is_write && !(pt[pt_idx] & PAGE_WRITE))
+        {
+            if (pt[pt_idx] & PAGE_COW)
+            {
+                if (!vmm__handle_cow(pml4, page))
+                    return false;
+            }
+            else
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// end
