@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -118,16 +118,11 @@ int ext2__read_inode(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *out_in
     u32 index = (ino - 1) % fs->sb_.s_inodes_per_group_;
     u32 table_blk = fs->bgd_[group].bg_inode_table_ + ((index * fs->inode_sz_) / fs->blk_sz_);
     u32 off = (index * fs->inode_sz_) % fs->blk_sz_;
-    u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
-    if (!block_buf)
-        return -err_nomem;
-    if (ext2__read_blk(fs, table_blk, block_buf) != 0)
-    {
-        mfree_kern(block_buf);
+    if (table_blk == 0)
+        return -err_inval;
+    u32 lba = table_blk * fs->sects_per_blk_;
+    if (bcache__read_bytes(fs->drive_, lba, off, sizeof(struct ext2_inode), (u8 *)out_inode) != 0)
         return -err_io;
-    }
-    memcpy(out_inode, block_buf + off, sizeof(struct ext2_inode));
-    mfree_kern(block_buf);
     return 0;
 }
 int ext2__write_inode(struct ext2_fs_info *fs, u32 ino, const struct ext2_inode *in_inode)
@@ -586,9 +581,6 @@ int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64
         return 0;
     if (off + count > inode->i_size_)
         count = (u32)(inode->i_size_ - off);
-    u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
-    if (!block_buf)
-        return -err_nomem;
     u32 l1_blk = 0;
     u32 l2_blk = 0;
     u32 *l1_buf = 0;
@@ -624,7 +616,6 @@ int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64
                     mfree_kern(l1_buf);
                 if (l2_buf)
                     mfree_kern(l2_buf);
-                mfree_kern(block_buf);
                 return bytes_read > 0 ? (int)bytes_read : -err_io;
             }
             bytes_read += run_blks * fs->blk_sz_;
@@ -636,16 +627,15 @@ int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64
             chunk = rem;
         if (phys_blk != 0)
         {
-            if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
+            u32 lba = phys_blk * fs->sects_per_blk_;
+            if (bcache__read_bytes(fs->drive_, lba, block_off, chunk, out_buf + bytes_read) != 0)
             {
                 if (l1_buf)
                     mfree_kern(l1_buf);
                 if (l2_buf)
                     mfree_kern(l2_buf);
-                mfree_kern(block_buf);
                 return bytes_read > 0 ? (int)bytes_read : -err_io;
             }
-            memcpy(out_buf + bytes_read, block_buf + block_off, chunk);
         }
         else
         {
@@ -659,7 +649,6 @@ int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64
         mfree_kern(l1_buf);
     if (l2_buf)
         mfree_kern(l2_buf);
-    mfree_kern(block_buf);
     return (int)bytes_read;
 }
 int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u64 off, u32 count, const u8 *buf)
