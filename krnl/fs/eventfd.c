@@ -1,5 +1,5 @@
 // eventfd.c
-// last updated: 12/12/2026
+// last updated: 23/12/2026
 #include "syscalls/syscall.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -51,6 +51,7 @@ static int eventfd__read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
     ev->count_ = ev->is_semaphore_ ? (ev->count_ - 1ULL) : 0ULL;
     wq__wake_all(&ev->w_wq_);
     spin_unlock_irqrestore(&ev->lock__, flags);
+    poll__notify();
     memcpy(buf, &out_val, sizeof(u64));
     return (int)sizeof(u64);
 }
@@ -87,6 +88,7 @@ static int eventfd__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
     if (ev->count_ > 0)
         wq__wake_all(&ev->r_wq_);
     spin_unlock_irqrestore(&ev->lock__, flags);
+    poll__notify();
     return (int)sizeof(u64);
 }
 static u32 eventfd__poll(struct vfs_node *node)
