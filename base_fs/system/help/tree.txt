@@ -1,0 +1,6 @@
+NAME
+    tree - display directory hierarchy as a tree
+
+SYNOPSIS
+    tree [path] [-a] [-d] [-f] [-s] [-L depth]
+
