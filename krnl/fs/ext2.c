@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -41,6 +41,11 @@ static int ext2__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
         spin_unlock_irqrestore(&ext2_lock__, flags);
         return -err_perm;
     }
+    if (node->flags_ & O_APPEND)
+    {
+        off = fh->ic_->inode_.i_size_;
+        node->position_ = fh->ic_->inode_.i_size_;
+    }
     int written = ext2__inode_write_data(fh->fs_, fh->ino_, &fh->ic_->inode_, off, sz, buf);
     if (written > 0)
     {
@@ -63,7 +68,7 @@ static int ext2__node_truncate(struct vfs_node *node, u32 new_sz)
         spin_unlock_irqrestore(&ext2_lock__, flags);
         return -err_badf;
     }
-    if (ic->inode_.i_mode_ & EXT2_S_IFDIR)
+    if ((ic->inode_.i_mode_ & 0170000U) == EXT2_S_IFDIR)
     {
         spin_unlock_irqrestore(&ext2_lock__, flags);
         return -err_isdir;
@@ -616,7 +621,7 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
     int nres = ext2__resolve_path(fs, new_parent, &p_new_ino, &p_new_inode);
     if (nres != 0)
         return nres;
-    if (!(p_old_inode.i_mode_ & EXT2_S_IFDIR) || !(p_new_inode.i_mode_ & EXT2_S_IFDIR))
+    if ((p_old_inode.i_mode_ & 0170000U) != EXT2_S_IFDIR || (p_new_inode.i_mode_ & 0170000U) != EXT2_S_IFDIR)
         return -err_notdir;
     if (ext2__check_perm(&p_old_inode, O_WRONLY, cur_task) != 0)
         return -err_acces;
@@ -675,6 +680,10 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
             custody__inval_prefix(fs, new_path);
             return 0;
         }
+        if (target_type == EXT2_FT_DIR && dest_type != EXT2_FT_DIR)
+            return -err_notdir;
+        if (target_type != EXT2_FT_DIR && dest_type == EXT2_FT_DIR)
+            return -err_isdir;
         int ures = ext2__unlink__(mount, new_path);
         if (ures < 0)
             return ures;
