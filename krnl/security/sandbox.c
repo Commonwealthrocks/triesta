@@ -511,6 +511,8 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_ISATTY:
     case SYS_MMAP:
     case SYS_MUNMAP:
+    case SYS_MADVISE:
+    case SYS_MREMAP:
     case SYS_POLL:
     case SYS_GETUID:
     case SYS_GETEUID:
