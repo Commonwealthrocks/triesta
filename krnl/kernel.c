@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 02/12/2026
+// last updated: 06/12/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "fs/fat32.h"
@@ -105,52 +105,78 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     extern struct vfs_fs_ops proc_fs_ops__;
     extern struct vfs_fs_ops dev_fs_ops__;
     serial__puts("kernel: mounting rootfs...\n");
-    if (blk__fetch_dev(1) && vfs__mount("/", 1, &ext2_fs_ops__) == 0)
+    // pass 0 -> GPT TRIESTA-ROOT partition; pass 1 -> non-ESP diskparts;
+    // pass 2 -> slot 1 raw disk (BIOS fast path); pass 3 -> other raw disks
+    for (int d = 0; d < BLKDEV_MAX && fs_ok != 0; d++)
+    {
+        const struct blk_dev *bd = blk__fetch_dev(d);
+        if (bd && bd->is_part_ && bd->is_triesta_root_ && !bd->is_efi_esp_ &&
+            vfs__mount("/", d, &ext2_fs_ops__) == 0)
+        {
+            fs_ok = 0;
+            serial__puts("kernel: mounted ext2 on / (");
+            serial__puts(bd->name_);
+            serial__puts(")\n");
+        }
+    }
+    for (int d = 0; d < BLKDEV_MAX && fs_ok != 0; d++)
+    {
+        const struct blk_dev *bd = blk__fetch_dev(d);
+        if (bd && bd->is_part_ && !bd->is_efi_esp_ &&
+            vfs__mount("/", d, &ext2_fs_ops__) == 0)
+        {
+            fs_ok = 0;
+            serial__puts("kernel: mounted ext2 on / (");
+            serial__puts(bd->name_);
+            serial__puts(")\n");
+        }
+    }
+    if (fs_ok != 0 && blk__fetch_dev(1) && !blk__fetch_dev(1)->is_efi_esp_ &&
+        vfs__mount("/", 1, &ext2_fs_ops__) == 0)
     {
         fs_ok = 0;
         serial__puts("kernel: mounted ext2 on / (drive 1)\n");
     }
-    else
+    for (int d = 0; d < BLKDEV_MAX && fs_ok != 0; d++)
     {
-        for (int pass = 0; pass < 2 && fs_ok != 0; pass++)
-        {
-            for (int d = 0; d < BLKDEV_MAX && fs_ok != 0; d++)
-            {
-                const struct blk_dev *bd = blk__fetch_dev(d);
-                if (!bd || bd->is_part_ != (pass == 0))
-                    continue;
-                if (vfs__mount("/", d, &ext2_fs_ops__) == 0)
-                {
-                    fs_ok = 0;
-                    serial__puts("kernel: mounted ext2 on / (");
-                    serial__puts(bd->name_);
-                    serial__puts(")\n");
-                }
-            }
-        }
-        if (fs_ok != 0 && blk__fetch_dev(1) && vfs__mount("/", 1, &fat32_fs_ops__) == 0)
+        const struct blk_dev *bd = blk__fetch_dev(d);
+        if (bd && !bd->is_part_ && !bd->is_efi_esp_ &&
+            vfs__mount("/", d, &ext2_fs_ops__) == 0)
         {
             fs_ok = 0;
-            serial__puts("kernel: mounted FAT32 on /\n");
+            serial__puts("kernel: mounted ext2 on / (");
+            serial__puts(bd->name_);
+            serial__puts(")\n");
         }
-        if (fs_ok != 0)
-            serial__puts("kernel: failed to mount /\n");
     }
+    for (int d = 0; d < BLKDEV_MAX && fs_ok != 0; d++)
+    {
+        const struct blk_dev *bd = blk__fetch_dev(d);
+        if (bd && !bd->is_efi_esp_ && vfs__mount("/", d, &fat32_fs_ops__) == 0)
+        {
+            fs_ok = 0;
+            serial__puts("kernel: mounted FAT32 on / (");
+            serial__puts(bd->name_);
+            serial__puts(")\n");
+        }
+    }
+    if (fs_ok != 0)
+        serial__puts("kernel: failed to mount /\n");
     if (fs_ok == 0)
         vfs__bind_drive(vfs__fetch_root_mount(), "C:");
-    vfs__mount("/System/Process", 0, &proc_fs_ops__);
-    vfs__mount("/System/Drivers", 0, &dev_fs_ops__);
-    vfs__mount("/System/Hardware", 0, &hw_fs_ops__);
+    vfs__mount("/System/Process", -1, &proc_fs_ops__);
+    vfs__mount("/System/Drivers", -1, &dev_fs_ops__);
+    vfs__mount("/System/Hardware", -1, &hw_fs_ops__);
     extern struct vfs_fs_ops drive_fs_ops__;
-    vfs__mount("/System/Drives", 0, &drive_fs_ops__);
+    vfs__mount("/System/Drives", -1, &drive_fs_ops__);
     extern struct vfs_fs_ops ipc_fs_ops__;
-    vfs__mount("/System/IPC", 0, &ipc_fs_ops__);
+    vfs__mount("/System/IPC", -1, &ipc_fs_ops__);
     extern void pty__init(void);
     pty__init();
     extern struct vfs_fs_ops devpts_fs_ops__;
-    vfs__mount("/System/Drivers/pts", 0, &devpts_fs_ops__);
+    vfs__mount("/System/Drivers/pts", -1, &devpts_fs_ops__);
     extern struct vfs_fs_ops ramfs_fs_ops__;
-    vfs__mount("/tmp", 0, &ramfs_fs_ops__);
+    vfs__mount("/tmp", -1, &ramfs_fs_ops__);
     extern void sound__init(void);
     sound__init();
     serial__puts("kernel: initializing terminal n' network...\n");
