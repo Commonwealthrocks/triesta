@@ -1,5 +1,5 @@
 // sock_unix.c
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #include "sock_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -11,7 +11,11 @@ static void unix__rel_listener(struct unix_listener *ul)
     if (!ul)
         return;
     if (__sync_sub_and_fetch(&ul->refcount_, 1) <= 0)
+    {
+        if (ul->marker_node_)
+            vfs__rel_node(ul->marker_node_);
         mfree_kern(ul);
+    }
 }
 static int unix__norm_sun_path(const char *sun_path, usize path_len, char *out_safe, int out_cap)
 {
@@ -367,12 +371,23 @@ int unix__bind(struct krnl_socket *ks, const char *sun_path, usize path_len)
     struct vfs_node *marker = vfs__open_node_detached(safe_path, O_CREAT | O_EXCL | O_RDWR);
     if (!marker)
         return -err_acces;
-    vfs__rel_node(marker);
     u32 smode = 0777U & ~(cur_task ? (cur_task->umask_ & 0777U) : 0022U);
-    (void)vfs__chmod(safe_path, 0140000U | smode);
+    if (marker->fchmod_)
+        (void)marker->fchmod_(marker, smode);
+    else
+        (void)vfs__chmod(safe_path, smode);
+    struct stat mst;
+    memset(&mst, 0, sizeof(mst));
+    if (vfs__stat(safe_path, &mst) != 0)
+    {
+        vfs__rel_node(marker);
+        vfs__unlink(safe_path);
+        return -err_io;
+    }
     struct unix_listener *ul = (struct unix_listener *)malloc_kern(sizeof(struct unix_listener));
     if (!ul)
     {
+        vfs__rel_node(marker);
         vfs__unlink(safe_path);
         return -err_nomem;
     }
@@ -380,6 +395,10 @@ int unix__bind(struct krnl_socket *ks, const char *sun_path, usize path_len)
     ul->lock__ = SMP_SPINLOCK_INIT;
     strncpy(ul->path_, safe_path, sizeof(ul->path_) - 1);
     ul->path_[sizeof(ul->path_) - 1] = '\0';
+    ul->dev_ = mst.st_dev_;
+    ul->ino_ = mst.st_ino_;
+    // pin marker inode while listener lives to prevent inode-number recycling
+    ul->marker_node_ = marker;
     ul->refcount_ = 1;
     ul->backlog_ = 8;
     if (cur_task)
@@ -394,6 +413,7 @@ int unix__bind(struct krnl_socket *ks, const char *sun_path, usize path_len)
     if (ks->is_bound_ || ks->unix_pair_ || ks->unix_listener_)
     {
         spin_unlock_irqrestore(&ks->lock__, kflags);
+        vfs__rel_node(ul->marker_node_);
         mfree_kern(ul);
         vfs__unlink(safe_path);
         return -err_inval;
@@ -455,6 +475,8 @@ int unix__connect(struct krnl_socket *ks, const char *sun_path, usize path_len, 
     struct stat st;
     if (vfs__stat(safe_path, &st) != 0)
         return -err_noent;
+    if (st.is_dir_)
+        return -err_connrefused;
     if (cur_task && cur_task->is_ring3_ && vfs__access_abs(safe_path, 2) != 0)
         return -err_acces;
     struct unix_listener *ul = 0;
@@ -462,7 +484,8 @@ int unix__connect(struct krnl_socket *ks, const char *sun_path, usize path_len, 
     spin_lock_irqsave(&unix_reg_lock__, &rflags);
     for (struct unix_listener *cur = unix_listeners__; cur; cur = cur->next_)
     {
-        if (strcmp(cur->path_, safe_path) == 0)
+        bool is_match = (cur->ino_ != 0 && st.st_ino_ != 0) ? (cur->dev_ == st.st_dev_ && cur->ino_ == st.st_ino_) : (strcmp(cur->path_, safe_path) == 0);
+        if (is_match)
         {
             __sync_add_and_fetch(&cur->refcount_, 1);
             ul = cur;
