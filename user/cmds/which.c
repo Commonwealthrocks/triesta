@@ -1,5 +1,5 @@
 // which.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,7 +93,7 @@ int main(int argc, char **argv)
                 is_any_found = true;
                 continue;
             }
-            char with_elf[256];
+            char with_elf[PATH_MAX];
             snprintf(with_elf, sizeof(with_elf), "%s.elf", target);
             if (has_file(with_elf))
             {
@@ -102,9 +102,9 @@ int main(int argc, char **argv)
             }
             continue;
         }
-        char path_buf[512];
-        strncpy(path_buf, path_env, sizeof(path_buf) - 1);
-        path_buf[sizeof(path_buf) - 1] = '\0';
+        char *path_buf = strdup(path_env);
+        if (!path_buf)
+            continue;
         char *dir = path_buf;
         while (*dir)
         {
@@ -129,8 +129,8 @@ int main(int argc, char **argv)
             bool is_hit = false;
             for (usize e = 0; e < sizeof(exts) / sizeof(exts[0]); e++)
             {
-                char try_base[256];
-                char try_path[256];
+                char try_base[PATH_MAX];
+                char try_path[PATH_MAX];
                 snprintf(try_base, sizeof(try_base), "%s%s", target, exts[e]);
                 cmd__join_path(try_path, sizeof(try_path), dir, try_base);
                 if (has_file(try_path))
@@ -154,6 +154,7 @@ int main(int argc, char **argv)
             }
             dir = next + 1;
         }
+        free(path_buf);
     }
     if (is_any_found)
         cmd__tty_gap();
