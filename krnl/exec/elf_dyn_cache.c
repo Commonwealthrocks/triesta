@@ -687,5 +687,66 @@ void elf__dyn_cache_inval_dev(u32 dev)
     for (int i = 0; i < free_cnt; i++)
         mfree_shared_cache_entry(to_free[i]);
 }
+int elf__dyn_cache_shrink(int max_pages)
+{
+    if (max_pages <= 0)
+        return 0;
+    struct shared_lib_cache_entry *to_free[MAX_CACHED_SHARED_LIBS];
+    int free_cnt = 0;
+    int freed_pages = 0;
+    irq_flags_t flags = irq_save();
+    if (!smp__trylock(&shared_lib_cache_lock__))
+    {
+        irq_restore(flags);
+        return 0;
+    }
+    while (freed_pages < max_pages && free_cnt < MAX_CACHED_SHARED_LIBS)
+    {
+        int best = -1;
+        u64 oldest = ~0ULL;
+        for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+        {
+            struct shared_lib_cache_entry *e = shared_lib_cache__[i];
+            if (!e || e->pin_count_ > 0)
+                continue;
+            if (e->last_use_ < oldest)
+            {
+                oldest = e->last_use_;
+                best = i;
+            }
+        }
+        if (best < 0)
+            break;
+        struct shared_lib_cache_entry *victim = shared_lib_cache__[best];
+        victim->is_valid_ = false;
+        shared_lib_cache__[best] = 0;
+        to_free[free_cnt++] = victim;
+        freed_pages += (victim->num_pages_ > 0) ? victim->num_pages_ : 1;
+    }
+    if (free_cnt > 0)
+        rebuild_dyn_bloom__();
+    spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+    for (int i = 0; i < free_cnt; i++)
+        mfree_shared_cache_entry(to_free[i]);
+    return freed_pages;
+}
+u64 elf__dyn_cache_pages(void)
+{
+    u64 total = 0;
+    irq_flags_t flags = irq_save();
+    if (!smp__trylock(&shared_lib_cache_lock__))
+    {
+        irq_restore(flags);
+        return 0ULL;
+    }
+    for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+    {
+        struct shared_lib_cache_entry *e = shared_lib_cache__[i];
+        if (e && e->num_pages_ > 0)
+            total += (u64)e->num_pages_;
+    }
+    spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+    return total;
+}
 
 // end
