@@ -1,5 +1,5 @@
 // ext4_jbd2.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "core/serial.h"
@@ -129,6 +129,53 @@ static u32 jbd_sb_csum(const u8 *sb_blk)
     jsb->s_checksum_ = 0;
     return ext4__crc32c_raw(~0U, copy, JBD2_SB_CSUM_LEN);
 }
+static bool is_jbd_tail_csum_ok(u32 seed, const u8 *blk, u32 blk_sz)
+{
+    if (blk_sz < 16U)
+        return false;
+    u32 stored = 0;
+    memcpy(&stored, blk + blk_sz - 4U, 4U);
+    stored = jbd_be32(stored);
+    u32 zero = 0;
+    u32 c = ext4__crc32c_raw(seed, blk, blk_sz - 4U);
+    c = ext4__crc32c_raw(c, &zero, 4U);
+    return c == stored;
+}
+static bool is_jbd_commit_csum_ok(u32 seed, const u8 *blk, u32 blk_sz)
+{
+    if (blk_sz < 32U)
+        return false;
+    u32 stored = 0;
+    memcpy(&stored, blk + 16U, 4U);
+    stored = jbd_be32(stored);
+    u8 zeros[16];
+    memset(zeros, 0, sizeof(zeros));
+    u32 c = ext4__crc32c_raw(seed, blk, 16U);
+    c = ext4__crc32c_raw(c, zeros, 16U);
+    if (blk_sz > 32U)
+        c = ext4__crc32c_raw(c, blk + 32U, blk_sz - 32U);
+    return c == stored;
+}
+static bool is_jbd_data_csum_ok(u32 seed, u32 seq, u32 incompat, const u8 *tag_p, const u8 *raw_data, u32 blk_sz, bool is_escaped)
+{
+    if (!(incompat & JBD2_INCOMPAT_CSUM_V3))
+        return true;
+    u32 stored = 0;
+    memcpy(&stored, tag_p + 12U, 4U);
+    stored = jbd_be32(stored);
+    u32 seq_be = jbd_be32(seq);
+    u32 base = ext4__crc32c_raw(seed, &seq_be, 4U);
+    if (ext4__crc32c_raw(base, raw_data, blk_sz) == stored)
+        return true;
+    if (is_escaped && blk_sz >= 4U)
+    {
+        u32 magic_be = jbd_be32(JBD2_MAGIC);
+        u32 c = ext4__crc32c_raw(base, &magic_be, 4U);
+        c = ext4__crc32c_raw(c, raw_data + 4U, blk_sz - 4U);
+        return c == stored;
+    }
+    return false;
+}
 static u32 jbd_tag_size(u32 incompat)
 {
     if (incompat & JBD2_INCOMPAT_CSUM_V3)
@@ -255,13 +302,15 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
         fs->is_sb_dirty_ = true;
         goto done;
     }
+    bool has_jcsum = (j_incompat & (JBD2_INCOMPAT_CSUM_V2 | JBD2_INCOMPAT_CSUM_V3)) != 0;
+    u32 j_csum_seed = has_jcsum ? ext4__crc32c_raw(~0U, jsb->s_uuid_, 16U) : 0U;
     u32 scan_blk = j_start;
     u32 next_seq = j_seq;
     u32 last_good_seq = j_seq - 1U;
     bool has_committed = false;
     int rev_cnt = 0;
     u32 tag_sz = jbd_tag_size(j_incompat);
-    u32 tail_reserve = (j_incompat & (JBD2_INCOMPAT_CSUM_V2 | JBD2_INCOMPAT_CSUM_V3)) ? 4U : 0U;
+    u32 tail_reserve = has_jcsum ? 4U : 0U;
     u32 visited = 0;
     while (visited < j_maxlen)
     {
@@ -274,24 +323,45 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
         u32 bseq = jbd_be32(hdr->h_sequence_);
         if (bseq != next_seq)
             break;
+        if (has_jcsum)
+        {
+            if ((btype == JBD2_BLK_DESC || btype == JBD2_BLK_REVOKE) &&
+                !is_jbd_tail_csum_ok(j_csum_seed, cur_blk, fs->blk_sz_))
+                break;
+            if (btype == JBD2_BLK_COMMIT && !is_jbd_commit_csum_ok(j_csum_seed, cur_blk, fs->blk_sz_))
+                break;
+        }
         scan_blk = jbd_wrap(scan_blk, j_first, j_maxlen);
         visited++;
         if (btype == JBD2_BLK_DESC)
         {
             u32 off = sizeof(struct jbd2_header);
+            bool is_tx_ok = true;
             while (off + tag_sz <= fs->blk_sz_ - tail_reserve && visited < j_maxlen)
             {
                 u64 target_blk = 0;
                 u32 tflags = 0;
-                jbd_parse_tag(cur_blk + off, j_incompat, &target_blk, &tflags);
+                const u8 *tag_p = cur_blk + off;
+                jbd_parse_tag(tag_p, j_incompat, &target_blk, &tflags);
                 off += tag_sz;
                 if (!(tflags & JBD2_FLAG_SAME_UUID))
                     off += 16U;
+                if (has_jcsum && (j_incompat & JBD2_INCOMPAT_CSUM_V3))
+                {
+                    if (jbd_read_jblk(fs, jino, &jin, scan_blk, data_blk) != 0 ||
+                        !is_jbd_data_csum_ok(j_csum_seed, bseq, j_incompat, tag_p, data_blk, fs->blk_sz_, (tflags & JBD2_FLAG_ESCAPE) != 0))
+                    {
+                        is_tx_ok = false;
+                        break;
+                    }
+                }
                 scan_blk = jbd_wrap(scan_blk, j_first, j_maxlen);
                 visited++;
                 if (tflags & JBD2_FLAG_LAST_TAG)
                     break;
             }
+            if (!is_tx_ok)
+                break;
         }
         else if (btype == JBD2_BLK_REVOKE)
         {
@@ -417,6 +487,14 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
     memcpy(&fs->sb_, nsb, sizeof(struct ext4_superblock));
     fs->blocks_count_ = ntot;
     fs->free_blocks_count_ = nfree;
+    fs->has_csum_ = (fs->sb_.s_feature_ro_compat_ & EXT4_RO_COMPAT_METADATA_CSUM) != 0;
+    if (fs->has_csum_)
+    {
+        if (fs->sb_.s_feature_incompat_ & EXT4_INCOMPAT_CSUM_SEED)
+            fs->csum_seed_ = fs->sb_.s_checksum_seed_;
+        else
+            fs->csum_seed_ = ext4__crc32c_raw(~0U, fs->sb_.s_uuid_, 16U);
+    }
     fs->sb_.s_feature_incompat_ &= ~EXT4_INCOMPAT_RECOVER;
     fs->is_sb_dirty_ = true;
     serial__puts("ext4: jbd2 recovered ");
