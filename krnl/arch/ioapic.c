@@ -23,6 +23,7 @@ struct ioapic_chip
 static struct ioapic_chip ioapic_chips__[ACPI_MAX_IOAPICS];
 static int ioapic_chip_cnt__ = 0;
 static bool is_ioapic_init__ = false;
+static smp_spinlock_t ioapic_lock__ = SMP_SPINLOCK_INIT;
 static smp_spinlock_t irq_lock__ = SMP_SPINLOCK_INIT;
 static u64 irq_vec_bitmap__[3] = {0, 0, 0};
 static u8 gsi_to_vec__[MAX_GSI_MAP];
@@ -30,13 +31,20 @@ static struct irq_slot irq_slots__[IRQ_VEC_COUNT][MAX_HANDLERS_PER_VEC];
 static u64 irq_counts__[IRQ_VEC_COUNT];
 static u32 ioapic_chip_read(volatile u32 *mmio, u32 reg)
 {
+    irq_flags_t flags;
+    spin_lock_irqsave(&ioapic_lock__, &flags);
     mmio[0] = reg;
-    return mmio[4];
+    u32 val = mmio[4];
+    spin_unlock_irqrestore(&ioapic_lock__, flags);
+    return val;
 }
 static void ioapic_chip_write(volatile u32 *mmio, u32 reg, u32 val)
 {
+    irq_flags_t flags;
+    spin_lock_irqsave(&ioapic_lock__, &flags);
     mmio[0] = reg;
     mmio[4] = val;
+    spin_unlock_irqrestore(&ioapic_lock__, flags);
 }
 static bool is_vec_bit_set__(int idx)
 {
@@ -96,7 +104,6 @@ void ioapic__init(void)
     }
     if (ioapic_chip_cnt__ == 0)
         return;
-    // mask all legacy 8259 pic irqs once ioapic owns routing
     outb(0x21, 0xFF);
     outb(0xA1, 0xFF);
     is_ioapic_init__ = true;
@@ -118,7 +125,7 @@ void ioapic__route_irq_ex(u32 gsi, u8 vector, u32 apic_id, bool is_level, bool i
     {
         u32 base = ioapic_chips__[i].gsi_base_;
         u32 cnt = ioapic_chips__[i].gsi_count_;
-        if (gsi >= base && gsi < base + cnt)
+        if (gsi >= base && (gsi - base) < cnt)
         {
             u32 pin = gsi - base;
             u32 lo = (u32)vector;
@@ -136,6 +143,23 @@ void ioapic__route_irq_ex(u32 gsi, u8 vector, u32 apic_id, bool is_level, bool i
 void ioapic__route_irq(u8 gsi, u8 vector, u8 apic_id, bool level_low)
 {
     ioapic__route_irq_ex((u32)gsi, vector, (u32)apic_id, level_low, level_low);
+}
+void ioapic__mask_irq(u32 gsi)
+{
+    if (!is_ioapic_init__)
+        return;
+    for (int i = 0; i < ioapic_chip_cnt__; i++)
+    {
+        u32 base = ioapic_chips__[i].gsi_base_;
+        u32 cnt = ioapic_chips__[i].gsi_count_;
+        if (gsi >= base && (gsi - base) < cnt)
+        {
+            u32 pin = gsi - base;
+            u32 lo = ioapic_chip_read(ioapic_chips__[i].mmio_, 0x10U + pin * 2U);
+            ioapic_chip_write(ioapic_chips__[i].mmio_, 0x10U + pin * 2U, lo | (1U << 16));
+            return;
+        }
+    }
 }
 u8 irq__alloc_vectors(int count)
 {
@@ -211,7 +235,7 @@ void irq__free_vector(u8 vector)
     spin_lock_irqsave(&irq_lock__, &flags);
     for (int i = 0; i < MAX_HANDLERS_PER_VEC; i++)
     {
-        irq_slots__[idx][i].fn_ = 0;
+        __atomic_store_n(&irq_slots__[idx][i].fn_, (irq_handler_fn)0, __ATOMIC_RELEASE);
         irq_slots__[idx][i].ctx_ = 0;
     }
     for (int g = 0; g < MAX_GSI_MAP; g++)
@@ -234,14 +258,31 @@ bool irq__register(u8 vector, irq_handler_fn fn, void *ctx)
     {
         if (!irq_slots__[idx][i].fn_)
         {
-            irq_slots__[idx][i].fn_ = fn;
             irq_slots__[idx][i].ctx_ = ctx;
+            __atomic_store_n(&irq_slots__[idx][i].fn_, fn, __ATOMIC_RELEASE);
             spin_unlock_irqrestore(&irq_lock__, flags);
             return true;
         }
     }
     spin_unlock_irqrestore(&irq_lock__, flags);
     return false;
+}
+void irq__unregister(u8 vector, irq_handler_fn fn, void *ctx)
+{
+    if (!fn || vector < IRQ_VEC_BASE || vector >= IRQ_VEC_BASE + IRQ_VEC_COUNT)
+        return;
+    int idx = (int)(vector - IRQ_VEC_BASE);
+    irq_flags_t flags;
+    spin_lock_irqsave(&irq_lock__, &flags);
+    for (int i = 0; i < MAX_HANDLERS_PER_VEC; i++)
+    {
+        if (irq_slots__[idx][i].fn_ == fn && irq_slots__[idx][i].ctx_ == ctx)
+        {
+            __atomic_store_n(&irq_slots__[idx][i].fn_, (irq_handler_fn)0, __ATOMIC_RELEASE);
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&irq_lock__, flags);
 }
 u64 irq__fetch_vector_count(u8 vector)
 {
@@ -257,10 +298,12 @@ void irq__dispatch(u64 vector)
         __atomic_add_fetch(&irq_counts__[idx], 1ULL, __ATOMIC_RELAXED);
         for (int i = 0; i < MAX_HANDLERS_PER_VEC; i++)
         {
-            irq_handler_fn fn = irq_slots__[idx][i].fn_;
-            void *ctx = irq_slots__[idx][i].ctx_;
+            irq_handler_fn fn = __atomic_load_n(&irq_slots__[idx][i].fn_, __ATOMIC_ACQUIRE);
             if (fn)
+            {
+                void *ctx = irq_slots__[idx][i].ctx_;
                 fn(ctx);
+            }
         }
     }
     lapic__eoi();
