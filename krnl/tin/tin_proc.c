@@ -1,5 +1,5 @@
 // tin_proc.c
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "crypto/random.h"
@@ -76,6 +76,18 @@ void tin_proc__notify_exit(struct task *t, int exit_code)
     spin_unlock_irqrestore(&p->lock__, f);
     tin_wait__pulse(&p->exit_wq_);
     tin_kobj__unref(&p->base_);
+}
+i32 tin_proc__fetch_hnd_pid(struct hnd_table *tbl, tin_handle h)
+{
+    if (!tbl)
+        return -1;
+    struct tin_kobj *obj = 0;
+    if (hnd__get(tbl, h, _tin_kind_proc, 0, &obj, 0, 0) != 0)
+        return -1;
+    struct tin_proc_obj *p = (struct tin_proc_obj *)obj;
+    i32 pid = p->pid_;
+    tin_kobj__unref(obj);
+    return pid;
 }
 void tin_thread__notify_exit(struct task *t)
 {
