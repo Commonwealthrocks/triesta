@@ -1,5 +1,5 @@
 // udp.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "udp.h"
 #include "net.h"
 #include "net/dhcp.h"
@@ -8,8 +8,8 @@
 #include "core/task.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
-#define MAX_UDP_SOCKETS 32
-#define UDP_QUEUE_SIZE 8
+#define MAX_UDP_SOCKETS 128
+#define UDP_QUEUE_SIZE 32
 struct udp_packet
 {
     u32 src_ip_;
