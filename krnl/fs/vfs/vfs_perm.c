@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -102,7 +102,7 @@ int vfs__check_dac_write(const char *safe_path)
     {
         bool is_ro = (m->flags_ & MNT_RDONLY) != 0;
         const char *fsname = (m->ops_ && m->ops_->name_) ? m->ops_->name_ : 0;
-        bool is_writable_fs = fsname && (strcmp(fsname, "ext2") == 0 || strcmp(fsname, "ramfs") == 0 || strcmp(fsname, "devpts") == 0 || strcmp(fsname, "fat32") == 0);
+        bool is_writable_fs = fsname && (strcmp(fsname, "ext2") == 0 || strcmp(fsname, "ext4") == 0 || strcmp(fsname, "ramfs") == 0 || strcmp(fsname, "devpts") == 0 || strcmp(fsname, "fat32") == 0);
         vfs__mount_dec_ref(m);
         if (is_ro)
             return -err_rofs;
