@@ -1,7 +1,8 @@
 // icmp.c
-// last updated: 18/11/2026
+// last updated: 22/12/2026
 #include "icmp.h"
 #include "net.h"
+#include "core/task.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
 extern volatile u64 timer_ticks__;
@@ -18,7 +19,7 @@ void icmp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
     if (icmp->type_ == 0 && ip->src_ip_ == icmp_reply_target__ &&
         icmp->identifier_ == net__htons(0x1234) &&
         icmp->sequence_ == net__htons(icmp_reply_seq__))
-        is_icmp_reply_rx__ = true;
+        __atomic_store_n(&is_icmp_reply_rx__, true, __ATOMIC_RELEASE);
 }
 int icmp__send_echo_req(u32 target_ip, u16 seq, u32 *out_time_ms)
 {
@@ -39,19 +40,28 @@ int icmp__send_echo_req(u32 target_ip, u16 seq, u32 *out_time_ms)
     icmp_reply_seq__ = seq;
     is_icmp_reply_rx__ = false;
     u64 start_time = timer_ticks__;
+    net__unlock(flags);
     ipv4__send(target_ip, IPV4_PROTO_ICMP, icmp_packet, (u16)sizeof(icmp_packet));
-    u32 timeout = 5000000;
-    while (!is_icmp_reply_rx__ && timeout > 0)
+    while (!__atomic_load_n(&is_icmp_reply_rx__, __ATOMIC_ACQUIRE) && (timer_ticks__ - start_time) < 750ULL)
     {
         net__poll();
-        timeout--;
+        if (cur_task)
+        {
+            if (task__pending_unblocked(cur_task))
+                return -err_intr;
+            task__yield();
+        }
+        else
+        {
+            for (volatile int d = 0; d < 200; d++)
+                __asm__ volatile("pause");
+        }
     }
-    bool is_ok = is_icmp_reply_rx__;
-    net__unlock(flags);
+    bool is_ok = __atomic_load_n(&is_icmp_reply_rx__, __ATOMIC_ACQUIRE);
     if (is_ok)
     {
         if (out_time_ms)
-            *out_time_ms = (u32)((timer_ticks__ - start_time) * 10ULL);
+            *out_time_ms = (u32)((timer_ticks__ - start_time) * 4ULL);
         return 0;
     }
     return -err_timedout;
