@@ -112,6 +112,15 @@ int unix__write(struct krnl_socket *ks, const u8 *buf, int count, bool is_nonblo
         return 0;
     if (num_fds > 0 && count == 0)
         return -err_inval;
+    for (int i = 0; i < num_fds; i++)
+    {
+        if (pass_nodes[i] && pass_nodes[i]->is_socket_ && pass_nodes[i]->ptr_)
+        {
+            struct krnl_socket *pks = (struct krnl_socket *)pass_nodes[i]->ptr_;
+            if (pks->domain_ == KRNL_AF_UNIX && pks->unix_pair_ == pair)
+                return -err_inval;
+        }
+    }
     int side = ks->unix_side_;
     int other = 1 - side;
     irq_flags_t flags;
