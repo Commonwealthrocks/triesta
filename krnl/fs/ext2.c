@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -124,7 +124,7 @@ static void ext2__node_close(struct vfs_node *node)
             ic->is_dirty_ = false;
         }
         if (fh->path_[0] != '\0' && !ic->is_unlinked_)
-            custody__insert(fh->path_, fh->ino_, &ic->inode_);
+            custody__insert(fh->fs_, fh->path_, fh->ino_, &ic->inode_);
         ic->refcount_--;
         if (ic->refcount_ <= 0)
         {
@@ -227,7 +227,8 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
             ext2__free_inode(fs, ino, false);
             return -err_nospc;
         }
-        custody__insert(path, ino, &inode);
+        custody__inval_prefix(fs, path);
+        custody__insert(fs, path, ino, &inode);
     }
     else
     {
@@ -252,7 +253,7 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
             struct ext2_incore_inode *live = ext2__find_incore__(fs, ino);
             if (live)
                 live->inode_ = inode;
-            custody__insert(path, ino, &inode);
+            custody__insert(fs, path, ino, &inode);
         }
     }
     struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
@@ -445,7 +446,8 @@ static int ext2__mkdir__(struct vfs_mount *mount, const char *path, u32 mode)
     }
     parent_inode.i_links_count_++;
     ext2__write_inode(fs, parent_ino, &parent_inode);
-    custody__insert(path, new_ino, &new_inode);
+    custody__inval_prefix(fs, path);
+    custody__insert(fs, path, new_ino, &new_inode);
     return 0;
 }
 static int ext2__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode)
@@ -526,7 +528,7 @@ static int ext2__unlink__(struct vfs_mount *mount, const char *path)
             live->inode_.i_links_count_ = target_inode.i_links_count_;
         ext2__write_inode(fs, target_ino, &target_inode);
     }
-    custody__inval_prefix(path);
+    custody__inval_prefix(fs, path);
     return 0;
 }
 static int ext2__unlink(struct vfs_mount *mount, const char *path)
@@ -571,6 +573,24 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
     u8 target_type = 0;
     if (ext2__grp_dir(fs, &p_old_inode, old_name, &target_ino, &target_type) != 0)
         return -err_noent;
+    if (target_type == EXT2_FT_DIR && p_old_ino != p_new_ino)
+    {
+        u32 walk_ino = p_new_ino;
+        for (int depth = 0; depth < 64 && walk_ino >= EXT2_ROOT_INO; depth++)
+        {
+            if (walk_ino == target_ino)
+                return -err_inval;
+            if (walk_ino == EXT2_ROOT_INO)
+                break;
+            struct ext2_inode w_inode;
+            if (ext2__read_inode(fs, walk_ino, &w_inode) != 0)
+                break;
+            u32 up_ino = 0;
+            if (ext2__grp_dir(fs, &w_inode, "..", &up_ino, 0) != 0 || up_ino == walk_ino)
+                break;
+            walk_ino = up_ino;
+        }
+    }
     struct ext2_inode target_inode;
     if (ext2__read_inode(fs, target_ino, &target_inode) == 0)
     {
@@ -588,6 +608,18 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
     u8 dest_type = 0;
     if (ext2__grp_dir(fs, &p_new_inode, new_name, &dest_ino, &dest_type) == 0)
     {
+        if (p_old_ino == p_new_ino && dest_ino == target_ino)
+        {
+            if (strcmp(old_name, new_name) == 0)
+                return 0;
+            ext2__dir_rm_entry(fs, p_old_ino, &p_old_inode, old_name);
+            ext2__read_inode(fs, p_new_ino, &p_new_inode);
+            if (ext2__dir_add_entry(fs, p_new_ino, &p_new_inode, new_name, target_ino, target_type) != 0)
+                return -err_nospc;
+            custody__inval_prefix(fs, old_path);
+            custody__inval_prefix(fs, new_path);
+            return 0;
+        }
         int ures = ext2__unlink__(mount, new_path);
         if (ures < 0)
             return ures;
@@ -627,8 +659,8 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
         p_new_inode.i_links_count_++;
         ext2__write_inode(fs, p_new_ino, &p_new_inode);
     }
-    custody__inval_prefix(old_path);
-    custody__inval_prefix(new_path);
+    custody__inval_prefix(fs, old_path);
+    custody__inval_prefix(fs, new_path);
     return 0;
 }
 static int ext2__rename(struct vfs_mount *mount, const char *old_path, const char *new_path)
@@ -646,7 +678,7 @@ static void ext2__commit_inode__(struct ext2_fs_info *fs, const char *path, u32 
     struct ext2_incore_inode *live = ext2__find_incore__(fs, ino);
     if (live)
         live->inode_ = *inode;
-    custody__insert(path, ino, inode);
+    custody__insert(fs, path, ino, inode);
 }
 static int ext2__chmod(struct vfs_mount *mount, const char *path, u32 mode)
 {
