@@ -1,5 +1,5 @@
 // tin_proc.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "crypto/random.h"
@@ -919,7 +919,7 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
     child->suid_ = cur_task->suid_;
     child->sgid_ = cur_task->sgid_;
     child->ngroups_ = cur_task->ngroups_;
-    for (int i = 0; i < 16; i++)
+    for (int i = 0; i < TASK_MAX_GROUPS; i++)
         child->groups_[i] = cur_task->groups_[i];
     child->umask_ = cur_task->umask_;
     child->is_posix_allowed_ = cur_task->is_posix_allowed_;
