@@ -112,7 +112,7 @@ static int map_pt_tls(u64 *pml4, int fd, const struct elf64_phdr *tls_phdr, u64 
     *out_fs_base = tcb_vaddr;
     return 0;
 }
-static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 *out_fs_base, struct elf_init_fini_info *out_initfini, u64 *out_stack_top)
+static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, u64 **out_pml4, u64 *out_entry, u64 *out_fs_base, struct elf_init_fini_info *out_initfini, u64 *out_stack_top)
 {
     *out_pml4 = 0;
     *out_entry = 0;
@@ -120,14 +120,32 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
     *out_stack_top = ELF_USER_STACK_TOP;
     if (out_initfini)
         memset(out_initfini, 0, sizeof(struct elf_init_fini_info));
-    if (cur_task && cur_task->is_ring3_)
+    int fd = -1;
+    u32 saved_pos = 0;
+    if (node_opt)
     {
-        if (vfs__access(path, 1) != 0)
-            return -err_acces;
+        saved_pos = node_opt->position_;
+        node_opt->position_ = 0;
+        __sync_add_and_fetch(&node_opt->refcount_, 1);
+        fd = vfs__install_fd(node_opt, FD_CLOEXEC);
+        if (fd < 0)
+        {
+            vfs__rel_node(node_opt);
+            node_opt->position_ = saved_pos;
+            return fd;
+        }
     }
-    int fd = vfs__open(path, 0);
-    if (fd < 0)
-        return fd;
+    else
+    {
+        if (cur_task && cur_task->is_ring3_)
+        {
+            if (vfs__access(path, 1) != 0)
+                return -err_acces;
+        }
+        fd = vfs__open(path, 0);
+        if (fd < 0)
+            return fd;
+    }
     struct elf64_ehdr header;
     if (vfs__read(fd, (u8 *)&header, (int)sizeof(struct elf64_ehdr)) !=
         (int)sizeof(struct elf64_ehdr))
@@ -348,6 +366,8 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
         elf__unpin_exec_cache(cached);
     else
         mfree_kern(phdrs);
+    if (node_opt)
+        node_opt->position_ = saved_pos;
     vfs__close(fd);
     u64 user_stack_top = ELF_USER_STACK_TOP;
     u64 stack_pages = ELF_INIT_STACK_PAGES;
@@ -367,6 +387,10 @@ static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 
     *out_entry = header.e_entry_;
     *out_stack_top = user_stack_top;
     return 0;
+}
+static int load_elf_image(const char *path, u64 **out_pml4, u64 *out_entry, u64 *out_fs_base, struct elf_init_fini_info *out_initfini, u64 *out_stack_top)
+{
+    return load_elf_image_ex(path, 0, out_pml4, out_entry, out_fs_base, out_initfini, out_stack_top);
 }
 static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const argv[], int envc, char *const envp[], const struct elf_init_fini_info *initfini, int uid, int euid, int gid, bool is_secure)
 {
@@ -652,6 +676,75 @@ struct task *elf__load_exec(const char *path, const char *args)
     t->cmdline_[sizeof(t->cmdline_) - 1] = '\0';
     task__enq(t);
     return t;
+}
+int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int argc, char *const argv[], int envc, char *const envp[], u32 profile_mask, struct task **out_task)
+{
+    if (!exe_node || !out_task)
+        return -err_inval;
+    *out_task = 0;
+    u64 *new_pml4 = 0;
+    u64 entry = 0;
+    u64 fs_base = 0;
+    u64 stack_top = ELF_USER_STACK_TOP;
+    struct elf_init_fini_info *initfini =
+        (struct elf_init_fini_info *)malloc_kern(sizeof(struct elf_init_fini_info));
+    if (!initfini)
+        return -err_nomem;
+    const char *eff_label = (label && label[0]) ? label : "/System/Commands/tin";
+    int lres = load_elf_image_ex(eff_label, exe_node, &new_pml4, &entry, &fs_base, initfini, &stack_top);
+    if (lres != 0)
+    {
+        mfree_kern(initfini);
+        return lres;
+    }
+    int sp_euid = cur_task ? cur_task->euid_ : 0;
+    int sp_suid = cur_task ? cur_task->suid_ : 0;
+    bool sp_secure = false;
+    elf__check_setuid(eff_label, cur_task, &sp_euid, &sp_suid, &sp_secure);
+    u64 initial_rsp = build_initial_stack(new_pml4, stack_top, argc, argv, envc, envp, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, sp_secure);
+    mfree_kern(initfini);
+    struct task *t = mk_task((void (*)())entry, 1, initial_rsp, (u64)new_pml4);
+    if (!t)
+    {
+        rm_pml4(new_pml4);
+        return -err_nomem;
+    }
+    struct task_vm *vm = task_vm__create((u64)new_pml4, t->pid_, 0x800000000ULL, 0x1000000000ULL);
+    if (!vm)
+    {
+        rm_task(t);
+        return -err_nomem;
+    }
+    t->vm_ = vm;
+    t->heap_end_ = 0x800000000ULL;
+    t->mmap_end_ = 0x1000000000ULL;
+    t->user_fs_base_ = fs_base;
+    t->is_tin_proc_ = true;
+    const char *parent_cwd = vfs__getcwd();
+    if (parent_cwd && parent_cwd[0])
+    {
+        strncpy(t->cwd_, parent_cwd, 255);
+        t->cwd_[255] = '\0';
+    }
+    else
+    {
+        strcpy(t->cwd_, "/Users/Common");
+    }
+    elf__apply_setuid_and_posix(t, cur_task, eff_label);
+    if (cur_task && cur_task->is_pledge_active_)
+    {
+        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & cur_task->pledge_flags_) : cur_task->pledge_flags_;
+        t->is_pledge_active_ = true;
+    }
+    if (profile_mask != 0)
+    {
+        t->pledge_flags_ = t->is_pledge_active_ ? (t->pledge_flags_ & profile_mask) : profile_mask;
+        t->is_pledge_active_ = true;
+    }
+    strncpy(t->cmdline_, (argc > 0 && argv && argv[0]) ? argv[0] : eff_label, sizeof(t->cmdline_) - 1);
+    t->cmdline_[sizeof(t->cmdline_) - 1] = '\0';
+    *out_task = t;
+    return 0;
 }
 int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, char *const envp[], const char *flat_cmdline)
 {
