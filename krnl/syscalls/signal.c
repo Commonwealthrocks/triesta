@@ -1,0 +1,341 @@
+// signal.c
+// last updated: 17/11/2026
+#include "syscalls/syscall.h"
+#include "syscalls/uaccess.h"
+#include "posix/errno.h"
+#include "core/task.h"
+#include "core/lock.h"
+#include "core/wait.h"
+#include "drivers/loop.h"
+#include "mm/vmm.h"
+#include "mm/heap.h"
+#include "fs/vfs.h"
+#include "posix/signal.h"
+struct sig_ucontext
+{
+    u64 r15_, r14_, r13_, r12_, r11_, r10_, r9_, r8_;
+    u64 rbp_, rdi_, rsi_, rdx_, rcx_, rbx_, rax_;
+    u64 rip_, rflags_, rsp_;
+    u32 saved_blocked_;
+    u32 pad_;
+};
+static bool is_valid_user_handler(void (*handler)(int))
+{
+    u64 addr = (u64)handler;
+    if (addr == 0 || addr == 1)
+        return true;
+    return (addr >= 0x400000000ULL && addr < 0x0000800000000000ULL);
+}
+static bool is_valid_user_restorer(void (*restorer)(void))
+{
+    u64 addr = (u64)restorer;
+    if (addr == 0)
+        return true;
+    return (addr >= 0x400000000ULL && addr < 0x0000800000000000ULL);
+}
+int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void (*handler)(int))
+{
+    if (!task || !frame || sig <= 0 || sig >= 32)
+        return 0;
+    u64 h_addr = (u64)handler;
+    if (h_addr < 0x400000000ULL || h_addr >= 0x0000800000000000ULL)
+        return 0;
+    u64 old_rip = is_irq ? frame[15] : frame[13];
+    u64 old_rflags = is_irq ? frame[17] : frame[14];
+    u64 old_rsp = is_irq ? frame[18] : frame[15];
+    if (old_rsp < (0x400000008ULL + 128ULL + sizeof(struct sig_ucontext)) ||
+        old_rsp > 0x8000000000ULL)
+        return 0;
+    void (*restorer)(void) = task->sig_restorers_[sig];
+    if (restorer)
+    {
+        u64 frame_top = (old_rsp - 128ULL - sizeof(struct sig_ucontext)) & ~0xFULL;
+        u64 new_sp = frame_top - sizeof(u64);
+        if (new_sp < 0x400000000ULL)
+            return 0;
+        struct sig_ucontext uctx;
+        uctx.r15_ = frame[0];
+        uctx.r14_ = frame[1];
+        uctx.r13_ = frame[2];
+        uctx.r12_ = frame[3];
+        if (is_irq)
+        {
+            uctx.r11_ = frame[4];
+            uctx.r10_ = frame[5];
+            uctx.r9_ = frame[6];
+            uctx.r8_ = frame[7];
+            uctx.rbp_ = frame[8];
+            uctx.rdi_ = frame[9];
+            uctx.rsi_ = frame[10];
+            uctx.rdx_ = frame[11];
+            uctx.rcx_ = frame[12];
+            uctx.rbx_ = frame[13];
+            uctx.rax_ = frame[14];
+        }
+        else
+        {
+            uctx.r11_ = frame[14];
+            uctx.r10_ = frame[4];
+            uctx.r9_ = frame[5];
+            uctx.r8_ = frame[6];
+            uctx.rbp_ = frame[7];
+            uctx.rdi_ = frame[8];
+            uctx.rsi_ = frame[9];
+            uctx.rdx_ = frame[10];
+            uctx.rcx_ = frame[13];
+            uctx.rbx_ = frame[11];
+            uctx.rax_ = frame[12];
+        }
+        uctx.rip_ = old_rip;
+        uctx.rflags_ = old_rflags;
+        uctx.rsp_ = old_rsp;
+        uctx.saved_blocked_ = task->blocked_signals_;
+        uctx.pad_ = 0;
+        u64 ret_addr = (u64)restorer;
+        if (uaccess__to_user((void *)frame_top, &uctx, sizeof(uctx)) != 0 ||
+            uaccess__to_user((void *)new_sp, &ret_addr, sizeof(u64)) != 0)
+            return 0;
+        task->blocked_signals_ |=
+            (task->sig_action_masks_[sig] | (1U << sig)) &
+            ~((1U << 9) | (1U << 19));
+        if (is_irq)
+        {
+            frame[18] = new_sp;
+            frame[15] = h_addr;
+            frame[9] = (u64)sig;
+            frame[12] = (u64)sig;
+        }
+        else
+        {
+            frame[15] = new_sp;
+            frame[13] = h_addr;
+            frame[8] = (u64)sig;
+        }
+        return 1;
+    }
+    u64 new_sp = old_rsp - sizeof(u64);
+    if (uaccess__to_user((void *)new_sp, &old_rip, sizeof(u64)) == 0)
+    {
+        if (is_irq)
+        {
+            frame[18] = new_sp;
+            frame[15] = h_addr;
+            frame[9] = (u64)sig;
+            frame[12] = (u64)sig;
+        }
+        else
+        {
+            frame[15] = new_sp;
+            frame[13] = h_addr;
+            frame[8] = (u64)sig;
+        }
+        return 1;
+    }
+    return 0;
+}
+u64 sys_signal_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    int signum = (int)arg1;
+    void (*handler)(int) = (void (*)(int))arg2;
+    void (*restorer)(void) = (void (*)(void))arg3;
+    if (signum <= 0 || signum >= 32)
+        return (u64)-err_inval;
+    if (signum == 9 || signum == 19)
+        return (u64)-err_inval;
+    if (!is_valid_user_handler(handler))
+        return (u64)-err_fault;
+    if (!is_valid_user_restorer(restorer))
+        return (u64)-err_fault;
+    if (!cur_task)
+        return (u64)-err_perm;
+    void (*old_handler)(int) = cur_task->sig_handlers_[signum];
+    cur_task->sig_handlers_[signum] = handler;
+    cur_task->sig_restorers_[signum] = restorer;
+    cur_task->sig_action_masks_[signum] = 0;
+    cur_task->sig_action_flags_[signum] = 0;
+    return (u64)old_handler;
+}
+u64 sys_sigprocmask_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    int how = (int)arg1;
+    const sigset_t *user_set = (const sigset_t *)arg2;
+    sigset_t *user_oldset = (sigset_t *)arg3;
+    if (!cur_task)
+        return (u64)-err_perm;
+    if (user_oldset)
+    {
+        sigset_t old = (sigset_t)cur_task->blocked_signals_;
+        if (uaccess__to_user(user_oldset, &old, sizeof(sigset_t)) != 0)
+            return (u64)-err_fault;
+    }
+    if (user_set)
+    {
+        sigset_t new_set = 0;
+        if (uaccess__from_user(&new_set, user_set, sizeof(sigset_t)) != 0)
+            return (u64)-err_fault;
+        new_set &= ~((1U << 9) | (1U << 19));
+        if (how == 0)
+            cur_task->blocked_signals_ |= new_set;
+        else if (how == 1)
+            cur_task->blocked_signals_ &= ~new_set;
+        else if (how == 2)
+            cur_task->blocked_signals_ = new_set;
+        else
+            return (u64)-err_inval;
+    }
+    return 0;
+}
+u64 sys_sigaction_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    int signum = (int)arg1;
+    const struct sigaction *user_act = (const struct sigaction *)arg2;
+    struct sigaction *user_oldact = (struct sigaction *)arg3;
+    if (!cur_task)
+        return (u64)-err_perm;
+    if (signum <= 0 || signum >= 32)
+        return (u64)-err_inval;
+    if (user_oldact)
+    {
+        struct sigaction oldact;
+        oldact.sa_handler = cur_task->sig_handlers_[signum];
+        oldact.sa_mask = (sigset_t)cur_task->sig_action_masks_[signum];
+        oldact.sa_flags = cur_task->sig_action_flags_[signum];
+        oldact.sa_restorer = cur_task->sig_restorers_[signum];
+        if (uaccess__to_user(user_oldact, &oldact, sizeof(struct sigaction)) != 0)
+            return (u64)-err_fault;
+    }
+    if (user_act)
+    {
+        if (signum == 9 || signum == 19)
+            return (u64)-err_inval;
+        struct sigaction act;
+        if (uaccess__from_user(&act, user_act, sizeof(struct sigaction)) != 0)
+            return (u64)-err_fault;
+        if (!(act.sa_flags & SA_RESTORER))
+            act.sa_restorer = 0;
+        if (!is_valid_user_handler(act.sa_handler) ||
+            !is_valid_user_restorer(act.sa_restorer))
+            return (u64)-err_fault;
+        cur_task->sig_handlers_[signum] = act.sa_handler;
+        cur_task->sig_restorers_[signum] = act.sa_restorer;
+        cur_task->sig_action_masks_[signum] = (u32)act.sa_mask;
+        cur_task->sig_action_flags_[signum] = act.sa_flags;
+    }
+    return 0;
+}
+u64 sys_sigreturn_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    if (!cur_task || !cur_task->is_ring3_ || !cur_task->syscall_frame_)
+        return (u64)-err_inval;
+    u64 *frame = cur_task->syscall_frame_;
+    u64 user_sp = frame[15];
+    if (user_sp < 0x400000000ULL ||
+        user_sp + sizeof(struct sig_ucontext) > 0x8000000000ULL)
+        return (u64)-err_fault;
+    struct sig_ucontext uctx;
+    if (uaccess__from_user(&uctx, (const void *)user_sp, sizeof(uctx)) != 0)
+        return (u64)-err_fault;
+    if (uctx.rip_ < 0x400000000ULL || uctx.rip_ >= 0x0000800000000000ULL ||
+        uctx.rsp_ < 0x400000000ULL || uctx.rsp_ > 0x8000000000ULL)
+        return (u64)-err_fault;
+    frame[0] = uctx.r15_;
+    frame[1] = uctx.r14_;
+    frame[2] = uctx.r13_;
+    frame[3] = uctx.r12_;
+    frame[4] = uctx.r10_;
+    frame[5] = uctx.r9_;
+    frame[6] = uctx.r8_;
+    frame[7] = uctx.rbp_;
+    frame[8] = uctx.rdi_;
+    frame[9] = uctx.rsi_;
+    frame[10] = uctx.rdx_;
+    frame[11] = uctx.rbx_;
+    frame[12] = uctx.rax_;
+    frame[13] = uctx.rip_;
+    frame[14] = (uctx.rflags_ & ~0x3F7100ULL) | 0x202ULL;
+    frame[15] = uctx.rsp_;
+    cur_task->blocked_signals_ = uctx.saved_blocked_ & ~((1U << 9) | (1U << 19));
+    return uctx.rax_;
+}
+void syscall__check_sigs(u64 *rbp)
+{
+    if (!cur_task || !cur_task->is_ring3_)
+        return;
+    if (!(cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        return;
+    for (int s = 1; s < 32; s++)
+    {
+        if (!((cur_task->pending_signals_ & (1U << s)) &&
+              !(cur_task->blocked_signals_ & (1U << s))))
+            continue;
+        void (*handler)(int) = cur_task->sig_handlers_[s];
+        cur_task->pending_signals_ &= ~(1U << s);
+        if (handler == (void (*)(int))1)
+            continue;
+        if (handler == 0)
+        {
+            bool is_fatal = (s == 1 || s == 2 || s == 3 || s == 4 || s == 6 || s == 7 || s == 8 || s == 11 || s == 13 || s == 14 || s == 15);
+            if (!is_fatal)
+                continue;
+            cur_task->exit_code_ = 128 + s;
+            cur_task->exit_signal_ = s;
+            cur_task->state_ = _task_dead;
+            for (int i = 0; i < MAX_FD; i++)
+            {
+                if (cur_task->fds_[i])
+                {
+                    struct vfs_node *node = cur_task->fds_[i];
+                    cur_task->fds_[i] = 0;
+                    if (__sync_sub_and_fetch(&node->refcount_, 1) <= 0)
+                    {
+                        if (node->close_)
+                        {
+                            vfs_close_fn cl = node->close_;
+                            node->close_ = 0;
+                            cl(node);
+                        }
+                        mfree_kern(node);
+                    }
+                }
+            }
+            struct task *parent = 0;
+            irq_flags_t pflags = irq_save();
+            if (task_queue__)
+            {
+                struct task *curr = task_queue__;
+                do
+                {
+                    if (curr->ppid_ == cur_task->pid_)
+                        curr->ppid_ = 1;
+                    if (cur_task->ppid_ > 0 && curr->pid_ == cur_task->ppid_)
+                        parent = curr;
+                    curr = curr->global_next_;
+                } while (curr != task_queue__);
+            }
+            irq_restore(pflags);
+            if (fg_task__ == cur_task)
+                fg_task__ = 0;
+            if (kbd_wait_task__ == cur_task)
+                kbd_wait_task__ = 0;
+            loop__cleanup_task(cur_task->pid_);
+            vmm__set_pml4(kern_pml4__);
+            extern struct wait_queue waitpid_wq;
+            if (parent && parent != cur_task)
+                task__send_sig(parent, 17);
+            wq__wake_all(&waitpid_wq);
+            task__unblock_all();
+            smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
+            while (1)
+                __asm__ __volatile__("sti\n\thlt\n\tcli");
+        }
+        if ((u64)handler < 0x400000000ULL || (u64)handler >= 0x0000800000000000ULL)
+            continue;
+        sig__deliver_frame(cur_task, rbp, 0, s, handler);
+        break;
+    }
+}
+
+// end
