@@ -1,5 +1,5 @@
 // sys_cred.c
-// last updated: 13/12/2026
+// last updated: 21/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -128,7 +128,6 @@ u64 sys_geteuid_handler(u64 arg1, u64 arg2, u64 arg3)
 }
 u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
 {
-    (void)arg3;
     if (!cur_task)
         return (u64)-err_perm;
     if ((i64)arg1 < 0 || (i64)arg1 > 0x7FFFFFFFLL)
@@ -138,20 +137,18 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         if (new_uid == cur_task->uid_ || new_uid == cur_task->suid_)
         {
+            cred__apply_euid_name(cur_task, new_uid, 0);
             cur_task->euid_ = new_uid;
-            if (new_uid == 0)
-            {
-                strncpy(cur_task->username_, "root", 31);
-                cur_task->username_[31] = '\0';
-            }
             elf__refresh_posix_perm(cur_task);
+            task__sync_tgid_creds(cur_task);
             return 0;
         }
         return (u64)-err_perm;
     }
     char kname[32];
     kname[0] = '\0';
-    if (arg2 != 0)
+    // only accept explicit username from setuser() with magic arg3
+    if (arg2 != 0 && arg3 == 0x55534552ULL)
     {
         if (uaccess__str_from_user(kname, (const char *)arg2, sizeof(kname)) < 0)
             kname[0] = '\0';
@@ -162,6 +159,7 @@ u64 sys_setuid_handler(u64 arg1, u64 arg2, u64 arg3)
     cur_task->euid_ = new_uid;
     cur_task->suid_ = new_uid;
     elf__refresh_posix_perm(cur_task);
+    task__sync_tgid_creds(cur_task);
     return 0;
 }
 u64 sys_getuser_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -212,11 +210,13 @@ u64 sys_setgid_handler(u64 arg1, u64 arg2, u64 arg3)
         cur_task->gid_ = new_gid;
         cur_task->egid_ = new_gid;
         cur_task->sgid_ = new_gid;
+        task__sync_tgid_creds(cur_task);
         return 0;
     }
     if (new_gid == cur_task->gid_ || new_gid == cur_task->sgid_)
     {
         cur_task->egid_ = new_gid;
+        task__sync_tgid_creds(cur_task);
         return 0;
     }
     return (u64)-err_perm;
@@ -252,6 +252,7 @@ u64 sys_setresuid_handler(u64 arg1, u64 arg2, u64 arg3)
     if (suid != -1)
         cur_task->suid_ = suid;
     elf__refresh_posix_perm(cur_task);
+    task__sync_tgid_creds(cur_task);
     return 0;
 }
 u64 sys_setresgid_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -281,6 +282,7 @@ u64 sys_setresgid_handler(u64 arg1, u64 arg2, u64 arg3)
         cur_task->egid_ = egid;
     if (sgid != -1)
         cur_task->sgid_ = sgid;
+    task__sync_tgid_creds(cur_task);
     return 0;
 }
 u64 sys_getgroups_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -330,6 +332,7 @@ u64 sys_setgroups_handler(u64 arg1, u64 arg2, u64 arg3)
     cur_task->ngroups_ = (int)size;
     for (int i = 0; i < 16; i++)
         cur_task->groups_[i] = kgroups[i];
+    task__sync_tgid_creds(cur_task);
     return 0;
 }
 u64 sys_setsid_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -501,6 +504,7 @@ u64 sys_chroot_handler(u64 arg1, u64 arg2, u64 arg3)
     strncpy(cur_task->root_dir_, new_root, 255);
     cur_task->root_dir_[255] = '\0';
     strcpy(cur_task->cwd_, "/");
+    task__sync_tgid_fs(cur_task);
     return 0;
 }
 
