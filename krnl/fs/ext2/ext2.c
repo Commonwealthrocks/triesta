@@ -1,10 +1,10 @@
 // ext2.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
 #include "core/serial.h"
-#include "custody.h"
+#include "fs/custody.h"
 #include "dlib/string.h"
 #include "drivers/bcache.h"
 #include "mm/heap.h"
@@ -61,10 +61,13 @@ static int ext2__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
     spin_unlock_irqrestore(lk, flags);
     return written;
 }
-static int ext2__node_truncate(struct vfs_node *node, u32 new_sz)
+static int ext2__node_truncate(struct vfs_node *node, u64 new_sz_64)
 {
     if (!node || !node->ptr_)
         return -err_badf;
+    if (new_sz_64 > 0x7FFFFFFFULL)
+        return -err_inval;
+    u32 new_sz = (u32)new_sz_64;
     struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
     smp_spinlock_t *lk = fh->fs_ ? &fh->fs_->lock_ : &ext2_lock__;
     irq_flags_t flags;
@@ -253,6 +256,8 @@ static int ext2__mount(int drive, struct vfs_mount *mount)
     struct ext2_superblock *sb = (struct ext2_superblock *)sb_buf;
     if (sb->s_magic_ != EXT2_MAGIC || sb->s_log_block_size_ > 2 || sb->s_blocks_per_group_ == 0 || sb->s_inodes_per_group_ == 0 || sb->s_blocks_count_ == 0)
         return -err_inval;
+    if ((sb->s_feature_compat_ & 0x0004U) != 0 || (sb->s_feature_incompat_ & ~0x0002U) != 0 || (sb->s_feature_ro_compat_ & ~0x0003U) != 0)
+        return -err_inval;
     u32 blk_sz = 1024U << sb->s_log_block_size_;
     if (sb->s_blocks_per_group_ > blk_sz * 8U || sb->s_inodes_per_group_ > blk_sz * 8U || sb->s_first_data_block_ >= sb->s_blocks_count_)
         return -err_inval;
@@ -377,8 +382,7 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
     }
     if (resolve_res != 0)
     {
-        if (resolve_res == -err_notdir || resolve_res == -err_io ||
-            resolve_res == -err_loop || resolve_res == -err_acces)
+        if (resolve_res == -err_notdir || resolve_res == -err_io || resolve_res == -err_loop || resolve_res == -err_acces)
             return resolve_res;
         if (!(flags & O_CREAT))
             return (resolve_res < 0) ? resolve_res : -err_noent;
