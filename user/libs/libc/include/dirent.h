@@ -1,5 +1,5 @@
 // dirent.h
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #pragma once
 #include <sys/types.h>
 #define DT_UNKNOWN 0
@@ -26,9 +26,13 @@ extern "C"
 {
 #endif
     DIR *opendir(const char *name);
+    DIR *fdopendir(int fd);
+    int dirfd(DIR *dirp);
     struct dirent *readdir(DIR *dirp);
     int closedir(DIR *dirp);
     void rewinddir(DIR *dirp);
+    int scandir(const char *dirp, struct dirent ***namelist, int (*filter)(const struct dirent *), int (*compar)(const struct dirent **, const struct dirent **));
+    int alphasort(const struct dirent **a, const struct dirent **b);
 #ifdef __cplusplus
 }
 #endif
