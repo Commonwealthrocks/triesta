@@ -1,5 +1,5 @@
 // wait.c
-// last updated: 17/11/2026
+// last updated: 20/11/2026
 #include "wait.h"
 #include "core/lock.h"
 void wq__init(struct wait_queue *wq)
@@ -97,7 +97,7 @@ void wq__wake_one(struct wait_queue *wq)
     struct wait_queue_entry *curr = wq->head_;
     while (curr)
     {
-        if (curr->task_ && curr->task_->state_ == _task_waiting)
+        if (curr->task_ && (curr->task_->state_ == _task_waiting || curr->task_->state_ == _task_sleeping))
         {
             curr->task_->state_ = _task_running;
             if (curr->task_->assigned_cpu_ != smp__fetch_cpu_id())
@@ -117,7 +117,7 @@ void wq__wake_all(struct wait_queue *wq)
     struct wait_queue_entry *curr = wq->head_;
     while (curr)
     {
-        if (curr->task_ && curr->task_->state_ == _task_waiting)
+        if (curr->task_ && (curr->task_->state_ == _task_waiting || curr->task_->state_ == _task_sleeping))
         {
             curr->task_->state_ = _task_running;
             if (curr->task_->assigned_cpu_ != smp__fetch_cpu_id())
