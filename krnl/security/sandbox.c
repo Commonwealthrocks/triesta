@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -194,6 +194,8 @@ u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
         {
             cur_task->pledge_flags_ &= new_flags;
         }
+        if (cur_task->has_exec_pledge_)
+            cur_task->exec_pledge_flags_ &= cur_task->pledge_flags_;
     }
     if (user_exec)
     {
@@ -205,8 +207,11 @@ u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
         else
         {
             cur_task->exec_pledge_flags_ &= new_exec;
+            if (cur_task->is_pledge_active_)
+                cur_task->exec_pledge_flags_ &= cur_task->pledge_flags_;
         }
     }
+    task__sync_tgid_sandbox(cur_task);
     return 0;
 }
 u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -219,8 +224,17 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_perm;
     if (!path && !perms_str)
     {
-        cur_task->is_unveil_active_ = 1;
-        cur_task->is_unveil_locked_ = 1;
+        if (cur_task->vm_)
+        {
+            irq_flags_t sf;
+            spin_lock_irqsave(&cur_task->vm_->sandbox_lock__, &sf);
+            cur_task->vm_->is_unveil_active_ = true;
+            cur_task->vm_->is_unveil_locked_ = true;
+            spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+        }
+        cur_task->is_unveil_active_ = true;
+        cur_task->is_unveil_locked_ = true;
+        task__sync_tgid_sandbox(cur_task);
         return 0;
     }
     if (cur_task->is_unveil_locked_ || !path || !perms_str)
@@ -249,6 +263,50 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
     int nrc = sandbox__norm_path(kpath, cur_task->cwd_, norm, sizeof(norm));
     if (nrc < 0)
         return (u64)nrc;
+    if (cur_task->vm_)
+    {
+        irq_flags_t sf;
+        spin_lock_irqsave(&cur_task->vm_->sandbox_lock__, &sf);
+        if (cur_task->vm_->is_unveil_locked_)
+        {
+            spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+            return (u64)-err_perm;
+        }
+        if (!cur_task->vm_->unveil_paths_)
+        {
+            char (*new_paths)[256] = (char (*)[256])malloc_kern(MAX_UNVEIL_PATHS * 256);
+            if (!new_paths)
+            {
+                spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+                return (u64)-err_nomem;
+            }
+            memset(new_paths, 0, MAX_UNVEIL_PATHS * 256);
+            cur_task->vm_->unveil_paths_ = new_paths;
+        }
+        for (int i = 0; i < cur_task->vm_->unveil_count_; i++)
+        {
+            if (is_path_case_eq(cur_task->vm_->unveil_paths_[i], norm))
+            {
+                cur_task->vm_->unveil_perms_[i] &= perms;
+                spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+                return 0;
+            }
+        }
+        if (cur_task->vm_->unveil_count_ >= MAX_UNVEIL_PATHS)
+        {
+            spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+            return (u64)-err_perm;
+        }
+        cur_task->vm_->is_unveil_active_ = true;
+        int idx = cur_task->vm_->unveil_count_++;
+        strncpy(cur_task->vm_->unveil_paths_[idx], norm, 255);
+        cur_task->vm_->unveil_paths_[idx][255] = '\0';
+        cur_task->vm_->unveil_perms_[idx] = perms;
+        spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+        cur_task->is_unveil_active_ = true;
+        task__sync_tgid_sandbox(cur_task);
+        return 0;
+    }
     if (!cur_task->unveil_paths_)
     {
         cur_task->unveil_paths_ = (char (*)[256])malloc_kern(MAX_UNVEIL_PATHS * 256);
@@ -615,7 +673,42 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
 }
 bool is_unveil_safe_ok(struct task *task, const char *safe_path, u32 req_perms)
 {
-    if (!task || !task->is_ring3_ || !task->is_unveil_active_ || !safe_path)
+    if (!task || !task->is_ring3_ || !safe_path)
+        return true;
+    if (task->vm_)
+    {
+        irq_flags_t sf;
+        spin_lock_irqsave(&task->vm_->sandbox_lock__, &sf);
+        if (!task->vm_->is_unveil_active_)
+        {
+            spin_unlock_irqrestore(&task->vm_->sandbox_lock__, sf);
+            return true;
+        }
+        if (!task->vm_->unveil_paths_)
+        {
+            spin_unlock_irqrestore(&task->vm_->sandbox_lock__, sf);
+            return false;
+        }
+        int best_len = -1;
+        u32 best_perms = 0;
+        for (int i = 0; i < task->vm_->unveil_count_; i++)
+        {
+            if (is_path_prefix(safe_path, task->vm_->unveil_paths_[i]))
+            {
+                int plen = (int)strlen(task->vm_->unveil_paths_[i]);
+                if (plen > best_len)
+                {
+                    best_len = plen;
+                    best_perms = task->vm_->unveil_perms_[i];
+                }
+            }
+        }
+        spin_unlock_irqrestore(&task->vm_->sandbox_lock__, sf);
+        if (best_len < 0)
+            return false;
+        return (best_perms & req_perms) == req_perms;
+    }
+    if (!task->is_unveil_active_)
         return true;
     if (!task->unveil_paths_)
         return false;
