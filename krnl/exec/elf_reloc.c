@@ -1,5 +1,5 @@
 // elf_reloc.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -7,8 +7,12 @@ static void elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela 
 {
     u32 type = (u32)ELF64_R_TYPE(rela->r_info_);
     u32 sym_idx = (u32)ELF64_R_SYM(rela->r_info_);
+    if (rela->r_offset_ > ELF_USER_VADDR_MAX - obj_base)
+        return;
     u64 dest_vaddr = obj_base + rela->r_offset_;
     if (type == R_X86_64_NONE)
+        return;
+    if (!is_elf_user_range_valid(dest_vaddr, 8))
         return;
     if (type == R_X86_64_RELATIVE)
     {
