@@ -1,5 +1,5 @@
 // history.c
-// last updated: 25/11/2026
+// last updated: 27/12/2026
 #include "shell.h"
 char shell_history__[HISTORY_MAX][1024];
 int shell_history_cnt__ = 0;
@@ -309,9 +309,7 @@ int hist__expand_line(const char *in, char *out, int cap, bool *out_did_expand)
             did = true;
             continue;
         }
-        if (in[i] == '!' && in[i + 1] != '\0' && in[i + 1] != ' ' &&
-            in[i + 1] != '\t' && in[i + 1] != '=' && in[i + 1] != '"' &&
-            in[i + 1] != '\'' && in[i + 1] != '/')
+        if (in[i] == '!' && !(i > 0 && in[i - 1] == '$') && in[i + 1] != '\0' && in[i + 1] != ' ' && in[i + 1] != '\t' && in[i + 1] != '=' && in[i + 1] != '"' && in[i + 1] != '\'' && in[i + 1] != '/' && in[i + 1] != ';' && in[i + 1] != '&' && in[i + 1] != '|' && in[i + 1] != ')' && in[i + 1] != '}' && in[i + 1] != '\n')
         {
             char repl[1024];
             repl[0] = '\0';
@@ -352,9 +350,7 @@ int hist__expand_line(const char *in, char *out, int cap, bool *out_did_expand)
             else
             {
                 int k = i + 1;
-                while (in[k] && in[k] != ' ' && in[k] != '\t' && in[k] != ';' &&
-                       in[k] != '|' && in[k] != '&' && in[k] != '>' && in[k] != '<' &&
-                       in[k] != '"' && in[k] != '\'')
+                while (in[k] && in[k] != ' ' && in[k] != '\t' && in[k] != ';' && in[k] != '|' && in[k] != '&' && in[k] != '>' && in[k] != '<' && in[k] != '"' && in[k] != '\'')
                     k++;
                 advance = k - i;
                 int plen = k - (i + 1);
