@@ -1,5 +1,5 @@
 // task.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "core/task_internal.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
@@ -243,7 +243,45 @@ struct task *mk_kthread(void (*entry_point)(), const char *name)
     }
     return t;
 }
-void rm_task(struct task *t)
+// locked: caller holds global_task_lock__ ->
+void task__unlink_locked(struct task *t)
+{
+    if (!t || !task_queue__)
+        return;
+    if (t == t->global_next_)
+    {
+        if (task_queue__ == t)
+            task_queue__ = 0;
+    }
+    else
+    {
+        struct task *curr = task_queue__;
+        while (curr->global_next_ != t)
+        {
+            curr = curr->global_next_;
+            if (curr == task_queue__)
+                break;
+        }
+        if (curr->global_next_ == t)
+        {
+            curr->global_next_ = t->global_next_;
+            if (task_queue__ == t)
+                task_queue__ = t->global_next_;
+        }
+    }
+    if (task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr->ppid_ == t->pid_)
+                curr->ppid_ = 1;
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+    }
+    t->global_next_ = t;
+}
+void rm_task_unlinked(struct task *t)
 {
     if (!t)
         return;
@@ -295,41 +333,6 @@ void rm_task(struct task *t)
             owner_cpu->task_cnt_--;
         spin_unlock_irqrestore(&owner_cpu->queue_lock__, flags);
     }
-    spin_lock_irqsave(&global_task_lock__, &flags);
-    if (task_queue__)
-    {
-        if (t == t->global_next_)
-        {
-            task_queue__ = 0;
-        }
-        else
-        {
-            struct task *curr = task_queue__;
-            while (curr->global_next_ != t)
-            {
-                curr = curr->global_next_;
-                if (curr == task_queue__)
-                    break;
-            }
-            if (curr->global_next_ == t)
-            {
-                curr->global_next_ = t->global_next_;
-                if (task_queue__ == t)
-                    task_queue__ = t->global_next_;
-            }
-        }
-    }
-    if (task_queue__)
-    {
-        struct task *curr = task_queue__;
-        do
-        {
-            if (curr->ppid_ == t->pid_)
-                curr->ppid_ = 1;
-            curr = curr->global_next_;
-        } while (curr && curr != task_queue__);
-    }
-    spin_unlock_irqrestore(&global_task_lock__, flags);
     for (int i = 0; i < MAX_FD; i++)
     {
         if (t->fds_[i])
@@ -348,10 +351,12 @@ void rm_task(struct task *t)
             }
         }
     }
+    spin_lock_irqsave(&global_task_lock__, &flags);
     if (fg_task__ == t)
         fg_task__ = 0;
     if (kbd_wait_task__ == t)
         kbd_wait_task__ = 0;
+    spin_unlock_irqrestore(&global_task_lock__, flags);
     extern void loop__cleanup_task(int pid);
     loop__cleanup_task(t->pid_);
     if (t->is_ring3_ && t->cr3_)
@@ -371,6 +376,16 @@ void rm_task(struct task *t)
         t->unveil_paths_ = 0;
     }
     mfree_kern(t);
+}
+void rm_task(struct task *t)
+{
+    if (!t)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    task__unlink_locked(t);
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    rm_task_unlinked(t);
 }
 // locked: caller holds irq/global_task_lock ->
 static struct task *reparent_find_parent__(struct task *exiting_task)
@@ -523,8 +538,14 @@ int task__send_sig_pid(int pid, int signum)
         spin_unlock_irqrestore(&global_task_lock__, flags);
         return -err_srch;
     }
+    if (target == cur_task)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        return task__send_sig(cur_task, signum);
+    }
+    int sig_res = task__send_sig(target, signum);
     spin_unlock_irqrestore(&global_task_lock__, flags);
-    return task__send_sig(target, signum);
+    return sig_res;
 }
 int task__kill_pid(int pid)
 {
