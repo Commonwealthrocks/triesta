@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 28/11/2026
+// last updated: 30/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -100,6 +100,12 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
             (task->sig_action_masks_[sig] | (1U << sig)) &
             ~((1U << 9) | (1U << 19));
         task->sig_depth_++;
+        if (task->sig_action_flags_[sig] & SA_RESETHAND)
+        {
+            task->sig_handlers_[sig] = 0;
+            task->sig_restorers_[sig] = 0;
+            task->sig_action_flags_[sig] &= ~SA_RESETHAND;
+        }
         if (is_irq == 2)
         {
             frame[20] = new_sp;
@@ -128,6 +134,12 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
         task->blocked_signals_ |=
             (task->sig_action_masks_[sig] | (1U << sig)) &
             ~((1U << 9) | (1U << 19));
+        if (task->sig_action_flags_[sig] & SA_RESETHAND)
+        {
+            task->sig_handlers_[sig] = 0;
+            task->sig_restorers_[sig] = 0;
+            task->sig_action_flags_[sig] &= ~SA_RESETHAND;
+        }
         if (is_irq == 2)
         {
             frame[20] = new_sp;
@@ -348,7 +360,21 @@ void syscall__check_sigs(u64 *rbp)
             task__terminate_cur(128 + s, s);
         if ((u64)handler < 0x400000000ULL || (u64)handler >= 0x8000000000ULL)
             continue;
-        sig__deliver_frame(cur_task, rbp, 0, s, handler);
+        bool try_restart = cur_task->syscall_restartable_ &&
+                           ((i64)rbp[12] == -err_intr) &&
+                           ((cur_task->sig_action_flags_[s] & SA_RESTART) != 0);
+        u64 saved_rax = rbp[12];
+        u64 saved_rip = rbp[13];
+        if (try_restart && saved_rip >= 0x400000002ULL)
+        {
+            rbp[12] = cur_task->last_syscall_num_;
+            rbp[13] = saved_rip - 2ULL;
+        }
+        if (sig__deliver_frame(cur_task, rbp, 0, s, handler) == 0 && try_restart)
+        {
+            rbp[12] = saved_rax;
+            rbp[13] = saved_rip;
+        }
         break;
     }
 }
