@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -1250,6 +1250,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         cur_task->vm_->heap_end_ = 0x800000000ULL;
         cur_task->vm_->mmap_end_ = 0x1000000000ULL;
     }
+    irq_flags_t ef = irq_save();
     cur_task->user_fs_base_ = fs_base;
     cur_task->user_gs_base_ = 0;
     elf_wrmsr(0xC0000100U, fs_base);
@@ -1270,6 +1271,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     }
     cur_task->cr3_ = (u64)new_pml4;
     vmm__set_pml4(new_pml4);
+    irq_restore(ef);
     if (old_pml4)
     {
         smp__tlb_shootdown((u64)old_pml4, 0);
