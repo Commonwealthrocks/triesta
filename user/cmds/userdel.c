@@ -1,5 +1,5 @@
 // userdel.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <ini.h>
 #include <stdio.h>
@@ -13,8 +13,8 @@ static void print_help(void)
 {
     static const char *const usage[] = {"userdel [options] <username>"};
     static const struct cmd_opt_doc opts[] = {
-        {"-r, --remove-home, /r", "remove user home directory (/Users/<user>)"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-r, --remove-home", "remove user home directory (/Users/<user>)"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"userdel", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -101,7 +101,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--remove") == 0 || strcmp(argv[i], "--remove-home") == 0 || cmd__match_slash_ci(argv[i], "r") || cmd__match_slash_ci(argv[i], "s"))
+        if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--remove") == 0 || strcmp(argv[i], "--remove-home") == 0)
             should_rm_home = true;
         else if (!is_switch_or_flag(argv[i]))
             target_user = argv[i];
