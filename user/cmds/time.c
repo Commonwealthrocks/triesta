@@ -1,5 +1,5 @@
 // time.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,7 +57,7 @@ int main(int argc, char **argv)
         cmd__print_help(&spec);
         return 0;
     }
-    if (argc >= 3 && (strcmp(argv[1], "-s") == 0 || strcmp(argv[1], "/s") == 0 || strcmp(argv[1], "/S") == 0 || strcmp(argv[1], "--set") == 0))
+    if (argc >= 3 && (strcmp(argv[1], "-s") == 0 || cmd__match_slash_ci(argv[1], "s") || strcmp(argv[1], "--set") == 0))
     {
         int tz_val = 0;
         if (!parse_strict_tz_offset(argv[2], &tz_val))
@@ -93,7 +93,7 @@ int main(int argc, char **argv)
             printf("\n");
         return 0;
     }
-    if (argc < 2 || (argc == 2 && (strcmp(argv[1], "/t") == 0 || strcmp(argv[1], "/T") == 0 || strcmp(argv[1], "-t") == 0)))
+    if (argc < 2 || (argc == 2 && (cmd__match_slash_ci(argv[1], "t") || strcmp(argv[1], "-t") == 0)))
     {
         struct rtc_time t;
         if (getdate(&t))
