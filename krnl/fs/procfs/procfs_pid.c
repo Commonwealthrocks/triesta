@@ -1,5 +1,5 @@
 // procfs_pid.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -28,7 +28,7 @@ char *proc__gen_pid_status(int pid, u32 *out_len)
     if (!s.is_found_)
         return 0;
     const char *uname = s.username_[0] ? s.username_ : (s.uid_ == 0 ? "root" : "user");
-    char st_str[2] = {proc__state_char(s.state_), '\0'};
+    char st_str[2] = {proc__state_char(s.state_, s.is_stopped_), '\0'};
     struct proc_buf pb = {0, 0, 0};
     proc__buf_append(&pb, "Name:\t");
     proc__buf_append(&pb, s.cmdline_[0] ? s.cmdline_ : "<kernel>");
@@ -38,6 +38,10 @@ char *proc__gen_pid_status(int pid, u32 *out_len)
     proc__buf_append_num(&pb, (u64)s.pid_, 10);
     proc__buf_append(&pb, "\nPPID:\t");
     proc__buf_append_num(&pb, (u64)s.ppid_, 10);
+    proc__buf_append(&pb, "\nPGID:\t");
+    proc__buf_append_num(&pb, (u64)s.pgid_, 10);
+    proc__buf_append(&pb, "\nSID:\t");
+    proc__buf_append_num(&pb, (u64)s.sid_, 10);
     proc__buf_append(&pb, "\nUID:\t");
     proc__buf_append_num(&pb, s.uid_, 10);
     proc__buf_append(&pb, "\t");
@@ -82,7 +86,7 @@ char *proc__gen_pid_stat(int pid, u32 *out_len)
     if (!s.is_found_)
         return 0;
     const char *comm = s.cmdline_[0] ? s.cmdline_ : "kernel";
-    char st_str[2] = {proc__state_char(s.state_), '\0'};
+    char st_str[2] = {proc__state_char(s.state_, s.is_stopped_), '\0'};
     struct proc_buf pb = {0, 0, 0};
     proc__buf_append_num(&pb, (u64)s.pid_, 10);
     proc__buf_append(&pb, " (");
