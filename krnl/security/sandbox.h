@@ -1,5 +1,5 @@
 // sandbox.h
-// last updated: 05/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -20,12 +20,14 @@
 #define UNVEIL_WRITE (1U << 1)
 #define UNVEIL_EXEC (1U << 2)
 #define UNVEIL_CREATE (1U << 3)
-#define MAX_UNVEIL_PATHS 16
+#define MAX_UNVEIL_PATHS 128
 struct unveil_entry
 {
-    char path_[128];
+    char path_[256];
     u32 perms_;
 };
+void sandbox__free_unveil_paths(char **paths, int count);
+char **sandbox__clone_unveil_paths(char *const *src, int count);
 u32 sandbox__expand_legacy_mask(u32 mask);
 int sandbox__parse_pledge_tokens(const char *promises, bool is_ini_mode, u32 *out_flags);
 u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3);
