@@ -1,5 +1,5 @@
 // udp.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "udp.h"
 #include "net.h"
 #include "posix/errno.h"
@@ -161,6 +161,28 @@ void udp__sys_close(i64 sock_idx)
         udp_sockets__[sock_idx].is_in_use_ = false;
     net__unlock(flags);
 }
+static u16 udp__calc_cksum(u32 src_ip, u32 dest_ip, const void *pkt, u16 len)
+{
+    u32 sum = 0;
+    sum += (src_ip >> 16) & 0xFFFFU;
+    sum += src_ip & 0xFFFFU;
+    sum += (dest_ip >> 16) & 0xFFFFU;
+    sum += dest_ip & 0xFFFFU;
+    sum += net__htons(IPV4_PROTO_UDP);
+    sum += net__htons(len);
+    const u16 *p = (const u16 *)pkt;
+    int rem = (int)len;
+    while (rem > 1)
+    {
+        sum += *p++;
+        rem -= 2;
+    }
+    if (rem > 0)
+        sum += *(const u8 *)p;
+    while (sum >> 16)
+        sum = (sum & 0xFFFFU) + (sum >> 16);
+    return (u16)(~sum);
+}
 void udp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
 {
     if (!udp_sockets__)
@@ -171,6 +193,9 @@ void udp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
     u16 dest_port = net__ntohs(udp->dest_port_);
     u16 udp_len = net__ntohs(udp->length_);
     if (udp_len < sizeof(struct udp_hdr) || udp_len > len)
+        return;
+    if (udp->checksum_ != 0 &&
+        udp__calc_cksum(ip->src_ip_, ip->dest_ip_, payload, udp_len) != 0)
         return;
     u16 data_len = (u16)(udp_len - (u16)sizeof(struct udp_hdr));
     const u8 *data = (const u8 *)payload + sizeof(struct udp_hdr);
@@ -199,6 +224,9 @@ void udp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
 }
 i64 udp__sys_send(u32 dest_ip, u16 dest_port, u16 src_port, const void *buf, u16 len)
 {
+    struct task *t = cur_task;
+    if (src_port > 0 && src_port < 1024 && t && t->is_ring3_ && t->euid_ != 0)
+        return -err_acces;
     if (len > 1472)
         return -err_msgsize;
     udp__send(dest_ip, dest_port, src_port, buf, len);
@@ -219,6 +247,9 @@ void udp__send(u32 dest_ip, u16 dest_port, u16 src_port, const void *data, u16 l
     udp->checksum_ = 0;
     if (data && len > 0)
         memcpy(packet + sizeof(struct udp_hdr), data, len);
+    u32 src_ip = ((dest_ip & 0xFFU) == 127U) ? dest_ip : net__fetch_ip();
+    u16 sum = udp__calc_cksum(src_ip, dest_ip, packet, total_len);
+    udp->checksum_ = sum ? sum : 0xFFFFU;
     ipv4__send(dest_ip, IPV4_PROTO_UDP, packet, total_len);
     mfree_kern(packet);
 }
