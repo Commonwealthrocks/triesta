@@ -1,0 +1,6 @@
+NAME
+    date - display current RTC date and time
+
+SYNOPSIS
+    date [-t | /t]
+
