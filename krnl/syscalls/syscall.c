@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "syscalls/syscall.h"
 #include "posix/errno.h"
 #include "security/sandbox.h"
@@ -282,31 +282,20 @@ u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *
     if (cur_task)
     {
         if (cur_task->state_ == _task_dead)
-        {
-            while (1)
-                __asm__ __volatile__("sti\n\thlt\n\tcli");
-        }
+            task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
         cur_task->syscall_frame_ = frame;
     }
     if (!is_pledge_ok(cur_task, sys_num))
     {
         if (cur_task && cur_task->state_ == _task_dead)
-        {
-            vmm__set_pml4(kern_pml4__);
-            smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
-            while (1)
-                __asm__ __volatile__("sti\n\thlt\n\tcli");
-        }
+            task__terminate_cur(128 + 9, 9);
         return (u64)-err_perm;
     }
     if (sys_num < 256 && syscall_handlers__[sys_num])
     {
         u64 ret = syscall_handlers__[sys_num](arg1, arg2, arg3);
         if (cur_task && cur_task->state_ == _task_dead)
-        {
-            while (1)
-                __asm__ __volatile__("sti\n\thlt\n\tcli");
-        }
+            task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
         return ret;
     }
     return (u64)-err_perm;
