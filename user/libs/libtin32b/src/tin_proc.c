@@ -1,5 +1,5 @@
 // tin_proc.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include <sys/syscall.h>
 #include <triesta/mem.h>
 #include <triesta/proc.h>
@@ -50,6 +50,10 @@ tin_status tin_proc_exit_code(tin_handle proc_h, i32 *out_code)
 tin_status tin_proc_kill(tin_handle proc_h)
 {
     return (tin_status)tin_raw_call1(SYS_TIN_PROC_KILL, (i64)proc_h);
+}
+tin_status tin_proc_signal(tin_handle proc_h, u32 signum, u32 flags)
+{
+    return (tin_status)tin_raw_call3(SYS_TIN_PROC_SIGNAL, (i64)proc_h, (i64)signum, (i64)flags);
 }
 tin_status tin_proc_self(tin_handle *out_proc)
 {
