@@ -1,5 +1,5 @@
 // ext4.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -82,6 +82,8 @@ static int ext4__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
         spin_unlock_irqrestore(lk, flags);
         return -err_perm;
     }
+    if (node->flags_ & O_APPEND)
+        off = ext4__inode_size(&fh->ic_->inode_);
     int w = ext4__inode_write_data(fh->fs_, fh->ino_, &fh->ic_->inode_, off, sz, buf);
     if (w > 0)
     {
@@ -238,7 +240,8 @@ static void ext4__node_close(struct vfs_node *node)
             ext4__write_inode_raw(fh->fs_, fh->ino_, &ic->inode_, ic->raw_tail_);
         if (should_free)
         {
-            ext4__inode_trunc_to(fh->fs_, fh->ino_, &ic->inode_, 0);
+            if (!is_ext4_fast_symlink(&ic->inode_))
+                ext4__inode_trunc_to(fh->fs_, fh->ino_, &ic->inode_, 0);
             ic->inode_.i_links_count_ = 0;
             ic->inode_.i_dtime_ = vfs__fetch_unix_time();
             ext4__write_inode_raw(fh->fs_, fh->ino_, &ic->inode_, ic->raw_tail_);
@@ -259,6 +262,72 @@ static void ext4__node_close(struct vfs_node *node)
     node->ptr_ = 0;
     spin_unlock_irqrestore(lk, flags);
 }
+bool is_ext4_sb_valid(const struct ext4_superblock *sb, u64 *out_tot, u64 *out_free, u32 *out_blk_sz, u32 *out_ino_sz, u32 *out_desc_sz, u32 *out_ng, u32 *out_bgd_blks)
+{
+    if (!sb || sb->s_magic_ != EXT4_MAGIC || sb->s_log_block_size_ > 2U ||
+        sb->s_blocks_per_group_ == 0 || sb->s_inodes_per_group_ == 0 ||
+        sb->s_inodes_count_ < 11U)
+        return false;
+    bool has_ext4_feat = ((sb->s_feature_compat_ & EXT4_COMPAT_HAS_JOURNAL) != 0) ||
+                         ((sb->s_feature_incompat_ & ~EXT4_INCOMPAT_FILETYPE) != 0) ||
+                         ((sb->s_feature_ro_compat_ & ~(EXT4_RO_COMPAT_SPARSE_SUPER | EXT4_RO_COMPAT_LARGE_FILE)) != 0);
+    if (!has_ext4_feat)
+        return false;
+    if ((sb->s_feature_incompat_ & ~EXT4_INCOMPAT_SUPPORTED) != 0)
+        return false;
+    bool has_csum = (sb->s_feature_ro_compat_ & EXT4_RO_COMPAT_METADATA_CSUM) != 0;
+    if (has_csum)
+    {
+        if (sb->s_checksum_type_ != 1U)
+            return false;
+        if (ext4__sb_csum(sb) != sb->s_checksum_)
+            return false;
+    }
+    bool has_64bit = (sb->s_feature_incompat_ & EXT4_INCOMPAT_64BIT) != 0;
+    u64 tot_blks = (u64)sb->s_blocks_count_lo_;
+    u64 free_blks = (u64)sb->s_free_blocks_count_lo_;
+    if (has_64bit)
+    {
+        tot_blks |= ((u64)sb->s_blocks_count_hi_ << 32);
+        free_blks |= ((u64)sb->s_free_blocks_count_hi_ << 32);
+    }
+    u32 blk_sz = 1024U << sb->s_log_block_size_;
+    u32 spb = blk_sz / 512U;
+    if (tot_blks == 0 || (u64)sb->s_first_data_block_ >= tot_blks ||
+        tot_blks > (0xFFFFFFFFFFFFFFFFULL / (u64)spb))
+        return false;
+    if (sb->s_blocks_per_group_ > blk_sz * 8U || sb->s_inodes_per_group_ > blk_sz * 8U)
+        return false;
+    u32 inode_sz = (sb->s_rev_level_ >= 1U && sb->s_inode_size_ > 0) ? (u32)sb->s_inode_size_ : 128U;
+    if (inode_sz < 128U || inode_sz > blk_sz || inode_sz > EXT4_INODE_RAW_CAP || (inode_sz & (inode_sz - 1U)) != 0)
+        return false;
+    u32 desc_sz = (has_64bit && sb->s_desc_size_ >= 64U) ? (u32)sb->s_desc_size_ : 32U;
+    if (desc_sz != 32U && desc_sz != 64U)
+        return false;
+    u64 span = tot_blks - (u64)sb->s_first_data_block_;
+    u64 ng_u64 = ((span - 1ULL) / (u64)sb->s_blocks_per_group_) + 1ULL;
+    if (ng_u64 == 0 || ng_u64 > 65536ULL)
+        return false;
+    u64 bgd_bytes = ng_u64 * (u64)desc_sz;
+    u64 bgd_blks = (bgd_bytes + (u64)blk_sz - 1ULL) / (u64)blk_sz;
+    if (bgd_blks == 0 || bgd_blks * (u64)blk_sz > (16ULL * 1024ULL * 1024ULL))
+        return false;
+    if (out_tot)
+        *out_tot = tot_blks;
+    if (out_free)
+        *out_free = free_blks;
+    if (out_blk_sz)
+        *out_blk_sz = blk_sz;
+    if (out_ino_sz)
+        *out_ino_sz = inode_sz;
+    if (out_desc_sz)
+        *out_desc_sz = desc_sz;
+    if (out_ng)
+        *out_ng = (u32)ng_u64;
+    if (out_bgd_blks)
+        *out_bgd_blks = (u32)bgd_blks;
+    return true;
+}
 static int ext4_load_bgds(struct ext4_fs_info *fs)
 {
     u64 bgd_blk = (fs->blk_sz_ == 1024U) ? 2ULL : 1ULL;
@@ -266,6 +335,18 @@ static int ext4_load_bgds(struct ext4_fs_info *fs)
     {
         if (ext4__read_blk(fs, bgd_blk + (u64)b, fs->bgd_raw_ + ((usize)b * (usize)fs->blk_sz_)) != 0)
             return -err_io;
+    }
+    if (fs->has_csum_ || fs->has_gdt_csum_)
+    {
+        for (u32 g = 0; g < fs->num_groups_; g++)
+        {
+            const u8 *ptr = ext4__bgd_ptr(fs, g);
+            if (!ptr)
+                return -err_io;
+            const struct ext4_bgd *bgd = (const struct ext4_bgd *)ptr;
+            if (bgd->bg_checksum_ != ext4__bgd_csum(fs, g, ptr))
+                return -err_io;
+        }
     }
     return 0;
 }
@@ -275,46 +356,12 @@ static int ext4__mount(int drive, struct vfs_mount *mount)
     if (bcache__read_sects(drive, 2, 2, sb_buf) != 0)
         return -err_io;
     struct ext4_superblock *sb = (struct ext4_superblock *)sb_buf;
-    if (sb->s_magic_ != EXT4_MAGIC || sb->s_log_block_size_ > 2U ||
-        sb->s_blocks_per_group_ == 0 || sb->s_inodes_per_group_ == 0)
-        return -err_inval;
-    // only claim volumes with ext3/ext4 features; leave pure ext2 to ext2
-    bool has_ext4_feat = ((sb->s_feature_compat_ & EXT4_COMPAT_HAS_JOURNAL) != 0) ||
-                         ((sb->s_feature_incompat_ & ~EXT4_INCOMPAT_FILETYPE) != 0) ||
-                         ((sb->s_feature_ro_compat_ & ~(EXT4_RO_COMPAT_SPARSE_SUPER | EXT4_RO_COMPAT_LARGE_FILE)) != 0);
-    if (!has_ext4_feat)
-        return -err_inval;
-    if ((sb->s_feature_incompat_ & ~EXT4_INCOMPAT_SUPPORTED) != 0)
+    u64 tot_blks = 0, free_blks = 0;
+    u32 blk_sz = 0, inode_sz = 0, desc_sz = 0, num_groups = 0, bgd_blks = 0;
+    if (!is_ext4_sb_valid(sb, &tot_blks, &free_blks, &blk_sz, &inode_sz, &desc_sz, &num_groups, &bgd_blks))
         return -err_inval;
     bool has_csum = (sb->s_feature_ro_compat_ & EXT4_RO_COMPAT_METADATA_CSUM) != 0;
-    if (has_csum && ext4__sb_csum(sb) != sb->s_checksum_)
-        return -err_inval;
     bool has_64bit = (sb->s_feature_incompat_ & EXT4_INCOMPAT_64BIT) != 0;
-    u64 tot_blks = (u64)sb->s_blocks_count_lo_;
-    u64 free_blks = (u64)sb->s_free_blocks_count_lo_;
-    if (has_64bit)
-    {
-        tot_blks |= ((u64)sb->s_blocks_count_hi_ << 32);
-        free_blks |= ((u64)sb->s_free_blocks_count_hi_ << 32);
-    }
-    if (tot_blks == 0 || sb->s_first_data_block_ >= tot_blks)
-        return -err_inval;
-    u32 blk_sz = 1024U << sb->s_log_block_size_;
-    if (sb->s_blocks_per_group_ > blk_sz * 8U || sb->s_inodes_per_group_ > blk_sz * 8U)
-        return -err_inval;
-    u32 inode_sz = (sb->s_rev_level_ >= 1U && sb->s_inode_size_ > 0) ? (u32)sb->s_inode_size_ : 128U;
-    if (inode_sz < 128U || inode_sz > blk_sz || inode_sz > EXT4_INODE_RAW_CAP)
-        return -err_inval;
-    u32 desc_sz = (has_64bit && sb->s_desc_size_ >= 64U) ? (u32)sb->s_desc_size_ : 32U;
-    if (desc_sz != 32U && desc_sz != 64U)
-        return -err_inval;
-    u64 ng_u64 = (tot_blks - (u64)sb->s_first_data_block_ + (u64)sb->s_blocks_per_group_ - 1ULL) / (u64)sb->s_blocks_per_group_;
-    if (ng_u64 == 0 || ng_u64 > 65536ULL)
-        return -err_inval;
-    u64 bgd_bytes = ng_u64 * (u64)desc_sz;
-    u64 bgd_blks = (bgd_bytes + (u64)blk_sz - 1ULL) / (u64)blk_sz;
-    if (bgd_blks == 0 || bgd_blks * (u64)blk_sz > (16ULL * 1024ULL * 1024ULL))
-        return -err_inval;
     struct ext4_fs_info *fs = (struct ext4_fs_info *)malloc_kern(sizeof(struct ext4_fs_info));
     if (!fs)
         return -err_nomem;
@@ -323,7 +370,7 @@ static int ext4__mount(int drive, struct vfs_mount *mount)
     fs->drive_ = drive;
     fs->blk_sz_ = blk_sz;
     fs->sects_per_blk_ = blk_sz / 512U;
-    fs->num_groups_ = (u32)ng_u64;
+    fs->num_groups_ = num_groups;
     fs->inode_sz_ = inode_sz;
     fs->desc_sz_ = desc_sz;
     fs->blocks_count_ = tot_blks;
@@ -340,8 +387,8 @@ static int ext4__mount(int drive, struct vfs_mount *mount)
         else
             fs->csum_seed_ = ext4__crc32c_raw(~0U, sb->s_uuid_, 16);
     }
-    fs->bgd_blocks_cnt_ = (u32)bgd_blks;
-    fs->bgd_raw_ = (u8 *)malloc_kern((usize)(bgd_blks * (u64)blk_sz));
+    fs->bgd_blocks_cnt_ = bgd_blks;
+    fs->bgd_raw_ = (u8 *)malloc_kern((usize)((u64)bgd_blks * (u64)blk_sz));
     fs->bgd_dirty_ = (u8 *)malloc_kern((usize)bgd_blks);
     fs->dir_scratch_ = (u8 *)malloc_kern(blk_sz);
     if (!fs->bgd_raw_ || !fs->bgd_dirty_ || !fs->dir_scratch_)
@@ -367,12 +414,8 @@ static int ext4__mount(int drive, struct vfs_mount *mount)
     if ((fs->sb_.s_feature_compat_ & EXT4_COMPAT_HAS_JOURNAL) &&
         (fs->sb_.s_feature_incompat_ & EXT4_INCOMPAT_RECOVER))
     {
-        if (ext4__jbd2_recover(fs) == 0)
+        if (ext4__jbd2_recover(fs) == 0 && ext4_load_bgds(fs) == 0)
         {
-            ext4_load_bgds(fs);
-            fs->free_blocks_count_ = (u64)fs->sb_.s_free_blocks_count_lo_;
-            if (fs->has_64bit_)
-                fs->free_blocks_count_ |= ((u64)fs->sb_.s_free_blocks_count_hi_ << 32);
             ext4__flush_meta_locked(fs);
             bcache__flush_drive(fs->drive_);
         }
@@ -382,7 +425,15 @@ static int ext4__mount(int drive, struct vfs_mount *mount)
         }
     }
     if (fs->is_ro_forced_)
+    {
         mount->flags_ |= MNT_RDONLY;
+    }
+    else if (!(mount->flags_ & MNT_RDONLY))
+    {
+        fs->sb_.s_state_ &= (u16)~EXT4_VALID_FS;
+        fs->is_sb_dirty_ = true;
+        ext4__flush_meta_locked(fs);
+    }
     mount->fs_data_ = fs;
     return 0;
 }
@@ -393,6 +444,11 @@ static void ext4__unmount(struct vfs_mount *mount)
     struct ext4_fs_info *fs = (struct ext4_fs_info *)mount->fs_data_;
     irq_flags_t flags;
     spin_lock_irqsave(&fs->lock_, &flags);
+    if (!fs->is_ro_forced_ && !(mount->flags_ & MNT_RDONLY))
+    {
+        fs->sb_.s_state_ |= EXT4_VALID_FS;
+        fs->is_sb_dirty_ = true;
+    }
     ext4__flush_meta_locked(fs);
     ext4__icache_inval_fs(fs);
     bcache__flush_drive(fs->drive_);
@@ -432,6 +488,13 @@ static void ext4__sync(struct vfs_mount *mount)
     spin_unlock_irqrestore(&ext4_icache_lock__, iflags);
     ext4__flush_meta_locked(fs);
     bcache__flush_drive(fs->drive_);
+    if (!fs->is_ro_forced_ && !(mount->flags_ & MNT_RDONLY) && !(fs->sb_.s_state_ & EXT4_VALID_FS))
+    {
+        fs->sb_.s_state_ |= EXT4_VALID_FS;
+        fs->is_sb_dirty_ = true;
+        ext4__flush_meta_locked(fs);
+        bcache__flush_drive(fs->drive_);
+    }
     spin_unlock_irqrestore(&fs->lock_, flags);
 }
 void ext4__invalidate_drive(int drive)
@@ -440,7 +503,8 @@ void ext4__invalidate_drive(int drive)
     spin_lock_irqsave(&ext4_icache_lock__, &flags);
     for (int i = 0; i < EXT4_INCORE_MAX; i++)
     {
-        if (ext4_icache__[i].fs_ && ext4_icache__[i].fs_->drive_ == drive)
+        if (ext4_icache__[i].fs_ && ext4_icache__[i].fs_->drive_ == drive &&
+            ext4_icache__[i].refcount_ <= 0)
             ext4__icache_drop_locked__(&ext4_icache__[i]);
     }
     spin_unlock_irqrestore(&ext4_icache_lock__, flags);
@@ -517,7 +581,11 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
         spin_unlock_irqrestore(lk, ifl);
         return rres;
     }
-    ext4__read_inode_raw(fs, ino, &in, raw_tail);
+    if (ext4__read_inode_raw(fs, ino, &in, raw_tail) != 0)
+    {
+        spin_unlock_irqrestore(lk, ifl);
+        return -err_io;
+    }
     bool is_dir = (in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR;
     if ((flags & O_DIRECTORY) && !is_dir)
     {
@@ -539,18 +607,10 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
         spin_unlock_irqrestore(lk, ifl);
         return -err_acces;
     }
-    if ((flags & O_TRUNC) && !is_dir)
+    if ((flags & O_TRUNC) && !is_dir && is_ext4_write_blocked(in.i_flags_, false))
     {
-        if (is_ext4_write_blocked(in.i_flags_, false))
-        {
-            spin_unlock_irqrestore(lk, ifl);
-            return -err_perm;
-        }
-        ext4__inode_trunc_to(fs, ino, &in, 0);
-        if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 && (in.i_mode_ & 06000U))
-            in.i_mode_ &= (u16)~06000U;
-        ext4__write_inode_raw(fs, ino, &in, raw_tail);
-        ext4__flush_meta_locked(fs);
+        spin_unlock_irqrestore(lk, ifl);
+        return -err_perm;
     }
     struct ext4_incore_inode *ic = ext4__icache_acquire(fs, ino, &in, raw_tail);
     if (!ic)
@@ -560,7 +620,12 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
     }
     if ((flags & O_TRUNC) && !is_dir)
     {
-        ic->inode_ = in;
+        if (!is_ext4_fast_symlink(&ic->inode_))
+            ext4__inode_trunc_to(fs, ino, &ic->inode_, 0);
+        if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 && (ic->inode_.i_mode_ & 06000U))
+            ic->inode_.i_mode_ &= (u16)~06000U;
+        ext4__write_inode_raw(fs, ino, &ic->inode_, ic->raw_tail_);
+        ext4__flush_meta_locked(fs);
         ic->is_dirty_ = false;
     }
     struct ext4_file_handle *fh = (struct ext4_file_handle *)malloc_kern(sizeof(struct ext4_file_handle));
@@ -639,8 +704,7 @@ static int ext4__readdir(struct vfs_mount *mount, const char *path, struct vfs_d
         spin_unlock_irqrestore(lk, ifl);
         return -err_nomem;
     }
-    u64 dir_sz = ext4__inode_size(&in);
-    u32 num_blks = (u32)((dir_sz + (u64)fs->blk_sz_ - 1ULL) / (u64)fs->blk_sz_);
+    u32 num_blks = ext4__dir_num_blks(fs, &in);
     int cnt = 0;
     for (u32 b = 0; b < num_blks && cnt < max_entries; b++)
     {
@@ -649,6 +713,9 @@ static int ext4__readdir(struct vfs_mount *mount, const char *path, struct vfs_d
         if (ext4__map_blk_ro(fs, ino, &in, b, &pblk, &is_unw) != 0 || pblk == 0 || is_unw)
             continue;
         if (ext4__read_blk(fs, pblk, blk) != 0)
+            continue;
+        if (fs->has_csum_ && !(in.i_flags_ & EXT4_FL_INDEX) &&
+            !is_ext4_dir_blk_csum_ok(fs, ino, in.i_generation_, blk))
             continue;
         u32 off = 0;
         while (off + 8U <= fs->blk_sz_ && cnt < max_entries)
@@ -861,7 +928,7 @@ static int ext4__unlink(struct vfs_mount *mount, const char *path)
     spin_unlock_irqrestore(&ext4_icache_lock__, icf);
     if (in.i_links_count_ == 0 && !is_open)
     {
-        if ((in.i_mode_ & EXT4_S_IFMT) != EXT4_S_IFLNK || (in.i_flags_ & EXT4_FL_EXTENTS) || in.i_blocks_lo_ != 0)
+        if (!is_ext4_fast_symlink(&in))
             ext4__inode_trunc_to(fs, ino, &in, 0);
         in.i_dtime_ = vfs__fetch_unix_time();
         ext4__write_inode(fs, ino, &in);
@@ -921,15 +988,53 @@ static int ext4__rename(struct vfs_mount *mount, const char *old_path, const cha
         return -err_io;
     }
     if (!is_ext4_perm_ok(&old_pin, 3U) || !is_ext4_perm_ok(&new_pin, 3U) ||
+        is_ext4_write_blocked(old_pin.i_flags_, false) ||
+        is_ext4_write_blocked(new_pin.i_flags_, false) ||
         is_ext4_write_blocked(old_in.i_flags_, false))
     {
         spin_unlock_irqrestore(lk, ifl);
         return -err_acces;
     }
+    if ((old_pin.i_mode_ & 01000U) && cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
+        cur_task->euid_ != (int)ext4__inode_uid(&old_pin) && cur_task->euid_ != (int)ext4__inode_uid(&old_in))
+    {
+        spin_unlock_irqrestore(lk, ifl);
+        return -err_perm;
+    }
     bool is_old_dir = (old_in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR;
+    if (is_old_dir && old_ino != new_pino)
+    {
+        u32 walk_ino = new_pino;
+        for (int hops = 0; hops < 64 && walk_ino != EXT4_ROOT_INO; hops++)
+        {
+            if (walk_ino == old_ino)
+            {
+                spin_unlock_irqrestore(lk, ifl);
+                return -err_inval;
+            }
+            struct ext4_inode walk_in;
+            if (ext4__read_inode(fs, walk_ino, &walk_in) != 0)
+                break;
+            u32 next_up = ext4__dir_lookup(fs, walk_ino, &walk_in, "..", 0);
+            if (next_up == 0 || next_up == walk_ino)
+                break;
+            walk_ino = next_up;
+        }
+    }
     u8 ft = is_old_dir ? EXT4_FT_DIR : ((old_in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFLNK ? EXT4_FT_SYMLINK : EXT4_FT_REG_FILE);
     if (r2 == 0)
     {
+        if (is_ext4_write_blocked(new_in.i_flags_, false))
+        {
+            spin_unlock_irqrestore(lk, ifl);
+            return -err_perm;
+        }
+        if ((new_pin.i_mode_ & 01000U) && cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
+            cur_task->euid_ != (int)ext4__inode_uid(&new_pin) && cur_task->euid_ != (int)ext4__inode_uid(&new_in))
+        {
+            spin_unlock_irqrestore(lk, ifl);
+            return -err_perm;
+        }
         bool is_new_dir = (new_in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR;
         if (is_old_dir != is_new_dir)
         {
@@ -964,7 +1069,8 @@ static int ext4__rename(struct vfs_mount *mount, const char *old_path, const cha
         spin_unlock_irqrestore(&ext4_icache_lock__, icf);
         if (new_in.i_links_count_ == 0 && !is_open)
         {
-            ext4__inode_trunc_to(fs, new_ino, &new_in, 0);
+            if (!is_ext4_fast_symlink(&new_in))
+                ext4__inode_trunc_to(fs, new_ino, &new_in, 0);
             new_in.i_dtime_ = vfs__fetch_unix_time();
             ext4__write_inode(fs, new_ino, &new_in);
             ext4__free_inode(fs, new_ino, is_new_dir);
@@ -1113,6 +1219,11 @@ static int ext4__chown(struct vfs_mount *mount, const char *path, u32 uid, u32 g
         spin_unlock_irqrestore(lk, ifl);
         return rres;
     }
+    if (in.i_flags_ & (EXT4_FL_IMMUTABLE | EXT4_FL_APPEND))
+    {
+        spin_unlock_irqrestore(lk, ifl);
+        return -err_perm;
+    }
     if (uid != (u32)-1)
         ext4__inode_set_uid(&in, uid);
     if (gid != (u32)-1)
@@ -1177,6 +1288,15 @@ static int ext4__set_flags(struct vfs_mount *mount, const char *path, u32 new_fl
     in.i_flags_ = (in.i_flags_ & ~mask) | (new_flags & mask);
     in.i_ctime_ = vfs__fetch_unix_time();
     ext4__write_inode(fs, ino, &in);
+    irq_flags_t icf;
+    spin_lock_irqsave(&ext4_icache_lock__, &icf);
+    struct ext4_incore_inode *ic = ext4__icache_lookup_locked__(fs, ino);
+    if (ic)
+    {
+        ic->inode_.i_flags_ = in.i_flags_;
+        ic->inode_.i_ctime_ = in.i_ctime_;
+    }
+    spin_unlock_irqrestore(&ext4_icache_lock__, icf);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
@@ -1198,11 +1318,33 @@ static int ext4__utime(struct vfs_mount *mount, const char *path, u32 atime, u32
         spin_unlock_irqrestore(lk, ifl);
         return rres;
     }
+    if (is_ext4_write_blocked(in.i_flags_, false))
+    {
+        spin_unlock_irqrestore(lk, ifl);
+        return -err_perm;
+    }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
+        cur_task->euid_ != (int)ext4__inode_uid(&in) &&
+        !(atime == 0 && mtime == 0 && is_ext4_perm_ok(&in, 2U)))
+    {
+        spin_unlock_irqrestore(lk, ifl);
+        return -err_perm;
+    }
     u32 now = vfs__fetch_unix_time();
     in.i_atime_ = atime ? atime : now;
     in.i_mtime_ = mtime ? mtime : now;
     in.i_ctime_ = now;
     ext4__write_inode(fs, ino, &in);
+    irq_flags_t icf;
+    spin_lock_irqsave(&ext4_icache_lock__, &icf);
+    struct ext4_incore_inode *ic = ext4__icache_lookup_locked__(fs, ino);
+    if (ic)
+    {
+        ic->inode_.i_atime_ = in.i_atime_;
+        ic->inode_.i_mtime_ = in.i_mtime_;
+        ic->inode_.i_ctime_ = in.i_ctime_;
+    }
+    spin_unlock_irqrestore(&ext4_icache_lock__, icf);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
 }
@@ -1224,10 +1366,15 @@ static int ext4__link(struct vfs_mount *mount, const char *old_path, const char 
         spin_unlock_irqrestore(lk, ifl);
         return r1;
     }
-    if ((tin.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR)
+    if ((tin.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR || is_ext4_write_blocked(tin.i_flags_, false))
     {
         spin_unlock_irqrestore(lk, ifl);
         return -err_perm;
+    }
+    if (tin.i_links_count_ >= 65000U)
+    {
+        spin_unlock_irqrestore(lk, ifl);
+        return -err_nospc;
     }
     u32 exist_ino = 0, parent_ino = EXT4_ROOT_INO;
     char name[256];
@@ -1249,7 +1396,7 @@ static int ext4__link(struct vfs_mount *mount, const char *old_path, const char 
         spin_unlock_irqrestore(lk, ifl);
         return -err_io;
     }
-    if (!is_ext4_perm_ok(&pin, 3U))
+    if (!is_ext4_perm_ok(&pin, 3U) || is_ext4_write_blocked(pin.i_flags_, false))
     {
         spin_unlock_irqrestore(lk, ifl);
         return -err_acces;
@@ -1263,6 +1410,15 @@ static int ext4__link(struct vfs_mount *mount, const char *old_path, const char 
     tin.i_links_count_++;
     tin.i_ctime_ = vfs__fetch_unix_time();
     ext4__write_inode(fs, target_ino, &tin);
+    irq_flags_t icf;
+    spin_lock_irqsave(&ext4_icache_lock__, &icf);
+    struct ext4_incore_inode *ic = ext4__icache_lookup_locked__(fs, target_ino);
+    if (ic)
+    {
+        ic->inode_.i_links_count_ = tin.i_links_count_;
+        ic->inode_.i_ctime_ = tin.i_ctime_;
+    }
+    spin_unlock_irqrestore(&ext4_icache_lock__, icf);
     ext4__flush_meta_locked(fs);
     spin_unlock_irqrestore(lk, ifl);
     return 0;
@@ -1300,7 +1456,7 @@ static int ext4__symlink(struct vfs_mount *mount, const char *target, const char
         spin_unlock_irqrestore(lk, ifl);
         return -err_io;
     }
-    if (!is_ext4_perm_ok(&pin, 3U))
+    if (!is_ext4_perm_ok(&pin, 3U) || is_ext4_write_blocked(pin.i_flags_, false))
     {
         spin_unlock_irqrestore(lk, ifl);
         return -err_acces;
