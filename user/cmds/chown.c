@@ -13,14 +13,12 @@ static void print_help(void)
     static const char *const usage[] = {
         "chown [options] <owner>[:<group>] <file...>",
         "chown [options] <owner>[.<group>] <file...>",
-        "chown [options] :<group> <file...>"
-    };
+        "chown [options] :<group> <file...>"};
     static const struct cmd_opt_doc opts[] = {
         {"-R, -r, /s, /r", "change files and directories recursively"},
         {"-v, /v, /V", "output a diagnostic for every file processed"},
         {"-c, /c", "report only when a change is made"},
-        {"-h, --help, /?, /h", "display this help and exit"}
-    };
+        {"-h, --help, /?, /h", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"chown", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
