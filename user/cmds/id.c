@@ -1,5 +1,5 @@
 // id.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <ini.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,11 +12,11 @@ static void print_help(void)
 {
     static const char *const usage[] = {"id [options] [username]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-u, /u", "print effective user ID"},
-        {"-g, /g", "print effective group ID"},
-        {"-n, /n", "print name instead of numeric ID (with -u or -g)"},
-        {"-r, /r", "print real ID instead of effective ID (with -u)"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-u", "print effective user ID"},
+        {"-g", "print effective group ID"},
+        {"-n", "print name instead of numeric ID (with -u or -g)"},
+        {"-r", "print real ID instead of effective ID (with -u)"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"id", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -34,13 +34,13 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-u") == 0 || cmd__match_slash_ci(argv[i], "u"))
+        if (strcmp(argv[i], "-u") == 0)
             is_only_u = true;
-        else if (strcmp(argv[i], "-g") == 0 || cmd__match_slash_ci(argv[i], "g"))
+        else if (strcmp(argv[i], "-g") == 0)
             is_only_g = true;
-        else if (strcmp(argv[i], "-n") == 0 || cmd__match_slash_ci(argv[i], "n"))
+        else if (strcmp(argv[i], "-n") == 0)
             is_name_only = true;
-        else if (strcmp(argv[i], "-r") == 0 || cmd__match_slash_ci(argv[i], "r"))
+        else if (strcmp(argv[i], "-r") == 0)
             is_real_id = true;
         else if (strcmp(argv[i], "-un") == 0 || strcmp(argv[i], "-nu") == 0)
         {
