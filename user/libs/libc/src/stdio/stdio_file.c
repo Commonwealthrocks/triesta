@@ -1,5 +1,5 @@
 // stdio_file.c
-// last updated: 09/12/2026
+// last updated: 20/12/2026
 #include "stdio_internal.h"
 #include "../tcb.h"
 #include <errno.h>
@@ -100,9 +100,19 @@ void __libc_stdio_atfork_prepare(void)
     flockfile(&__stdio_stdin);
     flockfile(&__stdio_stdout);
     flockfile(&__stdio_stderr);
+    for (int i = 0; i < MAX_STREAM_TRACK; i++)
+    {
+        if (open_streams__[i])
+            flockfile(open_streams__[i]);
+    }
 }
 void __libc_stdio_atfork_parent(void)
 {
+    for (int i = MAX_STREAM_TRACK - 1; i >= 0; i--)
+    {
+        if (open_streams__[i])
+            funlockfile(open_streams__[i]);
+    }
     funlockfile(&__stdio_stderr);
     funlockfile(&__stdio_stdout);
     funlockfile(&__stdio_stdin);
