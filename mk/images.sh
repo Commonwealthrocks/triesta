@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 28/11/2026
+## last updated: 29/11/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -37,6 +37,14 @@ mk_ext2() {
     cp base_fs/system/server/ssh/* "$stg/System/Server/ssh/"
     cp "$SSH_HOST_ED25519" "$SSH_HOST_ED25519.pub" "$SSH_HOST_ECDSA" "$SSH_HOST_ECDSA.pub" "$stg/System/Server/ssh/"
     cp $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS "$stg/System/Commands/"
+    for f in "$stg/System/Commands/"*.elf; do
+        [ -f "$f" ] || continue
+        base="${f%.elf}"
+        [ -e "$base" ] || ln -f "$f" "$base"
+    done
+    if [ -f "$stg/System/Commands/test.elf" ]; then
+        ln -f "$stg/System/Commands/test.elf" "$stg/System/Commands/["
+    fi
     cp pkgs/nano/syntax/*.nanorc "$stg/System/Libraries/nano/nano/"
     cp -r user/libs/libc/include/* "$stg/System/Libraries/libc/include/"
     cp -r user/libs/libtin32b/include/* "$stg/System/Libraries/tin32b/include/"
@@ -48,7 +56,7 @@ mk_ext2() {
     cp -alf "$stg/System/Libraries/tin32b/include/"* "$stg/System/Libraries/libc/include/"
     ln -f "$stg/System/Libraries/tin32b/lib/tin_crt0.o" "$stg/System/Libraries/libc/lib/tin_crt0.o"
     ln -f "$stg/System/Libraries/tin32b/lib/libtin32b.a" "$stg/System/Libraries/libc/lib/libtin32b.a"
-    cp "$LIBC_SO" "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" \
+    cp "$LIBC_SO" "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" "$LIBSSP_A" "$LIBSSP_NS_A" \
        "$obj_dir/libc/crt0.o" "$obj_dir/libc/crti.o" "$obj_dir/libc/crtn.o" \
        "$stg/System/Libraries/libc/lib/"
     ln -f "$stg/System/Libraries/libc/lib/libc.so" "$stg/System/Libraries/libc.so"
@@ -286,9 +294,16 @@ for raw in lines:
                         out.append(f'{rel}={pledges}|sha256:{sha256_file(fp)}')
     elif os.path.isfile(resolved):
         rel = '/' + os.path.relpath(resolved, stg).replace(os.sep, '/')
+        h = sha256_file(resolved)
         if rel.lower() not in seen:
             seen.add(rel.lower())
-            out.append(f'{rel}={pledges}|sha256:{sha256_file(resolved)}')
+            out.append(f'{rel}={pledges}|sha256:{h}')
+        if rel.lower().endswith('.elf'):
+            alias_rel = rel[:-4]
+            alias_fp = resolve_case(stg, alias_rel)
+            if alias_fp and os.path.isfile(alias_fp) and alias_rel.lower() not in seen:
+                seen.add(alias_rel.lower())
+                out.append(f'{alias_rel}={pledges}|sha256:{sha256_file(alias_fp)}')
 with open(ini_path, 'w', encoding='utf-8', newline='\n') as f:
     f.write('\n'.join(out) + '\n')
 PYEOF
