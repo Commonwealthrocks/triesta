@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -173,7 +173,9 @@ u64 sys_getpid_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg1;
     (void)arg2;
     (void)arg3;
-    return cur_task ? (u64)cur_task->pid_ : 1;
+    if (!cur_task)
+        return 1;
+    return (u64)(cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_);
 }
 u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -196,21 +198,22 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
         bool nocldwait = (cur_task->sig_handlers_[17] == (void (*)(int))1) || ((cur_task->sig_action_flags_[17] & 0x00000002) != 0);
         irq_flags_t flags;
         spin_lock_irqsave(&global_task_lock__, &flags);
+        int cur_tgid = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
         if (task_queue__)
         {
             struct task *curr = task_queue__;
             do
             {
-                bool pid_ok = false;
+                bool is_pid_ok = false;
                 if (target_pid == -1)
-                    pid_ok = (curr->ppid_ == cur_task->pid_);
+                    is_pid_ok = (curr->ppid_ == cur_tgid);
                 else if (target_pid == 0)
-                    pid_ok = (curr->ppid_ == cur_task->pid_ && curr->pgid_ == cur_task->pgid_);
+                    is_pid_ok = (curr->ppid_ == cur_tgid && curr->pgid_ == cur_task->pgid_);
                 else if (target_pid < -1)
-                    pid_ok = (curr->ppid_ == cur_task->pid_ && curr->pgid_ == -target_pid);
+                    is_pid_ok = (curr->ppid_ == cur_tgid && curr->pgid_ == -target_pid);
                 else
-                    pid_ok = (curr->pid_ == target_pid && curr->ppid_ == cur_task->pid_);
-                bool is_match = !curr->is_thread_ && pid_ok;
+                    is_pid_ok = (curr->pid_ == target_pid && curr->ppid_ == cur_tgid);
+                bool is_match = !curr->is_thread_ && is_pid_ok;
                 if (is_match && curr != cur_task)
                 {
                     if (curr->state_ == _task_dead && curr->is_auto_reap_)
@@ -326,7 +329,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     child->pid_ = task__alloc_pid();
     child->tgid_ = child->pid_;
     child->is_thread_ = 0;
-    child->ppid_ = cur_task->pid_;
+    child->ppid_ = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
     child->state_ = _task_running;
     child->is_ring3_ = 1;
     child->entry_ = cur_task->entry_;
@@ -434,7 +437,10 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     if (cur_task->vm_)
     {
         if (child->cr3_)
+        {
             mmap__clone_shared_regions(child_vm, cur_task->vm_);
+            mmap__clone_vmas_locked(child_vm, cur_task->vm_);
+        }
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
     }
     child_vm->cr3_ = child->cr3_;
