@@ -18,6 +18,8 @@ extern "C"
 #define TIN_CHAN_MAX_HANDLES 16U
 #define TIN_CHAN_MAX_QUEUE 64U
 #define TIN_SLOT_MAX 32U
+#define TIN_WAIT_FOREVER (~0ULL)
+#define TIN_FLAG_NONBLOCK (1U << 0)
     enum
     {
         TIN_KIND_NONE = 0,
