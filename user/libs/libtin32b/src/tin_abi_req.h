@@ -120,5 +120,79 @@ struct tin_thread_req
     u64 tls_base_;
     tin_handle *out_h_;
 };
+struct tin_blk_enum_req
+{
+    usize size_;
+    void *entries_;
+    usize cap_;
+    usize *out_n_;
+};
+struct tin_blk_open_req
+{
+    usize size_;
+    const char *name_;
+    usize name_len_;
+    tin_rights rights_;
+    tin_handle *out_h_;
+};
+struct tin_blk_subview_req
+{
+    usize size_;
+    tin_handle blk_;
+    u64 start_lba_;
+    u64 sect_cnt_;
+    tin_rights rights_;
+    tin_handle *out_h_;
+};
+struct tin_blk_rw_req
+{
+    usize size_;
+    tin_handle blk_;
+    u64 lba_;
+    u32 cnt_;
+    void *buf_;
+};
+struct tin_net_listen_req
+{
+    usize size_;
+    const void *addr_;
+    u32 flags_;
+    tin_handle *out_h_;
+};
+struct tin_net_accept_req
+{
+    usize size_;
+    tin_handle listen_h_;
+    void *out_peer_;
+    u32 flags_;
+    tin_handle *out_h_;
+};
+struct tin_net_connect_req
+{
+    usize size_;
+    const void *addr_;
+    u32 flags_;
+    tin_handle *out_h_;
+};
+struct tin_net_udp_open_req
+{
+    usize size_;
+    const void *bind_addr_;
+    u32 flags_;
+    tin_handle *out_h_;
+};
+struct tin_net_dgram_req
+{
+    usize size_;
+    tin_handle sock_;
+    usize addr_size_;
+    u32 ip_;
+    u16 port_;
+    u16 pad_;
+    void *buf_;
+    usize len_;
+    usize *out_n_;
+    u32 flags_;
+};
 
 // end
