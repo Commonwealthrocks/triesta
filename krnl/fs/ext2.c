@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -151,7 +151,7 @@ static void ext2__node_close(struct vfs_node *node)
         bool should_drop = (ic->refcount_ <= 0);
         bool should_free = (should_drop && ic->is_unlinked_ && ic->inode_.i_links_count_ == 0);
         if (should_drop && !should_free)
-            ic->is_used_ = false;
+            ext2__icache_drop_locked__(ic);
         spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
         if (should_free)
         {
@@ -159,7 +159,7 @@ static void ext2__node_close(struct vfs_node *node)
             ext2__free_inode(fh->fs_, fh->ino_, (ic->inode_.i_mode_ & EXT2_S_IFDIR) != 0);
             was_dirty = true;
             spin_lock_irqsave(&ext2_icache_lock__, &iflags);
-            ic->is_used_ = false;
+            ext2__icache_drop_locked__(ic);
             spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
         }
         if (was_dirty)
@@ -1312,7 +1312,7 @@ static void ext2__unmount(struct vfs_mount *mount)
     for (int i = 0; i < EXT2_INCORE_MAX; i++)
     {
         if (ext2_icache__[i].is_used_ && ext2_icache__[i].fs_ == fs)
-            ext2_icache__[i].is_used_ = false;
+            ext2__icache_drop_locked__(&ext2_icache__[i]);
     }
     spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
     if (fs->dir_scratch_)
