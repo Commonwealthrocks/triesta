@@ -1,9 +1,9 @@
 // sys_net.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
-#include "drivers/e1000.h"
+#include "drivers/netdev.h"
 #include "net/net.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -31,7 +31,7 @@ u64 sys_netinfo_handler(u64 mac_ptr, u64 arg2, u64 arg3)
     if (!mac)
         return (u64)-err_fault;
     u8 kmac[6] = {0};
-    int res = e1000__fetch_mac(kmac);
+    int res = netdev__fetch_mac(kmac);
     if (res == 1 && uaccess__to_user(mac, kmac, 6) != 0)
         return (u64)-err_fault;
     return res == 1 ? 0ULL : (u64)-err_nodev;
