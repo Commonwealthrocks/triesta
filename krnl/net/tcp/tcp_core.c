@@ -1,5 +1,5 @@
 // tcp_core.c
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #include "tcp_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -284,6 +284,18 @@ void tcp__poll_all(void)
                 if (!tcp__send_seg(&tcp_sockets__[i], TCP_SYN | TCP_ACK, 0, 0))
                     tcp_sockets__[i].seq_num_++;
                 tcp_sockets__[i].last_tx_time_ = timer_ticks__;
+            }
+        }
+        else if (tcp_sockets__[i].state_ == _tcp_time_wait)
+        {
+            if ((timer_ticks__ - tcp_sockets__[i].last_tx_time_) > 500)
+            {
+                tcp_sockets__[i].state_ = _tcp_closed;
+                if (tcp_sockets__[i].parent_listener_ >= 0 && !tcp_sockets__[i].is_accepted_)
+                {
+                    tcp_sockets__[i].is_in_use_ = false;
+                    tcp_sockets__[i].parent_listener_ = -1;
+                }
             }
         }
     }
