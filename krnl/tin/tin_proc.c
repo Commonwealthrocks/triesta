@@ -2,6 +2,7 @@
 // last updated: 20/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
+#include "crypto/random.h"
 #include "dlib/string.h"
 #include "exec/elf.h"
 #include "fs/vfs.h"
@@ -298,6 +299,7 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
     memset(child_slots, 0, sizeof(child_slots));
     bool used_slots[TIN_ABI_MAX_SLOTS];
     memset(used_slots, 0, sizeof(used_slots));
+    struct vfs_node *slot_fds[3] = {0, 0, 0};
     if (opts.inherit_count_ > 0)
     {
         if (!opts.inherit_)
@@ -329,6 +331,11 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
         {
             if (inh[i].dst_slot_ >= TIN_ABI_MAX_SLOTS || used_slots[inh[i].dst_slot_])
             {
+                for (int s = 0; s < 3; s++)
+                {
+                    if (slot_fds[s])
+                        vfs__rel_node(slot_fds[s]);
+                }
                 hnd__table_destroy(child_tbl);
                 if (kenvp)
                     mfree_kern(kenvp);
@@ -341,6 +348,11 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
             }
             if ((inh[i].rights_ & ~TIN_RIGHT_ALL_VALID) != 0)
             {
+                for (int s = 0; s < 3; s++)
+                {
+                    if (slot_fds[s])
+                        vfs__rel_node(slot_fds[s]);
+                }
                 hnd__table_destroy(child_tbl);
                 if (kenvp)
                     mfree_kern(kenvp);
@@ -364,10 +376,24 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
             {
                 tin_rights granted = inh[i].rights_ ? inh[i].rights_ : sr;
                 rc = hnd__alloc(child_tbl, sobj, granted, sf, &child_slots[inh[i].dst_slot_]);
+                if (rc == 0 && inh[i].dst_slot_ < 3)
+                {
+                    struct vfs_node *bn = tin_vfs__borrow_node(sobj);
+                    if (bn)
+                    {
+                        __sync_add_and_fetch(&bn->refcount_, 1);
+                        slot_fds[inh[i].dst_slot_] = bn;
+                    }
+                }
                 tin_kobj__unref(sobj);
             }
             if (rc != 0)
             {
+                for (int s = 0; s < 3; s++)
+                {
+                    if (slot_fds[s])
+                        vfs__rel_node(slot_fds[s]);
+                }
                 hnd__table_destroy(child_tbl);
                 if (kenvp)
                     mfree_kern(kenvp);
@@ -384,6 +410,11 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
     struct tin_proc_obj *pobj = (struct tin_proc_obj *)malloc_kern(sizeof(*pobj));
     if (!pobj)
     {
+        for (int s = 0; s < 3; s++)
+        {
+            if (slot_fds[s])
+                vfs__rel_node(slot_fds[s]);
+        }
         hnd__table_destroy(child_tbl);
         if (kenvp)
             mfree_kern(kenvp);
@@ -409,11 +440,25 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
     tin_kobj__unref(exe_kobj);
     if (rc != 0 || !child)
     {
+        for (int s = 0; s < 3; s++)
+        {
+            if (slot_fds[s])
+                vfs__rel_node(slot_fds[s]);
+        }
         tin_kobj__unref(&pobj->base_);
         hnd__table_destroy(child_tbl);
         if (kblob)
             mfree_kern(kblob);
         return (u64)(rc ? rc : -err_noexec);
+    }
+    for (int s = 0; s < 3; s++)
+    {
+        if (slot_fds[s])
+        {
+            if (child->vm_->fds_[s])
+                vfs__rel_node(child->vm_->fds_[s]);
+            child->vm_->fds_[s] = slot_fds[s];
+        }
     }
     child->vm_->handles_ = child_tbl;
     memcpy(child->tin_slots_, child_slots, sizeof(child_slots));
@@ -440,6 +485,43 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
         return (u64)(rc ? rc : -err_fault);
     }
     task__enq(child);
+    return 0;
+}
+u64 sys_tin__sandbox_apply(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    if (!cur_task || !cur_task->is_ring3_)
+        return (u64)-err_perm;
+    u32 mask = (u32)arg1;
+    if ((mask & ~0xFFU) != 0)
+        return (u64)-err_inval;
+    if (!cur_task->is_pledge_active_)
+    {
+        cur_task->is_pledge_active_ = 1;
+        cur_task->pledge_flags_ = mask;
+    }
+    else
+    {
+        cur_task->pledge_flags_ &= mask;
+    }
+    return 0;
+}
+u64 sys_tin__rand_fill(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg3;
+    void *user_buf = (void *)arg1;
+    usize len = (usize)arg2;
+    if (len == 0)
+        return 0;
+    if (len > 4096U)
+        return (u64)-err_inval;
+    if (!user_buf)
+        return (u64)-err_fault;
+    u8 kbuf[4096];
+    csprng__fetch_bytes(kbuf, len);
+    if (uaccess__to_user(user_buf, kbuf, len) != 0)
+        return (u64)-err_fault;
     return 0;
 }
 u64 sys_tin__proc_exit(u64 arg1, u64 arg2, u64 arg3)
