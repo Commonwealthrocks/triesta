@@ -1,5 +1,5 @@
 // sock_internal.h
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "net/socket.h"
 #include "posix/errno.h"
@@ -16,10 +16,10 @@
 #define POLLHUP_BIT 0x010
 #define POLLNVAL_BIT 0x020
 #define POLLRDHUP_BIT 0x2000
-#define UNIX_SOCK_BUF_SIZE 16384
-#define UNIX_MAX_PASS_FDS 16
-#define UNIX_MAX_FD_MSGS 16
-#define UNIX_BACKLOG_MAX 16
+#define UNIX_SOCK_BUF_SIZE 65536
+#define UNIX_MAX_PASS_FDS 32
+#define UNIX_MAX_FD_MSGS 32
+#define UNIX_BACKLOG_MAX 64
 struct unix_fd_msg
 {
     int count_;
