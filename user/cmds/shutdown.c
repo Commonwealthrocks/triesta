@@ -1,17 +1,20 @@
 // shutdown.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 static void print_usage(void)
 {
-    printf("usage: shutdown [options]\n\n");
-    printf("Options:\n");
-    printf("  -s, /s, --poweroff  Power off the computer (default)\n");
-    printf("  -r, /r, --reboot    Reboot the computer\n");
-    printf("  -h, /?, --help      Show this help message\n\n");
+    static const char *const usage[] = {"shutdown [options]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-s, /s, --poweroff", "power off the computer (default)"},
+        {"-r, /r, --reboot", "reboot the computer"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"shutdown", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
@@ -22,7 +25,7 @@ int main(int argc, char **argv)
             should_reboot = true;
         else if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "/s") == 0 || strcmp(argv[i], "/S") == 0 || strcmp(argv[i], "--poweroff") == 0)
             should_reboot = false;
-        else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "--help") == 0)
+        else if (is_help_flag(argv[i]))
         {
             print_usage();
             return 0;
@@ -30,19 +33,19 @@ int main(int argc, char **argv)
     }
     if (should_reboot)
     {
-        printf("Restarting TriestaOS...\n");
+        cmd__info("shutdown", "restarting TriestaOS");
         if (reboot() < 0)
         {
-            printf("reboot: access is denied (Administrator privileges required)\n\n");
+            cmd__err("shutdown", "access is denied (administrator privileges required)");
             return 1;
         }
     }
     else
     {
-        printf("Shutting down TriestaOS...\n");
+        cmd__info("shutdown", "shutting down TriestaOS");
         if (poweroff() < 0)
         {
-            printf("shutdown: access is denied (Administrator privileges required)\n\n");
+            cmd__err("shutdown", "access is denied (administrator privileges required)");
             return 1;
         }
     }
