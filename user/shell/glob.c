@@ -1,5 +1,5 @@
 // glob.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include "shell.h"
 static char glob_lower(char c)
 {
@@ -160,6 +160,11 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
             break;
         }
     }
+    if (!shell_posix_mode__ && shell_path_div__ != CMD_DIV_SLASH && strcmp(token, "/?") == 0)
+    {
+        glob__append_str(out_buf, out_pos, max_out, token);
+        return;
+    }
     if (!has_wildcard)
     {
         glob__append_str(out_buf, out_pos, max_out, token);
@@ -168,7 +173,7 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
     int last_slash = -1;
     for (int i = 0; token[i]; i++)
     {
-        if (token[i] == '/' || token[i] == '\\')
+        if (is_shell_path_sep(token[i]))
             last_slash = i;
     }
     char dir_path[256];
@@ -176,7 +181,7 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
     char prefix[256];
     if (last_slash == -1)
     {
-        const char *colon = strchr(token, ':');
+        const char *colon = (!shell_posix_mode__ && shell_path_div__ != CMD_DIV_SLASH) ? strchr(token, ':') : NULL;
         if (colon && colon > token && (colon - token) <= 6)
         {
             usize dlen = (usize)(colon - token + 1);
