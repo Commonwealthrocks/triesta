@@ -1,5 +1,5 @@
 // tcp_sock.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 static bool is_tcp_ip_conflict(u32 a, u32 b)
@@ -81,6 +81,8 @@ int tcp__sock_connect(u32 dest_ip, u16 dest_port, u16 local_port, u32 *out_gen)
     tcp__send_seg(sock, TCP_SYN, 0, 0);
     sock->last_tx_time_ = timer_ticks__;
     net__unlock(flags);
+    if ((dest_ip & 0xFFU) == 127U || dest_ip == net__fetch_ip())
+        net__drain_loopback();
     if (out_gen)
         *out_gen = gen;
     return sock_idx;
@@ -234,32 +236,48 @@ int tcp__sock_send_nb(int idx, u32 expected_gen, const void *data, u16 len, bool
     }
     const u8 *src = (const u8 *)data;
     u32 gen = sock->gen_;
+    bool is_lb = ((sock->remote_ip_ & 0xFFU) == 127U) || (sock->remote_ip_ == net__fetch_ip());
     int copied = 0;
     while (copied < (int)len)
     {
-        int next_tail = (sock->tx_tail_ + 1) % TCP_TX_BUF_SIZE;
-        if (next_tail == sock->tx_head_)
+        int free_sp = sock->tx_head_ - sock->tx_tail_ - 1;
+        if (free_sp < 0)
+            free_sp += TCP_TX_BUF_SIZE;
+        if (free_sp == 0)
         {
             if (copied > 0 || is_nonblock)
                 break;
+            u64 seen_gen = net__fetch_gen();
             tcp__poll_sock__(sock);
             net__unlock(flags);
             net__poll();
             if (cur_task && task__pending_unblocked(cur_task))
                 return -err_intr;
-            task__yield();
+            net__wait_gen(seen_gen, true, timer_ticks__ + 2ULL);
             net__lock(&flags);
             if (!sock->is_in_use_ || sock->gen_ != gen || sock->is_shut_wr_ || sock->has_reset_rx_ || (sock->state_ != _tcp_established && sock->state_ != _tcp_close_wait))
                 break;
             continue;
         }
-        sock->tx_buf_[sock->tx_tail_] = src[copied++];
-        sock->tx_tail_ = next_tail;
+        int take = (int)len - copied;
+        if (take > free_sp)
+            take = free_sp;
+        int first = TCP_TX_BUF_SIZE - sock->tx_tail_;
+        if (first > take)
+            first = take;
+        memcpy(sock->tx_buf_ + sock->tx_tail_, src + copied, (usize)first);
+        int second = take - first;
+        if (second > 0)
+            memcpy(sock->tx_buf_, src + copied + first, (usize)second);
+        sock->tx_tail_ = (sock->tx_tail_ + take) % TCP_TX_BUF_SIZE;
+        copied += take;
     }
     if (copied > 0)
     {
         tcp__poll_sock__(sock);
         net__unlock(flags);
+        if (is_lb)
+            net__drain_loopback();
         return copied;
     }
     int err = sock->has_reset_rx_ ? -err_connreset : (sock->is_shut_wr_ ? -err_pipe : -err_again);
@@ -301,22 +319,30 @@ int tcp__sock_recv_nb(int idx, u32 expected_gen, void *out_buf, u16 max_len, boo
         net__unlock(flags);
         return -err_again;
     }
-    int copied = 0;
+    int avail = sock->rx_tail_ - sock->rx_head_;
+    if (avail < 0)
+        avail += TCP_RX_BUF_SIZE;
+    int copied = (avail < (int)max_len) ? avail : (int)max_len;
     u8 *dst = (u8 *)out_buf;
-    int pos = sock->rx_head_;
-    while (pos != sock->rx_tail_ && copied < (int)max_len)
+    if (dst && copied > 0)
     {
-        if (dst)
-            dst[copied] = sock->rx_buf_[pos];
-        copied++;
-        pos = (pos + 1) % TCP_RX_BUF_SIZE;
+        int first = TCP_RX_BUF_SIZE - sock->rx_head_;
+        if (first > copied)
+            first = copied;
+        memcpy(dst, sock->rx_buf_ + sock->rx_head_, (usize)first);
+        int second = copied - first;
+        if (second > 0)
+            memcpy(dst + first, sock->rx_buf_, (usize)second);
     }
+    bool is_lb = ((sock->remote_ip_ & 0xFFU) == 127U) || (sock->remote_ip_ == net__fetch_ip());
     if (!is_peek && copied > 0)
     {
-        sock->rx_head_ = pos;
+        sock->rx_head_ = (sock->rx_head_ + copied) % TCP_RX_BUF_SIZE;
         tcp__send_seg(sock, TCP_ACK, 0, 0);
     }
     net__unlock(flags);
+    if (!is_peek && copied > 0 && is_lb)
+        net__drain_loopback();
     return copied;
 }
 int tcp__sock_shutdown(int idx, u32 expected_gen, int how)
@@ -333,6 +359,7 @@ int tcp__sock_shutdown(int idx, u32 expected_gen, int how)
     }
     if (how == 0 || how == 2)
         sock->is_shut_rd_ = true;
+    bool is_lb = ((sock->remote_ip_ & 0xFFU) == 127U) || (sock->remote_ip_ == net__fetch_ip());
     if (how == 1 || how == 2)
     {
         if (!sock->is_shut_wr_)
@@ -354,6 +381,9 @@ int tcp__sock_shutdown(int idx, u32 expected_gen, int how)
         }
     }
     net__unlock(flags);
+    if (is_lb)
+        net__drain_loopback();
+    net__notify();
     return 0;
 }
 void tcp__abort_listen_children_locked(int listener_idx)
@@ -383,6 +413,7 @@ void tcp__sock_close(int idx, u32 expected_gen)
         net__unlock(flags);
         return;
     }
+    bool is_lb = ((sock->remote_ip_ & 0xFFU) == 127U) || (sock->remote_ip_ == net__fetch_ip());
     if (sock->state_ == _tcp_listen)
         tcp__abort_listen_children_locked(idx);
     else if ((sock->state_ == _tcp_established || sock->state_ == _tcp_close_wait) && sock->tx_head_ != sock->tx_tail_)
@@ -395,6 +426,9 @@ void tcp__sock_close(int idx, u32 expected_gen)
         sock->is_accepted_ = true;
         tcp__poll_sock__(sock);
         net__unlock(flags);
+        if (is_lb)
+            net__drain_loopback();
+        net__notify();
         return;
     }
     else if ((sock->state_ == _tcp_established || sock->state_ == _tcp_close_wait) && !sock->is_shut_wr_)
@@ -402,6 +436,9 @@ void tcp__sock_close(int idx, u32 expected_gen)
     sock->is_in_use_ = false;
     sock->state_ = _tcp_closed;
     net__unlock(flags);
+    if (is_lb)
+        net__drain_loopback();
+    net__notify();
 }
 int tcp__sock_poll_state(int idx, u32 expected_gen)
 {
