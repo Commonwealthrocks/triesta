@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 20/11/2026
+// last updated: 25/11/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -83,6 +83,22 @@ static int ramfs__check_perm__(int ino_idx, int flags)
     if ((perms & (u32)req) != (u32)req)
         return -err_acces;
     return 0;
+}
+static int ramfs__check_dir_exec__(int ino_idx)
+{
+    if (ino_idx < 0 || ino_idx >= RAMFS_MAX_NODES || !ramfs_inodes__[ino_idx].is_used_)
+        return -err_noent;
+    if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
+        return 0;
+    u32 mode = ramfs_inodes__[ino_idx].mode_;
+    u32 perms;
+    if ((u32)cur_task->euid_ == ramfs_inodes__[ino_idx].uid_)
+        perms = (mode >> 6) & 7;
+    else if (is_ramfs_in_group__(ramfs_inodes__[ino_idx].gid_))
+        perms = (mode >> 3) & 7;
+    else
+        perms = mode & 7;
+    return (perms & 01) ? 0 : -err_acces;
 }
 static int ramfs__check_sticky__(int parent_ino, int target_ino)
 {
@@ -277,6 +293,10 @@ static int ramfs__resolve_path_ex__(struct vfs_mount *mount, const char *path, i
         bool restarted = false;
         while (*p)
         {
+            if (!ramfs_inodes__[cur_ino].is_dir_)
+                return -err_notdir;
+            if (ramfs__check_dir_exec__(cur_ino) != 0)
+                return -err_acces;
             char token[64];
             int tlen = 0;
             while (*p && *p != '/' && tlen < 63)
@@ -429,6 +449,11 @@ static int ramfs__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
     {
         spin_unlock_irqrestore(&ramfs_lock__, flags);
         return -err_perm;
+    }
+    if (off > RAMFS_MAX_BYTES || sz > RAMFS_MAX_BYTES - off)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, flags);
+        return -err_nospc;
     }
     u64 needed = off + sz;
     if (needed > e->cap_)
@@ -724,12 +749,17 @@ static int ramfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_
     if (rres != 0 || dir_idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+        return (rres == -err_notdir || rres == -err_loop || rres == -err_acces) ? rres : -err_noent;
     }
     if (!ramfs_inodes__[dir_idx].is_dir_)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_notdir;
+    }
+    if (ramfs__check_perm__(dir_idx, O_RDONLY) != 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_acces;
     }
     int count = 0;
     if (count < max_entries)
