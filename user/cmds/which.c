@@ -1,9 +1,10 @@
 // which.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
@@ -38,15 +39,46 @@ static bool is_which_drive_colon(const char *entry_start, const char *colon_pos)
     }
     return false;
 }
-static bool has_file(const char *path)
+static bool has_exec_file(const char *path, struct stat *out_st)
 {
-    int fd = open(path, 0);
-    if (fd >= 0)
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return false;
+    if (st.is_dir || S_ISDIR(st.st_mode))
+        return false;
+    if (access(path, X_OK) != 0)
+        return false;
+    if (out_st)
+        *out_st = st;
+    return true;
+}
+struct which_seen_ino
+{
+    u32 dev_;
+    u32 ino_;
+};
+static bool is_which_seen(struct which_seen_ino *seen, int *seen_cnt, int seen_cap, const struct stat *st)
+{
+    if (!st || st->st_ino == 0)
+        return false;
+    for (int i = 0; i < *seen_cnt; i++)
     {
-        close(fd);
-        return true;
+        if (seen[i].dev_ == st->st_dev && seen[i].ino_ == st->st_ino)
+            return true;
+    }
+    if (*seen_cnt < seen_cap)
+    {
+        seen[*seen_cnt].dev_ = st->st_dev;
+        seen[*seen_cnt].ino_ = st->st_ino;
+        (*seen_cnt)++;
     }
     return false;
+}
+static void print_which_path(const char *raw_path)
+{
+    char disp[PATH_MAX];
+    cmd__fmt_display_path(raw_path, disp, sizeof(disp));
+    printf("%s\n", disp);
 }
 int main(int argc, char **argv)
 {
@@ -85,19 +117,22 @@ int main(int argc, char **argv)
     for (int i = args_start; i < argc; i++)
     {
         const char *target = argv[i];
+        struct which_seen_ino seen[64];
+        int seen_cnt = 0;
         if (strchr(target, '/'))
         {
-            if (has_file(target))
+            struct stat st;
+            if (has_exec_file(target, &st))
             {
-                printf("%s\n", target);
+                print_which_path(target);
                 is_any_found = true;
                 continue;
             }
             char with_elf[PATH_MAX];
             snprintf(with_elf, sizeof(with_elf), "%s.elf", target);
-            if (has_file(with_elf))
+            if (has_exec_file(with_elf, &st))
             {
-                printf("%s\n", with_elf);
+                print_which_path(with_elf);
                 is_any_found = true;
             }
             continue;
@@ -133,9 +168,11 @@ int main(int argc, char **argv)
                 char try_path[PATH_MAX];
                 snprintf(try_base, sizeof(try_base), "%s%s", target, exts[e]);
                 cmd__join_path(try_path, sizeof(try_path), dir, try_base);
-                if (has_file(try_path))
+                struct stat st;
+                if (has_exec_file(try_path, &st))
                 {
-                    printf("%s\n", try_path);
+                    if (!is_which_seen(seen, &seen_cnt, 64, &st))
+                        print_which_path(try_path);
                     is_any_found = true;
                     is_hit = true;
                     if (!is_all)
