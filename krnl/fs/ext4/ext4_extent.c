@@ -1,5 +1,5 @@
 // ext4_extent.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -64,7 +64,8 @@ static int legacy_map_blk_ro(struct ext4_fs_info *fs, const struct ext4_inode *i
         return 0;
     }
     u32 ppb = fs->blk_sz_ / 4U;
-    u8 *buf = (u8 *)malloc_kern(fs->blk_sz_);
+    bool is_buf_heap = (fs->ext_scratch_ == 0);
+    u8 *buf = is_buf_heap ? (u8 *)malloc_kern(fs->blk_sz_) : fs->ext_scratch_;
     if (!buf)
         return -err_nomem;
     u32 rem = lblk - 12U;
@@ -72,7 +73,8 @@ static int legacy_map_blk_ro(struct ext4_fs_info *fs, const struct ext4_inode *i
     {
         if (in->i_block_[12] && ext4__read_blk(fs, (u64)in->i_block_[12], buf) == 0)
             *out_pblk = (u64)((u32 *)buf)[rem];
-        mfree_kern(buf);
+        if (is_buf_heap)
+            mfree_kern(buf);
         return 0;
     }
     rem -= ppb;
@@ -85,7 +87,8 @@ static int legacy_map_blk_ro(struct ext4_fs_info *fs, const struct ext4_inode *i
             if (l1 && ext4__read_blk(fs, (u64)l1, buf) == 0)
                 *out_pblk = (u64)((u32 *)buf)[rem % ppb];
         }
-        mfree_kern(buf);
+        if (is_buf_heap)
+            mfree_kern(buf);
         return 0;
     }
     rem -= (u32)ppb2;
@@ -104,7 +107,8 @@ static int legacy_map_blk_ro(struct ext4_fs_info *fs, const struct ext4_inode *i
             }
         }
     }
-    mfree_kern(buf);
+    if (is_buf_heap)
+        mfree_kern(buf);
     return 0;
 }
 int ext4__map_blk_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in, u32 lblk, u64 *out_pblk, bool *out_unwritten)
@@ -117,14 +121,15 @@ int ext4__map_blk_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
     const struct ext4_extent_header *eh = (const struct ext4_extent_header *)in->i_block_;
     if (eh->eh_depth_ > 5U || !is_valid_ext_hdr(fs, eh, eh->eh_depth_, true))
         return -err_io;
-    u8 *blk_buf = 0;
+    u8 *blk_buf = fs->ext_scratch_;
+    bool is_blk_heap = false;
     u16 depth = eh->eh_depth_;
     u64 prev_pblk = 0;
     while (depth > 0)
     {
         if (eh->eh_entries_ == 0)
         {
-            if (blk_buf)
+            if (is_blk_heap && blk_buf)
                 mfree_kern(blk_buf);
             return 0;
         }
@@ -139,14 +144,14 @@ int ext4__map_blk_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
         }
         if (chosen < 0)
         {
-            if (blk_buf)
+            if (is_blk_heap && blk_buf)
                 mfree_kern(blk_buf);
             return 0;
         }
         u64 child_pblk = ext_idx_leaf(&idxs[chosen]);
         if (child_pblk == 0 || child_pblk == prev_pblk)
         {
-            if (blk_buf)
+            if (is_blk_heap && blk_buf)
                 mfree_kern(blk_buf);
             return -err_io;
         }
@@ -155,21 +160,25 @@ int ext4__map_blk_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
             blk_buf = (u8 *)malloc_kern(fs->blk_sz_);
             if (!blk_buf)
                 return -err_nomem;
+            is_blk_heap = true;
         }
         if (ext4__read_blk(fs, child_pblk, blk_buf) != 0)
         {
-            mfree_kern(blk_buf);
+            if (is_blk_heap)
+                mfree_kern(blk_buf);
             return -err_io;
         }
         if (!is_ext4_extent_blk_csum_ok(fs, ino, in->i_generation_, blk_buf))
         {
-            mfree_kern(blk_buf);
+            if (is_blk_heap)
+                mfree_kern(blk_buf);
             return -err_io;
         }
         eh = (const struct ext4_extent_header *)blk_buf;
         if (!is_valid_ext_hdr(fs, eh, (u16)(depth - 1U), false))
         {
-            mfree_kern(blk_buf);
+            if (is_blk_heap)
+                mfree_kern(blk_buf);
             return -err_io;
         }
         prev_pblk = child_pblk;
@@ -190,7 +199,7 @@ int ext4__map_blk_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
         if (exts[i].ee_block_ > lblk)
             break;
     }
-    if (blk_buf)
+    if (is_blk_heap && blk_buf)
         mfree_kern(blk_buf);
     return 0;
 }
@@ -218,7 +227,8 @@ int ext4__map_run_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
     const struct ext4_extent_header *eh = (const struct ext4_extent_header *)in->i_block_;
     if (eh->eh_depth_ > 5U || !is_valid_ext_hdr(fs, eh, eh->eh_depth_, true))
         return -err_io;
-    u8 *blk_buf = 0;
+    u8 *blk_buf = fs->ext_scratch_;
+    bool is_blk_heap = false;
     u16 depth = eh->eh_depth_;
     u64 prev_pblk = 0;
     bool is_rightmost = true;
@@ -226,7 +236,7 @@ int ext4__map_run_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
     {
         if (eh->eh_entries_ == 0)
         {
-            if (blk_buf)
+            if (is_blk_heap && blk_buf)
                 mfree_kern(blk_buf);
             if (out_cnt)
                 *out_cnt = is_rightmost ? max_blks : 1U;
@@ -244,7 +254,7 @@ int ext4__map_run_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
         if (chosen < 0)
         {
             u32 gap = idxs[0].ei_block_ - lblk;
-            if (blk_buf)
+            if (is_blk_heap && blk_buf)
                 mfree_kern(blk_buf);
             if (out_cnt)
                 *out_cnt = (gap > 0 && gap < max_blks) ? gap : max_blks;
@@ -255,7 +265,7 @@ int ext4__map_run_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
         u64 child_pblk = ext_idx_leaf(&idxs[chosen]);
         if (child_pblk == 0 || child_pblk == prev_pblk)
         {
-            if (blk_buf)
+            if (is_blk_heap && blk_buf)
                 mfree_kern(blk_buf);
             return -err_io;
         }
@@ -264,21 +274,25 @@ int ext4__map_run_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
             blk_buf = (u8 *)malloc_kern(fs->blk_sz_);
             if (!blk_buf)
                 return -err_nomem;
+            is_blk_heap = true;
         }
         if (ext4__read_blk(fs, child_pblk, blk_buf) != 0)
         {
-            mfree_kern(blk_buf);
+            if (is_blk_heap)
+                mfree_kern(blk_buf);
             return -err_io;
         }
         if (!is_ext4_extent_blk_csum_ok(fs, ino, in->i_generation_, blk_buf))
         {
-            mfree_kern(blk_buf);
+            if (is_blk_heap)
+                mfree_kern(blk_buf);
             return -err_io;
         }
         eh = (const struct ext4_extent_header *)blk_buf;
         if (!is_valid_ext_hdr(fs, eh, (u16)(depth - 1U), false))
         {
-            mfree_kern(blk_buf);
+            if (is_blk_heap)
+                mfree_kern(blk_buf);
             return -err_io;
         }
         prev_pblk = child_pblk;
@@ -301,7 +315,7 @@ int ext4__map_run_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
             {
                 if (pblk >= fs->blocks_count_)
                 {
-                    if (blk_buf)
+                    if (is_blk_heap && blk_buf)
                         mfree_kern(blk_buf);
                     return -err_io;
                 }
@@ -321,7 +335,7 @@ int ext4__map_run_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
             break;
         }
     }
-    if (blk_buf)
+    if (is_blk_heap && blk_buf)
         mfree_kern(blk_buf);
     if (out_cnt)
         *out_cnt = (run > 0) ? run : 1U;
