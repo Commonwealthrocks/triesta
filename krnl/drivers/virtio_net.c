@@ -1,5 +1,5 @@
 // virtio_net.c
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #include "virtio_net.h"
 #include "netdev.h"
 #include "pci.h"
@@ -19,6 +19,8 @@
 #define VIO_REG_Q_NOTIFY 0x10
 #define VIO_REG_STATUS 0x12
 #define VIO_REG_ISR 0x13
+#define VIO_REG_MSIX_CFG 0x14
+#define VIO_REG_MSIX_Q 0x16
 #define VIO_REG_MAC 0x14
 #define VIO_NET_F_MAC (1U << 5)
 #define VRING_DESC_F_WRITE 2U
@@ -74,6 +76,7 @@ struct vnet_ctx
     struct vnet_queue rxq_;
     struct vnet_queue txq_;
     u16 tx_cur_;
+    bool is_msix_;
     smp_spinlock_t lock_;
 };
 static struct vnet_ctx vnet_ctx__;
@@ -229,10 +232,13 @@ static void vnet__irq_fn(void *ctx)
     struct vnet_ctx *c = (struct vnet_ctx *)ctx;
     if (!c || !c->io_base_)
         return;
-    u8 isr = inb(c->io_base_ + VIO_REG_ISR);
-    if (isr == 0)
-        return;
-    csprng__add_entropy_u64(isr);
+    if (!c->is_msix_)
+    {
+        u8 isr = inb(c->io_base_ + VIO_REG_ISR);
+        if (isr == 0)
+            return;
+        csprng__add_entropy_u64(isr);
+    }
     net__poll_try();
 }
 void vnet__init_dev(u8 bus, u8 slot, u8 func)
@@ -258,8 +264,7 @@ void vnet__init_dev(u8 bus, u8 slot, u8 func)
     for (int i = 0; i < 6; i++)
         vnet_ctx__.mac_[i] = inb(io_base + VIO_REG_MAC + (u16)i);
     csprng__add_entropy(vnet_ctx__.mac_, 6);
-    if (!vnet__setup_queue(io_base, 0, &vnet_ctx__.rxq_, true) ||
-        !vnet__setup_queue(io_base, 1, &vnet_ctx__.txq_, false))
+    if (!vnet__setup_queue(io_base, 0, &vnet_ctx__.rxq_, true) || !vnet__setup_queue(io_base, 1, &vnet_ctx__.txq_, false))
     {
         outb(io_base + VIO_REG_STATUS, 0x80U);
         return;
@@ -268,7 +273,16 @@ void vnet__init_dev(u8 bus, u8 slot, u8 func)
     bool is_msi = false;
     if (pci__setup_irq(bus, slot, func, vnet__irq_fn, &vnet_ctx__, &vec, &is_msi))
     {
-        serial__puts(is_msi ? "virtio-net: enabled MSI IRQ vector " : "virtio-net: enabled IOAPIC IRQ vector ");
+        if (is_msi)
+        {
+            vnet_ctx__.is_msix_ = true;
+            outw(io_base + VIO_REG_MSIX_CFG, 0U);
+            outw(io_base + VIO_REG_Q_SEL, 0U);
+            outw(io_base + VIO_REG_MSIX_Q, 0U);
+            outw(io_base + VIO_REG_Q_SEL, 1U);
+            outw(io_base + VIO_REG_MSIX_Q, 0U);
+        }
+        serial__puts(is_msi ? "virtio-net: enabled MSI/MSI-X IRQ vector " : "virtio-net: enabled IOAPIC IRQ vector ");
         serial__put_dec(vec);
         serial__puts("\n");
     }
