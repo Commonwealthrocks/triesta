@@ -684,13 +684,18 @@ void vmm__init(void)
 {
     u64 *cur_pml4 = vmm__fetch_pml4();
     kern_pml4__ = cur_pml4;
+    u64 *pdpt = (u64 *)(cur_pml4[0] & PTE_ADDR_MASK);
+    for (int g = 4; g < 512; g++)
+        pdpt[g] = 0;
+    for (int i = 1; i < 512; i++)
+        cur_pml4[i] = 0;
+    kern_pdpt_cnt__ = 4;
     u64 total_phys = pmm__fetch_total_pages() * PAGE_SIZE;
     int needed_gb = (int)((total_phys + 0x3FFFFFFFULL) >> 30);
     if (needed_gb < 4)
         needed_gb = 4;
     if (needed_gb > 16)
         needed_gb = 16;
-    u64 *pdpt = (u64 *)(cur_pml4[0] & PTE_ADDR_MASK);
     for (int g = 4; g < needed_gb; g++)
     {
         if (!(pdpt[g] & PAGE_PRESENT))
@@ -712,6 +717,7 @@ void vmm__init(void)
             cur_pml4[1] = ((u64)mmio_pdpt & PTE_ADDR_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_NX;
     }
     __asm__ __volatile__("mov %0, %%cr3" : : "r"((u64)cur_pml4) : "memory");
+    pmm__set_high_mem_ready((u64)kern_pdpt_cnt__ << 30);
     term__print("VMM initialized using bootloader PML4 at 0x");
     u64 addr = (u64)cur_pml4;
     char hex[17];
