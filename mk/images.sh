@@ -1,13 +1,13 @@
 #!/bin/sh
 ## images.sh
-## last updated: 06/12/2026
+## last updated: 16/12/2026
 set -eu
-mode="${1:?usage: images.sh <ext2|fat32>}"
+mode="${1:?usage: images.sh <ext4|fat32|uefi>}"
 obj_dir="${OBJ_DIR:-binary_files}"
-rootfs_img="${ROOTFS_IMG:-rootfs.ext2}"
+rootfs_img="${ROOTFS_IMG:-rootfs.ext4}"
 fat32_img="${FAT32_IMG:-fat32.img}"
 uefi_img="${UEFI_IMG:-uefi.img}"
-mk_ext2() {
+mk_rootfs() {
     stg=$(mktemp -d /tmp/triesta_staging.XXXXXX)
     trap 'rm -rf "$stg"' EXIT
     for d in \
@@ -220,7 +220,7 @@ mk_ext2() {
     chmod 644 "$stg/System/Configuration/posix.ini"
     chown 0:0 "$stg/System/Configuration/posix.ini"
     rm -f "$rootfs_img"
-    /usr/sbin/mke2fs -F -t ext2 -b 4096 -d "$stg" "$rootfs_img" 768M
+    /usr/sbin/mke2fs -F -t ext4 -b 4096 -d "$stg" "$rootfs_img" 768M
 }
 stamp_posix_ini() {
     stg_root="$1"
@@ -380,7 +380,7 @@ mk_fat32() {
 mk_uefi() {
     [ -f "$obj_dir/BOOTX64.EFI" ] || { echo "missing $obj_dir/BOOTX64.EFI"; exit 1; }
     [ -f "$obj_dir/kernel.bin" ] || { echo "missing $obj_dir/kernel.bin"; exit 1; }
-    [ -f "$rootfs_img" ] || mk_ext2
+    [ -f "$rootfs_img" ] || mk_rootfs
     esp=$(mktemp /tmp/triesta_esp.XXXXXX.img)
     trap 'rm -f "$esp"' EXIT
     dd if=/dev/zero of="$esp" bs=1M count=40 status=none
@@ -460,8 +460,8 @@ with open(out_path, "wb") as f:
 PYEOF
 }
 case "$mode" in
-    ext2) fakeroot sh "$0" _do_ext2 ;;
-    _do_ext2) mk_ext2 ;;
+    ext4|ext2) fakeroot sh "$0" _do_rootfs ;;
+    _do_rootfs|_do_ext2) mk_rootfs ;;
     fat32) mk_fat32 ;;
     uefi) mk_uefi ;;
     *) echo "images.sh: unknown mode '$mode'" >&2; exit 1 ;;
