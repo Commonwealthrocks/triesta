@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -610,6 +610,10 @@ static int ramfs__node_truncate(struct vfs_node *node, u32 new_sz)
     spin_unlock_irqrestore(&ramfs_lock__, flags);
     return 0;
 }
+static bool is_ramfs_fatal_lookup_err(int err)
+{
+    return err == -err_notdir || err == -err_loop || err == -err_acces;
+}
 static int ramfs__mount(int drive, struct vfs_mount *mount)
 {
     (void)drive;
@@ -629,7 +633,7 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
     int parent_idx = -1;
     char leaf[256] = {0};
     int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, &parent_idx, leaf, follow_last);
-    if (rres == -err_notdir || rres == -err_loop)
+    if (is_ramfs_fatal_lookup_err(rres))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return rres;
@@ -804,7 +808,7 @@ static int ramfs__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode
     int parent_idx = -1;
     char leaf[256] = {0};
     int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, &parent_idx, leaf, false);
-    if (rres == -err_notdir || rres == -err_loop)
+    if (is_ramfs_fatal_lookup_err(rres))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return rres;
@@ -851,7 +855,7 @@ static int ramfs__unlink(struct vfs_mount *mount, const char *path)
     if (rres != 0 || idx <= 0 || den < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+        return is_ramfs_fatal_lookup_err(rres) ? rres : -err_noent;
     }
     if (parent_idx >= 0)
     {
@@ -906,14 +910,14 @@ static int ramfs__rename(struct vfs_mount *mount, const char *old_path, const ch
     if (ores != 0 || old_idx <= 0 || old_den < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (ores == -err_notdir || ores == -err_loop) ? ores : -err_noent;
+        return is_ramfs_fatal_lookup_err(ores) ? ores : -err_noent;
     }
     int new_idx = -1;
     int new_den = -1;
     int new_parent = -1;
     char leaf[256] = {0};
     int nres = ramfs__resolve_path_ex__(mount, new_path, &new_idx, &new_den, &new_parent, leaf, false);
-    if (nres == -err_notdir || nres == -err_loop)
+    if (is_ramfs_fatal_lookup_err(nres))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return nres;
@@ -1039,7 +1043,7 @@ static int ramfs_fill_stat(struct vfs_mount *mount, const char *path, struct sta
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+        return is_ramfs_fatal_lookup_err(rres) ? rres : -err_noent;
     }
     u32 ftype = ramfs_inodes__[idx].is_symlink_ ? EXT2_S_IFLNK : (ramfs_inodes__[idx].is_dir_ ? 0040000U : 0100000U);
     out_st->size_ = ramfs_inodes__[idx].size_;
@@ -1070,7 +1074,7 @@ static int ramfs__link(struct vfs_mount *mount, const char *old_path, const char
     if (rres != 0 || target_ino <= 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+        return is_ramfs_fatal_lookup_err(rres) ? rres : -err_noent;
     }
     if (ramfs_inodes__[target_ino].is_dir_)
     {
@@ -1081,7 +1085,7 @@ static int ramfs__link(struct vfs_mount *mount, const char *old_path, const char
     int new_parent = -1;
     char leaf[256] = {0};
     int nres = ramfs__resolve_path_ex__(mount, new_path, &new_ino, 0, &new_parent, leaf, false);
-    if (nres == -err_notdir || nres == -err_loop)
+    if (is_ramfs_fatal_lookup_err(nres))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return nres;
@@ -1129,7 +1133,7 @@ static int ramfs__symlink(struct vfs_mount *mount, const char *target, const cha
     int parent_idx = -1;
     char leaf[256] = {0};
     int rres = ramfs__resolve_path_ex__(mount, link_path, &idx, 0, &parent_idx, leaf, false);
-    if (rres == -err_notdir || rres == -err_loop)
+    if (is_ramfs_fatal_lookup_err(rres))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return rres;
@@ -1192,7 +1196,7 @@ static int ramfs__readlink(struct vfs_mount *mount, const char *path, char *out_
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+        return is_ramfs_fatal_lookup_err(rres) ? rres : -err_noent;
     }
     if (!ramfs_inodes__[idx].is_symlink_)
     {
@@ -1275,7 +1279,7 @@ static int ramfs__get_flags(struct vfs_mount *mount, const char *path, u32 *out_
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+        return is_ramfs_fatal_lookup_err(rres) ? rres : -err_noent;
     }
     *out_flags = ramfs_inodes__[idx].flags_;
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
@@ -1291,7 +1295,7 @@ static int ramfs__set_flags(struct vfs_mount *mount, const char *path, u32 new_f
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+        return is_ramfs_fatal_lookup_err(rres) ? rres : -err_noent;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
     {
@@ -1323,7 +1327,7 @@ static int ramfs__utime(struct vfs_mount *mount, const char *path, u32 atime, u3
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+        return is_ramfs_fatal_lookup_err(rres) ? rres : -err_noent;
     }
     if (ramfs_inodes__[idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
     {
