@@ -174,9 +174,14 @@ int shell__exec_cmd(char *input)
                 pipe__find_str_unquoted(cmd1, ">") ||
                 pipe__find_str_unquoted(cmd1, "<"))
             {
-                char sh_cmd[300];
-                snprintf(sh_cmd, sizeof(sh_cmd), "shell -c \"%s\"", cmd1);
-                int pid = spawn("/System/shell.elf", sh_cmd);
+                int pid = fork();
+                if (pid == 0)
+                {
+                    extern char **environ;
+                    char *sh_argv[4] = {(char *)"shell", (char *)"-c", cmd1, NULL};
+                    execve("/System/shell.elf", sh_argv, environ);
+                    _exit(127);
+                }
                 if (pid > 0)
                 {
                     jobs__add(pid, cmd1);
