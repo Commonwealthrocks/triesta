@@ -1,5 +1,5 @@
 // io.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -162,6 +162,68 @@ u64 sys_read_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     return (u64)total;
 }
+static usize utf8_seq_len_if_valid(const u8 *s, usize avail)
+{
+    if (!s || avail == 0)
+        return 0;
+    u8 b0 = s[0];
+    if (b0 >= 0xC2 && b0 <= 0xDF && avail >= 2)
+    {
+        if (s[1] >= 0x80 && s[1] <= 0xBF)
+            return 2;
+    }
+    else if (b0 >= 0xE0 && b0 <= 0xEF && avail >= 3)
+    {
+        if (s[1] >= 0x80 && s[1] <= 0xBF && s[2] >= 0x80 && s[2] <= 0xBF)
+            return 3;
+    }
+    else if (b0 >= 0xF0 && b0 <= 0xF4 && avail >= 4)
+    {
+        if (s[1] >= 0x80 && s[1] <= 0xBF && s[2] >= 0x80 && s[2] <= 0xBF && s[3] >= 0x80 && s[3] <= 0xBF)
+            return 4;
+    }
+    return 0;
+}
+static int sanitize_console_chunk(const u8 *src, int len, char *out_buf)
+{
+    int out = 0;
+    int i = 0;
+    while (i < len)
+    {
+        u8 b = src[i];
+        if (b == '\0')
+        {
+            i++;
+            continue;
+        }
+        if (b >= 0x80)
+        {
+            usize ulen = utf8_seq_len_if_valid(src + i, (usize)(len - i));
+            if (ulen > 0)
+            {
+                for (usize k = 0; k < ulen; k++)
+                    out_buf[out++] = (char)src[i + (int)k];
+                i += (int)ulen;
+                continue;
+            }
+            // replace invalid / isolated C1 control bytes so raw binary writes
+            // cannot stall host serial terminals in DCS / CSI modes
+            out_buf[out++] = '.';
+            i++;
+            continue;
+        }
+        if (b == 0x7F || (b < 32 && b != '\a' && b != '\b' && b != '\t' && b != '\n' && b != '\r' && b != '\033'))
+        {
+            out_buf[out++] = '.';
+            i++;
+            continue;
+        }
+        out_buf[out++] = (char)b;
+        i++;
+    }
+    out_buf[out] = '\0';
+    return out;
+}
 u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     int fd = (int)arg1;
@@ -191,7 +253,8 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
     if ((fd == 1 || fd == 2) && !is_vfs_redirected(fd))
     {
         int written = 0;
-        char temp[1024];
+        u8 temp[1024];
+        char clean[1024];
         while (written < count)
         {
             int chunk = count - written;
@@ -209,9 +272,21 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
                         break;
                     }
                 }
+                for (int b = chunk - 1; b >= chunk - 3 && b > 0; b--)
+                {
+                    u8 lead = temp[b];
+                    if (lead >= 0xC2 && lead <= 0xF4)
+                    {
+                        int need = (lead < 0xE0) ? 2 : (lead < 0xF0) ? 3
+                                                                     : 4;
+                        if (b + need > chunk)
+                            chunk = b;
+                        break;
+                    }
+                }
             }
-            temp[chunk] = '\0';
-            term__print(temp);
+            if (sanitize_console_chunk(temp, chunk, clean) > 0)
+                term__print(clean);
             written += chunk;
         }
         return (u64)count;
@@ -532,9 +607,16 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
     else if (req == TIOCGWINSZ || req == TIOCSWINSZ)
         arg_size = sizeof(struct winsize);
     else if (req == TIOCGPGRP || req == TIOCSPGRP ||
-             req == FIONREAD || req == FIONBIO)
+             req == FIONREAD || req == FIONBIO ||
+             req == TIOCGPTN || req == TIOCSPTLCK)
         arg_size = sizeof(int);
-    u8 karg[64];
+    else if (req == FBIOGET_VSCREENINFO)
+        arg_size = sizeof(struct fb_var_screeninfo);
+    else if (req == FBIOGET_FSCREENINFO)
+        arg_size = sizeof(struct fb_fix_screeninfo);
+    u8 karg[128];
+    if (arg_size > sizeof(karg))
+        return (u64)-err_inval;
     memset(karg, 0, sizeof(karg));
     if (arg)
     {
@@ -542,14 +624,15 @@ u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
             return (u64)-err_fault;
     }
     struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (req == TCSETSF && ((fd == 0 && !is_vfs_redirected(0)) ||
-                           (fds && fds[fd] && dev__is_tty(fds[fd]))))
+    if (req == TCSETSF && ((fd == 0 && !is_vfs_redirected(0)) || (fds && fds[fd] && dev__is_tty(fds[fd]))))
         console__flush_input();
     int res = vfs__ioctl(fd, req, arg ? (void *)karg : 0);
     if (res >= 0 && arg)
     {
         if (req == TCGETS || req == TIOCGWINSZ ||
-            req == TIOCGPGRP || req == FIONREAD)
+            req == TIOCGPGRP || req == FIONREAD ||
+            req == TIOCGPTN || req == FBIOGET_VSCREENINFO ||
+            req == FBIOGET_FSCREENINFO)
         {
             if (uaccess__to_user(arg, karg, arg_size) != 0)
                 return (u64)-err_fault;
