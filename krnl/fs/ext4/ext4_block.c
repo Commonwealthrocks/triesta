@@ -1,5 +1,5 @@
 // ext4_block.c
-// last updated: 16/12/2026
+// last updated: 21/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -363,6 +363,18 @@ int ext4__read_inode_raw(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *ou
 {
     if (!fs || !out || ino == 0 || ino > fs->sb_.s_inodes_count_)
         return -err_noent;
+    irq_flags_t icf;
+    spin_lock_irqsave(&ext4_icache_lock__, &icf);
+    struct ext4_incore_inode *ic = ext4__icache_lookup_locked__(fs, ino);
+    if (ic)
+    {
+        *out = ic->inode_;
+        if (out_raw)
+            memcpy(out_raw, ic->raw_tail_, EXT4_INODE_RAW_CAP);
+        spin_unlock_irqrestore(&ext4_icache_lock__, icf);
+        return 0;
+    }
+    spin_unlock_irqrestore(&ext4_icache_lock__, icf);
     u32 grp = (ino - 1U) / fs->sb_.s_inodes_per_group_;
     u32 idx = (ino - 1U) % fs->sb_.s_inodes_per_group_;
     if (grp >= fs->num_groups_)
