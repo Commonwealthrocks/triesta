@@ -1,5 +1,5 @@
 // ps.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +13,8 @@ static void print_help(void)
         "ps [options]",
         "tasklist [options]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-a", "display all processes including kernel threads"},
+        {"-a, -e, -A, aux", "display all processes including kernel threads"},
+        {"-f, -l", "full / long format (includes PPID and PGID)"},
         {"-u <user>", "filter processes by specified username"},
         {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"ps", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
@@ -30,8 +31,10 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-a") == 0)
+        if (strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "-A") == 0 || strcmp(argv[i], "-e") == 0 || strcmp(argv[i], "-ef") == 0 || strcmp(argv[i], "aux") == 0 || strcmp(argv[i], "-aux") == 0)
             is_show_all = true;
+        else if (strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "-l") == 0 || strcmp(argv[i], "-j") == 0)
+            continue;
         else if (strcmp(argv[i], "-u") == 0 && i + 1 < argc)
             filter_user = argv[++i];
     }
@@ -50,8 +53,8 @@ int main(int argc, char **argv)
         cmd__info("ps", "no active tasks found");
         return 0;
     }
-    printf(" PID   PPID  USER      STATE     RING  COMMAND\n");
-    printf(" ----  ----  --------  --------  ----  ------------------\n");
+    printf(" PID   PPID  PGID  USER      STATE     RING  COMMAND\n");
+    printf(" ----  ----  ----  --------  --------  ----  ------------------\n");
     char *line = buf;
     int line_num = 0;
     while (*line)
