@@ -138,7 +138,7 @@ void telnet__run_session(int client_sock, const char *username, int uid)
             break;
         }
         if (!has_activity)
-            sleep(10);
+            usleep(10000);
     }
     close(master_fd);
     int status = 0;
