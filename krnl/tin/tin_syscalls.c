@@ -1,5 +1,5 @@
 // tin_syscalls.c
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "posix/errno.h"
@@ -68,9 +68,12 @@ u64 sys_tin__handle_info(u64 arg1, u64 arg2, u64 arg3)
     if (user_sz < sizeof(usize) || user_sz > 4096ULL)
         return (u64)-err_inval;
     struct tin_handle_desc desc;
+    desc.obj_id_ = 0;
     int rc = hnd__info(tbl, h, &desc);
     if (rc != 0)
         return (u64)rc;
+    if (desc.kind_ == _tin_kind_proc)
+        desc.obj_id_ = tin_proc__fetch_hnd_pid(tbl, h);
     usize to_copy = (user_sz < sizeof(desc)) ? user_sz : sizeof(desc);
     desc.size_ = to_copy;
     if (uaccess__to_user(user_out, &desc, to_copy) != 0)
