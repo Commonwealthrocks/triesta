@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 12/12/2026
+// last updated: 20/12/2026
 #include <errno.h>
 #include <signal.h>
 #include <sys/syscall.h>
@@ -10,7 +10,13 @@ void __libc_sigreturn(void);
 __asm__( ".pushsection .text,\"ax\",@progbits\n" ".global __libc_sigreturn\n" ".type __libc_sigreturn, @function\n" "__libc_sigreturn:\n" "    mov $87, %rax\n" "    syscall\n" ".popsection\n" );
 sighandler_t signal(int signum, sighandler_t handler)
 {
-    return (sighandler_t)syscall3(SYS_SIGNAL, (i64)signum, (i64)handler, (i64)__libc_sigreturn);
+    i64 res = syscall3(SYS_SIGNAL, (i64)signum, (i64)handler, (i64)__libc_sigreturn);
+    if (res < 0 && res > -4096)
+    {
+        errno = (int)-res;
+        return SIG_ERR;
+    }
+    return (sighandler_t)res;
 }
 int raise(int sig)
 {
