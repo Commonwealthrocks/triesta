@@ -1,5 +1,5 @@
 // vt_console.c
-// last updated: 16/12/2026
+// last updated: 21/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/video.h"
@@ -723,8 +723,8 @@ void term__print(const char *str)
                 else if (cmd == 'b')
                 {
                     int n = params[0] ? params[0] : 1;
-                    if (n > 4096)
-                        n = 4096;
+                    if (n > TERM_COLS)
+                        n = TERM_COLS;
                     while (n-- > 0)
                         vt__emit_char__(last_emit_ch__, do_onlcr);
                 }
