@@ -89,6 +89,15 @@ extern u64 sys_access_handler(u64, u64, u64);
 extern u64 sys_clock_gettime_handler(u64, u64, u64);
 extern u64 sys_nanosleep_handler(u64, u64, u64);
 extern u64 sys_fork_handler(u64, u64, u64);
+extern u64 sys_thread_create_handler(u64, u64, u64);
+extern u64 sys_thread_exit_handler(u64, u64, u64);
+extern u64 sys_futex_handler(u64, u64, u64);
+extern u64 sys_gettid_handler(u64, u64, u64);
+extern u64 sys_set_tls_handler(u64, u64, u64);
+extern u64 sys_link_handler(u64, u64, u64);
+extern u64 sys_symlink_handler(u64, u64, u64);
+extern u64 sys_readlink_handler(u64, u64, u64);
+extern u64 sys_lstat_handler(u64, u64, u64);
 extern u64 sys_getcpu_handler(u64, u64, u64);
 extern u64 sys_lseek_handler(u64, u64, u64);
 extern u64 sys_fstat_handler(u64, u64, u64);
@@ -245,6 +254,15 @@ void syscall__init(void)
     syscall__reg(SYS_GETPGID, sys_getpgid_handler);
     syscall__reg(SYS_MOUNT, sys_mount_handler);
     syscall__reg(SYS_UMOUNT, sys_umount_handler);
+    syscall__reg(SYS_THREAD_CREATE, sys_thread_create_handler);
+    syscall__reg(SYS_THREAD_EXIT, sys_thread_exit_handler);
+    syscall__reg(SYS_FUTEX, sys_futex_handler);
+    syscall__reg(SYS_GETTID, sys_gettid_handler);
+    syscall__reg(SYS_SET_TLS, sys_set_tls_handler);
+    syscall__reg(SYS_LINK, sys_link_handler);
+    syscall__reg(SYS_SYMLINK, sys_symlink_handler);
+    syscall__reg(SYS_READLINK, sys_readlink_handler);
+    syscall__reg(SYS_LSTAT, sys_lstat_handler);
     syscall__init_core();
 }
 u64 sys_getppid_handler(u64 arg1, u64 arg2, u64 arg3)
