@@ -1,5 +1,5 @@
 // shutdown.c
-// last updated: 24/11/2026
+// last updated: 01/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +19,14 @@ static void print_usage(void)
 int main(int argc, char **argv)
 {
     bool should_reboot = false;
+    if (argc > 0 && argv[0])
+    {
+        const char *bn = argv[0] + strlen(argv[0]);
+        while (bn > argv[0] && bn[-1] != '/' && bn[-1] != '\\')
+            bn--;
+        if (strcmp(bn, "reboot") == 0 || strcmp(bn, "reboot.elf") == 0)
+            should_reboot = true;
+    }
     for (int i = 1; i < argc; i++)
     {
         if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "/r") == 0 || strcmp(argv[i], "/R") == 0 || strcmp(argv[i], "--reboot") == 0)
@@ -34,7 +42,7 @@ int main(int argc, char **argv)
     if (should_reboot)
     {
         cmd__info("shutdown", "restarting TriestaOS");
-        if (reboot() < 0)
+        if (cmd__request_power_state(true) < 0)
         {
             cmd__err("shutdown", "access is denied (administrator privileges required)");
             return 1;
@@ -43,7 +51,7 @@ int main(int argc, char **argv)
     else
     {
         cmd__info("shutdown", "shutting down TriestaOS");
-        if (poweroff() < 0)
+        if (cmd__request_power_state(false) < 0)
         {
             cmd__err("shutdown", "access is denied (administrator privileges required)");
             return 1;
