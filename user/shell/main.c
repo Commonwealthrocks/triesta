@@ -1,5 +1,5 @@
 // main.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
@@ -213,7 +213,9 @@ int main(int argc, char **argv)
     hist__set_persist(true);
     hist__load();
     jobs__init();
-    char input[2048];
+    char *input = (char *)malloc(SHELL_LINE_MAX);
+    if (!input)
+        return 1;
     char cwd_buf[256];
     for (;;)
     {
@@ -224,19 +226,21 @@ int main(int argc, char **argv)
         else
             printf("\033[32mC:\\>\033[0m ");
         fflush(stdout);
-        shell__readline(input, sizeof(input), cwd_buf);
-        char exp_buf[2048];
+        shell__readline(input, SHELL_LINE_MAX, cwd_buf);
+        char *exp_buf = (char *)malloc(SHELL_LINE_MAX);
         bool did_expand = false;
-        if (hist__expand_line(input, exp_buf, (int)sizeof(exp_buf), &did_expand) < 0)
+        if (exp_buf && hist__expand_line(input, exp_buf, SHELL_LINE_MAX, &did_expand) < 0)
         {
+            free(exp_buf);
             shell_last_exit__ = 1;
             continue;
         }
-        if (did_expand)
+        if (did_expand && exp_buf)
         {
-            snprintf(input, sizeof(input), "%s", exp_buf);
+            snprintf(input, SHELL_LINE_MAX, "%s", exp_buf);
             printf("%s\n", input);
         }
+        free(exp_buf);
         if (input[0] != '\0')
             hist__add(input);
         shell_last_exit__ = shell__exec_cmd(input);
