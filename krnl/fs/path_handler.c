@@ -1,5 +1,5 @@
 // path_handler.c
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
@@ -37,7 +37,7 @@ static char to_lower(char c)
 }
 static bool is_sep(char c)
 {
-    return c == '/' || c == '\\';
+    return c == '/';
 }
 static bool is_str_case_eq(const char *s1, const char *s2)
 {
@@ -153,23 +153,19 @@ static bool is_reserved_dev_token(const char *token, char *out_canon)
             path__copy(out_canon, "CON", 32);
         return true;
     }
-    if (is_str_case_eq(clean, "COM1") || is_str_case_eq(clean, "AUX") ||
-        is_str_case_eq(clean, "ttyS0") || is_str_case_eq(clean, "serial"))
+    if (is_str_case_eq(clean, "COM1") || is_str_case_eq(clean, "AUX") || is_str_case_eq(clean, "ttyS0") || is_str_case_eq(clean, "serial"))
     {
         if (out_canon)
             path__copy(out_canon, "COM1", 32);
         return true;
     }
-    if (is_str_case_eq(clean, "CSPRNG") || is_str_case_eq(clean, "RANDOM") ||
-        is_str_case_eq(clean, "URANDOM"))
+    if (is_str_case_eq(clean, "CSPRNG") || is_str_case_eq(clean, "RANDOM") || is_str_case_eq(clean, "URANDOM"))
     {
         if (out_canon)
             path__copy(out_canon, "CSPRNG", 32);
         return true;
     }
-    if (is_str_case_eq(clean, "AUDIO") || is_str_case_eq(clean, "SND") ||
-        is_str_case_eq(clean, "SOUND") || is_str_case_eq(clean, "SPEAKER") ||
-        is_str_case_eq(clean, "dsp"))
+    if (is_str_case_eq(clean, "AUDIO") || is_str_case_eq(clean, "SND") || is_str_case_eq(clean, "SOUND") || is_str_case_eq(clean, "SPEAKER") || is_str_case_eq(clean, "dsp"))
     {
         if (out_canon)
             path__copy(out_canon, "AUDIO", 32);
@@ -449,13 +445,13 @@ void path__norm(const char *in_path, char *out_path, int out_sz)
     int in_idx = 0;
     while (in_path[in_idx] != '\0' && out_idx < out_sz - 1)
     {
-        if (in_path[in_idx] == '/' || in_path[in_idx] == '\\')
+        if (in_path[in_idx] == '/')
         {
             in_idx++;
             continue;
         }
         int start = in_idx;
-        while (in_path[in_idx] != '\0' && in_path[in_idx] != '/' && in_path[in_idx] != '\\')
+        while (in_path[in_idx] != '\0' && in_path[in_idx] != '/')
             in_idx++;
         int len = in_idx - start;
         if (len == 1 && in_path[start] == '.')
@@ -524,17 +520,17 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
     bool is_abs_dev = is_sep(dev_prefix[0]);
     if (is_abs_dev)
     {
-        while (*dev_prefix == '/' || *dev_prefix == '\\')
+        while (*dev_prefix == '/')
             dev_prefix++;
     }
     if (is_abs_dev &&
         (dev_prefix[0] == 'd' || dev_prefix[0] == 'D') &&
         (dev_prefix[1] == 'e' || dev_prefix[1] == 'E') &&
         (dev_prefix[2] == 'v' || dev_prefix[2] == 'V') &&
-        (dev_prefix[3] == '/' || dev_prefix[3] == '\\'))
+        dev_prefix[3] == '/')
     {
         const char *dev_target = dev_prefix + 4;
-        while (*dev_target == '/' || *dev_target == '\\')
+        while (*dev_target == '/')
             dev_target++;
         char canon[32];
         if (is_reserved_dev_token(dev_target, canon))
@@ -553,10 +549,10 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
     const char *last_comp = p;
     for (int i = 0; p[i]; i++)
     {
-        if (p[i] == '/' || p[i] == '\\')
+        if (p[i] == '/')
             last_comp = &p[i + 1];
     }
-    while (*last_comp == '/' || *last_comp == '\\')
+    while (*last_comp == '/')
         last_comp++;
     if (*last_comp && !is_str_case_eq(last_comp, "dev"))
     {
@@ -605,15 +601,6 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
                 base = cwd;
             path__join_buf(base, tail, combined, (int)sizeof(combined));
         }
-        path_to_norm = combined;
-    }
-    else if (in_path[0] == '\\')
-    {
-        char cwd_label[12] = {0};
-        char drv_mp[64] = "/";
-        if (cwd && cwd[0] && vfs__match_drive_for_path(cwd, cwd_label, (int)sizeof(cwd_label), 0) == 0)
-            vfs__resolve_drive(cwd_label, drv_mp, (int)sizeof(drv_mp));
-        path__join_buf(drv_mp, in_path, combined, (int)sizeof(combined));
         path_to_norm = combined;
     }
     else if (in_path[0] != '/' && in_path[0] != '\0')
