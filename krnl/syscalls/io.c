@@ -1,5 +1,5 @@
 // io.c
-// last updated: 01/12/2026
+// last updated: 04/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -17,28 +17,9 @@
 #include "drivers/video.h"
 #include "core/task.h"
 #include "dlib/string.h"
-static bool is_unveil_canon_ok(const char *path, bool follow_last, u32 req_perms, int *out_err)
+static bool is_io_unveil_ok(const char *path, bool is_follow_last, u32 req_perms, int *out_err)
 {
-    if (!cur_task || !cur_task->is_ring3_ || !cur_task->is_unveil_active_)
-        return true;
-    if (!is_unveil_ok(cur_task, path, req_perms))
-    {
-        *out_err = -err_acces;
-        return false;
-    }
-    char canon[256];
-    int rc = vfs__resolve_canon(path, follow_last, canon, sizeof(canon));
-    if (rc < 0)
-    {
-        *out_err = rc;
-        return false;
-    }
-    if (!is_unveil_safe_ok(cur_task, canon, req_perms))
-    {
-        *out_err = -err_acces;
-        return false;
-    }
-    return true;
+    return is_unveil_canon_ok(cur_task, path, is_follow_last, req_perms, out_err);
 }
 u64 sys_open_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -60,7 +41,7 @@ u64 sys_open_handler(u64 arg1, u64 arg2, u64 arg3)
         req_perms |= UNVEIL_CREATE;
     bool follow_last = !(flags & O_NOFOLLOW) && ((flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL));
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, follow_last, req_perms, &uerr))
+    if (!is_io_unveil_ok(kpath, follow_last, req_perms, &uerr))
         return (u64)uerr;
     if (flags & 0x0040)
     {
@@ -344,7 +325,7 @@ u64 sys_readdir_handler(u64 arg1, u64 arg2, u64 arg3)
     if (max_entries <= 0 || max_entries > 1024)
         return (u64)-err_inval;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, true, UNVEIL_READ, &uerr))
+    if (!is_io_unveil_ok(kpath, true, UNVEIL_READ, &uerr))
         return (u64)uerr;
     struct vfs_dirent *kentries = (struct vfs_dirent *)malloc_kern(
         sizeof(struct vfs_dirent) * (u64)max_entries);
@@ -371,7 +352,7 @@ u64 sys_chdir_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, true, UNVEIL_READ, &uerr))
+    if (!is_io_unveil_ok(kpath, true, UNVEIL_READ, &uerr))
         return (u64)uerr;
     return (u64)vfs__chdir(kpath);
 }
@@ -414,7 +395,7 @@ u64 sys_mkdir_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(kpath, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     u32 mode = (u32)(arg2 & 0777ULL);
     if (mode == 0)
@@ -429,7 +410,7 @@ u64 sys_unlink_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(kpath, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     return (u64)vfs__unlink(kpath);
 }
@@ -442,9 +423,9 @@ u64 sys_rename_handler(u64 arg1, u64 arg2, u64 arg3)
         uaccess__str_from_user(knew, (const char *)arg2, sizeof(knew)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kold, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(kold, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
-    if (!is_unveil_canon_ok(knew, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(knew, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     return (u64)vfs__rename(kold, knew);
 }
@@ -457,7 +438,7 @@ static u64 run_stat_syscall(u64 user_path, u64 user_st, bool is_lstat)
     if (!dst)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, !is_lstat, UNVEIL_READ, &uerr))
+    if (!is_io_unveil_ok(kpath, !is_lstat, UNVEIL_READ, &uerr))
         return (u64)uerr;
     struct stat kst;
     int res = is_lstat ? vfs__lstat(kpath, &kst) : vfs__stat(kpath, &kst);
@@ -486,9 +467,9 @@ u64 sys_link_handler(u64 arg1, u64 arg2, u64 arg3)
         uaccess__str_from_user(knew, (const char *)arg2, sizeof(knew)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kold, false, UNVEIL_READ, &uerr))
+    if (!is_io_unveil_ok(kold, false, UNVEIL_READ, &uerr))
         return (u64)uerr;
-    if (!is_unveil_canon_ok(knew, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(knew, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     return (u64)vfs__link(kold, knew);
 }
@@ -501,7 +482,7 @@ u64 sys_symlink_handler(u64 arg1, u64 arg2, u64 arg3)
         uaccess__str_from_user(klink, (const char *)arg2, sizeof(klink)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(klink, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(klink, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     return (u64)vfs__symlink(ktarget, klink);
 }
@@ -517,7 +498,7 @@ u64 sys_readlink_handler(u64 arg1, u64 arg2, u64 arg3)
     if (bufsiz <= 0)
         return (u64)-err_inval;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, false, UNVEIL_READ, &uerr))
+    if (!is_io_unveil_ok(kpath, false, UNVEIL_READ, &uerr))
         return (u64)uerr;
     char kbuf[256];
     int cap = (bufsiz > (i64)sizeof(kbuf)) ? (int)sizeof(kbuf) : (int)bufsiz;
@@ -563,7 +544,7 @@ u64 sys_chmod_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, true, UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(kpath, true, UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     return (u64)vfs__chmod(kpath, (u32)arg2);
 }
@@ -573,7 +554,7 @@ u64 sys_chown_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, true, UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(kpath, true, UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     return (u64)vfs__chown(kpath, (u32)arg2, (u32)arg3);
 }
@@ -647,7 +628,7 @@ u64 sys_access_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, true, UNVEIL_READ, &uerr))
+    if (!is_io_unveil_ok(kpath, true, UNVEIL_READ, &uerr))
         return (u64)uerr;
     return (u64)vfs__access(kpath, (int)arg2);
 }
@@ -688,7 +669,7 @@ u64 sys_rmdir_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(kpath, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     return (u64)vfs__rmdir(kpath);
 }
@@ -730,7 +711,7 @@ u64 sys_chflags_handler(u64 arg1, u64 arg2, u64 arg3)
     if (op == CHFLAGS_GET)
     {
         int uerr = -err_acces;
-        if (!is_unveil_canon_ok(kpath, true, UNVEIL_READ, &uerr))
+        if (!is_io_unveil_ok(kpath, true, UNVEIL_READ, &uerr))
             return (u64)uerr;
         if (!arg3)
             return (u64)-err_fault;
@@ -749,7 +730,7 @@ u64 sys_chflags_handler(u64 arg1, u64 arg2, u64 arg3)
             !(cur_task->pledge_flags_ & PLEDGE_CONFIG))
             return (u64)-err_perm;
         int uerr = -err_acces;
-        if (!is_unveil_canon_ok(kpath, true, UNVEIL_WRITE, &uerr))
+        if (!is_io_unveil_ok(kpath, true, UNVEIL_WRITE, &uerr))
             return (u64)uerr;
         return (u64)vfs__setflags(kpath, (u32)arg3);
     }
@@ -767,7 +748,7 @@ u64 sys_utime_handler(u64 arg1, u64 arg2, u64 arg3)
     if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
         return (u64)-err_fault;
     int uerr = -err_acces;
-    if (!is_unveil_canon_ok(kpath, true, UNVEIL_WRITE, &uerr))
+    if (!is_io_unveil_ok(kpath, true, UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     u32 at = 0;
     u32 mt = 0;
