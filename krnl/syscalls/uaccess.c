@@ -1,5 +1,5 @@
 // uaccess.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -13,6 +13,31 @@ static inline void uaccess_end(void)
 {
     if (has_cpu_smap())
         __asm__ __volatile__("clac" ::: "memory");
+}
+static int uaccess_copy_safe(void *dst, const void *src, u64 len)
+{
+    if (!cur_task)
+    {
+        memcpy(dst, src, len);
+        return 0;
+    }
+    int faulted = 0;
+    uaccess_begin();
+    __asm__ __volatile__(
+        "lea 1f(%%rip), %%rax\n\t"
+        "movq %%rax, %3\n\t"
+        "rep movsb\n\t"
+        "xorl %0, %0\n\t"
+        "jmp 2f\n\t"
+        "1:\n\t"
+        "movl $1, %0\n\t"
+        "2:\n\t"
+        "movq $0, %3\n\t"
+        : "=&r"(faulted), "+D"(dst), "+S"(src), "=m"(cur_task->uaccess_recover_rip_), "+c"(len)
+        :
+        : "rax", "memory", "cc");
+    uaccess_end();
+    return faulted ? -err_fault : 0;
 }
 int uaccess__from_user(void *out_kdst, const void *user_src, u64 len)
 {
@@ -28,10 +53,7 @@ int uaccess__from_user(void *out_kdst, const void *user_src, u64 len)
     u64 *pml4 = (u64 *)cur_task->cr3_;
     if (!pml4 || !is_user_mem_ok(pml4, (u64)user_src, len, false))
         return -err_fault;
-    uaccess_begin();
-    memcpy(out_kdst, user_src, len);
-    uaccess_end();
-    return 0;
+    return uaccess_copy_safe(out_kdst, user_src, len);
 }
 int uaccess__to_user(void *user_dst, const void *kern_src, u64 len)
 {
@@ -47,10 +69,7 @@ int uaccess__to_user(void *user_dst, const void *kern_src, u64 len)
     u64 *pml4 = (u64 *)cur_task->cr3_;
     if (!pml4 || !is_user_mem_ok(pml4, (u64)user_dst, len, true))
         return -err_fault;
-    uaccess_begin();
-    memcpy(user_dst, kern_src, len);
-    uaccess_end();
-    return 0;
+    return uaccess_copy_safe(user_dst, kern_src, len);
 }
 isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
 {
@@ -89,9 +108,9 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
             if (!is_user_mem_ok(pml4, curr_addr, 1, false))
                 return -err_fault;
         }
-        uaccess_begin();
-        char c = user_src[i];
-        uaccess_end();
+        char c = 0;
+        if (uaccess_copy_safe(&c, user_src + i, 1) != 0)
+            return -err_fault;
         out_kdst[i] = c;
         if (c == '\0')
             return (isize)i;
@@ -105,9 +124,9 @@ isize uaccess__str_from_user(char *out_kdst, const char *user_src, u64 max_len)
         if (!is_user_mem_ok(pml4, end_addr, 1, false))
             return -err_fault;
     }
-    uaccess_begin();
-    char tail = user_src[i];
-    uaccess_end();
+    char tail = 0;
+    if (uaccess_copy_safe(&tail, user_src + i, 1) != 0)
+        return -err_fault;
     if (tail == '\0')
     {
         out_kdst[i] = '\0';
