@@ -1,5 +1,5 @@
 // service.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -165,7 +165,7 @@ static int send_asi_cmd(const char *cmd, char *out_reply, usize reply_cap)
     kill(1, SIGHUP);
     for (int i = 0; i < 100; i++)
     {
-        sleep(20);
+        usleep(20000);
         int rfd = open(reply_path, O_RDONLY);
         if (rfd >= 0)
         {
