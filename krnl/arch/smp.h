@@ -1,5 +1,5 @@
 // smp.h
-// last updated: 12/12/2026
+// last updated: 14/12/2026
 #pragma once
 #include "types.h"
 #include "acpi.h"
@@ -32,6 +32,7 @@ struct per_cpu
     struct task *prev_leaving_;
     u64 pmm_mag_[64];
     int pmm_mag_cnt_;
+    volatile i32 preempt_cnt_;
 };
 struct ap_mailbox
 {
@@ -73,5 +74,7 @@ void smp__send_ipi(int target_cpu_id, u8 vector);
 void smp__broadcast_ipi(u8 vector, int include_self);
 void smp__tlb_shootdown(u64 target_cr3, u64 vaddr);
 void smp__broadcast_tlb(u64 vaddr);
+void preempt__disable(void);
+void preempt__enable(void);
 
 // end
