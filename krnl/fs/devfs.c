@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 20/11/2026
+// last updated: 28/11/2026
 #include "devfs.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -337,6 +337,23 @@ bool dev__is_tty(const struct vfs_node *node)
     if (!node || node->read_ != dev__node_read)
         return false;
     return (enum dev_type)(u64)node->ptr_ == _dev_con;
+}
+struct vfs_node *dev__mk_console_node(int std_fd)
+{
+    struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+    if (!node)
+        return 0;
+    memset(node, 0, sizeof(struct vfs_node));
+    strncpy(node->name_, "tty", 255);
+    node->flags_ = (std_fd == 0) ? O_RDONLY : O_WRONLY;
+    node->mode_ = 0020666U;
+    node->refcount_ = 1;
+    node->read_ = dev__node_read;
+    node->write_ = dev__node_write;
+    node->close_ = dev__node_close;
+    node->ioctl_ = dev__node_ioctl;
+    node->ptr_ = (void *)(u64)_dev_con;
+    return node;
 }
 static bool is_loop_name(const char *name)
 {
