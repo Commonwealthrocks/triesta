@@ -1,5 +1,5 @@
 // which.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,7 +43,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(arg, "-a") == 0 || strcmp(arg, "/a") == 0 || strcmp(arg, "/all") == 0)
+        if (strcmp(arg, "-a") == 0 || cmd__match_slash_ci(arg, "a") || cmd__match_slash_ci(arg, "all"))
             is_all = true;
         else
         {
