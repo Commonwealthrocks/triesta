@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 13/12/2026
+// last updated: 20/12/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -149,6 +149,7 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
         {
             pty->is_output_paused_ = false;
             wq__wake_all(&pty->slave_wait_);
+            wq__wake_all(&pty->master_wait_);
         }
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
@@ -259,6 +260,38 @@ static int pty__master_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
     struct pty_pair *pty = (struct pty_pair *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&pty->lock__, &flags);
+    while (pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_) == 0 || pty->is_output_paused_)
+    {
+        bool is_hup = pty->has_slave_opened_ && (pty->slave_refs_ <= 0);
+        if (is_hup)
+        {
+            if (pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_) > 0)
+                break;
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return 0;
+        }
+        if (node->flags_ & O_NONBLOCK)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return -err_again;
+        }
+        if (cur_task && task__pending_unblocked(cur_task))
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return -err_intr;
+        }
+        wq__sleep_unlock(&pty->master_wait_, &pty->lock__, &flags);
+        if (cur_task && cur_task->state_ == _task_dead)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return -err_perm;
+        }
+        if (cur_task && task__pending_unblocked(cur_task))
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return -err_intr;
+        }
+    }
     u32 cnt = 0;
     while (cnt < sz)
     {
@@ -269,12 +302,6 @@ static int pty__master_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
     }
     if (cnt > 0)
         wq__wake_all(&pty->slave_wait_);
-    if (cnt == 0)
-    {
-        bool eof = (pty->slave_refs_ <= 0);
-        spin_unlock_irqrestore(&pty->lock__, flags);
-        return eof ? 0 : -err_again;
-    }
     spin_unlock_irqrestore(&pty->lock__, flags);
     return (int)cnt;
 }
@@ -296,6 +323,11 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
     struct pty_pair *pty = (struct pty_pair *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&pty->lock__, &flags);
+    if (pty->has_slave_opened_ && pty->slave_refs_ <= 0)
+    {
+        spin_unlock_irqrestore(&pty->lock__, flags);
+        return -err_io;
+    }
     u32 written = 0;
     for (u32 i = 0; i < sz; i++)
     {
@@ -351,6 +383,7 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
             {
                 pty->is_output_paused_ = false;
                 wq__wake_all(&pty->slave_wait_);
+                wq__wake_all(&pty->master_wait_);
                 written++;
                 continue;
             }
@@ -448,7 +481,7 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
         }
         while (pty__ring_free(pty->m2s_head_, pty->m2s_tail_) < 1)
         {
-            if (pty->slave_refs_ <= 0)
+            if (pty->has_slave_opened_ && pty->slave_refs_ <= 0)
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return written > 0 ? (int)written : -err_io;
@@ -512,6 +545,8 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
     {
         if (!(pty->term_.c_lflag & ICANON) || pty__m2s_has_ready(pty))
             wq__wake_all(&pty->slave_wait_);
+        if (pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_) > 0 && !pty->is_output_paused_)
+            wq__wake_all(&pty->master_wait_);
     }
     spin_unlock_irqrestore(&pty->lock__, flags);
     return (int)written;
@@ -703,19 +738,28 @@ static int pty__slave_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
     struct pty_pair *pty = (struct pty_pair *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&pty->lock__, &flags);
+    if (pty->master_refs_ <= 0)
+    {
+        spin_unlock_irqrestore(&pty->lock__, flags);
+        return -err_io;
+    }
     u32 written = 0;
     for (u32 i = 0; i < sz; i++)
     {
+        if (pty->master_refs_ <= 0)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return written > 0 ? (int)written : -err_io;
+        }
         u8 c = buf[i];
-        bool do_onlcr = (c == '\n') &&
-                        ((pty->term_.c_oflag & (OPOST | ONLCR)) == (OPOST | ONLCR));
+        bool do_onlcr = (c == '\n') && ((pty->term_.c_oflag & (OPOST | ONLCR)) == (OPOST | ONLCR));
         int need = do_onlcr ? 2 : 1;
         while (pty__ring_free(pty->s2m_head_, pty->s2m_tail_) < need)
         {
             if (pty->master_refs_ <= 0)
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
-                return written > 0 ? (int)written : -err_pipe;
+                return written > 0 ? (int)written : -err_io;
             }
             if (node->flags_ & O_NONBLOCK)
             {
@@ -782,6 +826,7 @@ static struct pty_pair *pty__alloc_slot(int init_slave_refs, bool is_locked)
     pty->id_ = slot;
     pty->master_refs_ = 1;
     pty->slave_refs_ = init_slave_refs;
+    pty->has_slave_opened_ = (init_slave_refs > 0);
     pty->is_locked_ = is_locked;
     pty->owner_uid_ = cur_task ? (u32)cur_task->euid_ : 0U;
     pty->lock__ = SMP_SPINLOCK_INIT;
@@ -899,6 +944,7 @@ struct vfs_node *mk_pty_slave_node(int id)
         return 0;
     }
     pty->slave_refs_++;
+    pty->has_slave_opened_ = true;
     spin_unlock_irqrestore(&pty->lock__, pflags);
     spin_unlock_irqrestore(&pty_tbl_lock__, tflags);
     memset(slave_node, 0, sizeof(struct vfs_node));
@@ -923,22 +969,31 @@ i16 pty__poll_events(struct vfs_node *node, i16 events)
     spin_lock_irqsave(&pty->lock__, &flags);
     if (node->is_pty_ == 1)
     {
-        if ((events & 0x0001) && pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_) > 0)
+        bool is_hup = pty->has_slave_opened_ && (pty->slave_refs_ <= 0);
+        if ((events & 0x0001) && !pty->is_output_paused_ && pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_) > 0)
             rev |= 0x0001;
-        if ((events & 0x0004) && pty__ring_cnt(pty->m2s_head_, pty->m2s_tail_) < (PTY_BUFFER_SIZE - 1))
+        if ((events & 0x0004) && !is_hup && pty__ring_cnt(pty->m2s_head_, pty->m2s_tail_) < (PTY_BUFFER_SIZE - 1))
             rev |= 0x0004;
-        if (pty->slave_refs_ <= 0)
-            rev |= 0x0011;
+        if (is_hup)
+        {
+            rev |= 0x0010;
+            if (events & 0x0001)
+                rev |= 0x0001;
+        }
     }
     else if (node->is_pty_ == 2)
     {
         bool avail = (pty->term_.c_lflag & ICANON) ? pty__m2s_has_ready(pty) : (pty__ring_cnt(pty->m2s_head_, pty->m2s_tail_) > 0);
         if ((events & 0x0001) && avail)
             rev |= 0x0001;
-        if ((events & 0x0004) && pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_) < (PTY_BUFFER_SIZE - 1))
+        if ((events & 0x0004) && pty->master_refs_ > 0 && pty__ring_cnt(pty->s2m_head_, pty->s2m_tail_) < (PTY_BUFFER_SIZE - 1))
             rev |= 0x0004;
         if (pty->master_refs_ <= 0)
-            rev |= 0x0011;
+        {
+            rev |= 0x0010;
+            if (events & 0x0001)
+                rev |= 0x0001;
+        }
     }
     spin_unlock_irqrestore(&pty->lock__, flags);
     return rev;
