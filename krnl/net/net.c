@@ -1,5 +1,5 @@
 // net.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "net.h"
 #include "arp.h"
 #include "dhcp.h"
@@ -13,19 +13,19 @@
 #include "drivers/terminal.h"
 u16 net__htons(u16 v)
 {
-    return (u16)(((v & 0xFFU) << 8) | ((v >> 8) & 0xFFU));
+    return (u16)((v >> 8) | (v << 8));
 }
 u16 net__ntohs(u16 v)
 {
-    return net__htons(v);
+    return (u16)((v >> 8) | (v << 8));
 }
 u32 net__htonl(u32 v)
 {
-    return ((v & 0xFFU) << 24) | ((v & 0xFF00U) << 8) | ((v >> 8) & 0xFF00U) | ((v >> 24) & 0xFFU);
+    return ((v & 0xFFU) << 24) | ((v & 0xFF00U) << 8) | ((v & 0xFF0000U) >> 8) | ((v & 0xFF000000U) >> 24);
 }
 u32 net__ntohl(u32 v)
 {
-    return net__htonl(v);
+    return ((v & 0xFFU) << 24) | ((v & 0xFF00U) << 8) | ((v & 0xFF0000U) >> 8) | ((v & 0xFF000000U) >> 24);
 }
 static u32 cur_ip__ = 0;
 static u32 cur_subnet__ = 0;
@@ -147,7 +147,7 @@ static void recv_eth_frame(const void *frame, u16 len)
     if (type == ETH_TYPE_ARP)
         arp__recv(payload, payload_len);
     else if (type == ETH_TYPE_IPV4)
-        ipv4__recv(payload, payload_len);
+        ipv4__recv(payload, payload_len, false);
 }
 #define NET_POLL_DEPTH_MAX 4
 static u8 poll_buffers__[NET_POLL_DEPTH_MAX][2048];
@@ -190,7 +190,7 @@ static void net__poll_locked__(void)
     {
         struct loopback_pkt pkt = loopback_q__[loopback_head__];
         loopback_head__ = (loopback_head__ + 1) % LOOPBACK_Q_SIZE;
-        ipv4__recv(pkt.data_, pkt.len_);
+        ipv4__recv(pkt.data_, pkt.len_, true);
     }
     poll_depth__--;
     tcp__poll_all();
