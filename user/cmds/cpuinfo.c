@@ -1,5 +1,5 @@
 // cpuinfo.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +37,7 @@ int main(int argc, char **argv)
     bool is_raw = false;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "/h") == 0)
+        if (is_help_flag(argv[i]))
         {
             print_help();
             return 0;
