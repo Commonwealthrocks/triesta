@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "fs/fat32.h"
@@ -199,6 +199,7 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
         }
         else
         {
+            t->is_tin_proc_ = true;
             serial__puts("kernel: successfully loaded init system as PID 1\n");
         }
         serial__puts("kernel: initializing scheduler...\n");
