@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -63,6 +63,7 @@ struct vfs_node
     int is_pty_;
     int is_socket_;
     int refcount_;
+    struct vfs_mount *mount_;
     char vfs_path_[256];
     void *ptr_;
 };
@@ -115,8 +116,10 @@ struct vfs_mount
     struct vfs_fs_ops *ops_;
     void *fs_data_;
     u32 flags_;
+    volatile u32 active_refs_;
 };
 void vfs__init(void);
+int vfs__resolve_canon(const char *path, bool follow_last, char *out_safe, int safe_cap);
 int vfs__open(const char *path, int flags);
 int vfs__read(int fd, u8 *buf, int count);
 int vfs__write(int fd, const u8 *buf, int count);
