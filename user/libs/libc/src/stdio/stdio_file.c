@@ -255,6 +255,49 @@ int fflush(FILE *stream)
     funlockfile(f);
     return rc;
 }
+static void flush_exit_one(struct _FILE *f)
+{
+    if (!f)
+        return;
+    for (int tries = 0; tries < 64; tries++)
+    {
+        if (ftrylockfile(f) == 0)
+        {
+            if (f->fd_ >= 0 && f->last_op_ == _OP_WRITE)
+                flush_stream(f);
+            funlockfile(f);
+            return;
+        }
+        sched_yield();
+    }
+}
+void __stdio_flush_exit(void)
+{
+    flush_exit_one(&__stdio_stdout);
+    flush_exit_one(&__stdio_stderr);
+    bool is_locked = false;
+    for (int tries = 0; tries < 64; tries++)
+    {
+        if (!__atomic_test_and_set(&streams_lock__, __ATOMIC_ACQUIRE))
+        {
+            is_locked = true;
+            break;
+        }
+        sched_yield();
+    }
+    if (!is_locked)
+        return;
+    for (int i = 0; i < MAX_STREAM_TRACK; i++)
+    {
+        struct _FILE *f = open_streams__[i];
+        if (f && f->fd_ >= 0 && f->last_op_ == _OP_WRITE && ftrylockfile(f) == 0)
+        {
+            flush_stream(f);
+            funlockfile(f);
+        }
+    }
+    unlock_streams();
+}
 int fpurge(FILE *stream)
 {
     if (!stream)
