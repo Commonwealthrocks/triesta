@@ -1,15 +1,17 @@
 // sed.c
-// last updated: 12/12/2026
+// last updated: 22/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
 #define SED_MAX_CMDS 512
 #define SED_MAX_GROUPS 10
+#define SED_RE_MAX_STEPS 200000U
 struct sed_match
 {
     int so_[SED_MAX_GROUPS];
@@ -23,6 +25,7 @@ struct sed_re_ctx
     int next_grp_;
     int grp_stack_[SED_MAX_GROUPS];
     int grp_top_;
+    u32 *steps_;
     struct sed_match m_;
 };
 static bool re_atom_match(const char *p, char ch, bool icase, int *out_step)
@@ -154,6 +157,8 @@ static int re_atom_len(const char *p)
 }
 static const char *re_match_here(const char *p, const char *s, struct sed_re_ctx *ctx)
 {
+    if (ctx->steps_ && (*ctx->steps_)++ >= SED_RE_MAX_STEPS)
+        return NULL;
     if (*p == '\0')
         return s;
     if (p[0] == '$' && p[1] == '\0')
@@ -283,7 +288,8 @@ static bool sed_re_search(const char *pat, const char *str, int start_off, bool 
     int slen = (int)strlen(str);
     int begin = start_off;
     int limit = anchored ? (start_off == 0 ? 0 : -1) : slen;
-    for (int pos = begin; pos <= limit; pos++)
+    u32 steps = 0;
+    for (int pos = begin; pos <= limit && steps < SED_RE_MAX_STEPS; pos++)
     {
         struct sed_re_ctx ctx;
         memset(&ctx, 0, sizeof(ctx));
@@ -291,6 +297,7 @@ static bool sed_re_search(const char *pat, const char *str, int start_off, bool 
         ctx.icase_ = icase;
         ctx.ere_ = ere;
         ctx.next_grp_ = 1;
+        ctx.steps_ = &steps;
         for (int g = 0; g < SED_MAX_GROUPS; g++)
         {
             ctx.m_.so_[g] = -1;
@@ -585,8 +592,15 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
             usize chunk = (usize)(adv - pos);
             if (o + chunk + 64 >= cap)
             {
-                cap = (o + chunk + 256) * 2;
-                out = (char *)realloc(out, cap);
+                usize ncap = (o + chunk + 256) * 2;
+                char *nb = (char *)realloc(out, ncap);
+                if (!nb)
+                {
+                    free(out);
+                    return false;
+                }
+                out = nb;
+                cap = ncap;
             }
             memcpy(out + o, src + pos, chunk);
             o += chunk;
@@ -596,8 +610,15 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
         usize pre = (usize)(m.so_[0] - pos);
         if (o + pre + 256 >= cap)
         {
-            cap = (o + pre + 512) * 2;
-            out = (char *)realloc(out, cap);
+            usize ncap = (o + pre + 512) * 2;
+            char *nb = (char *)realloc(out, ncap);
+            if (!nb)
+            {
+                free(out);
+                return false;
+            }
+            out = nb;
+            cap = ncap;
         }
         memcpy(out + o, src + pos, pre);
         o += pre;
@@ -605,8 +626,15 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
         {
             if (o + 256 >= cap)
             {
-                cap *= 2;
-                out = (char *)realloc(out, cap);
+                usize ncap = cap * 2;
+                char *nb = (char *)realloc(out, ncap);
+                if (!nb)
+                {
+                    free(out);
+                    return false;
+                }
+                out = nb;
+                cap = ncap;
             }
             if (*r == '&')
             {
@@ -615,8 +643,15 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
                 {
                     if (o + (usize)ml + 64 >= cap)
                     {
-                        cap = (o + (usize)ml + 256) * 2;
-                        out = (char *)realloc(out, cap);
+                        usize ncap = (o + (usize)ml + 256) * 2;
+                        char *nb = (char *)realloc(out, ncap);
+                        if (!nb)
+                        {
+                            free(out);
+                            return false;
+                        }
+                        out = nb;
+                        cap = ncap;
                     }
                     memcpy(out + o, src + m.so_[0], (usize)ml);
                     o += (usize)ml;
@@ -633,8 +668,15 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
                         int gl = m.eo_[g] - m.so_[g];
                         if (o + (usize)gl + 64 >= cap)
                         {
-                            cap = (o + (usize)gl + 256) * 2;
-                            out = (char *)realloc(out, cap);
+                            usize ncap = (o + (usize)gl + 256) * 2;
+                            char *nb = (char *)realloc(out, ncap);
+                            if (!nb)
+                            {
+                                free(out);
+                                return false;
+                            }
+                            out = nb;
+                            cap = ncap;
                         }
                         memcpy(out + o, src + m.so_[g], (usize)gl);
                         o += (usize)gl;
@@ -673,8 +715,15 @@ static bool do_subst(const struct sed_cmd *c, char **io_buf)
         usize rem = (usize)(slen - pos);
         if (o + rem + 2 >= cap)
         {
-            cap = o + rem + 64;
-            out = (char *)realloc(out, cap);
+            usize ncap = o + rem + 64;
+            char *nb = (char *)realloc(out, ncap);
+            if (!nb)
+            {
+                free(out);
+                return false;
+            }
+            out = nb;
+            cap = ncap;
         }
         memcpy(out + o, src + pos, rem);
         o += rem;
@@ -1034,20 +1083,48 @@ int main(int argc, char **argv)
                 ret = 1;
                 continue;
             }
+            struct stat st_in;
+            mode_t orig_mode = 0644;
+            if (fstat(fileno(in), &st_in) == 0 && st_in.st_mode != 0)
+                orig_mode = (mode_t)(st_in.st_mode & 0777U);
             char tmp_path[1024];
-            snprintf(tmp_path, sizeof(tmp_path), "%s.sedtmp.%d", files[i], (int)getpid());
-            FILE *out = fopen(tmp_path, "w");
-            if (!out)
+            int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.sedtmp.XXXXXX", files[i]);
+            if (tn < 0 || (usize)tn >= sizeof(tmp_path))
+            {
+                cmd__err_errno("sed", ENAMETOOLONG, "'%s'", files[i]);
+                fclose(in);
+                ret = 1;
+                continue;
+            }
+            int tfd = mkstemp(tmp_path);
+            if (tfd < 0)
             {
                 cmd__err_errno("sed", errno, "'%s'", tmp_path);
                 fclose(in);
                 ret = 1;
                 continue;
             }
+            (void)fchmod(tfd, orig_mode);
+            FILE *out = fdopen(tfd, "w");
+            if (!out)
+            {
+                cmd__err_errno("sed", errno, "'%s'", tmp_path);
+                close(tfd);
+                unlink(tmp_path);
+                fclose(in);
+                ret = 1;
+                continue;
+            }
             process_stream(in, out);
+            int ferr = ferror(out);
             fclose(in);
-            fclose(out);
-            rename(tmp_path, files[i]);
+            int cerr = fclose(out);
+            if (ferr || cerr != 0 || rename(tmp_path, files[i]) != 0)
+            {
+                cmd__err_errno("sed", errno, "'%s'", files[i]);
+                unlink(tmp_path);
+                ret = 1;
+            }
         }
         else
         {
