@@ -1,5 +1,5 @@
 // df.c
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -212,18 +212,18 @@ int main(int argc, char **argv)
     int ntargets = 0;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-h") == 0 || cmd__match_slash_ci(argv[i], "h"))
+        if (strcmp(argv[i], "-h") == 0)
         {
             is_human = true;
             is_posix = false;
             block_size_kb = 0;
         }
-        else if (strcmp(argv[i], "-k") == 0 || cmd__match_slash_ci(argv[i], "k"))
+        else if (strcmp(argv[i], "-k") == 0)
         {
             is_human = false;
             block_size_kb = 1;
         }
-        else if (strcmp(argv[i], "-m") == 0 || cmd__match_slash_ci(argv[i], "m"))
+        else if (strcmp(argv[i], "-m") == 0)
         {
             is_human = false;
             block_size_kb = 1024;
@@ -236,24 +236,24 @@ int main(int argc, char **argv)
             if (block_size_kb == 0)
                 block_size_kb = 1;
         }
-        else if (strcmp(argv[i], "-i") == 0 || cmd__match_slash_ci(argv[i], "i"))
+        else if (strcmp(argv[i], "-i") == 0)
             is_inodes = true;
-        else if (strcmp(argv[i], "-T") == 0 || cmd__match_slash_ci(argv[i], "t"))
+        else if (strcmp(argv[i], "-T") == 0)
             should_show_type = true;
-        else if (strcmp(argv[i], "-a") == 0 || cmd__match_slash_ci(argv[i], "a") || strcmp(argv[i], "--all") == 0)
+        else if (strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "--all") == 0)
             is_show_all = true;
-        else if (cmd__match_slash(argv[i], "?") || strcmp(argv[i], "--help") == 0 || cmd__match_slash_ci(argv[i], "help"))
+        else if (strcmp(argv[i], "--help") == 0)
         {
             static const char *const usage[] = {"df [options] [file...]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-h, /h", "show human readable sizes"},
-                {"-k, /k", "use 1024-byte blocks"},
-                {"-m, /m", "use 1048576-byte blocks"},
+                {"-h", "show human readable sizes"},
+                {"-k", "use 1024-byte blocks"},
+                {"-m", "use 1048576-byte blocks"},
                 {"-P, --portability", "use POSIX output format"},
-                {"-i, /i", "show inode usage"},
-                {"-T, /t", "show filesystem type"},
-                {"-a, /a, --all", "include virtual filesystems"},
-                {"--help, /?, /help", "display this help and exit"}};
+                {"-i", "show inode usage"},
+                {"-T", "show filesystem type"},
+                {"-a, --all", "include virtual filesystems"},
+                {"--help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"df", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
