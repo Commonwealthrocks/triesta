@@ -377,6 +377,57 @@ mk_rootfs() {
             cp -a "$py_pkg/lib/pkgconfig/"*.pc "$stg/System/POSIX/Lib/pkgconfig/" 2>/dev/null || true
         fi
     fi
+    less_pkg="$OBJ_DIR/pkgs/less/usr"
+    if [ -f "$less_pkg/bin/less" ]; then
+        cp "$less_pkg/bin/less" "$stg/System/Commands/less"
+        [ -f "$less_pkg/bin/lessecho" ] && cp "$less_pkg/bin/lessecho" "$stg/System/Commands/lessecho"
+        [ -f "$less_pkg/bin/lesskey" ] && cp "$less_pkg/bin/lesskey" "$stg/System/Commands/lesskey"
+    fi
+    bc_pkg="$OBJ_DIR/pkgs/bc/usr"
+    if [ -f "$bc_pkg/bin/bc" ]; then
+        cp "$bc_pkg/bin/bc" "$stg/System/Commands/bc"
+        [ -f "$bc_pkg/bin/dc" ] && cp "$bc_pkg/bin/dc" "$stg/System/Commands/dc"
+    fi
+    jq_pkg="$OBJ_DIR/pkgs/jq/usr"
+    if [ -f "$jq_pkg/bin/jq" ]; then
+        cp "$jq_pkg/bin/jq" "$stg/System/Commands/jq"
+        mkdir -p "$stg/System/Libraries/jq/include" "$stg/System/Libraries/jq/lib" "$stg/System/POSIX/Lib/pkgconfig"
+        cp -a "$jq_pkg/include/"*.h "$stg/System/Libraries/jq/include/"
+        cp -a "$jq_pkg/lib/"lib*.a "$stg/System/Libraries/jq/lib/"
+        cp -alf "$stg/System/Libraries/jq/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/jq/lib/"* "$stg/System/POSIX/Lib/"
+        cp -a "$jq_pkg/lib/pkgconfig/"*.pc "$stg/System/POSIX/Lib/pkgconfig/" 2>/dev/null || true
+    fi
+    file_pkg="$OBJ_DIR/pkgs/file/usr"
+    if [ -f "$file_pkg/bin/file" ]; then
+        cp "$file_pkg/bin/file" "$stg/System/Commands/file"
+        mkdir -p "$stg/System/Libraries/file/include" "$stg/System/Libraries/file/lib" "$stg/System/Libraries/file/share" "$stg/System/POSIX/Lib/pkgconfig" "$stg/System/POSIX/Share"
+        [ -f "$file_pkg/include/magic.h" ] && cp -a "$file_pkg/include/magic.h" "$stg/System/Libraries/file/include/" && cp -alf "$stg/System/Libraries/file/include/magic.h" "$stg/System/POSIX/Include/"
+        [ -f "$file_pkg/lib/libmagic.a" ] && cp -a "$file_pkg/lib/libmagic.a" "$stg/System/Libraries/file/lib/" && cp -alf "$stg/System/Libraries/file/lib/libmagic.a" "$stg/System/POSIX/Lib/"
+        [ -f "$file_pkg/lib/pkgconfig/libmagic.pc" ] && cp -a "$file_pkg/lib/pkgconfig/libmagic.pc" "$stg/System/POSIX/Lib/pkgconfig/"
+        if [ -d "$file_pkg/share/misc" ]; then
+            cp -a "$file_pkg/share/misc" "$stg/System/Libraries/file/share/"
+            mkdir -p "$stg/System/POSIX/Share/misc"
+            cp -alf "$stg/System/Libraries/file/share/misc/"* "$stg/System/POSIX/Share/misc/"
+        fi
+    fi
+    vim_pkg="$OBJ_DIR/pkgs/vim/usr"
+    if [ -f "$vim_pkg/bin/vim" ]; then
+        cp "$vim_pkg/bin/vim" "$stg/System/Commands/vim"
+        ln -f "$stg/System/Commands/vim" "$stg/System/Commands/vi"
+        ln -f "$stg/System/Commands/vim" "$stg/System/Commands/view"
+        ln -f "$stg/System/Commands/vim" "$stg/System/Commands/ex"
+        [ -f "$vim_pkg/bin/xxd" ] && cp "$vim_pkg/bin/xxd" "$stg/System/Commands/xxd"
+        if [ -d "$vim_pkg/share/vim" ]; then
+            mkdir -p "$stg/System/Libraries/vim/share" "$stg/System/POSIX/Share"
+            cp -a "$vim_pkg/share/vim" "$stg/System/Libraries/vim/share/"
+            cp -alf "$stg/System/Libraries/vim/share/vim" "$stg/System/POSIX/Share/"
+        fi
+    fi
+    rsync_pkg="$OBJ_DIR/pkgs/rsync/usr"
+    if [ -f "$rsync_pkg/bin/rsync" ]; then
+        cp "$rsync_pkg/bin/rsync" "$stg/System/Commands/rsync"
+    fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
         mkdir -p "$stg/System/Libraries/cmake/bin" "$stg/System/Libraries/cmake/share" "$stg/System/POSIX/Share"
