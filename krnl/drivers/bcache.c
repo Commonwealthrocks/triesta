@@ -422,17 +422,30 @@ static void bcache__readahead__(int drive, u64 start_lba, irq_flags_t *flags, bo
         return;
     if (blk_cnt__ + BCACHE_READAHEAD_BLOCKS > bcache__fetch_cap())
         return;
+    const struct blk_dev *bd = blk__fetch_dev(drive);
+    u64 dev_sects = bd ? bd->total_sects_ : 0;
     u64 base = start_lba & ~7ULL;
     int i = 0;
     while (i < BCACHE_READAHEAD_BLOCKS && !(*out_alloc_fail))
     {
         u64 target_base = base + (u64)(i * BLOCK_SECTORS);
+        if (target_base < base || (dev_sects > 0 && target_base + BLOCK_SECTORS > dev_sects))
+            break;
         if (bcache__grp_blk__(drive, target_base))
         {
             i++;
             continue;
         }
-        int filled = bcache__fill_run__(drive, target_base, BCACHE_READAHEAD_BLOCKS - i, flags, out_alloc_fail);
+        int run_cap = BCACHE_READAHEAD_BLOCKS - i;
+        if (dev_sects > 0)
+        {
+            u64 avail_blks = (dev_sects - target_base) / BLOCK_SECTORS;
+            if ((u64)run_cap > avail_blks)
+                run_cap = (int)avail_blks;
+            if (run_cap <= 0)
+                break;
+        }
+        int filled = bcache__fill_run__(drive, target_base, run_cap, flags, out_alloc_fail);
         if (filled < 0)
             break;
         if (filled > 0)
@@ -558,7 +571,10 @@ int bcache__read_bytes(int drive, u64 lba, u32 byte_off, u32 len, u8 *buf)
 {
     if (len == 0)
         return 0;
-    u64 cur_lba = lba + (byte_off / SECTOR_SIZE);
+    u64 sec_add = (u64)(byte_off / SECTOR_SIZE);
+    if (lba > 0xFFFFFFFFFFFFFFFFULL - sec_add)
+        return -err_inval;
+    u64 cur_lba = lba + sec_add;
     u32 sec_byte = byte_off % SECTOR_SIZE;
     u64 span_sects = ((u64)sec_byte + (u64)len + (SECTOR_SIZE - 1U)) / SECTOR_SIZE;
     int phys_drv = drive;
@@ -697,7 +713,10 @@ int bcache__write_bytes(int drive, u64 lba, u32 byte_off, u32 len, const u8 *buf
 {
     if (len == 0)
         return 0;
-    u64 cur_lba = lba + (byte_off / SECTOR_SIZE);
+    u64 sec_add = (u64)(byte_off / SECTOR_SIZE);
+    if (lba > 0xFFFFFFFFFFFFFFFFULL - sec_add)
+        return -err_inval;
+    u64 cur_lba = lba + sec_add;
     u32 sec_byte = byte_off % SECTOR_SIZE;
     u64 span_sects = ((u64)sec_byte + (u64)len + (SECTOR_SIZE - 1U)) / SECTOR_SIZE;
     int phys_drv = drive;
