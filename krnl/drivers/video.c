@@ -1,5 +1,5 @@
 // video.c
-// last updated: 15/12/2026
+// last updated: 25/12/2026
 #include "drivers/video.h"
 #include "core/lock.h"
 #include "dlib/string.h"
@@ -305,40 +305,41 @@ void video__flush(void)
         return;
     }
     u8 *fb = fb_va__ ? fb_va__ : (u8 *)cached_fb_addr__;
-    int bpp_bytes = cached_fb_bpp__ / 8;
-    int row_bytes = cached_w__ * bpp_bytes;
-    int max_fb_bytes = cached_w__ * cached_h__ * bpp_bytes;
-    int max_dst_bytes = cached_h__ * (cached_fb_pitch__ ? (int)cached_fb_pitch__ : row_bytes);
-    if (min_x == 0 && max_x == cached_w__ - 1 && cached_fb_pitch__ == row_bytes)
+    usize bpp_bytes = (usize)(cached_fb_bpp__ / 8);
+    usize row_bytes = (usize)cached_w__ * bpp_bytes;
+    usize pitch_bytes = cached_fb_pitch__ ? (usize)cached_fb_pitch__ : row_bytes;
+    usize max_fb_bytes = (usize)cached_w__ * (usize)cached_h__ * bpp_bytes;
+    usize max_dst_bytes = (usize)cached_h__ * pitch_bytes;
+    if (min_x == 0 && max_x == cached_w__ - 1 && pitch_bytes == row_bytes)
     {
         int py = video__phys_y(min_y);
         int first_rows = cached_h__ - py;
         if (first_rows > h)
             first_rows = h;
-        int first_bytes = first_rows * row_bytes;
-        int dst_off = min_y * row_bytes;
-        int src_off = py * row_bytes;
+        usize first_bytes = (usize)first_rows * row_bytes;
+        usize dst_off = (usize)min_y * row_bytes;
+        usize src_off = (usize)py * row_bytes;
         if (dst_off + first_bytes <= max_dst_bytes && src_off + first_bytes <= max_fb_bytes)
-            memcpy(fb + dst_off, backbuf__ + src_off, (usize)first_bytes);
+            memcpy(fb + dst_off, backbuf__ + src_off, first_bytes);
         int rem_rows = h - first_rows;
         if (rem_rows > 0)
         {
-            int rem_bytes = rem_rows * row_bytes;
-            int rem_dst = (min_y + first_rows) * row_bytes;
+            usize rem_bytes = (usize)rem_rows * row_bytes;
+            usize rem_dst = (usize)(min_y + first_rows) * row_bytes;
             if (rem_dst + rem_bytes <= max_dst_bytes && rem_bytes <= max_fb_bytes)
-                memcpy(fb + rem_dst, backbuf__, (usize)rem_bytes);
+                memcpy(fb + rem_dst, backbuf__, rem_bytes);
         }
     }
     else
     {
-        int copy_bytes = w * bpp_bytes;
+        usize copy_bytes = (usize)w * bpp_bytes;
         for (int y = min_y; y <= max_y; y++)
         {
             int py = video__phys_y(y);
-            int src_off = (py * row_bytes) + (min_x * bpp_bytes);
-            int dst_off = (y * cached_fb_pitch__) + (min_x * bpp_bytes);
+            usize src_off = ((usize)py * row_bytes) + ((usize)min_x * bpp_bytes);
+            usize dst_off = ((usize)y * pitch_bytes) + ((usize)min_x * bpp_bytes);
             if (dst_off + copy_bytes <= max_dst_bytes && src_off + copy_bytes <= max_fb_bytes)
-                memcpy(fb + dst_off, backbuf__ + src_off, (usize)copy_bytes);
+                memcpy(fb + dst_off, backbuf__ + src_off, copy_bytes);
         }
     }
     spin_unlock_irqrestore(&video_lock__, flags);
@@ -482,6 +483,125 @@ void video__draw_cell_mono(int x, int y, int cell_w, int cell_h, int gx, int gy,
     mark_dirty_rect__(x, y, cell_w, cell_h);
     spin_unlock_irqrestore(&video_lock__, flags);
 }
+static inline bool is_bit_lit(const u8 *row, int bx, int gw, bool is_bold, bool is_ext9)
+{
+    if (!row || gw <= 0)
+        return false;
+    int px = bx;
+    if (px >= gw)
+    {
+        if (is_ext9)
+            px = gw - 1;
+        else if (is_bold && px == gw)
+            return (row[(gw - 1) >> 3] & (u8)(0x80U >> ((gw - 1) & 7))) != 0;
+        else
+            return false;
+    }
+    bool is_on = (row[px >> 3] & (u8)(0x80U >> (px & 7))) != 0;
+    if (!is_on && is_bold && px > 0)
+        is_on = (row[(px - 1) >> 3] & (u8)(0x80U >> ((px - 1) & 7))) != 0;
+    return is_on;
+}
+void video__draw_cell_bits(int x, int y, int cell_w, int cell_h, int gw, int gh, int scale, const u8 *bits, int row_stride, u32 fg, u32 bg, u8 attr)
+{
+    if (!is_video_init__ || !video__ensure_backbuf() || cell_w <= 0 || cell_h <= 0)
+        return;
+    if (scale < 1)
+        scale = 1;
+    bool is_bold = (attr & 0x01U) != 0;
+    bool is_underline = (attr & 0x02U) != 0;
+    bool is_ext9 = (attr & 0x08U) != 0;
+    int ul_row = (gh >= 3) ? (gh - 2) : (gh - 1);
+    irq_flags_t flags;
+    spin_lock_irqsave(&video_lock__, &flags);
+    usize bpp_bytes = (usize)(cached_fb_bpp__ / 8);
+    if (bpp_bytes == 0)
+        bpp_bytes = 4;
+    usize row_bytes = (usize)cached_w__ * bpp_bytes;
+    u32 p_fg = video__pack_color(fg);
+    u32 p_bg = video__pack_color(bg);
+    bool is_fast32 = (cached_fb_bpp__ == 32 && !is_clip_on__ && x >= 0 && y >= 0 && x + cell_w <= cached_w__ && y + cell_h <= cached_h__);
+    if (is_fast32)
+    {
+        for (int ry = 0; ry < cell_h; ry++)
+        {
+            u32 *dst = (u32 *)(backbuf__ + ((usize)video__phys_y(y + ry) * row_bytes) + ((usize)x * 4U));
+            int gy = ry / scale;
+            if (is_underline && gy == ul_row)
+            {
+                for (int rx = 0; rx < cell_w; rx++)
+                    dst[rx] = p_fg;
+                continue;
+            }
+            const u8 *g_row = (bits && gy >= 0 && gy < gh) ? (bits + (usize)gy * (usize)row_stride) : 0;
+            if (!g_row)
+            {
+                for (int rx = 0; rx < cell_w; rx++)
+                    dst[rx] = p_bg;
+                continue;
+            }
+            if (scale == 1)
+            {
+                for (int rx = 0; rx < cell_w; rx++)
+                    dst[rx] = is_bit_lit(g_row, rx, gw, is_bold, is_ext9) ? p_fg : p_bg;
+            }
+            else
+            {
+                int rx = 0;
+                int bx = 0;
+                while (rx < cell_w)
+                {
+                    u32 col = is_bit_lit(g_row, bx, gw, is_bold, is_ext9) ? p_fg : p_bg;
+                    int end = rx + scale;
+                    if (end > cell_w)
+                        end = cell_w;
+                    while (rx < end)
+                        dst[rx++] = col;
+                    bx++;
+                }
+            }
+        }
+        mark_dirty_rect__(x, y, cell_w, cell_h);
+        spin_unlock_irqrestore(&video_lock__, flags);
+        return;
+    }
+    int sx = x < 0 ? 0 : x;
+    int sy = y < 0 ? 0 : y;
+    int ex = (x + cell_w > cached_w__) ? cached_w__ : (x + cell_w);
+    int ey = (y + cell_h > cached_h__) ? cached_h__ : (y + cell_h);
+    if (is_clip_on__)
+    {
+        if (sx < clip_x1__)
+            sx = clip_x1__;
+        if (sy < clip_y1__)
+            sy = clip_y1__;
+        if (ex > clip_x2__)
+            ex = clip_x2__;
+        if (ey > clip_y2__)
+            ey = clip_y2__;
+    }
+    for (int py = sy; py < ey; py++)
+    {
+        int gy = (py - y) / scale;
+        const u8 *g_row = (bits && gy >= 0 && gy < gh) ? (bits + (usize)gy * (usize)row_stride) : 0;
+        usize base_off = (usize)video__phys_y(py) * row_bytes;
+        for (int px = sx; px < ex; px++)
+        {
+            int bx = (px - x) / scale;
+            bool is_lit = (is_underline && gy == ul_row) || is_bit_lit(g_row, bx, gw, is_bold, is_ext9);
+            u32 p = is_lit ? p_fg : p_bg;
+            usize off = base_off + (usize)px * bpp_bytes;
+            backbuf__[off] = (u8)(p & 0xFFU);
+            backbuf__[off + 1] = (u8)((p >> 8) & 0xFFU);
+            backbuf__[off + 2] = (u8)((p >> 16) & 0xFFU);
+            if (bpp_bytes == 4)
+                backbuf__[off + 3] = (u8)((p >> 24) & 0xFFU);
+        }
+    }
+    if (sx < ex && sy < ey)
+        mark_dirty_rect__(sx, sy, ex - sx, ey - sy);
+    spin_unlock_irqrestore(&video_lock__, flags);
+}
 void video__set_clip(int x, int y, int w, int h)
 {
     is_clip_on__ = true;
@@ -584,6 +704,64 @@ void video__scroll_up(int lines, u32 bg_color)
         scroll_y__ %= cached_h__;
     fill_rect_locked__(0, cached_h__ - lines, cached_w__, lines, bg_color);
     mark_dirty_rect__(0, 0, cached_w__, cached_h__);
+    spin_unlock_irqrestore(&video_lock__, flags);
+}
+void video__scroll_region(int top_y, int region_h, int delta_px, u32 bg_color)
+{
+    if (!is_video_init__ || !video__ensure_backbuf() || delta_px == 0 || region_h <= 0)
+        return;
+    if (top_y == 0 && region_h >= cached_h__ && delta_px > 0)
+    {
+        video__scroll_up(delta_px, bg_color);
+        return;
+    }
+    irq_flags_t flags;
+    spin_lock_irqsave(&video_lock__, &flags);
+    if (top_y < 0)
+    {
+        region_h += top_y;
+        top_y = 0;
+    }
+    if (top_y + region_h > cached_h__)
+        region_h = cached_h__ - top_y;
+    if (region_h <= 0)
+    {
+        spin_unlock_irqrestore(&video_lock__, flags);
+        return;
+    }
+    int mag = (delta_px > 0) ? delta_px : -delta_px;
+    if (mag >= region_h)
+    {
+        fill_rect_locked__(0, top_y, cached_w__, region_h, bg_color);
+        spin_unlock_irqrestore(&video_lock__, flags);
+        return;
+    }
+    usize bpp_bytes = (usize)(cached_fb_bpp__ / 8);
+    if (bpp_bytes == 0)
+        bpp_bytes = 4;
+    usize row_bytes = (usize)cached_w__ * bpp_bytes;
+    int copy_rows = region_h - mag;
+    if (delta_px > 0)
+    {
+        for (int r = 0; r < copy_rows; r++)
+        {
+            usize src_off = (usize)video__phys_y(top_y + r + mag) * row_bytes;
+            usize dst_off = (usize)video__phys_y(top_y + r) * row_bytes;
+            memcpy(backbuf__ + dst_off, backbuf__ + src_off, row_bytes);
+        }
+        fill_rect_locked__(0, top_y + copy_rows, cached_w__, mag, bg_color);
+    }
+    else
+    {
+        for (int r = copy_rows - 1; r >= 0; r--)
+        {
+            usize src_off = (usize)video__phys_y(top_y + r) * row_bytes;
+            usize dst_off = (usize)video__phys_y(top_y + r + mag) * row_bytes;
+            memcpy(backbuf__ + dst_off, backbuf__ + src_off, row_bytes);
+        }
+        fill_rect_locked__(0, top_y, cached_w__, mag, bg_color);
+    }
+    mark_dirty_rect__(0, top_y, cached_w__, region_h);
     spin_unlock_irqrestore(&video_lock__, flags);
 }
 
