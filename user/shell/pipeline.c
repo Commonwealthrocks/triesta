@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -210,7 +210,10 @@ static void pipe__report_open_err(const char *file, const char *mode, int err)
 }
 static int pipe__save_fd(int target_fd)
 {
-    return fcntl(target_fd, F_DUPFD_CLOEXEC, 64);
+    int fd = fcntl(target_fd, F_DUPFD_CLOEXEC, 512);
+    if (fd < 0)
+        fd = fcntl(target_fd, F_DUPFD_CLOEXEC, 64);
+    return fd;
 }
 static void pipe__restore_fd(int saved_fd, int target_fd)
 {
@@ -250,13 +253,13 @@ struct pipe_redir
     int target_fd_;
     int dup_fd_;
     enum pipe_redir_kind kind_;
-    char filename_[256];
+    char filename_[PATH_MAX];
 };
 static char *pipe__scan_redir_word(char *scan, char *out_fn, usize cap)
 {
     while (*scan == ' ' || *scan == '\t')
         scan++;
-    char raw[256];
+    char raw[PATH_MAX];
     usize fn = 0;
     bool has_unquoted_or_dq = false;
     while (*scan)
@@ -435,7 +438,7 @@ static bool pipe__find_next_redir(char *input, struct pipe_redir *out)
                     int parsed = 0;
                     for (char *d = ns; d < p; d++)
                         parsed = parsed * 10 + (*d - '0');
-                    if (parsed >= 0 && parsed < 64)
+                    if (parsed >= 0 && parsed < 1024)
                     {
                         tfd = parsed;
                         rstart = ns;
@@ -603,7 +606,7 @@ static int pipe__apply_redir(const struct pipe_redir *r, int *out_saved1, int *o
     }
     return 0;
 }
-int shell__apply_tail_redirs(char *tail_str, int saved_fds[16], int target_fds[16], int *out_cnt, char **out_rest)
+int shell__apply_tail_redirs(char *tail_str, int saved_fds[SHELL_MAX_TAIL_REDIRS], int target_fds[SHELL_MAX_TAIL_REDIRS], int *out_cnt, char **out_rest)
 {
     *out_cnt = 0;
     char *p = tail_str;
@@ -627,7 +630,7 @@ int shell__apply_tail_redirs(char *tail_str, int saved_fds[16], int target_fds[1
     char saved_ch = *limit;
     *limit = '\0';
     struct pipe_redir r;
-    while (*out_cnt < 14 && pipe__find_next_redir(p, &r))
+    while (*out_cnt < SHELL_MAX_TAIL_REDIRS - 2 && pipe__find_next_redir(p, &r))
     {
         for (char *clr = r.start_; clr < r.end_; clr++)
             *clr = ' ';
@@ -666,7 +669,7 @@ int shell__apply_tail_redirs(char *tail_str, int saved_fds[16], int target_fds[1
     *out_rest = limit;
     return 0;
 }
-void shell__restore_tail_redirs(const int saved_fds[16], const int target_fds[16], int cnt)
+void shell__restore_tail_redirs(const int saved_fds[SHELL_MAX_TAIL_REDIRS], const int target_fds[SHELL_MAX_TAIL_REDIRS], int cnt)
 {
     fflush(stdout);
     fflush(stderr);
@@ -677,7 +680,7 @@ int shell__exec_replace(int argc, char **argv)
 {
     if (argc <= 0 || !argv || !argv[0] || !argv[0][0])
         return 0;
-    char exec_path[256];
+    char exec_path[PATH_MAX];
     if (!shell__resolve_exec_path(argv[0], exec_path, sizeof(exec_path)))
     {
         fprintf(stderr, "sh: exec: %s: not found\n", argv[0]);
