@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -400,6 +400,7 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_TIN_BLK_ENUM:
     case SYS_TIN_BLK_OPEN:
     case SYS_TIN_BLK_RESCAN:
+    case SYS_POSIX_CTRL:
         req = PLEDGE_CONFIG;
         break;
     case SYS_UTIME:
