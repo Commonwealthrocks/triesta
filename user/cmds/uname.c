@@ -1,24 +1,26 @@
 // uname.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/utsname.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: uname [options]\n");
-    printf("Print certain system information. With no options, same as -s.\n\n");
-    printf("Options (supports both UNIX - and DOS / flags):\n");
-    printf("  -a, /a, /all         print all information in the following order\n");
-    printf("  -s, /s, /sysname     print the kernel / operating system name (TriestaOS)\n");
-    printf("  -n, /n, /nodename    print the network node hostname\n");
-    printf("  -r, /r, /release     print the kernel release\n");
-    printf("  -v, /v, /version     print the kernel build version\n");
-    printf("  -m, /m, /machine     print the machine hardware architecture (x86_64)\n");
-    printf("  -o, /o, /os          print the operating system\n");
-    printf("  -h, --help, /?       display this help and exit\n\n");
+    static const char *const usage[] = {"uname [options]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-a, /a, /all", "print all information in order"},
+        {"-s, /s, /sysname", "print kernel or operating system name"},
+        {"-n, /n, /nodename", "print network node hostname"},
+        {"-r, /r, /release", "print kernel release"},
+        {"-v, /v, /version", "print kernel build version"},
+        {"-m, /m, /machine", "print machine hardware architecture"},
+        {"-o, /o, /os", "print operating system"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"uname", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
@@ -69,8 +71,7 @@ int main(int argc, char **argv)
         is_r ? u.release : NULL,
         is_v ? u.version : NULL,
         is_m ? u.machine : NULL,
-        is_o ? u.sysname : NULL
-    };
+        is_o ? u.sysname : NULL};
     bool has_space = false;
     for (usize i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
     {
@@ -81,6 +82,7 @@ int main(int argc, char **argv)
         }
     }
     printf("\n");
+    cmd__tty_gap();
     return 0;
 }
 
