@@ -782,6 +782,14 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
             break;
         }
     }
+    else if (kargs.level_ == KRNL_IPPROTO_IP && kargs.optname_ == KRNL_IP_OPTIONS)
+    {
+        vfs__rel_node(node);
+        u32 outl = 0;
+        if (uaccess__to_user(kargs.optlen_ptr_, &outl, sizeof(u32)) != 0)
+            return (u64)-err_fault;
+        return 0;
+    }
     else if (kargs.level_ == KRNL_IPPROTO_TCP && kargs.optname_ == KRNL_TCP_NODELAY)
         val = ks->is_nodelay_ ? 1 : 0;
     else if (kargs.level_ == KRNL_IPPROTO_TCP && kargs.optname_ == KRNL_TCP_MAXSEG)
