@@ -1,5 +1,5 @@
 // sock_internal.h
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #pragma once
 #include "net/socket.h"
 #include "posix/errno.h"
@@ -45,6 +45,7 @@ struct unix_pair
 };
 struct krnl_socket
 {
+    smp_spinlock_t lock__;
     int domain_;
     int type_;
     int protocol_;
