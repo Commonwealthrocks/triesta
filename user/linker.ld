@@ -1,11 +1,12 @@
 /* linker.ld */
-/* last updated: 18/11/2026 */
+/* last updated: 20/11/2026 */
 ENTRY(_start)
 PHDRS
 {
     text PT_LOAD FLAGS(5);
     rodata PT_LOAD FLAGS(4);
     data PT_LOAD FLAGS(6);
+    note PT_NOTE FLAGS(4);
 }
 SECTIONS
 {
@@ -18,6 +19,9 @@ SECTIONS
     .rodata : {
         *(.rodata .rodata.*)
     } :rodata
+    .note.triesta.profile : {
+        KEEP(*(.note.triesta.profile))
+    } :rodata :note
     . = ALIGN(0x1000);
     .tdata : {
         *(.tdata .tdata.*)
