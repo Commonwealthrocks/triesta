@@ -1,5 +1,5 @@
 // custody.c
-// last updated: 25/11/2026
+// last updated: 03/12/2026
 #include "custody.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -158,6 +158,24 @@ void custody__insert(const void *fs, const char *path, u32 ino, const struct ext
 void custody__insert_neg(const void *fs, const char *path)
 {
     custody__put_common(fs, path, 0, 0, true);
+}
+void custody__update_ino(const void *fs, u32 ino, const struct ext2_inode *inode)
+{
+    if (!fs || !inode || ino == 0 || !is_custody_init__ || !custody_table__)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&custody_lock__, &flags);
+    for (int i = 0; i < CUSTODY_TOTAL; i++)
+    {
+        if (custody_table__[i].is_valid_ &&
+            !custody_table__[i].is_negative_ &&
+            custody_table__[i].fs_ == fs &&
+            custody_table__[i].ino_ == ino)
+        {
+            custody_table__[i].inode_ = *inode;
+        }
+    }
+    spin_unlock_irqrestore(&custody_lock__, flags);
 }
 void custody__inval(const void *fs, const char *path)
 {
