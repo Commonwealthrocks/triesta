@@ -1,5 +1,5 @@
 // grep.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 #define O_RDONLY 0x0000
 static char *grp_casestr(const char *haystack, const char *needle)
 {
@@ -35,7 +36,7 @@ static int grep_fd(int fd, const char *filename, const char *term, bool is_nocas
     char *buf = (char *)malloc(32768);
     if (!buf)
     {
-        printf("\033[31mgrep:\033[0m out of memory.\n\n");
+        cmd__err("grep", "out of memory");
         return 0;
     }
     int total_bytes = 0;
@@ -52,9 +53,9 @@ static int grep_fd(int fd, const char *filename, const char *term, bool is_nocas
         if (buf[i] == '\0')
         {
             if (filename)
-                printf("\033[31mBinary file %s matches\033[0m\n", filename);
+                cmd__info("grep", "binary file '%s' matches", filename);
             else
-                printf("\033[31mError:\033[0m binary file detected.\n\n");
+                cmd__err("grep", "binary file detected");
             free(buf);
             return 0;
         }
@@ -83,30 +84,10 @@ static int grep_fd(int fd, const char *filename, const char *term, bool is_nocas
             if (!is_count_only)
             {
                 if (show_filename && filename)
-                    printf("\033[35m%s\033[0m:", filename);
+                    printf("%s:", filename);
                 if (show_line_num)
-                    printf("\033[36m%4d:\033[0m ", line_num);
-                if (!is_invert && match)
-                {
-                    char saved = *match;
-                    *match = '\0';
-                    printf("%s", line);
-                    *match = saved;
-                    line = match;
-                    char match_slice[256];
-                    if (term_len < 255)
-                    {
-                        strncpy(match_slice, line, (usize)term_len);
-                        match_slice[term_len] = '\0';
-                        printf("\033[31m%s\033[0m", match_slice);
-                    }
-                    else
-                        printf("\033[31m%s\033[0m", term);
-                    line += term_len;
-                    printf("%s\n", line);
-                }
-                else
-                    printf("%s\n", line);
+                    printf("%4d: ", line_num);
+                printf("%s\n", line);
             }
         }
         line = next_line;
@@ -134,15 +115,17 @@ int main(int argc, char **argv)
             is_invert = true;
         else if (strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "/c") == 0 || strcmp(argv[i], "/C") == 0)
             is_count_only = true;
-        else if (strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "/h") == 0)
+        else if (is_help_flag(argv[i]))
         {
-            printf("usage: grep [options] <pattern> [files...]\n\n");
-            printf("Options:\n");
-            printf("  -i, /i          Ignore case distinctions in pattern\n");
-            printf("  -n, /n          Prefix each output line with 1-based line number\n");
-            printf("  -v, /v          Invert match: select non-matching lines\n");
-            printf("  -c, /c          Print only count of matching lines per file\n");
-            printf("  -h, /?, --help  Show this help message\n\n");
+            static const char *const usage[] = {"grep [options] <pattern> [files...]"};
+            static const struct cmd_opt_doc opts[] = {
+                {"-i, /i", "ignore case distinctions in pattern"},
+                {"-n, /n", "prefix each output line with 1-based line number"},
+                {"-v, /v", "invert match to select non-matching lines"},
+                {"-c, /c", "print only count of matching lines per file"},
+                {"-h, --help, /?, /h", "display this help and exit"}};
+            static const struct cmd_help_spec spec = {"grep", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+            cmd__print_help(&spec);
             return 0;
         }
         else if (!term)
@@ -152,8 +135,7 @@ int main(int argc, char **argv)
     }
     if (!term)
     {
-        printf("Usage: grep [-i | /i] [-n | /n] [-v | /v] [-c | /c] <term> [files...]\n");
-        printf("print lines matching a pattern from file(s) or standard input.\n\n");
+        cmd__usage_err("grep", "missing pattern operand");
         return 1;
     }
     int total_matches = 0;
@@ -165,18 +147,21 @@ int main(int argc, char **argv)
     }
     else
     {
+        bool had_err = false;
         for (int i = 0; i < num_files; i++)
         {
             int fd = open(filenames[i], O_RDONLY);
             if (fd < 0)
             {
-                printf("\033[31mgrep:\033[0m cannot open '%s': %s.\n\n", filenames[i], strerror(errno));
+                cmd__err_errno_line("grep", errno, "cannot open '%s'", filenames[i]);
+                had_err = true;
                 continue;
             }
             struct stat st;
             if (fstat(fd, &st) == 0 && (st.is_dir || S_ISDIR(st.st_mode)))
             {
-                printf("\033[31mgrep:\033[0m '%s': %s.\n\n", filenames[i], strerror(EISDIR));
+                cmd__err_errno_line("grep", EISDIR, "'%s'", filenames[i]);
+                had_err = true;
                 close(fd);
                 continue;
             }
@@ -190,9 +175,11 @@ int main(int argc, char **argv)
                 printf("%d\n", m);
             }
         }
+        if (had_err && (is_count_only || total_matches > 0))
+            fprintf(stderr, "\n");
     }
     if (!is_count_only && total_matches == 0)
-        printf("\033[31mgrep:\033[0m no matches found for '%s'.\n\n", term);
+        cmd__err("grep", "no matches found for '%s'", term);
     return (total_matches > 0) ? 0 : 1;
 }
 
