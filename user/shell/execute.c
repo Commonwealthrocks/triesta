@@ -54,7 +54,7 @@ int shell__split_argv(const char *input, char *out_storage, usize storage_sz, ch
     const char *p = input ? input : "";
     while (*p && argc < max_args - 1)
     {
-        while (*p == ' ' || *p == '\t')
+        while (*p == ' ' || *p == '\t' || *p == '\n')
             p++;
         if (!*p)
             break;
@@ -64,7 +64,7 @@ int shell__split_argv(const char *input, char *out_storage, usize storage_sz, ch
         {
             if (q == 0)
             {
-                if (*p == ' ' || *p == '\t')
+                if (*p == ' ' || *p == '\t' || *p == '\n')
                     break;
                 if (*p == '"' || *p == '\'')
                 {
@@ -235,69 +235,86 @@ static void exec__print_unrecognized(const char *cmd)
         fprintf(stderr, "operable program or batch file.\n\n");
     }
 }
-static bool exec__parse_env_prefix(char **io_input, char *out_name, usize name_cap, char *out_val, usize val_cap)
+static int exec__parse_raw_env_prefix(char **io_input, char *out_name, usize name_cap, char *out_val, usize val_cap)
 {
     char *p = *io_input;
     while (*p == ' ' || *p == '\t')
         p++;
-    if (!(isalpha((unsigned char)*p) || *p == '_'))
-        return false;
+    if (!(isalpha((u8)*p) || *p == '_'))
+        return -err_inval;
     char *s = p;
-    while (isalnum((unsigned char)*s) || *s == '_')
+    while (isalnum((u8)*s) || *s == '_')
         s++;
     if (*s != '=')
-        return false;
+        return -err_inval;
     usize nlen = (usize)(s - p);
     if (nlen == 0 || nlen >= name_cap)
-        return false;
+        return -err_inval;
     memcpy(out_name, p, nlen);
     out_name[nlen] = '\0';
     s++;
-    usize vpos = 0;
+    char *raw = (char *)malloc(SHELL_LINE_MAX);
+    if (!raw)
+        return -err_nomem;
+    usize rpos = 0;
     char q = 0;
+    bool is_in_bt = false;
+    int paren = 0;
+    int brace = 0;
     while (*s)
     {
-        if (q == 0)
+        if (q == 0 && !is_in_bt && paren == 0 && brace == 0 && (*s == ' ' || *s == '\t'))
+            break;
+        if (q != '\'' && *s == '\\' && s[1])
         {
-            if (*s == ' ' || *s == '\t')
-                break;
-            if (*s == '"' || *s == '\'')
+            if (rpos + 2 < SHELL_LINE_MAX)
             {
-                q = *s++;
-                continue;
+                raw[rpos++] = *s++;
+                raw[rpos++] = *s++;
             }
-            if (*s == '\\' && is_shell_escape_char(s[1]))
-            {
-                s++;
-                if (vpos + 1 < val_cap)
-                    out_val[vpos++] = *s;
-                s++;
-                continue;
-            }
+            else
+                s += 2;
+            continue;
         }
-        else if (q == '"' && *s == '\\' && (s[1] == '"' || s[1] == '\\' || s[1] == '$' || s[1] == '`'))
+        if (q != '\'' && *s == '`')
         {
-            s++;
-            if (vpos + 1 < val_cap)
-                out_val[vpos++] = *s;
+            is_in_bt = !is_in_bt;
+            if (rpos + 1 < SHELL_LINE_MAX)
+                raw[rpos++] = *s;
             s++;
             continue;
         }
-        else if (*s == q)
+        if (!is_in_bt && (*s == '\'' || *s == '"'))
         {
-            q = 0;
-            s++;
-            continue;
+            if (q == 0)
+                q = *s;
+            else if (q == *s)
+                q = 0;
         }
-        if (vpos + 1 < val_cap)
-            out_val[vpos++] = *s;
+        else if (q != '\'' && !is_in_bt)
+        {
+            if (*s == '$' && s[1] == '(')
+                paren++;
+            else if (*s == '(' && paren > 0)
+                paren++;
+            else if (*s == ')' && paren > 0)
+                paren--;
+            else if (*s == '$' && s[1] == '{')
+                brace++;
+            else if (*s == '}' && brace > 0)
+                brace--;
+        }
+        if (rpos + 1 < SHELL_LINE_MAX)
+            raw[rpos++] = *s;
         s++;
     }
-    out_val[vpos] = '\0';
+    raw[rpos] = '\0';
+    shell__expand_word(raw, out_val, (int)val_cap);
+    free(raw);
     while (*s == ' ' || *s == '\t')
         s++;
     *io_input = s;
-    return true;
+    return 0;
 }
 bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
 {
@@ -595,13 +612,10 @@ int shell__exec_one_ex(char *input, bool is_bg)
     }
     snprintf(aliased, SHELL_LINE_MAX, "%s", input);
     exec__expand_aliases(aliased, SHELL_LINE_MAX);
-    shell__expand_cmdsub(aliased, cmd_expanded, SHELL_LINE_MAX);
-    shell__expand_vars(cmd_expanded, var_expanded, SHELL_LINE_MAX);
-    shell__expand_globs(var_expanded, expanded, SHELL_LINE_MAX);
-    char *p = expanded;
-    while (*p == ' ' || *p == '\t')
-        p++;
-    if (*p == '\0')
+    char *raw_p = aliased;
+    while (*raw_p == ' ' || *raw_p == '\t')
+        raw_p++;
+    if (*raw_p == '\0')
     {
         free(aliased);
         free(cmd_expanded);
@@ -623,7 +637,9 @@ int shell__exec_one_ex(char *input, bool is_bg)
     bool policy_err = false;
     char ename[64];
     char eval[2048];
-    while (nsaved < 16 && exec__parse_env_prefix(&p, ename, sizeof(ename), eval, sizeof(eval)))
+    has_shell_cmdsub__ = false;
+    shell_cmdsub_rc__ = 0;
+    while (nsaved < 16 && exec__parse_raw_env_prefix(&raw_p, ename, sizeof(ename), eval, sizeof(eval)) == 0)
     {
         snprintf(saved[nsaved].name_, sizeof(saved[nsaved].name_), "%s", ename);
         const char *prev = getenv(ename);
@@ -646,10 +662,16 @@ int shell__exec_one_ex(char *input, bool is_bg)
             setenv(ename, eval, 1);
         nsaved++;
     }
-    int rc = policy_err ? 1 : 0;
-    if (*p != '\0' && !policy_err)
+    int rc = policy_err ? 1 : (has_shell_cmdsub__ ? shell_cmdsub_rc__ : 0);
+    if (*raw_p != '\0' && !policy_err)
     {
-        rc = exec__dispatch_expanded(p, is_bg);
+        shell__expand_cmdsub(raw_p, cmd_expanded, SHELL_LINE_MAX);
+        shell__expand_vars(cmd_expanded, var_expanded, SHELL_LINE_MAX);
+        shell__expand_globs(var_expanded, expanded, SHELL_LINE_MAX);
+        char *p = expanded;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        rc = (*p != '\0') ? exec__dispatch_expanded(p, is_bg) : 0;
         for (int s = nsaved - 1; s >= 0; s--)
         {
             if (saved[s].had_old_ && saved[s].old_val_)
