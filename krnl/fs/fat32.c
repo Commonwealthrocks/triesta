@@ -9,7 +9,6 @@
 #include "mm/heap.h"
 #include "path_handler.h"
 #include "vfs.h"
-static smp_spinlock_t fat32_lock__ = SMP_SPINLOCK_INIT;
 struct fat32_file_handle
 {
     struct fat32_fs_info *fs_;
