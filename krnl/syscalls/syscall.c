@@ -98,6 +98,11 @@ extern u64 sys_link_handler(u64, u64, u64);
 extern u64 sys_symlink_handler(u64, u64, u64);
 extern u64 sys_readlink_handler(u64, u64, u64);
 extern u64 sys_lstat_handler(u64, u64, u64);
+extern u64 sys_tin__handle_close(u64, u64, u64);
+extern u64 sys_tin__handle_dup(u64, u64, u64);
+extern u64 sys_tin__handle_info(u64, u64, u64);
+extern u64 sys_tin__event_create(u64, u64, u64);
+extern u64 sys_tin__event_signal(u64, u64, u64);
 extern u64 sys_getcpu_handler(u64, u64, u64);
 extern u64 sys_lseek_handler(u64, u64, u64);
 extern u64 sys_fstat_handler(u64, u64, u64);
@@ -263,6 +268,11 @@ void syscall__init(void)
     syscall__reg(SYS_SYMLINK, sys_symlink_handler);
     syscall__reg(SYS_READLINK, sys_readlink_handler);
     syscall__reg(SYS_LSTAT, sys_lstat_handler);
+    syscall__reg(SYS_TIN_HANDLE_CLOSE, sys_tin__handle_close);
+    syscall__reg(SYS_TIN_HANDLE_DUP, sys_tin__handle_dup);
+    syscall__reg(SYS_TIN_HANDLE_INFO, sys_tin__handle_info);
+    syscall__reg(SYS_TIN_EVENT_CREATE, sys_tin__event_create);
+    syscall__reg(SYS_TIN_EVENT_SIGNAL, sys_tin__event_signal);
     syscall__init_core();
 }
 u64 sys_getppid_handler(u64 arg1, u64 arg2, u64 arg3)
