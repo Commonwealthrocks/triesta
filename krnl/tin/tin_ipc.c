@@ -464,7 +464,7 @@ u64 sys_tin__chan_send(u64 arg1, u64 arg2, u64 arg3)
                 tin_kobj__unref(obj);
                 return (u64)rc;
             }
-            if (to_send->kind_ == _tin_kind_chan && ((struct tin_chan_ep *)to_send)->core_ == c)
+            if (to_send->kind_ == _tin_kind_chan)
             {
                 tin_kobj__unref(to_send);
                 free_chan_msg_contents(&msg);
