@@ -1,0 +1,8 @@
+NAME
+    console - inspect or configure the framebuffer console
+
+SYNOPSIS
+    console [--font NAME|PATH] [--scale auto|1|2|3] [--pad-x 0..2]
+            [--theme default|linux|solarized|amber|green]
+            [--cursor underline|block|bar] [--padding 0..32]
+            [--scrollback 128..2048] [--vt 1..4] [--reload [PATH]]
