@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -130,21 +130,37 @@ int unlockpt(int fd)
     int lock = 0;
     return ioctl(fd, TIOCSPTLCK, &lock);
 }
-char *ptsname(int fd)
+int ptsname_r(int fd, char *buf, size_t buflen)
 {
-    static char pts_buf[32];
+    if (!buf)
+    {
+        errno = EINVAL;
+        return EINVAL;
+    }
     unsigned int ptn = 0;
     if (ioctl(fd, TIOCGPTN, &ptn) == 0)
     {
-        snprintf(pts_buf, sizeof(pts_buf), "/dev/pts/%u", ptn);
-        return pts_buf;
+        int w = snprintf(buf, buflen, "/dev/pts/%u", ptn);
+        if (w < 0 || (size_t)w >= buflen)
+        {
+            errno = ERANGE;
+            return ERANGE;
+        }
+        return 0;
     }
     if (!isatty(fd))
     {
         errno = ENOTTY;
-        return 0;
+        return ENOTTY;
     }
-    return ttyname(fd);
+    return ttyname_r(fd, buf, buflen);
+}
+char *ptsname(int fd)
+{
+    static char pts_buf[32];
+    if (ptsname_r(fd, pts_buf, sizeof(pts_buf)) != 0)
+        return 0;
+    return pts_buf;
 }
 int openpty(int *amaster, int *aslave, char *name, const struct termios *termp, const struct winsize *winp)
 {
