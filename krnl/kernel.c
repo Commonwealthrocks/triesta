@@ -49,6 +49,7 @@ static void kernel__refresh_entropy_seed(void)
         vs[i] = 0;
 }
 smp_spinlock_t serial_lock__ = 0;
+bool has_serial_uart__ = false;
 __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(void)
 {
     extern u8 bss_start;
@@ -61,6 +62,13 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     pmm__init();
     heap__init();
     vmm__init();
+    video__init();
+    bool has_early_term = false;
+    if (is_video_active() && font__init(0))
+    {
+        term__init();
+        has_early_term = true;
+    }
     extern int apic__init(void);
     apic__init();
     extern void cpu__init_features(void);
@@ -85,8 +93,8 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
             __stack_chk_guard = canary;
     }
     term__print("kernel: OK\n");
+    video__flush();
     syscall__init();
-    video__init();
     extern void kbd__init(void);
     kbd__init();
     extern void pci__init(void);
@@ -161,7 +169,11 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
         }
     }
     if (fs_ok != 0)
+    {
         serial__puts("kernel: failed to mount /\n");
+        term__print("kernel: failed to mount rootfs (/)\n");
+        video__flush();
+    }
     if (fs_ok == 0)
         vfs__bind_drive(vfs__fetch_root_mount(), "C:");
     vfs__mount("/System/Process", -1, &proc_fs_ops__);
@@ -185,10 +197,13 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     if (fs_ok == 0)
     {
         kernel__refresh_entropy_seed();
-        if (font__init(0))
-            term__init();
-        else
-            serial__puts("kernel: headless\n");
+        if (!has_early_term)
+        {
+            if (is_video_active() && font__init(0))
+                term__init();
+            else
+                serial__puts("kernel: headless\n");
+        }
         kernel__init_os_info();
         extern void posix__init_policy(void);
         posix__init_policy();
