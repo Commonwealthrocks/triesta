@@ -109,7 +109,7 @@ pkgs: $(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(NANO_ELF) $(CURL_ELF) $(OPENSSH_ELFS) $(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) \
 	$(GNU_BINUTILS_STAMP) $(GCC_STAMP)
 images: rootfs.ext2 fat32.img
-tests: $(TEST_ELFS) $(OBJ_DIR)/tests/test_tin_m3_pie.elf $(LIBDLTEST_SO)
+tests: $(TEST_ELFS) $(OBJ_DIR)/tests/test_tin_m3_pie.elf $(OBJ_DIR)/tests/test_tin_m5_pie.elf $(LIBDLTEST_SO)
 $(OBJ_DIR)/boot.bin: $(BOOT_DIR)/boot.asm
 	@mkdir -p $(dir $@)
 	nasm -f bin $< -o $@
@@ -225,10 +225,14 @@ $(OBJ_DIR)/tests/%.elf: $(OBJ_DIR)/tests/%.o $(OBJ_DIR)/libc/crt0.o $(LIBTIN32B_
 $(OBJ_DIR)/tests/libdltest.o: user/tests/dltest/libdltest.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
-$(OBJ_DIR)/tests/test_tin_m3_pie.elf: user/tests/m3_pie/test_tin_m3_pie.c $(OBJ_DIR)/tin_crt0.o $(LIBTIN32B_A) user/libs/libtin32b/tin.ld mk/tin_gcc.h
+$(OBJ_DIR)/tests/test_tin_m3_pie.elf: user/tests/m3_pie/test_tin_m3_pie.c $(OBJ_DIR)/tin_crt0.o $(LIBTIN32B_A) user/libs/libtin32b/tin.ld mk/tin_gcc.sh
 	@mkdir -p $(dir $@)
-	chmod +x mk/tin_gcc.h
-	CC="$(CC)" LD="$(LD)" OBJ_DIR="$(OBJ_DIR)" sh mk/tin_gcc.h $< -o $@
+	chmod +x mk/tin_gcc.sh
+	CC="$(CC)" LD="$(LD)" OBJ_DIR="$(OBJ_DIR)" sh mk/tin_gcc.sh $< -o $@
+$(OBJ_DIR)/tests/test_tin_m5_pie.elf: user/tests/m5_pie/test_tin_m5_pie.c $(OBJ_DIR)/tin_crt0.o $(LIBTIN32B_A) user/libs/libtin32b/tin.ld mk/tin_gcc.sh
+	@mkdir -p $(dir $@)
+	chmod +x mk/tin_gcc.sh
+	CC="$(CC)" LD="$(LD)" OBJ_DIR="$(OBJ_DIR)" sh mk/tin_gcc.sh $< -o $@
 $(LIBDLTEST_SO): $(OBJ_DIR)/tests/libdltest.o $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -shared -soname libdltest.so -o $@ $< $(LIBC_SO)
