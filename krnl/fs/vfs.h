@@ -157,6 +157,7 @@ void vfs__rel_node(struct vfs_node *node);
 int vfs__close(int fd);
 int vfs__create(const char *path);
 int vfs__dup2(int oldfd, int newfd);
+int vfs__dup3(int oldfd, int newfd, int dup_flags);
 int vfs__dup_min(int oldfd, int minfd, int cloexec);
 int vfs__fcntl(int fd, int cmd, i64 arg);
 int vfs__ftruncate(int fd, u64 length);
