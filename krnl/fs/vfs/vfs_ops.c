@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -445,13 +445,28 @@ int vfs__read_node(struct vfs_node *node, u8 *buf, int count)
         return -err_inval;
     if (count == 0)
         return 0;
-    u64 read_off = node->position_;
+    bool is_stream = node->is_socket_ || node->is_pty_ || node->poll_ != 0 ||
+                     (node->mode_ & 0170000U) == 0010000U || (node->mode_ & 0170000U) == 0020000U;
+    u64 read_off = 0;
+    if (!is_stream)
+    {
+        irq_flags_t iof;
+        spin_lock_irqsave(&node->io_lock__, &iof);
+        read_off = node->position_;
+        spin_unlock_irqrestore(&node->io_lock__, iof);
+    }
     int read_bytes = node->read_(node, read_off, (u32)count, buf);
     if (read_bytes > 0 && !node->is_socket_ && !node->is_pty_)
     {
         if (node->inode_)
             page_cache__sync_read(node->dev_, node->inode_, read_off, (u32)read_bytes, buf);
-        node->position_ += (u64)read_bytes;
+        if (!is_stream)
+        {
+            irq_flags_t iof;
+            spin_lock_irqsave(&node->io_lock__, &iof);
+            node->position_ += (u64)read_bytes;
+            spin_unlock_irqrestore(&node->io_lock__, iof);
+        }
     }
     return read_bytes;
 }
@@ -520,6 +535,14 @@ int vfs__write_node(struct vfs_node *node, const u8 *buf, int count)
         return -err_inval;
     if (count == 0)
         return 0;
+    bool is_stream = node->is_socket_ || node->is_pty_ || node->poll_ != 0 || (node->mode_ & 0170000U) == 0010000U || (node->mode_ & 0170000U) == 0020000U;
+    if (is_stream)
+    {
+        u64 write_off = node->position_;
+        return node->write_(node, write_off, (u32)count, buf);
+    }
+    irq_flags_t iof;
+    spin_lock_irqsave(&node->io_lock__, &iof);
     if (node->flags_ & O_APPEND)
     {
         if (node->stat_)
@@ -532,18 +555,19 @@ int vfs__write_node(struct vfs_node *node, const u8 *buf, int count)
     }
     u64 write_off = node->position_;
     int written_bytes = node->write_(node, write_off, (u32)count, buf);
-    if (written_bytes > 0 && !node->is_socket_ && !node->is_pty_)
+    if (written_bytes > 0)
     {
         node->position_ += (u64)written_bytes;
         if (node->position_ > node->size_)
             node->size_ = node->position_;
-        if (node->inode_)
-        {
-            page_cache__sync_write(node->dev_, node->inode_, write_off, (u32)written_bytes, buf);
-            elf__exec_cache_inval_ino(node->dev_, node->inode_);
-            elf__dyn_cache_inval_ino(node->dev_, node->inode_);
-            posix__hash_cache_inval_ino(node->dev_, node->inode_);
-        }
+    }
+    spin_unlock_irqrestore(&node->io_lock__, iof);
+    if (written_bytes > 0 && node->inode_)
+    {
+        page_cache__sync_write(node->dev_, node->inode_, write_off, (u32)written_bytes, buf);
+        elf__exec_cache_inval_ino(node->dev_, node->inode_);
+        elf__dyn_cache_inval_ino(node->dev_, node->inode_);
+        posix__hash_cache_inval_ino(node->dev_, node->inode_);
     }
     return written_bytes;
 }
@@ -566,6 +590,8 @@ i64 vfs__seek2(int fd, i64 off, int whence)
         vfs__rel_node(node);
         return -err_spipe;
     }
+    irq_flags_t iof;
+    spin_lock_irqsave(&node->io_lock__, &iof);
     i64 base = 0;
     if (whence == SEEK_SET)
         base = 0;
@@ -583,21 +609,25 @@ i64 vfs__seek2(int fd, i64 off, int whence)
     }
     else
     {
+        spin_unlock_irqrestore(&node->io_lock__, iof);
         vfs__rel_node(node);
         return -err_inval;
     }
     if (off > 0 && base > 0x7FFFFFFFFFFFFFFFLL - off)
     {
+        spin_unlock_irqrestore(&node->io_lock__, iof);
         vfs__rel_node(node);
         return -err_overflow;
     }
     i64 target = base + off;
     if (target < 0)
     {
+        spin_unlock_irqrestore(&node->io_lock__, iof);
         vfs__rel_node(node);
         return -err_inval;
     }
     node->position_ = (u64)target;
+    spin_unlock_irqrestore(&node->io_lock__, iof);
     vfs__rel_node(node);
     return target;
 }
@@ -606,11 +636,14 @@ int vfs__seek(int fd, int off)
     struct vfs_node *node = vfs__get_fd(fd);
     if (!node)
         return -err_badf;
+    irq_flags_t iof;
+    spin_lock_irqsave(&node->io_lock__, &iof);
     if (off < 0)
         off = 0;
     if ((u64)off > node->size_)
         off = (node->size_ > 0x7FFFFFFFULL) ? 0x7FFFFFFF : (int)node->size_;
     node->position_ = (u64)off;
+    spin_unlock_irqrestore(&node->io_lock__, iof);
     vfs__rel_node(node);
     return off;
 }
@@ -640,6 +673,7 @@ int vfs__ftruncate(int fd, u64 length)
         page_cache__truncate(node->dev_, node->inode_, length);
         elf__exec_cache_inval_ino(node->dev_, node->inode_);
         elf__dyn_cache_inval_ino(node->dev_, node->inode_);
+        posix__hash_cache_inval_ino(node->dev_, node->inode_);
     }
     vfs__rel_node(node);
     return res;
@@ -1145,6 +1179,25 @@ int vfs__link(const char *old_path, const char *new_path)
         vfs__mount_dec_ref(m1);
         return -err_acces;
     }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+    {
+        struct stat ost;
+        int sr = vfs__lstat_abs(safe_old, &ost);
+        if (sr != 0)
+        {
+            vfs__mount_dec_ref(m1);
+            return sr;
+        }
+        if (ost.uid_ != (u32)cur_task->euid_)
+        {
+            if ((ost.mode_ & 0170000U) != 0100000U || (ost.mode_ & 06000U) != 0 ||
+                vfs__access_abs(safe_old, 6) != 0)
+            {
+                vfs__mount_dec_ref(m1);
+                return -err_perm;
+            }
+        }
+    }
     int res = m1->ops_->link_(m1, rel_old, rel_new);
     vfs__mount_dec_ref(m1);
     return res;
@@ -1316,16 +1369,8 @@ int vfs__fchmod(int fd, u32 mode)
         vfs__rel_node(node);
         return res;
     }
-    if (node->vfs_path_[0] == '\0')
-    {
-        vfs__rel_node(node);
-        return -err_rofs;
-    }
-    int res = vfs__chmod_abs(node->vfs_path_, mode);
-    if (res == 0)
-        node->mode_ = (node->mode_ & ~07777U) | (mode & 07777U);
     vfs__rel_node(node);
-    return res;
+    return -err_opnotsupp;
 }
 static int vfs__chown_abs(const char *safe_path, u32 uid, u32 gid)
 {
@@ -1396,19 +1441,8 @@ int vfs__fchown(int fd, u32 uid, u32 gid)
         vfs__rel_node(node);
         return res;
     }
-    if (node->vfs_path_[0] == '\0')
-    {
-        vfs__rel_node(node);
-        return -err_rofs;
-    }
-    int res = vfs__chown_abs(node->vfs_path_, uid, gid);
-    if (res == 0)
-    {
-        node->uid_ = uid;
-        node->gid_ = gid;
-    }
     vfs__rel_node(node);
-    return res;
+    return -err_opnotsupp;
 }
 int vfs__getflags(const char *path, u32 *out_flags)
 {
