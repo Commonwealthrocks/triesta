@@ -1,0 +1,282 @@
+## Makefile
+## last updated: 18/11/2026
+.PHONY: all kernel user pkgs images tests sysroot \
+	run run-only boot qemu qemu-accel qemu-noaccel run-vga debug \
+	clean clean-os clean-pkgs rebuild rebuild-os rebuild-pkgs help
+
+.SECONDARY:
+CC = gcc
+AR = ar
+LD = ld
+OBJ_DIR = binary_files
+KRNL_DIR = krnl
+BOOT_DIR = boot
+GCC_INC := $(shell $(CC) -print-file-name=include)
+OPTFLAGS = -O2 -fno-strict-aliasing -fno-builtin -fno-tree-loop-distribute-patterns
+DEPFLAGS = -MMD -MP
+COMMON_FLAGS = -std=gnu17 -m64 -mabi=sysv $(OPTFLAGS) $(DEPFLAGS) -ffreestanding -nostdlib -mno-red-zone -mno-stack-arg-probe
+KRNL_CFLAGS = $(COMMON_FLAGS) -mgeneral-regs-only -fno-pie -I$(KRNL_DIR)
+USER_INC_FLAGS = -Iuser/libs/libc/include -Iuser/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
+USER_CFLAGS = $(COMMON_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(USER_INC_FLAGS)
+USER_PIC_CFLAGS = $(COMMON_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(USER_INC_FLAGS)
+rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
+KRNL_SRCS = $(call rwildcard,$(KRNL_DIR),*.c)
+KRNL_OBJS = $(patsubst $(KRNL_DIR)/%.c,$(OBJ_DIR)/%.o,$(KRNL_SRCS))
+BOOT_OBJS = $(OBJ_DIR)/isr.o
+LIBC_SRCS = $(call rwildcard,user/libs/libc/src,*.c)
+LIBC_OBJS = $(patsubst user/libs/libc/src/%.c,$(OBJ_DIR)/libc/%.o,$(LIBC_SRCS))
+LIBC_SO_SRCS = $(filter-out user/libs/libc/src/crt0.c,$(LIBC_SRCS))
+LIBC_SO_OBJS = $(patsubst user/libs/libc/src/%.c,$(OBJ_DIR)/libc_pic/%.o,$(LIBC_SO_SRCS))
+CRT_OBJS = $(OBJ_DIR)/libc/crt0.o $(OBJ_DIR)/libc/crti.o $(OBJ_DIR)/libc/crtn.o
+LIBC_A = $(OBJ_DIR)/libc.a
+LIBC_SO = $(OBJ_DIR)/libc.so
+LIBM_A = $(OBJ_DIR)/libm.a
+LIBDL_A = $(OBJ_DIR)/libdl.a
+LIBPTHREAD_A = $(OBJ_DIR)/libpthread.a
+LIBCRYPTO_SRCS = $(filter-out user/libs/libcrypto/src/mbedtls_platform_entropy.c,$(call rwildcard,user/libs/libcrypto/src,*.c))
+LIBCRYPTO_OBJS = $(patsubst user/libs/libcrypto/src/%.c,$(OBJ_DIR)/libcrypto/%.o,$(LIBCRYPTO_SRCS))
+LIBCRYPTO_PIC_OBJS = $(patsubst user/libs/libcrypto/src/%.c,$(OBJ_DIR)/libcrypto_pic/%.o,$(LIBCRYPTO_SRCS))
+LIBCRYPTO_A = $(OBJ_DIR)/libcrypto.a
+LIBCRYPTO_SO = $(OBJ_DIR)/libcrypto.so
+LIBBLAKE2B_A = $(OBJ_DIR)/libblake2b.a
+LIBBLAKE2B_SO = $(OBJ_DIR)/libblake2b.so
+LIBARGON2ID_A = $(OBJ_DIR)/libargon2id.a
+LIBARGON2ID_SO = $(OBJ_DIR)/libargon2id.so
+LIBMBEDCRYPTO_A = $(OBJ_DIR)/libmbedcrypto.a
+LIBMBEDCRYPTO_SO = $(OBJ_DIR)/libmbedcrypto.so
+LIBMBEDX509_A = $(OBJ_DIR)/libmbedx509.a
+LIBMBEDX509_SO = $(OBJ_DIR)/libmbedx509.so
+LIBMBEDTLS_A = $(OBJ_DIR)/libmbedtls.a
+LIBMBEDTLS_SO = $(OBJ_DIR)/libmbedtls.so
+CRYPTO_PKG_A = $(LIBBLAKE2B_A) $(LIBARGON2ID_A) $(LIBMBEDCRYPTO_A) $(LIBMBEDX509_A) $(LIBMBEDTLS_A)
+CRYPTO_PKG_SO = $(LIBBLAKE2B_SO) $(LIBARGON2ID_SO) $(LIBMBEDCRYPTO_SO) $(LIBMBEDX509_SO) $(LIBMBEDTLS_SO)
+LIBZ_A = $(OBJ_DIR)/libz.a
+LIBZ_SO = $(OBJ_DIR)/libz.so
+LIBNCURSES_A = $(OBJ_DIR)/libncursesw.a
+LIBNCURSES_SO = $(OBJ_DIR)/libncursesw.so
+LIBPANEL_A = $(OBJ_DIR)/libpanelw.a
+LIBPANEL_SO = $(OBJ_DIR)/libpanelw.so
+LIBMENU_A = $(OBJ_DIR)/libmenuw.a
+LIBMENU_SO = $(OBJ_DIR)/libmenuw.so
+LIBFORM_A = $(OBJ_DIR)/libformw.a
+LIBFORM_SO = $(OBJ_DIR)/libformw.so
+CMD_SRCS = $(wildcard user/cmds/*.c)
+CMD_ELFS = $(patsubst user/cmds/%.c,$(OBJ_DIR)/cmds/%.elf,$(CMD_SRCS))
+EDIT_SUB_SRCS = $(wildcard user/cmds/edit/*.c)
+EDIT_SUB_OBJS = $(patsubst user/cmds/edit/%.c,$(OBJ_DIR)/cmds/edit/%.o,$(EDIT_SUB_SRCS))
+SHELL_SRCS = $(wildcard user/shell/*.c)
+SHELL_OBJS = $(patsubst user/shell/%.c,$(OBJ_DIR)/shell/%.o,$(SHELL_SRCS))
+TELNETD_SRCS = $(wildcard user/services/telnetd/*.c)
+TELNETD_OBJS = $(patsubst user/services/telnetd/%.c,$(OBJ_DIR)/services/telnetd/%.o,$(TELNETD_SRCS))
+TEST_SRCS = $(wildcard user/tests/*.c)
+TEST_ELFS = $(patsubst user/tests/%.c,$(OBJ_DIR)/tests/%.elf,$(TEST_SRCS))
+include mk/pkgs.mk
+BASE_FS_FILES = \
+	$(wildcard base_fs/system/configuration/*) \
+	$(wildcard base_fs/system/help/*) \
+	$(wildcard base_fs/system/tin32b/*) \
+	$(wildcard base_fs/system/server/ssh/*) \
+	user/libs/libc/include/triesta.h \
+	user/libs/libc/include/tin32b.h
+IMAGE_DEPS = \
+	$(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf $(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
+	$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(CRT_OBJS) \
+	$(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) \
+	$(LIBZ_A) $(LIBZ_SO) $(LIBCURL_A) $(LIBCURL_SO) \
+	$(LIBNCURSES_A) $(LIBNCURSES_SO) $(LIBPANEL_A) $(LIBPANEL_SO) \
+	$(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
+	$(CMD_ELFS) $(NANO_ELF) $(CURL_ELF) $(OPENSSH_ELFS) \
+	$(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) $(NANO_SYNTAX_FILES) $(BASE_FS_FILES)
+SYSROOT ?= $(HOME)/triesta-toolchain/sysroot
+export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A CRT_OBJS \
+	LIBCRYPTO_A LIBCRYPTO_SO CRYPTO_PKG_A CRYPTO_PKG_SO LIBZ_A LIBZ_SO \
+	LIBCURL_A LIBCURL_SO LIBNCURSES_A LIBNCURSES_SO LIBPANEL_A LIBPANEL_SO \
+	LIBMENU_A LIBMENU_SO LIBFORM_A LIBFORM_SO CMD_ELFS NANO_ELF CURL_ELF \
+	OPENSSH_CLIENT_ELFS OPENSSH_SERVER_ELFS SSH_HOST_ED25519 SSH_HOST_ECDSA \
+	NCURSES_PUB_HDRS CURL_PUB_HDRS SYSROOT
+all: os.bin rootfs.ext2 fat32.img
+kernel: os.bin
+user: $(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf $(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
+	$(LIBC_A) $(LIBC_SO) $(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CMD_ELFS) tests
+pkgs: $(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
+	$(LIBPANEL_A) $(LIBPANEL_SO) $(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
+	$(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) $(LIBCURL_A) $(LIBCURL_SO) \
+	$(NANO_ELF) $(CURL_ELF) $(OPENSSH_ELFS) $(SSH_HOST_ED25519) $(SSH_HOST_ECDSA)
+images: rootfs.ext2 fat32.img
+tests: $(TEST_ELFS)
+$(OBJ_DIR)/boot.bin: $(BOOT_DIR)/boot.asm
+	@mkdir -p $(dir $@)
+	nasm -f bin $< -o $@
+$(OBJ_DIR)/trampoline.bin: $(KRNL_DIR)/arch/trampoline.asm
+	@mkdir -p $(dir $@)
+	nasm -f bin $< -o $@
+krnl/arch/trampoline_data.h: $(OBJ_DIR)/trampoline.bin
+	@python3 -c "b = open('$<', 'rb').read(); open('$@', 'w', newline='\n').write('// trampoline_data.h\n// last updated: 18/11/2026\n#pragma once\nstatic const unsigned char ap_trampoline_code[] = {\n    ' + ', '.join(f'0x{byte:02x}' for byte in b) + '\n};\nstatic const unsigned int ap_trampoline_size = ' + str(len(b)) + ';\n\n// end')"
+$(OBJ_DIR)/isr.o: $(BOOT_DIR)/isr.asm
+	@mkdir -p $(dir $@)
+	nasm -f win64 $< -o $@
+$(OBJ_DIR)/arch/smp.o: $(KRNL_DIR)/arch/trampoline_data.h
+
+$(OBJ_DIR)/%.o: $(KRNL_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KRNL_CFLAGS) -c $< -o $@
+$(OBJ_DIR)/kernel.tmp: $(BOOT_OBJS) $(KRNL_OBJS) $(BOOT_DIR)/linker.ld
+	$(LD) -m i386pep -T $(BOOT_DIR)/linker.ld --image-base 0 -Map=$(OBJ_DIR)/kernel.map -e kernel_main $(BOOT_OBJS) $(KRNL_OBJS) -o $@
+$(OBJ_DIR)/kernel.bin: $(OBJ_DIR)/kernel.tmp
+	objcopy -O binary $< $@
+os.bin: $(OBJ_DIR)/boot.bin $(OBJ_DIR)/kernel.bin
+	@python3 -c "import struct; b=bytearray(open('$(OBJ_DIR)/boot.bin','rb').read()); k=open('$(OBJ_DIR)/kernel.bin','rb').read(); sects=(len(k)+511)//512; pad=(512-(len(k)%512))%512; struct.pack_into('<I', b, 516, sects); open('$@','wb').write(b+k+b'\x00'*pad)"
+$(OBJ_DIR)/libc/%.o: user/libs/libc/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+$(OBJ_DIR)/libc/%.o: user/libs/libc/src/%.s
+	@mkdir -p $(dir $@)
+	$(CC) -m64 -c $< -o $@
+$(OBJ_DIR)/libc_pic/%.o: user/libs/libc/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
+$(LIBC_A): $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+$(LIBC_SO): $(LIBC_SO_OBJS)
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -shared -soname libc.so -o $@ $^
+$(LIBM_A): $(OBJ_DIR)/libc/math.o $(OBJ_DIR)/libc/math_c99.o
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+$(LIBDL_A):
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@
+$(LIBPTHREAD_A): $(OBJ_DIR)/libc/pthread.o
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+$(OBJ_DIR)/libcrypto/%.o: user/libs/libcrypto/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(PKG_POSIX_CFLAGS) -c $< -o $@
+$(OBJ_DIR)/libcrypto_pic/%.o: user/libs/libcrypto/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_PIC_CFLAGS) $(PKG_POSIX_CFLAGS) -c $< -o $@
+$(LIBCRYPTO_A): $(LIBCRYPTO_OBJS)
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+$(LIBCRYPTO_SO): $(LIBCRYPTO_PIC_OBJS) $(CRYPTO_PKG_SO) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -shared -soname libcrypto.so -o $@ $(LIBCRYPTO_PIC_OBJS) $(CRYPTO_PKG_SO) $(LIBC_SO)
+$(OBJ_DIR)/shell/%.o: user/shell/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Iuser/shell -c $< -o $@
+$(OBJ_DIR)/shell.elf: $(SHELL_OBJS) $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) user/linker_dyn.ld
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(SHELL_OBJS) $(LIBC_SO) -o $@
+$(OBJ_DIR)/user_asi.o: user/services/asi/asi.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+$(OBJ_DIR)/asi.elf: $(OBJ_DIR)/user_asi.o $(OBJ_DIR)/libc/crt0.o $(LIBC_A) user/linker.ld
+	$(LD) -m elf_x86_64 -T user/linker.ld $(OBJ_DIR)/libc/crt0.o $< $(LIBC_A) -o $@
+$(OBJ_DIR)/init.elf: $(OBJ_DIR)/asi.elf
+	cp $< $@
+$(OBJ_DIR)/services/telnetd/%.o: user/services/telnetd/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Iuser/services/telnetd -c $< -o $@
+$(OBJ_DIR)/telnetd.elf: $(TELNETD_OBJS) $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(TELNETD_OBJS) --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
+$(OBJ_DIR)/cmds/edit/%.o: user/cmds/edit/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Iuser/cmds/edit -I$(NCURSES_DIR)/include -c $< -o $@
+$(OBJ_DIR)/cmds/edit.o: user/cmds/edit.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Iuser/cmds/edit -I$(NCURSES_DIR)/include -c $< -o $@
+$(OBJ_DIR)/cmds/edit.elf: $(OBJ_DIR)/cmds/edit.o $(EDIT_SUB_OBJS) $(OBJ_DIR)/libc/crt0.o $(LIBNCURSES_SO) $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(OBJ_DIR)/cmds/edit.o $(EDIT_SUB_OBJS) $(LIBNCURSES_SO) --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
+$(OBJ_DIR)/cmds/%.o: user/cmds/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+$(OBJ_DIR)/cmds/%.elf: $(OBJ_DIR)/cmds/%.o $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $< --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
+$(OBJ_DIR)/tests/%.o: user/tests/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+$(OBJ_DIR)/tests/%.elf: $(OBJ_DIR)/tests/%.o $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $< --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
+rootfs.ext2: $(IMAGE_DEPS) mk/images.sh
+	sh mk/images.sh ext2
+fat32.img: $(IMAGE_DEPS) mk/images.sh
+	sh mk/images.sh fat32
+sysroot: $(LIBC_A) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
+	$(LIBPANEL_A) $(LIBPANEL_SO) $(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
+	$(CRT_OBJS) $(LIBC_SO) $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) $(LIBCRYPTO_A) $(LIBCRYPTO_SO) \
+	$(LIBZ_A) $(LIBZ_SO) $(LIBCURL_A) $(LIBCURL_SO) mk/sysroot.sh
+	sh mk/sysroot.sh
+QEMU_ARGS = -m 1024M -smp 4 -drive format=raw,file=os.bin -drive format=raw,file=rootfs.ext2,index=1 -drive format=raw,file=fat32.img,index=2 -no-reboot -serial mon:stdio -netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1
+run: all
+	qemu-system-x86_64 -accel kvm -accel tcg -nographic $(QEMU_ARGS)
+run-only:
+	qemu-system-x86_64 -accel kvm -accel tcg -nographic $(QEMU_ARGS)
+boot: run-only
+qemu: run
+qemu-accel: run
+qemu-noaccel: all
+	qemu-system-x86_64 -accel tcg -nographic $(QEMU_ARGS)
+run-vga: all
+	qemu-system-x86_64 -vga std $(QEMU_ARGS)
+debug: all
+	qemu-system-x86_64 -nographic -d int,cpu_reset $(QEMU_ARGS) 2>qemu_debug.log
+clean:
+	rm -rf $(OBJ_DIR)/* os.bin fat32.img rootfs.ext2 rootfs_staging offset
+clean-os:
+	rm -rf \
+		$(OBJ_DIR)/arch $(OBJ_DIR)/core $(OBJ_DIR)/dlib $(OBJ_DIR)/drivers \
+		$(OBJ_DIR)/exec $(OBJ_DIR)/fs $(OBJ_DIR)/mm $(OBJ_DIR)/net \
+		$(OBJ_DIR)/posix $(OBJ_DIR)/security $(OBJ_DIR)/syscalls \
+		$(OBJ_DIR)/libc $(OBJ_DIR)/libc_pic $(OBJ_DIR)/libcrypto $(OBJ_DIR)/libcrypto_pic \
+		$(OBJ_DIR)/shell $(OBJ_DIR)/services $(OBJ_DIR)/tests \
+		$(OBJ_DIR)/cmds/*.o $(OBJ_DIR)/cmds/*.d $(OBJ_DIR)/cmds/edit \
+		$(CMD_ELFS) $(OBJ_DIR)/user_asi.* \
+		$(OBJ_DIR)/boot.bin $(OBJ_DIR)/isr.* $(OBJ_DIR)/trampoline.bin \
+		$(OBJ_DIR)/kernel.* $(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf \
+		$(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
+		$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) \
+		$(LIBCRYPTO_A) $(LIBCRYPTO_SO) os.bin fat32.img rootfs.ext2 offset
+clean-pkgs:
+	rm -rf \
+		$(OBJ_DIR)/pkgs $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) \
+		$(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
+		$(LIBPANEL_A) $(LIBPANEL_SO) $(LIBMENU_A) $(LIBMENU_SO) \
+		$(LIBFORM_A) $(LIBFORM_SO) $(LIBCURL_A) $(LIBCURL_SO) \
+		$(LIBOPENBSD_COMPAT_A) $(LIBSSH_A) $(NANO_ELF) $(CURL_ELF) \
+		$(OPENSSH_ELFS) $(OBJ_DIR)/ssh_keys
+rebuild:
+	$(MAKE) clean
+	$(MAKE) all
+rebuild-os:
+	$(MAKE) clean-os
+	$(MAKE) all
+rebuild-pkgs:
+	$(MAKE) clean-pkgs
+	$(MAKE) pkgs
+help:
+	@echo "targets:"
+	@echo "  all          incremental build (os.bin, rootfs.ext2, fat32.img)"
+	@echo "  kernel       incremental kernel build (os.bin)"
+	@echo "  user         incremental 1st-party userspace + tests"
+	@echo "  pkgs         incremental 3rd-party ports"
+	@echo "  images       rebuild rootfs.ext2 and fat32.img"
+	@echo "  tests        build user/tests/*.elf"
+	@echo "  run          update if needed, then boot QEMU (alias: qemu)"
+	@echo "  run-only     boot QEMU immediately without rebuilding (alias: boot)"
+	@echo "  qemu-noaccel update if needed, boot QEMU with TCG"
+	@echo "  run-vga      update if needed, boot QEMU with VGA"
+	@echo "  debug        update if needed, boot QEMU logging interrupts"
+	@echo "  clean        wipe all build artifacts"
+	@echo "  clean-os     wipe kernel + 1st-party userspace + images (keep pkgs)"
+	@echo "  clean-pkgs   wipe 3rd-party pkg builds"
+	@echo "  rebuild      clean + all"
+	@echo "  rebuild-os   clean-os + all"
+	@echo "  rebuild-pkgs clean-pkgs + pkgs"
+-include $(call rwildcard,$(OBJ_DIR),*.d)
+
+## end
