@@ -270,11 +270,12 @@ bool shell__is_builtin_name(const char *name)
     if (!name || !name[0])
         return false;
     static const char *const names[] = {
-        ":", ".", "alias", "bg", "break", "call", "cd", "chdir", "clear", "cls",
+        ":", ".", "[", "alias", "bg", "break", "call", "cd", "chdir", "clear", "cls",
         "command", "continue", "dirs", "echo", "env", "eval", "exec", "exit", "export",
-        "false", "fg", "history", "jobs", "local", "popd", "poweroff", "pushd", "quit",
-        "read", "readonly", "reboot", "reload", "return", "set", "shift", "shutdown",
-        "source", "trap", "true", "type", "umask", "unalias", "unset", "wait"};
+        "false", "fg", "history", "jobs", "local", "popd", "poweroff", "printf", "pushd",
+        "quit", "read", "readonly", "reboot", "reload", "return", "set", "shift",
+        "shutdown", "source", "test", "trap", "true", "type", "umask", "unalias",
+        "unset", "wait"};
     for (usize i = 0; i < sizeof(names) / sizeof(names[0]); i++)
     {
         if (strcmp(name, names[i]) == 0)
@@ -1661,6 +1662,31 @@ bool shell__try_builtin(char *input, int *out_exit_code)
 {
     if (!input || !out_exit_code)
         return false;
+    if (strcmp(input, "test") == 0 || has_prefix(input, "test ") || has_prefix(input, "test\t") ||
+        strcmp(input, "[") == 0 || has_prefix(input, "[ ") || has_prefix(input, "[\t") ||
+        strcmp(input, "printf") == 0 || has_prefix(input, "printf ") || has_prefix(input, "printf\t"))
+    {
+        usize cap = strlen(input) + 16;
+        char *abuf = (char *)malloc(cap);
+        char **av = (char **)malloc(512 * sizeof(char *));
+        if (!abuf || !av)
+        {
+            free(abuf);
+            free(av);
+            *out_exit_code = 1;
+            return true;
+        }
+        int ac = shell__split_argv(input, abuf, cap, av, 512);
+        int rc = 1;
+        bool was_handled = is_shell_posix_builtin_done(ac, av, &rc);
+        free(abuf);
+        free(av);
+        if (was_handled)
+        {
+            *out_exit_code = rc;
+            return true;
+        }
+    }
     char drv_label[12];
     if (is_drive_switch_cmd(input, drv_label, sizeof(drv_label)))
     {
@@ -2472,6 +2498,14 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             free(abuf);
             free(av);
             *out_exit_code = rc;
+            return true;
+        }
+        int brc = 0;
+        if (is_shell_posix_builtin_done(ac - idx, av + idx, &brc))
+        {
+            free(abuf);
+            free(av);
+            *out_exit_code = brc;
             return true;
         }
         char *sub = (char *)malloc(SHELL_LINE_MAX);
