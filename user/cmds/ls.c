@@ -1,8 +1,10 @@
 // ls.c
-// last updated: 20/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <triesta_types.h>
 #include <unistd.h>
@@ -11,11 +13,26 @@ struct ls_opts
 {
     bool is_recursive_;
     bool is_show_all_;
+    bool is_almost_all_;
     bool is_long_;
     bool is_numeric_;
     bool is_one_per_line_;
     bool is_classify_;
 };
+static int fetch_term_cols(void)
+{
+    struct winsize ws;
+    if (ioctl(1, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+        return ws.ws_col;
+    char *cols = getenv("COLUMNS");
+    if (cols)
+    {
+        int v = atoi(cols);
+        if (v > 20)
+            return v;
+    }
+    return 80;
+}
 static const char *fetch_classify_suffix(bool is_dir, u32 mode, bool is_classify)
 {
     if (!is_classify)
@@ -24,214 +41,218 @@ static const char *fetch_classify_suffix(bool is_dir, u32 mode, bool is_classify
         return "@";
     if (is_dir)
         return "/";
-    if (mode & 0111)
+    if (mode & 0111U)
         return "*";
     return "";
 }
-static void print_entry(const char *dir_path, const char *name, u32 size, bool is_dir, const struct ls_opts *opts, int *out_files, int *out_dirs, u32 *out_size)
+static int cmp_dirent_name(const void *a, const void *b)
 {
-    bool has_space = (strchr(name, ' ') != NULL);
-    if (opts->is_one_per_line_ && !opts->is_long_)
-    {
-        u32 mode = is_dir ? 0755 : 0644;
-        if (opts->is_classify_ && !is_dir && dir_path[0] != '\0')
-        {
-            char full_path[256];
-            struct stat st;
-            cmd__join_path(full_path, sizeof(full_path), dir_path, name);
-            if (lstat(full_path, &st) == 0 && st.mode)
-                mode = st.mode;
-        }
-        else if (opts->is_classify_ && !is_dir)
-        {
-            struct stat st;
-            if (lstat(name, &st) == 0 && st.mode)
-                mode = st.mode;
-        }
-        const char *suf = fetch_classify_suffix(is_dir, mode, opts->is_classify_);
-        if (is_dir)
-        {
-            printf("\033[34m%s\033[0m%s\n", name, suf);
-            if (out_dirs)
-                (*out_dirs)++;
-        }
-        else
-        {
-            printf("%s%s\n", name, suf);
-            if (out_files)
-                (*out_files)++;
-            if (out_size)
-                (*out_size) += size;
-        }
-        return;
-    }
-    if (opts->is_long_)
-    {
-        char full_path[256];
-        if (dir_path[0] != '\0')
-            cmd__join_path(full_path, sizeof(full_path), dir_path, name);
-        else
-            snprintf(full_path, sizeof(full_path), "%s", name);
-        struct stat st;
-        u32 mode = is_dir ? 0755 : 0644;
-        u32 uid = 0, gid = 0;
-        bool entry_is_dir = is_dir;
-        if (lstat(full_path, &st) == 0)
-        {
-            if (st.mode)
-            {
-                mode = st.mode;
-                entry_is_dir = S_ISDIR(mode);
-            }
-            uid = st.uid;
-            gid = st.gid;
-            size = st.size;
-        }
-        u32 raw_fl = 0;
-        if (getflags(full_path, &raw_fl) != 0)
-            raw_fl = 0;
-        char flags_str[16];
-        cmd__fmt_flags_short(raw_fl, flags_str, sizeof(flags_str));
-        char mode_str[16];
-        cmd__fmt_mode(mode, entry_is_dir, mode_str);
-        char owner_str[32];
-        char group_str[32];
-        if (opts->is_numeric_)
-        {
-            snprintf(owner_str, sizeof(owner_str), "%u", uid);
-            snprintf(group_str, sizeof(group_str), "%u", gid);
-        }
-        else
-        {
-            cmd__uid_to_name(uid, owner_str, sizeof(owner_str));
-            cmd__gid_to_name(gid, group_str, sizeof(group_str));
-        }
-        const char *suf = fetch_classify_suffix(entry_is_dir, mode, opts->is_classify_);
-        if (S_ISLNK(mode))
-        {
-            char target[256];
-            ssize_t tlen = readlink(full_path, target, sizeof(target) - 1);
-            if (tlen < 0)
-                tlen = 0;
-            target[tlen] = '\0';
-            printf("%s %s %2d %-8s %-8s %8u %s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, size, name, suf, target);
-            if (out_files)
-                (*out_files)++;
-            if (out_size)
-                (*out_size) += size;
-        }
-        else if (entry_is_dir)
-        {
-            printf("%s %s %2d %-8s %-8s %8u \033[34m%s\033[0m%s\n", mode_str, flags_str, 2, owner_str, group_str, size, name, suf);
-            if (out_dirs)
-                (*out_dirs)++;
-        }
-        else
-        {
-            printf("%s %s %2d %-8s %-8s %8u %s%s\n", mode_str, flags_str, 1, owner_str, group_str, size, name, suf);
-            if (out_files)
-                (*out_files)++;
-            if (out_size)
-                (*out_size) += size;
-        }
-        return;
-    }
-    const char *suf = "";
-    if (opts->is_classify_)
-    {
-        u32 mode = is_dir ? 0755 : 0644;
-        if (!is_dir)
-        {
-            char full_path[256];
-            struct stat st;
-            if (dir_path[0] != '\0')
-                cmd__join_path(full_path, sizeof(full_path), dir_path, name);
-            else
-                snprintf(full_path, sizeof(full_path), "%s", name);
-            if (lstat(full_path, &st) == 0 && st.mode)
-                mode = st.mode;
-        }
-        suf = fetch_classify_suffix(is_dir, mode, true);
-    }
+    const struct tin_dirent *da = (const struct tin_dirent *)a;
+    const struct tin_dirent *db = (const struct tin_dirent *)b;
+    return strcmp(da->name, db->name);
+}
+static int cmp_str_ptr(const void *a, const void *b)
+{
+    const char *const *sa = (const char *const *)a;
+    const char *const *sb = (const char *const *)b;
+    return strcmp(*sa, *sb);
+}
+static u32 resolve_entry_mode(const char *dir_path, const char *name, bool is_dir)
+{
+    u32 mode = is_dir ? 0755U : 0644U;
     if (is_dir)
+        return mode;
+    char full_path[256];
+    struct stat st;
+    if (dir_path && dir_path[0] != '\0')
+        cmd__join_path(full_path, sizeof(full_path), dir_path, name);
+    else
+        snprintf(full_path, sizeof(full_path), "%s", name);
+    if (lstat(full_path, &st) == 0 && st.mode)
+        mode = st.mode;
+    return mode;
+}
+static void print_long_entry(const char *dir_path, const char *name, u32 size, bool is_dir, const struct ls_opts *opts)
+{
+    char full_path[256];
+    if (dir_path && dir_path[0] != '\0')
+        cmd__join_path(full_path, sizeof(full_path), dir_path, name);
+    else
+        snprintf(full_path, sizeof(full_path), "%s", name);
+    struct stat st;
+    u32 mode = is_dir ? 0755U : 0644U;
+    u32 uid = 0, gid = 0;
+    bool entry_is_dir = is_dir;
+    if (lstat(full_path, &st) == 0)
     {
-        printf(has_space ? "\033[34m<DIR>\033[0m          \"%s\"%s\n" : "\033[34m<DIR>\033[0m          %s%s\n", name, suf);
-        if (out_dirs)
-            (*out_dirs)++;
+        if (st.mode)
+        {
+            mode = st.mode;
+            entry_is_dir = S_ISDIR(mode);
+        }
+        uid = st.uid;
+        gid = st.gid;
+        size = st.size;
+    }
+    u32 raw_fl = 0;
+    if (getflags(full_path, &raw_fl) != 0)
+        raw_fl = 0;
+    char flags_str[16];
+    cmd__fmt_flags_short(raw_fl, flags_str, sizeof(flags_str));
+    char mode_str[16];
+    cmd__fmt_mode(mode, entry_is_dir, mode_str);
+    char owner_str[32];
+    char group_str[32];
+    if (opts->is_numeric_)
+    {
+        snprintf(owner_str, sizeof(owner_str), "%u", uid);
+        snprintf(group_str, sizeof(group_str), "%u", gid);
     }
     else
     {
-        printf(has_space ? "     %9u \"%s\"%s\n" : "     %9u %s%s\n", size, name, suf);
-        if (out_files)
-            (*out_files)++;
-        if (out_size)
-            (*out_size) += size;
+        cmd__uid_to_name(uid, owner_str, sizeof(owner_str));
+        cmd__gid_to_name(gid, group_str, sizeof(group_str));
+    }
+    const char *suf = fetch_classify_suffix(entry_is_dir, mode, opts->is_classify_);
+    if (S_ISLNK(mode))
+    {
+        char target[256];
+        ssize_t tlen = readlink(full_path, target, sizeof(target) - 1);
+        if (tlen < 0)
+            tlen = 0;
+        target[tlen] = '\0';
+        printf("%s %s %2d %-8s %-8s %8u %s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, size, name, suf, target);
+    }
+    else
+        printf("%s %s %2d %-8s %-8s %8u %s%s\n", mode_str, flags_str, entry_is_dir ? 2 : 1, owner_str, group_str, size, name, suf);
+}
+static void print_name_grid(const char *dir_path, const struct tin_dirent *entries, int count, const struct ls_opts *opts)
+{
+    if (count <= 0)
+        return;
+    static char items__[128][272];
+    usize max_w = 0;
+    for (int i = 0; i < count; i++)
+    {
+        const char *suf = "";
+        if (opts->is_classify_)
+        {
+            u32 mode = resolve_entry_mode(dir_path, entries[i].name, entries[i].is_dir != 0);
+            suf = fetch_classify_suffix(entries[i].is_dir != 0, mode, true);
+        }
+        snprintf(items__[i], sizeof(items__[i]), "%s%s", entries[i].name, suf);
+        usize len = strlen(items__[i]);
+        if (len > max_w)
+            max_w = len;
+    }
+    if (opts->is_one_per_line_ || !isatty(1))
+    {
+        for (int i = 0; i < count; i++)
+            printf("%s\n", items__[i]);
+        return;
+    }
+    usize col_w = max_w + 2;
+    int term_cols = fetch_term_cols();
+    int ncols = (int)((usize)term_cols / col_w);
+    if (ncols < 1)
+        ncols = 1;
+    int nrows = (count + ncols - 1) / ncols;
+    for (int r = 0; r < nrows; r++)
+    {
+        for (int c = 0; c < ncols; c++)
+        {
+            int idx = c * nrows + r;
+            if (idx >= count)
+                break;
+            bool is_row_end = ((c + 1) * nrows + r >= count) || (c + 1 == ncols);
+            if (is_row_end)
+                printf("%s\n", items__[idx]);
+            else
+                printf("%-*s", (int)col_w, items__[idx]);
+        }
     }
 }
-static void list_dir(const char *path, const struct ls_opts *opts, bool *out_first, int *out_files, int *out_dirs, u32 *out_size)
+static void list_dir(const char *path, const struct ls_opts *opts, bool show_header, bool *out_first, bool *out_printed, int *out_err)
 {
     struct tin_dirent entries[128];
     int count = triesta_readdir(path, entries, 128);
     if (count < 0)
     {
-        printf("\033[31mls:\033[0m cannot access '%s': %s\n\n", path, strerror(errno));
+        cmd__err_errno_line("ls", errno, "cannot access '%s'", path);
+        if (out_err)
+            *out_err = 2;
         return;
     }
-    if (!opts->is_one_per_line_)
+    qsort(entries, (usize)count, sizeof(entries[0]), cmp_dirent_name);
+    struct tin_dirent shown[128];
+    int shown_cnt = 0;
+    for (int i = 0; i < count; i++)
     {
-        if (!*out_first)
-            printf("\n");
-        *out_first = false;
-        printf(" Directory of %s\n\n", path);
+        const char *nm = entries[i].name;
+        bool is_dot = (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0);
+        if (is_dot && !opts->is_show_all_)
+            continue;
+        if (!opts->is_show_all_ && !opts->is_almost_all_ && (nm[0] == '.' || strcmp(nm, "lost+found") == 0))
+            continue;
+        if (!opts->is_show_all_ && strcmp(nm, "lost+found") == 0)
+            continue;
+        shown[shown_cnt++] = entries[i];
     }
-    else if (opts->is_recursive_)
+    if (show_header || opts->is_recursive_)
     {
         if (!*out_first)
             printf("\n");
         *out_first = false;
         printf("%s:\n", path);
+        if (out_printed)
+            *out_printed = true;
     }
-    int file_count = 0;
-    int dir_count = 0;
-    for (int i = 0; i < count; i++)
+    else
+        *out_first = false;
+    if (opts->is_long_)
     {
-        if (!opts->is_show_all_ && (strcmp(entries[i].name, "lost+found") == 0 || entries[i].name[0] == '.'))
-            continue;
-        print_entry(path, entries[i].name, entries[i].size, entries[i].is_dir != 0, opts, out_files, out_dirs, out_size);
-        if (entries[i].is_dir)
-            dir_count++;
-        else
-            file_count++;
+        for (int i = 0; i < shown_cnt; i++)
+        {
+            print_long_entry(path, shown[i].name, shown[i].size, shown[i].is_dir != 0, opts);
+            if (out_printed)
+                *out_printed = true;
+        }
     }
-    if (!opts->is_one_per_line_)
-        printf("     %d file(s), %d dir(s)\n", file_count, dir_count);
+    else
+    {
+        if (shown_cnt > 0 && out_printed)
+            *out_printed = true;
+        print_name_grid(path, shown, shown_cnt, opts);
+    }
     if (opts->is_recursive_)
     {
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < shown_cnt; i++)
         {
-            if (!entries[i].is_dir)
+            if (!shown[i].is_dir)
                 continue;
-            if (!opts->is_show_all_ && (strcmp(entries[i].name, "lost+found") == 0 || entries[i].name[0] == '.'))
-                continue;
-            if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
+            if (strcmp(shown[i].name, ".") == 0 || strcmp(shown[i].name, "..") == 0)
                 continue;
             char new_path[256];
-            cmd__join_path(new_path, sizeof(new_path), path, entries[i].name);
-            list_dir(new_path, opts, out_first, out_files, out_dirs, out_size);
+            cmd__join_path(new_path, sizeof(new_path), path, shown[i].name);
+            list_dir(new_path, opts, true, out_first, out_printed, out_err);
         }
     }
 }
 static void print_usage(void)
 {
-    printf("usage: ls [options] [path...]\n\n");
-    printf("Options:\n");
-    printf("  -a, /a, --all   List all files including hidden entries\n");
-    printf("  -l, /l          Use long listing format (mode, flags, owner, group, size)\n");
-    printf("  -n, /n          Show numeric UID and GID in long format\n");
-    printf("  -1              List one entry per line\n");
-    printf("  -F, /F          Append indicator (/ for dirs, * for executables)\n");
-    printf("  -s, /s, -r, -R  Recurse into subdirectories\n");
-    printf("  -h, /?, --help  Show this help message\n\n");
+    static const char *const usage[] = {"ls [options] [path...]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-a, /a, --all", "do not ignore entries starting with ."},
+        {"-A", "do not list implied . and .."},
+        {"-l, /l", "use long listing format"},
+        {"-n, /n", "list numeric UID and GID in long format"},
+        {"-1", "list one file per line"},
+        {"-F, /F", "append indicator (/ for dirs, * for exec, @ for links)"},
+        {"-R, -r, /s", "list subdirectories recursively"},
+        {"-h, --help, /?, /h", "display this help and exit"}
+    };
+    static const struct cmd_help_spec spec = {"ls", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
@@ -287,12 +308,14 @@ int main(int argc, char **argv)
                 switch (arg[k])
                 {
                     case 'a':
-                        case 'A':
-                            opts.is_show_all_ = true;
+                        opts.is_show_all_ = true;
+                        break;
+                    case 'A':
+                        opts.is_almost_all_ = true;
                         break;
                     case 'l':
-                        case 'L':
-                            opts.is_long_ = true;
+                    case 'L':
+                        opts.is_long_ = true;
                         break;
                     case 'n':
                         opts.is_numeric_ = true;
@@ -305,9 +328,9 @@ int main(int argc, char **argv)
                         opts.is_classify_ = true;
                         break;
                     case 's':
-                        case 'r':
-                            case 'R':
-                                opts.is_recursive_ = true;
+                    case 'r':
+                    case 'R':
+                        opts.is_recursive_ = true;
                         break;
                     default:
                         is_unknown = true;
@@ -330,44 +353,74 @@ int main(int argc, char **argv)
         paths[0] = cwd_buf;
         num_paths = 1;
     }
-    int total_files = 0;
-    int total_dirs = 0;
-    u32 total_size = 0;
-    bool is_first = true;
+    const char *file_args[128];
+    const char *dir_args[128];
+    int n_files = 0;
+    int n_dirs = 0;
     int exit_code = 0;
     for (int p = 0; p < num_paths; p++)
     {
         const char *path = paths[p];
-        if (path[0] == '.' && path[1] == '\0' && getcwd(cwd_buf, sizeof(cwd_buf)))
-            path = cwd_buf;
+        if (path[0] == '.' && path[1] == '\0' && num_paths == 1 && !opts.is_recursive_)
+        {
+            if (getcwd(cwd_buf, sizeof(cwd_buf)))
+                path = cwd_buf;
+        }
         struct stat st;
         if (stat(path, &st) == 0)
         {
             if (st.is_dir)
-                list_dir(path, &opts, &is_first, &total_files, &total_dirs, &total_size);
+                dir_args[n_dirs++] = path;
             else
-                print_entry("", path, st.size, false, &opts, &total_files, &total_dirs, &total_size);
+                file_args[n_files++] = path;
         }
         else
         {
             int saved_err = errno;
             struct tin_dirent test_entries[1];
             if (triesta_readdir(path, test_entries, 1) >= 0)
-                list_dir(path, &opts, &is_first, &total_files, &total_dirs, &total_size);
+                dir_args[n_dirs++] = path;
             else
             {
                 int err = saved_err ? saved_err : errno;
-                printf("\033[31mls:\033[0m cannot access '%s': %s\n\n", path, strerror(err));
+                cmd__err_errno_line("ls", err, "cannot access '%s'", path);
                 exit_code = 2;
             }
         }
     }
-    if (!opts.is_one_per_line_ && (opts.is_show_all_ || opts.is_recursive_ || num_paths > 1))
+    bool is_first = true;
+    bool printed = false;
+    if (n_files > 0)
     {
-        printf("\n     total files listed:\n");
-        printf("     %d file(s) %9u byte(s)\n", total_files, total_size);
-        printf("     %d dir(s)\n\n", total_dirs);
+        qsort(file_args, (usize)n_files, sizeof(file_args[0]), cmp_str_ptr);
+        if (opts.is_long_)
+        {
+            for (int i = 0; i < n_files; i++)
+            {
+                print_long_entry("", file_args[i], 0, false, &opts);
+                printed = true;
+            }
+        }
+        else
+        {
+            struct tin_dirent f_ents[128];
+            for (int i = 0; i < n_files; i++)
+            {
+                memset(&f_ents[i], 0, sizeof(f_ents[i]));
+                strncpy(f_ents[i].name, file_args[i], sizeof(f_ents[i].name) - 1);
+            }
+            print_name_grid("", f_ents, n_files, &opts);
+            printed = true;
+        }
+        is_first = false;
     }
+    bool show_hdr = (num_paths > 1) || (n_dirs > 1) || (n_files > 0 && n_dirs > 0);
+    for (int i = 0; i < n_dirs; i++)
+        list_dir(dir_args[i], &opts, show_hdr, &is_first, &printed, &exit_code);
+    if (printed && isatty(1))
+        printf("\n");
+    if (exit_code != 0)
+        fprintf(stderr, "\n");
     return exit_code;
 }
 
