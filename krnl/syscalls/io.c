@@ -1,5 +1,5 @@
 // io.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -1136,6 +1136,51 @@ u64 sys_lchown_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!is_io_unveil_ok(kpath, false, UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     return (u64)vfs__lchown(kpath, (u32)arg2, (u32)arg3);
+}
+u64 sys_fdpath_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    int fd = (int)arg1;
+    char *out = (char *)arg2;
+    u64 out_sz = arg3;
+    if (!out || out_sz == 0)
+        return (u64)-err_inval;
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
+        return (u64)-err_badf;
+    if (node->vfs_path_[0] == '\0')
+    {
+        vfs__rel_node(node);
+        return (u64)-err_noent;
+    }
+    char kpath[256];
+    strncpy(kpath, node->vfs_path_, sizeof(kpath) - 1);
+    kpath[sizeof(kpath) - 1] = '\0';
+    vfs__rel_node(node);
+    if (cur_task && cur_task->root_dir_[0] &&
+        !(cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] == '\0'))
+    {
+        usize clen = strlen(cur_task->root_dir_);
+        if (strncmp(kpath, cur_task->root_dir_, clen) == 0 &&
+            (kpath[clen] == '/' || kpath[clen] == '\0'))
+        {
+            if (kpath[clen] == '\0')
+            {
+                kpath[0] = '/';
+                kpath[1] = '\0';
+            }
+            else
+            {
+                usize rlen = strlen(kpath + clen);
+                memmove(kpath, kpath + clen, rlen + 1);
+            }
+        }
+    }
+    usize len = strlen(kpath);
+    if (len + 1 > out_sz)
+        return (u64)-err_range;
+    if (uaccess__to_user(out, kpath, len + 1) != 0)
+        return (u64)-err_fault;
+    return (u64)len;
 }
 
 // end
