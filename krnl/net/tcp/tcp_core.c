@@ -1,5 +1,5 @@
 // tcp_core.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "tcp_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -31,7 +31,21 @@ u16 tcp__alloc_ephem_port__(void)
         if (!is_used)
             return candidate;
     }
-    return 49152;
+    for (u16 candidate = 49152; candidate < 65535; candidate++)
+    {
+        bool is_used = false;
+        for (int i = 0; i < MAX_TCP_SOCKETS; i++)
+        {
+            if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].local_port_ == candidate)
+            {
+                is_used = true;
+                break;
+            }
+        }
+        if (!is_used)
+            return candidate;
+    }
+    return 0;
 }
 u32 tcp__mk_isn(void)
 {
