@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "syscalls/syscall.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
@@ -122,6 +122,7 @@ extern u64 sys_sigreturn_handler(u64, u64, u64);
 extern u64 sys_umask_handler(u64, u64, u64);
 extern u64 sys_fchmod_handler(u64, u64, u64);
 extern u64 sys_chflags_handler(u64, u64, u64);
+extern u64 sys_msync_handler(u64, u64, u64);
 extern u64 sys_utime_handler(u64, u64, u64);
 extern u64 sys_fchown_handler(u64, u64, u64);
 extern u64 sys_getgid_handler(u64, u64, u64);
@@ -222,6 +223,7 @@ void syscall__init(void)
     syscall__reg(SYS_SYNC, sys_sync_handler);
     syscall__reg(SYS_EXECVE, sys_execve_handler);
     syscall__reg(SYS_MPROTECT, sys_mprotect_handler);
+    syscall__reg(SYS_MSYNC, sys_msync_handler);
     syscall__reg(SYS_UNAME, sys_uname_handler);
     syscall__reg(SYS_SIGPROCMASK, sys_sigprocmask_handler);
     syscall__reg(SYS_SIGACTION, sys_sigaction_handler);
@@ -403,6 +405,12 @@ u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *
         if (cur_task->state_ == _task_dead)
             task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
         cur_task->syscall_frame_ = frame;
+        cur_task->last_syscall_num_ = sys_num;
+        cur_task->syscall_restartable_ =
+            (sys_num == SYS_READ || sys_num == SYS_WRITE ||
+             sys_num == SYS_WAITPID || sys_num == SYS_ACCEPT ||
+             sys_num == SYS_CONNECT || sys_num == SYS_RECVFROM ||
+             sys_num == SYS_SENDTO);
     }
     if (!is_pledge_ok(cur_task, sys_num) ||
         (sys_num == SYS_IOCTL && !is_ioctl_pledge_ok(cur_task, arg2)))
