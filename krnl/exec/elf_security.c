@@ -1,5 +1,5 @@
 // elf_security.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "elf_internal.h"
 #include "crypto/random.h"
 #include "security/sandbox.h"
@@ -38,14 +38,12 @@ static bool is_elf_nosuid_path(const char *safe_exec_path)
 {
     const char *rel = 0;
     struct vfs_mount *mnt = vfs__resolve_mount(safe_exec_path, &rel);
-    return (mnt && (mnt->flags_ & MNT_NOSUID)) ||
-           is_elf_case_prefix(safe_exec_path, "/tmp/") ||
-           is_elf_case_prefix(safe_exec_path, "/temp/");
+    return (mnt && (mnt->flags_ & MNT_NOSUID)) || is_elf_case_prefix(safe_exec_path, "/tmp/") || is_elf_case_prefix(safe_exec_path, "/temp/");
 }
 static bool can_elf_honor_setuid(const struct task *cred, const char *safe_exec_path, const struct stat *st)
 {
-    // sandboxed tasks must not escalate privileges on exec
-    if (cred && (cred->is_pledge_active_ || cred->is_unveil_active_))
+    // sandboxed or chrooted tasks must not escalate privileges on exec
+    if (cred && (cred->is_pledge_active_ || cred->is_unveil_active_ || (cred->root_dir_[0] == '/' && cred->root_dir_[1] != '\0')))
         return false;
     if (!st || !(st->mode_ & 04000U))
         return false;
@@ -62,7 +60,7 @@ void elf__check_setuid(const char *path, const struct task *cred, int *out_euid,
     int suid = cred ? cred->suid_ : 0;
     char safe_exec_path[256];
     const char *cur_cwd = vfs__fetch_cur_cwd();
-    path__norm_full(path, (cur_cwd && cur_cwd[0]) ? cur_cwd : "/", safe_exec_path, (int)sizeof(safe_exec_path));
+    vfs__norm_task_path(path, (cur_cwd && cur_cwd[0]) ? cur_cwd : "/", safe_exec_path, (int)sizeof(safe_exec_path));
     struct stat st;
     if (vfs__stat(safe_exec_path, &st) == 0 &&
         can_elf_honor_setuid(cred, safe_exec_path, &st))
@@ -156,6 +154,8 @@ static bool is_elf_ancestors_trusted(const char *safe_path)
 static bool is_elf_trusted_sys_bin(const char *safe_exec_path, struct stat *out_st)
 {
     if (!safe_exec_path || safe_exec_path[0] != '/')
+        return false;
+    if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
         return false;
     bool in_trusted_dir =
         is_elf_case_prefix(safe_exec_path, "/system/commands/") ||
@@ -548,7 +548,7 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
     }
     char safe_exec_path[256];
     const char *cur_cwd = vfs__fetch_cur_cwd();
-    path__norm_full(path, (cur_cwd && cur_cwd[0]) ? cur_cwd : "/", safe_exec_path, (int)sizeof(safe_exec_path));
+    vfs__norm_task_path(path, (cur_cwd && cur_cwd[0]) ? cur_cwd : "/", safe_exec_path, (int)sizeof(safe_exec_path));
     struct stat st;
     if (vfs__stat(safe_exec_path, &st) == 0 &&
         can_elf_honor_setuid(t, safe_exec_path, &st))
@@ -575,17 +575,13 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
         strcpy(t->cwd_, "/");
         t->umask_ = 022U;
     }
-    if (t->euid_ == 0)
-    {
-        t->is_posix_allowed_ = 1;
-        return;
-    }
+    bool is_root_exec = (t->euid_ == 0);
     bool enabled = false;
     bool allow_unpriv = false;
     bool req_hash = true;
     if (!oz_refresh_policy(&enabled, &allow_unpriv, &req_hash) || !enabled)
     {
-        t->is_posix_allowed_ = 0;
+        t->is_posix_allowed_ = is_root_exec ? 1 : 0;
         return;
     }
     if (allow_unpriv)
@@ -593,7 +589,7 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
         t->is_posix_allowed_ = 1;
         return;
     }
-    bool is_allowed = false;
+    bool is_allowed = is_root_exec;
     struct stat bst;
     if (is_elf_trusted_sys_bin(safe_exec_path, &bst))
     {
