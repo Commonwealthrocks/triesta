@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 24/11/2026
+// last updated: 30/11/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -16,6 +16,16 @@ static struct task main_task__;
 static struct task ap_idle_tasks__[MAX_CPUS];
 volatile int is_sched_ready__ = 0;
 volatile u64 timer_ticks__ = 0;
+static volatile u64 next_sleep_wake_tick__ = ~0ULL;
+void sched__arm_sleep_tick(u64 wake_tick)
+{
+    u64 cur = __atomic_load_n(&next_sleep_wake_tick__, __ATOMIC_RELAXED);
+    while (wake_tick < cur)
+    {
+        if (__atomic_compare_exchange_n(&next_sleep_wake_tick__, &cur, wake_tick, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+            break;
+    }
+}
 static void kthreadd_main(void)
 {
     while (1)
@@ -103,8 +113,11 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         }
         cur_task->rsp_ = current_rsp;
     }
-    if (is_timer_tick && cpu_id == 0)
+    if (is_timer_tick && cpu_id == 0 &&
+        timer_ticks__ >= __atomic_load_n(&next_sleep_wake_tick__, __ATOMIC_ACQUIRE))
     {
+        __atomic_store_n(&next_sleep_wake_tick__, ~0ULL, __ATOMIC_RELEASE);
+        u64 earliest = ~0ULL;
         irq_flags_t gflags;
         spin_lock_irqsave(&global_task_lock__, &gflags);
         if (task_queue__)
@@ -112,16 +125,25 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
             struct task *curr = task_queue__;
             do
             {
-                if (curr->state_ == _task_sleeping && timer_ticks__ >= curr->wake_tick_)
+                if (curr->state_ == _task_sleeping)
                 {
-                    curr->state_ = _task_running;
-                    if (curr->assigned_cpu_ != 0)
-                        smp__send_ipi(curr->assigned_cpu_, IPI_RESCHEDULE);
+                    if (timer_ticks__ >= curr->wake_tick_)
+                    {
+                        curr->state_ = _task_running;
+                        if (curr->assigned_cpu_ != 0)
+                            smp__send_ipi(curr->assigned_cpu_, IPI_RESCHEDULE);
+                    }
+                    else if (curr->wake_tick_ < earliest)
+                    {
+                        earliest = curr->wake_tick_;
+                    }
                 }
                 curr = curr->global_next_;
             } while (curr && curr != task_queue__);
         }
         spin_unlock_irqrestore(&global_task_lock__, gflags);
+        if (earliest != ~0ULL)
+            sched__arm_sleep_tick(earliest);
     }
     struct task *next = 0;
     irq_flags_t qlock_flags;
@@ -148,7 +170,7 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         {
             if (!curr || ((u64)curr & 1) || (u64)curr < 0x1000)
                 break;
-            if (curr->state_ == _task_running)
+            if (curr->state_ == _task_running && !curr->is_stopped_)
             {
                 bool is_running_remote = false;
                 for (int c = 0; c < total_online; c++)
@@ -190,7 +212,7 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
                     {
                         if (!cand || ((u64)cand & 1) || (u64)cand < 0x1000)
                             break;
-                        if (cand->state_ == _task_running && cand != other_cpu->idle_task_)
+                        if (cand->state_ == _task_running && !cand->is_stopped_ && cand != other_cpu->idle_task_)
                         {
                             if (cand->pid_ <= 2 || cand->is_ring3_ == 0)
                             {
@@ -475,6 +497,7 @@ void task__sleep(u32 ms)
     u64 ticks = ((u64)ms + 3ULL) / 4ULL;
     cur_task->wake_tick_ = timer_ticks__ + (ticks ? ticks : 1ULL);
     cur_task->state_ = _task_sleeping;
+    sched__arm_sleep_tick(cur_task->wake_tick_);
     smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
     while (cur_task->state_ == _task_sleeping)
         __asm__ __volatile__("sti\n\thlt\n\tcli");
