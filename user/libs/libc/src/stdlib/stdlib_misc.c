@@ -1,5 +1,5 @@
 // stdlib_misc.c
-// last updated: 06/12/2026
+// last updated: 20/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -513,6 +513,79 @@ int rand(void)
 void srand(unsigned int seed)
 {
     next_rand__ = seed;
+}
+static u16 rand48_x__[3] = {0x330EU, 0xABCDU, 0x1234U};
+static u16 rand48_last__[3] = {0, 0, 0};
+static u64 rand48_a__ = 0x5DEECE66DULL;
+static u16 rand48_c__ = 0xBU;
+static u64 step_rand48(u16 xsubi[3])
+{
+    u64 x = (u64)xsubi[0] | ((u64)xsubi[1] << 16) | ((u64)xsubi[2] << 32);
+    x = (x * rand48_a__ + (u64)rand48_c__) & 0xFFFFFFFFFFFFULL;
+    xsubi[0] = (u16)(x & 0xFFFFU);
+    xsubi[1] = (u16)((x >> 16) & 0xFFFFU);
+    xsubi[2] = (u16)((x >> 32) & 0xFFFFU);
+    return x;
+}
+double erand48(unsigned short xsubi[3])
+{
+    u64 x = step_rand48(xsubi);
+    return (double)x * (1.0 / 281474976710656.0);
+}
+double drand48(void)
+{
+    return erand48(rand48_x__);
+}
+long nrand48(unsigned short xsubi[3])
+{
+    return (long)(step_rand48(xsubi) >> 17);
+}
+long lrand48(void)
+{
+    return nrand48(rand48_x__);
+}
+long jrand48(unsigned short xsubi[3])
+{
+    i32 v = (i32)(u32)(step_rand48(xsubi) >> 16);
+    return (long)v;
+}
+long mrand48(void)
+{
+    return jrand48(rand48_x__);
+}
+void srand48(long seedval)
+{
+    u32 s = (u32)seedval;
+    rand48_x__[0] = 0x330EU;
+    rand48_x__[1] = (u16)(s & 0xFFFFU);
+    rand48_x__[2] = (u16)((s >> 16) & 0xFFFFU);
+    rand48_a__ = 0x5DEECE66DULL;
+    rand48_c__ = 0xBU;
+}
+unsigned short *seed48(unsigned short seed16v[3])
+{
+    rand48_last__[0] = rand48_x__[0];
+    rand48_last__[1] = rand48_x__[1];
+    rand48_last__[2] = rand48_x__[2];
+    if (seed16v)
+    {
+        rand48_x__[0] = seed16v[0];
+        rand48_x__[1] = seed16v[1];
+        rand48_x__[2] = seed16v[2];
+    }
+    rand48_a__ = 0x5DEECE66DULL;
+    rand48_c__ = 0xBU;
+    return rand48_last__;
+}
+void lcong48(unsigned short param[7])
+{
+    if (!param)
+        return;
+    rand48_x__[0] = param[0];
+    rand48_x__[1] = param[1];
+    rand48_x__[2] = param[2];
+    rand48_a__ = (u64)param[3] | ((u64)param[4] << 16) | ((u64)param[5] << 32);
+    rand48_c__ = param[6];
 }
 int mblen(const char *s, size_t n)
 {
