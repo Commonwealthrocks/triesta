@@ -1,9 +1,10 @@
 // tcb.h
-// last updated: 25/11/2026
+// last updated: 09/12/2026
 #pragma once
 #include <netdb.h>
 #include <triesta_types.h>
 #define TRIESTA_MAX_PTHREAD_KEYS 64
+struct __pthread_cleanup_node;
 struct __triesta_tcb
 {
     int tid_;
@@ -16,7 +17,11 @@ struct __triesta_tcb
     void *stack_map_base_;
     usize stack_map_len_;
     struct __triesta_tcb *reap_next_;
+    struct __pthread_cleanup_node *cleanup_head_;
+    int cancel_state_;
+    int cancel_type_;
     void *tls_keys_[TRIESTA_MAX_PTHREAD_KEYS];
+    u32 tls_key_gen_[TRIESTA_MAX_PTHREAD_KEYS];
     char dlerror_buf_[128];
     bool has_dlerror_;
     struct hostent dns_hostent_;
