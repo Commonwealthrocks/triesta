@@ -5,6 +5,7 @@
 #include "core/lock.h"
 #include "core/serial.h"
 #include "dlib/string.h"
+#include "fs/vfs.h"
 #include "mm/heap.h"
 #include "posix/errno.h"
 struct blk_part_ctx
@@ -230,23 +231,45 @@ static bool is_gpt_hdr_valid(const u8 *sec)
     tmp[19] = 0;
     return gpt_crc32(tmp, hdr_sz) == expected_crc;
 }
-static void blk__unregister_parts(int raw_drive)
+static int blk__unregister_parts(int raw_drive, bool is_force)
 {
+    void *to_free[BLKDEV_MAX];
+    int free_cnt = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&blk_lock__, &flags);
+    if (!is_force)
+    {
+        for (int i = 0; i < BLKDEV_MAX; i++)
+        {
+            if (!blk_devs__[i].is_used_ || !blk_devs__[i].is_part_)
+                continue;
+            if (blk_devs__[i].parent_drive_ != raw_drive)
+                continue;
+            if (__atomic_load_n(&blk_devs__[i].active_io_, __ATOMIC_ACQUIRE) > 0)
+            {
+                spin_unlock_irqrestore(&blk_lock__, flags);
+                return -err_busy;
+            }
+        }
+    }
     for (int i = 0; i < BLKDEV_MAX; i++)
     {
         if (!blk_devs__[i].is_used_ || !blk_devs__[i].is_part_)
             continue;
         if (blk_devs__[i].parent_drive_ != raw_drive)
             continue;
+        if (__atomic_load_n(&blk_devs__[i].active_io_, __ATOMIC_ACQUIRE) > 0)
+            continue;
         void *old_ctx = blk_devs__[i].ctx_;
         __atomic_store_n(&blk_devs__[i].is_used_, false, __ATOMIC_RELEASE);
         memset(&blk_devs__[i], 0, sizeof(blk_devs__[i]));
-        if (old_ctx)
-            mfree_kern(old_ctx);
+        if (old_ctx && free_cnt < BLKDEV_MAX)
+            to_free[free_cnt++] = old_ctx;
     }
     spin_unlock_irqrestore(&blk_lock__, flags);
+    for (int i = 0; i < free_cnt; i++)
+        mfree_kern(to_free[i]);
+    return 0;
 }
 static void blk__scan_partitions(int raw_drive)
 {
@@ -426,11 +449,32 @@ int blk__read_sects(int drive, u64 lba, u32 cnt, u8 *buf, bool is_contig)
 {
     if (cnt == 0)
         return 0;
+    if (!buf)
+        return -err_inval;
     if (is_blk_init__)
     {
-        if (drive < 0 || drive >= BLKDEV_MAX || !blk_devs__[drive].is_used_ || !blk_devs__[drive].read_fn_)
+        if (drive < 0 || drive >= BLKDEV_MAX)
             return -err_io;
-        return blk_devs__[drive].read_fn_(blk_devs__[drive].ctx_, lba, cnt, buf, is_contig);
+        irq_flags_t flags;
+        spin_lock_irqsave(&blk_lock__, &flags);
+        struct blk_dev *bd = &blk_devs__[drive];
+        if (!bd->is_used_ || !bd->read_fn_)
+        {
+            spin_unlock_irqrestore(&blk_lock__, flags);
+            return -err_io;
+        }
+        if (lba + (u64)cnt < lba || (bd->total_sects_ > 0 && lba + (u64)cnt > bd->total_sects_))
+        {
+            spin_unlock_irqrestore(&blk_lock__, flags);
+            return -err_inval;
+        }
+        blk_rw_fn fn = bd->read_fn_;
+        void *ctx = bd->ctx_;
+        __atomic_add_fetch(&bd->active_io_, 1, __ATOMIC_ACQ_REL);
+        spin_unlock_irqrestore(&blk_lock__, flags);
+        int rc = fn(ctx, lba, cnt, buf, is_contig);
+        __atomic_sub_fetch(&bd->active_io_, 1, __ATOMIC_ACQ_REL);
+        return rc;
     }
     u32 done = 0;
     while (done < cnt)
@@ -450,11 +494,32 @@ static int blk__write_sects_ex(int drive, u64 lba, u32 cnt, const u8 *buf, bool 
 {
     if (cnt == 0)
         return 0;
+    if (!buf)
+        return -err_inval;
     if (is_blk_init__)
     {
-        if (drive < 0 || drive >= BLKDEV_MAX || !blk_devs__[drive].is_used_ || !blk_devs__[drive].write_fn_)
+        if (drive < 0 || drive >= BLKDEV_MAX)
             return -err_io;
-        return blk_devs__[drive].write_fn_(blk_devs__[drive].ctx_, lba, cnt, buf, is_contig);
+        irq_flags_t flags;
+        spin_lock_irqsave(&blk_lock__, &flags);
+        struct blk_dev *bd = &blk_devs__[drive];
+        if (!bd->is_used_ || !bd->write_fn_)
+        {
+            spin_unlock_irqrestore(&blk_lock__, flags);
+            return -err_io;
+        }
+        if (lba + (u64)cnt < lba || (bd->total_sects_ > 0 && lba + (u64)cnt > bd->total_sects_))
+        {
+            spin_unlock_irqrestore(&blk_lock__, flags);
+            return -err_inval;
+        }
+        blk_wr_fn fn = bd->write_fn_;
+        void *ctx = bd->ctx_;
+        __atomic_add_fetch(&bd->active_io_, 1, __ATOMIC_ACQ_REL);
+        spin_unlock_irqrestore(&blk_lock__, flags);
+        int rc = fn(ctx, lba, cnt, buf, is_contig);
+        __atomic_sub_fetch(&bd->active_io_, 1, __ATOMIC_ACQ_REL);
+        return rc;
     }
     u32 done = 0;
     while (done < cnt)
@@ -481,12 +546,18 @@ void blk__unregister(int drive)
 {
     if (!is_blk_init__ || drive < 0 || drive >= BLKDEV_MAX)
         return;
-    blk__unregister_parts(drive);
+    blk__unregister_parts(drive, true);
     irq_flags_t flags;
     spin_lock_irqsave(&blk_lock__, &flags);
     if (blk_devs__[drive].is_used_)
     {
         __atomic_store_n(&blk_devs__[drive].is_used_, false, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&blk_devs__[drive].active_io_, __ATOMIC_ACQUIRE) > 0)
+        {
+            spin_unlock_irqrestore(&blk_lock__, flags);
+            __asm__ __volatile__("pause");
+            spin_lock_irqsave(&blk_lock__, &flags);
+        }
         blk_devs__[drive].name_[0] = '\0';
         blk_devs__[drive].read_fn_ = 0;
         blk_devs__[drive].write_fn_ = 0;
@@ -504,7 +575,11 @@ int blk__rescan(int raw_drive)
         return -err_badf;
     if (bd->is_part_)
         return -err_inval;
-    blk__unregister_parts(raw_drive);
+    if (is_vfs_blk_mounted(raw_drive))
+        return -err_busy;
+    int rc = blk__unregister_parts(raw_drive, false);
+    if (rc != 0)
+        return rc;
     blk__scan_partitions(raw_drive);
     return 0;
 }
@@ -512,8 +587,22 @@ void blk__flush(int drive)
 {
     if (is_blk_init__)
     {
-        if (drive >= 0 && drive < BLKDEV_MAX && blk_devs__[drive].is_used_ && blk_devs__[drive].flush_fn_)
-            blk_devs__[drive].flush_fn_(blk_devs__[drive].ctx_);
+        if (drive < 0 || drive >= BLKDEV_MAX)
+            return;
+        irq_flags_t flags;
+        spin_lock_irqsave(&blk_lock__, &flags);
+        struct blk_dev *bd = &blk_devs__[drive];
+        if (!bd->is_used_ || !bd->flush_fn_)
+        {
+            spin_unlock_irqrestore(&blk_lock__, flags);
+            return;
+        }
+        blk_flush_fn fn = bd->flush_fn_;
+        void *ctx = bd->ctx_;
+        __atomic_add_fetch(&bd->active_io_, 1, __ATOMIC_ACQ_REL);
+        spin_unlock_irqrestore(&blk_lock__, flags);
+        fn(ctx);
+        __atomic_sub_fetch(&bd->active_io_, 1, __ATOMIC_ACQ_REL);
         return;
     }
     ata__flush_cache(drive);
