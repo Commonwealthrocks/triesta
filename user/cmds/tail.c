@@ -1,5 +1,5 @@
 // tail.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,9 +14,9 @@ static void print_help(void)
 {
     static const char *const usage[] = {"tail [options] [file...]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-n, /n <lines>", "output the last <lines> lines instead of 10"},
-        {"-<lines>, /<lines>", "output the last <lines> lines (e.g. -5, /20)"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-n <lines>", "output the last <lines> lines instead of 10"},
+        {"-<lines>", "output the last <lines> lines (e.g. -5, -20)"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"tail", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -101,7 +101,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if ((strcmp(arg, "-n") == 0 || cmd__match_slash_ci(arg, "n") || cmd__match_slash_ci(arg, "lines")) && i + 1 < argc)
+        if (strcmp(arg, "-n") == 0 && i + 1 < argc)
         {
             const char *v = argv[++i];
             is_from_start = (v[0] == '+');
@@ -113,7 +113,7 @@ int main(int argc, char **argv)
             is_from_start = (v[0] == '+');
             max_lines = atoi(is_from_start ? v + 1 : v);
         }
-        else if ((arg[0] == '-' || cmd__is_slash_switch_token(arg)) && arg[1] >= '0' && arg[1] <= '9')
+        else if (arg[0] == '-' && arg[1] >= '0' && arg[1] <= '9')
         {
             is_from_start = false;
             max_lines = atoi(arg + 1);
