@@ -1,0 +1,6 @@
+NAME
+    df - report mounted filesystem disk space usage
+
+SYNOPSIS
+    df [options] [C: | D: | / | /D]
+
