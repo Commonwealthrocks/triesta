@@ -1,5 +1,5 @@
 // asi_spawn.c
-// last updated: 01/12/2026
+// last updated: 21/12/2026
 #include "asi.h"
 static bool tokenize_cmd(const char *cmd_line, char *exe_out, usize exe_cap, char *blob, usize blob_cap, usize *out_bi, u32 *out_argc)
 {
@@ -74,7 +74,7 @@ static void build_svc_log_rel(const char *name, char *out_rel, usize cap)
 {
     char *p = out_rel;
     char *end = out_rel + cap - 1;
-    asi__fmt_str(&p, end, "tmp/svc_");
+    asi__fmt_str(&p, end, "System/Runtime/svc_");
     for (const char *s = name; s && *s && p < end; s++)
     {
         char c = *s;
@@ -169,9 +169,9 @@ tin_handle asi__spawn_service(const struct service *s, const char *cmd_override,
             inh[inh_n].rights_ = 0;
             inh_n++;
         }
-        char log_rel[64];
+        char log_rel[96];
         build_svc_log_rel(s->name_, log_rel, sizeof(log_rel));
-        tin_fs_open(asi_root_h__, log_rel, strlen(log_rel), TIN_OPEN_WRITE | TIN_OPEN_CREAT | TIN_OPEN_APPEND, TIN_RIGHT_WRITE | TIN_RIGHT_READ | TIN_RIGHT_STAT | TIN_RIGHT_TRANSFER, 0644U, &log_h);
+        tin_fs_open(asi_root_h__, log_rel, strlen(log_rel), TIN_OPEN_WRITE | TIN_OPEN_CREAT | TIN_OPEN_APPEND | TIN_OPEN_NOFOLLOW, TIN_RIGHT_WRITE | TIN_RIGHT_READ | TIN_RIGHT_STAT | TIN_RIGHT_TRANSFER, 0640U, &log_h);
         tin_handle out_src = (log_h != TIN_HANDLE_INVALID) ? log_h : null_h;
         if (out_src != TIN_HANDLE_INVALID)
         {
@@ -200,10 +200,29 @@ tin_handle asi__spawn_service(const struct service *s, const char *cmd_override,
     strcpy(home_dir, "/");
     if (s && s->user_[0])
     {
-        char users_text[2048];
+        char *users_text = (char *)malloc(ASI_USERS_MAX_BYTES);
+        if (!users_text)
+        {
+            tin_handle_close(exe_h);
+            if (null_h != TIN_HANDLE_INVALID)
+                tin_handle_close(null_h);
+            if (log_h != TIN_HANDLE_INVALID)
+                tin_handle_close(log_h);
+            return TIN_HANDLE_INVALID;
+        }
         users_text[0] = '\0';
-        asi__read_rel_file(ASI_USERS_REL, users_text, sizeof(users_text), (usize *)0);
-        asi__lookup_user_cred(users_text, s->user_, &uid, &gid, home_dir, sizeof(home_dir));
+        asi__read_rel_file(ASI_USERS_REL, users_text, ASI_USERS_MAX_BYTES, (usize *)0);
+        bool is_cred_ok = asi__lookup_user_cred(users_text, s->user_, &uid, &gid, home_dir, sizeof(home_dir));
+        free(users_text);
+        if (!is_cred_ok)
+        {
+            tin_handle_close(exe_h);
+            if (null_h != TIN_HANDLE_INVALID)
+                tin_handle_close(null_h);
+            if (log_h != TIN_HANDLE_INVALID)
+                tin_handle_close(log_h);
+            return TIN_HANDLE_INVALID;
+        }
         if (s->has_gid_)
             gid = s->gid_;
     }
