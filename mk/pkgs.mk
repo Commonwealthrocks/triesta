@@ -1,5 +1,5 @@
 ## pkgs.mk
-## last updated: 18/11/2026
+## last updated: 27/11/2026
 PKG_LIBC_ISYSTEM = -isystem user/libs/libc/include -isystem user/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
 PKG_CFLAGS = $(COMMON_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(PKG_LIBC_ISYSTEM)
 PKG_PIC_CFLAGS = $(COMMON_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(PKG_LIBC_ISYSTEM)
@@ -305,6 +305,40 @@ $(GCC_STAMP): pkgs/gcc/VERSION pkgs/gcc/build.sh \
 		pkgs/gcc/overlay/gcc/config/triesta.h
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/gcc/build.sh
+	@touch $@
+MAKE_STAMP = $(OBJ_DIR)/pkgs/make.stamp
+XZ_STAMP = $(OBJ_DIR)/pkgs/xz.stamp
+LIBARCHIVE_STAMP = $(OBJ_DIR)/pkgs/libarchive.stamp
+GZIP_STAMP = $(OBJ_DIR)/pkgs/gzip.stamp
+NINJA_STAMP = $(OBJ_DIR)/pkgs/ninja.stamp
+CMAKE_STAMP = $(OBJ_DIR)/pkgs/cmake.stamp
+$(MAKE_STAMP): pkgs/make/VERSION pkgs/make/build.sh
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/make/build.sh
+	@touch $@
+$(XZ_STAMP): pkgs/xz/VERSION pkgs/xz/SHA256 pkgs/xz/build.sh $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/xz/build.sh
+	@touch $@
+$(LIBARCHIVE_STAMP): pkgs/libarchive/VERSION pkgs/libarchive/SHA256 pkgs/libarchive/build.sh $(LIBZ_A) $(XZ_STAMP) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/libarchive/build.sh
+	@touch $@
+$(GZIP_STAMP): pkgs/gzip/VERSION pkgs/gzip/SHA256 pkgs/gzip/build.sh $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/gzip/build.sh
+	@touch $@
+$(NINJA_STAMP): pkgs/ninja/VERSION pkgs/ninja/SHA256 pkgs/ninja/build.sh \
+		pkgs/ninja/patches/ninja-1.13.1-triesta.patch $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/ninja/build.sh
+	@touch $@
+$(CMAKE_STAMP): pkgs/cmake/VERSION pkgs/cmake/SHA256 pkgs/cmake/build.sh \
+		pkgs/cmake/patches/cmake-4.5.1-triesta.patch \
+		pkgs/cmake/overlay/Utilities/cmlibuv/src/unix/triesta.c \
+		$(LIBZ_SO) $(LIBCURL_SO) $(XZ_STAMP) $(LIBARCHIVE_STAMP) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/cmake/build.sh
 	@touch $@
 
 ## end
