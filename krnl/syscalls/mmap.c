@@ -1,5 +1,5 @@
 // mmap.c
-// last updated: 15/12/2026
+// last updated: 20/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -50,12 +50,18 @@ static void flush_shared_snap_range(const struct mmap_flush_snap *reg, u64 *pml4
         u64 off_in_map = pg - reg->vaddr_;
         if (off_in_map >= reg->file_len_)
             continue;
+        u64 file_off = (u64)reg->offset_ + off_in_map;
+        if (file_off >= (u64)reg->node_->size_)
+            continue;
         u64 paddr = vmm__pin_shared_dirty_page(pml4, pg, is_force);
         if (!paddr)
             continue;
         u64 rem = reg->file_len_ - off_in_map;
+        u64 eof_rem = (u64)reg->node_->size_ - file_off;
+        if (rem > eof_rem)
+            rem = eof_rem;
         u32 chunk = (rem > 4096ULL) ? 4096U : (u32)rem;
-        reg->node_->write_(reg->node_, (u64)reg->offset_ + off_in_map, chunk, (const u8 *)paddr);
+        reg->node_->write_(reg->node_, file_off, chunk, (const u8 *)paddr);
         pmm__mfree_page((void *)paddr);
         has_written = true;
     }
@@ -683,7 +689,13 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_inval;
     if (!cur_task || !cur_task->cr3_)
         return (u64)-err_perm;
+    if ((kargs.prot_ & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
+        return (u64)-err_inval;
     if ((kargs.prot_ & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC))
+        return (u64)-err_inval;
+    bool is_priv = (kargs.flags_ & MAP_PRIVATE) != 0;
+    bool is_shr = (kargs.flags_ & MAP_SHARED) != 0;
+    if (is_priv == is_shr)
         return (u64)-err_inval;
     bool is_file_backed = !(kargs.flags_ & MAP_ANONYMOUS);
     bool is_lazy_anon = (!is_file_backed && !(kargs.flags_ & MAP_SHARED) && cur_task->vm_ != 0);
@@ -1005,7 +1017,7 @@ u64 sys_munmap_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_inval;
     if ((addr & 0xFFFULL) != 0)
         return (u64)-err_inval;
-    if (addr < MMAP_MIN_ADDR || length > (MMAP_MAX_ADDR - addr))
+    if (addr < MMAP_MIN_ADDR || addr >= MMAP_MAX_ADDR || length > (MMAP_MAX_ADDR - addr))
         return (u64)-err_inval;
     if (!cur_task)
         return (u64)-err_perm;
@@ -1041,7 +1053,7 @@ u64 sys_msync_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 length = arg2;
     if ((addr & 0xFFFULL) != 0 || length > MMAP_MAX_LEN)
         return (u64)-err_inval;
-    if (length > 0 && (addr < MMAP_MIN_ADDR || length > (MMAP_MAX_ADDR - addr)))
+    if (length > 0 && (addr < MMAP_MIN_ADDR || addr >= MMAP_MAX_ADDR || length > (MMAP_MAX_ADDR - addr)))
         return (u64)-err_inval;
     if (!cur_task || !cur_task->cr3_)
         return (u64)-err_inval;
@@ -1055,11 +1067,15 @@ u64 sys_mprotect_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 addr = arg1;
     u64 length = arg2;
     int prot = (int)arg3;
-    if ((addr & 0xFFFULL) != 0 || length == 0 || length > MMAP_MAX_LEN)
+    if ((addr & 0xFFFULL) != 0 || length > MMAP_MAX_LEN)
+        return (u64)-err_inval;
+    if ((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
         return (u64)-err_inval;
     if ((prot & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC))
         return (u64)-err_inval;
-    if (addr < 0x400000000ULL || addr > 0x8000000000ULL || length > (0x8000000000ULL - addr))
+    if (length == 0)
+        return (addr < 0x400000000ULL || addr >= 0x8000000000ULL) ? (u64)-err_nomem : 0;
+    if (addr < 0x400000000ULL || addr >= 0x8000000000ULL || length > (0x8000000000ULL - addr))
         return (u64)-err_nomem;
     if (!cur_task || !cur_task->cr3_)
         return (u64)-err_nomem;
