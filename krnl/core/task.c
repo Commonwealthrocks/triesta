@@ -1,5 +1,5 @@
 // task.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -590,11 +590,11 @@ void task__terminate_cur(int exit_code, int exit_signal)
     cur_task->state_ = _task_dead;
     if (!is_thread)
         parent = reparent_find_parent__(cur_task);
+    if (!is_thread && parent && parent != cur_task)
+        task__send_sig(parent, 17);
     spin_unlock_irqrestore(&global_task_lock__, pflags);
     if (!is_thread)
     {
-        if (parent && parent != cur_task)
-            task__send_sig(parent, 17);
         extern struct wait_queue waitpid_wq;
         wq__wake_all(&waitpid_wq);
         task__unblock_all();
