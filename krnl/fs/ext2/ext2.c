@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -820,30 +820,8 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
     memset(&dest_inode, 0, sizeof(dest_inode));
     if (ext2__grp_dir(fs, &p_new_inode, new_name, &dest_ino, &dest_type) == 0)
     {
-        if (p_old_ino == p_new_ino && dest_ino == target_ino)
-        {
-            bool is_case_only = (strlen(old_name) == strlen(new_name));
-            for (usize k = 0; is_case_only && old_name[k]; k++)
-            {
-                char c1 = old_name[k];
-                char c2 = new_name[k];
-                if (c1 >= 'A' && c1 <= 'Z')
-                    c1 += 32;
-                if (c2 >= 'A' && c2 <= 'Z')
-                    c2 += 32;
-                if (c1 != c2)
-                    is_case_only = false;
-            }
-            if (strcmp(old_name, new_name) == 0 || !is_case_only)
-                return 0;
-            ext2__dir_rm_entry(fs, p_old_ino, &p_old_inode, old_name);
-            ext2__read_inode(fs, p_new_ino, &p_new_inode);
-            if (ext2__dir_add_entry(fs, p_new_ino, &p_new_inode, new_name, target_ino, target_type) != 0)
-                return -err_nospc;
-            custody__inval_prefix(fs, old_path);
-            custody__inval_prefix(fs, new_path);
+        if (dest_ino == target_ino)
             return 0;
-        }
         if (target_type == EXT2_FT_DIR && dest_type != EXT2_FT_DIR)
             return -err_notdir;
         if (target_type != EXT2_FT_DIR && dest_type == EXT2_FT_DIR)
