@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 21/11/2026
+// last updated: 24/11/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -213,6 +213,7 @@ struct sys_posix_ctrl_res
 #define SYS_TIN_FUTEX_WAIT 226
 #define SYS_TIN_FUTEX_WAKE 227
 #define SYS_TIN_SYS_INFO 228
+#define SYS_TIN_PROC_SIGNAL 229
 struct sys_thread_args
 {
     u64 entry_;
