@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -58,6 +58,12 @@ static void exc__hex_to_str(u64 val, char *out_buf, int digits)
 }
 void exception_handler(struct exc_regs *regs)
 {
+    extern void syscall_entry(void);
+    if (regs->exc_num_ == 1 && (regs->cs_ & 3) == 0 && regs->rip_ == (u64)syscall_entry)
+    {
+        regs->rflags_ |= (1ULL << 16);
+        return;
+    }
     extern struct task *cur_task;
     if (regs->exc_num_ == 14 && cur_task && cur_task->cr3_)
     {
@@ -118,6 +124,8 @@ void exception_handler(struct exc_regs *regs)
     // keeping the kernel alive; this proved to be harder than expected
     if ((regs->cs_ & 3) == 3)
     {
+        if ((regs->rflags_ & 0x200ULL) != 0 && regs->exc_num_ != 2 && regs->exc_num_ != 8 && regs->exc_num_ != 18)
+            __asm__ __volatile__("sti" ::: "memory");
         int sig = 11;
         bool is_oom_killed = false;
         if (cur_task)
