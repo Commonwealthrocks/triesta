@@ -1,5 +1,5 @@
 // elf.h
-// last updated: 17/11/2026
+// last updated: 20/11/2026
 #pragma once
 #include "types.h"
 #define EI_NIDENT 16
@@ -126,7 +126,9 @@ struct elf64_sym
     u64 st_size_;
 } __attribute__((packed));
 struct task;
+struct vfs_node;
 struct task *elf__load_exec(const char *path, const char *args);
+int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int argc, char *const argv[], int envc, char *const envp[], u32 profile_mask, struct task **out_task);
 int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, char *const envp[], const char *flat_cmdline);
 void elf__exec_cache_inval_path(const char *path);
 
