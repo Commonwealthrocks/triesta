@@ -10,7 +10,7 @@ DESCRIPTION
     the most recently started background job is chosen.
 
 OPTIONS
-    -h, /?, --help  Show help information
+    -h, --help      Show help information
 
 EXAMPLES
     fg %1
