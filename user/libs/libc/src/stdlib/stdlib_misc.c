@@ -1,5 +1,5 @@
 // stdlib_misc.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -513,6 +513,16 @@ int rand(void)
 void srand(unsigned int seed)
 {
     next_rand__ = seed;
+}
+static u64 posix_rand_state__ = 1ULL;
+long random(void)
+{
+    posix_rand_state__ = posix_rand_state__ * 6364136223846793005ULL + 1442695040888963407ULL;
+    return (long)((posix_rand_state__ >> 33) & 0x7FFFFFFFULL);
+}
+void srandom(unsigned int seed)
+{
+    posix_rand_state__ = (u64)seed ? (u64)seed : 1ULL;
 }
 static u16 rand48_x__[3] = {0x330EU, 0xABCDU, 0x1234U};
 static u16 rand48_last__[3] = {0, 0, 0};
