@@ -1,7 +1,17 @@
 // keyboard.h
-// last updated: 19/11/2026
+// last updated: 26/11/2026
 #pragma once
 #include "types.h"
+struct kbd_info
+{
+    bool serial_active_;
+    bool shift_;
+    bool ctrl_;
+    bool alt_;
+    bool caps_;
+    u32 buf_used_;
+    u32 buf_cap_;
+};
 void kbd__init(void);
 void kbd__irq(void);
 void kbd__handle_hid_boot(const u8 report[8]);
@@ -13,5 +23,6 @@ bool has_kbd_char(void);
 void console__poll_serial(void);
 void kbd__inject(const char *str);
 bool is_serial_console(void);
+void kbd__fetch_info(struct kbd_info *out);
 
 // end
