@@ -1,0 +1,18 @@
+NAME
+    fg - move a background job into the foreground
+
+SYNOPSIS
+    fg [%job_id | pid]
+
+DESCRIPTION
+    Brings the specified background job (%1, %2) or process ID into the
+    foreground and assigns it terminal control. If no argument is given,
+    the most recently started background job is chosen.
+
+OPTIONS
+    -h, /?, --help  Show help information
+
+EXAMPLES
+    fg %1
+    fg
+
