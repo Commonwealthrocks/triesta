@@ -1,5 +1,5 @@
 // ext4_dir.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -10,8 +10,8 @@ static bool is_ext4_in_group(u32 gid, const struct task *task)
     if (task->egid_ == (int)gid)
         return true;
     int ng = task->ngroups_;
-    if (ng > 16)
-        ng = 16;
+    if (ng > TASK_MAX_GROUPS)
+        ng = TASK_MAX_GROUPS;
     for (int i = 0; i < ng; i++)
     {
         if (task->groups_[i] == gid)
@@ -416,12 +416,12 @@ int ext4__readlink_inode(struct ext4_fs_info *fs, u32 ino, const struct ext4_ino
 }
 struct ext4_path_work
 {
-    char cur_path_[256];
-    char resolved_prefix_[256];
+    char cur_path_[VFS_PATH_MAX];
+    char resolved_prefix_[VFS_PATH_MAX];
     char comp_[256];
-    char target_[256];
-    char rebuilt_[512];
-    char norm_[256];
+    char target_[VFS_PATH_MAX];
+    char rebuilt_[VFS_PATH_MAX * 2];
+    char norm_[VFS_PATH_MAX];
 };
 int ext4__resolve_path(struct ext4_fs_info *fs, const char *path, bool follow_last, u32 *out_ino, struct ext4_inode *out_in, u32 *out_parent_ino, char *out_last_comp)
 {
