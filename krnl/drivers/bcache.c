@@ -1,5 +1,5 @@
 // bcache.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "bcache.h"
 #include "blkdev.h"
 #include "dlib/string.h"
@@ -217,10 +217,14 @@ static struct bcache_block *bcache__fetch_blk__(int drive, u64 base_lba, irq_fla
         *out_alloc_fail = true;
     }
     struct bcache_block *victim = lru_tail__;
+    while (victim)
+    {
+        if (victim->dirty_mask_ == 0 || bcache__flush_blk__(victim) == 0)
+            break;
+        victim = victim->lru_prev_;
+    }
     if (!victim)
         return 0;
-    if (victim->dirty_mask_ != 0)
-        bcache__flush_blk__(victim);
     bcache__hash_rm__(victim);
     victim->drive_ = drive;
     victim->base_lba_ = base_lba;
@@ -289,11 +293,13 @@ int bcache__shrink(int max_blocks)
     int freed = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&bcache_lock__, &flags);
-    while (freed < max_blocks && lru_tail__)
+    struct bcache_block *cur = lru_tail__;
+    while (freed < max_blocks && cur)
     {
-        struct bcache_block *victim = lru_tail__;
-        if (victim->dirty_mask_ != 0)
-            bcache__flush_blk__(victim);
+        struct bcache_block *victim = cur;
+        cur = cur->lru_prev_;
+        if (victim->dirty_mask_ != 0 && bcache__flush_blk__(victim) != 0)
+            continue;
         bcache__hash_rm__(victim);
         bcache__lru_rm__(victim);
         blk_cnt__--;
