@@ -1,0 +1,451 @@
+// elf_dyn_cache.c
+// last updated: 17/11/2026
+#include "elf_internal.h"
+#include "mm/heap.h"
+#include "dlib/string.h"
+static struct shared_lib_cache_entry *shared_lib_cache__[MAX_CACHED_SHARED_LIBS];
+static smp_spinlock_t shared_lib_cache_lock__ = SMP_SPINLOCK_INIT;
+void mfree_shared_cache_entry(struct shared_lib_cache_entry *entry)
+{
+    if (!entry)
+        return;
+    if (entry->pages_)
+    {
+        for (int i = 0; i < entry->num_pages_; i++)
+        {
+            if (entry->pages_[i].ro_phys_)
+                pmm__mfree_page((void *)entry->pages_[i].ro_phys_);
+            if (entry->pages_[i].rw_template_)
+                mfree_kern(entry->pages_[i].rw_template_);
+        }
+        mfree_kern(entry->pages_);
+    }
+    mfree_dynsym_cache(&entry->sym_cache_);
+    if (entry->rela_buf_)
+        mfree_kern(entry->rela_buf_);
+    if (entry->jmprel_buf_)
+        mfree_kern(entry->jmprel_buf_);
+    mfree_kern(entry);
+}
+struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_path, const struct stat *st, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, const struct loaded_shared_lib *lib_tmpl, const u64 *needed_offsets, int num_needed)
+{
+    struct cached_lib_page *pages = (struct cached_lib_page *)malloc_kern(
+        sizeof(struct cached_lib_page) * MAX_CACHED_LIB_PAGES);
+    u64 *temp_phys = (u64 *)malloc_kern(sizeof(u64) * MAX_CACHED_LIB_PAGES);
+    if (!pages || !temp_phys)
+    {
+        if (pages)
+            mfree_kern(pages);
+        if (temp_phys)
+            mfree_kern(temp_phys);
+        return 0;
+    }
+    int num_pages = 0;
+    u64 rel_max_vaddr = 0;
+    bool has_overflow = false;
+    for (int i = 0; i < ehdr->e_phnum_ && !has_overflow; i++)
+    {
+        const struct elf64_phdr *phdr = &phdrs[i];
+        if (phdr->p_type_ != PT_LOAD || phdr->p_memsz_ == 0)
+            continue;
+        u64 seg_start = phdr->p_vaddr_;
+        if (phdr->p_memsz_ > 512ULL * 1024ULL * 1024ULL ||
+            seg_start > (0x100000000ULL - phdr->p_memsz_))
+        {
+            has_overflow = true;
+            break;
+        }
+        u64 seg_end = seg_start + phdr->p_memsz_;
+        if (seg_end > rel_max_vaddr)
+            rel_max_vaddr = seg_end;
+        u64 aligned_start = seg_start & ~0xFFFULL;
+        u64 aligned_end = (seg_end + 4095ULL) & ~0xFFFULL;
+        u64 seg_flags = PAGE_PRESENT | PAGE_USER;
+        if (phdr->p_flags_ & 2U)
+            seg_flags |= PAGE_WRITE;
+        if (!(phdr->p_flags_ & 1U))
+            seg_flags |= PAGE_NX;
+        for (u64 pv = aligned_start; pv < aligned_end; pv += 4096ULL)
+        {
+            int pos = num_pages;
+            bool is_found = false;
+            for (int j = 0; j < num_pages; j++)
+            {
+                if (pages[j].rel_vaddr_ == pv)
+                {
+                    pages[j].flags_ |= (seg_flags & PAGE_WRITE);
+                    if (!(seg_flags & PAGE_NX))
+                        pages[j].flags_ &= ~PAGE_NX;
+                    is_found = true;
+                    break;
+                }
+                if (pages[j].rel_vaddr_ > pv)
+                {
+                    pos = j;
+                    break;
+                }
+            }
+            if (!is_found)
+            {
+                if (num_pages >= MAX_CACHED_LIB_PAGES)
+                {
+                    has_overflow = true;
+                    break;
+                }
+                for (int k = num_pages; k > pos; k--)
+                    pages[k] = pages[k - 1];
+                pages[pos].rel_vaddr_ = pv;
+                pages[pos].flags_ = seg_flags;
+                pages[pos].ro_phys_ = 0;
+                pages[pos].rw_template_ = 0;
+                num_pages++;
+            }
+        }
+    }
+    if (has_overflow || num_pages == 0)
+    {
+        mfree_kern(pages);
+        mfree_kern(temp_phys);
+        return 0;
+    }
+    memset(temp_phys, 0, sizeof(u64) * (u64)num_pages);
+    for (int p = 0; p < num_pages; p++)
+    {
+        u64 phys = (u64)pmm__malloc_page();
+        if (!phys)
+        {
+            for (int k = 0; k < p; k++)
+                pmm__mfree_page((void *)temp_phys[k]);
+            mfree_kern(pages);
+            mfree_kern(temp_phys);
+            return 0;
+        }
+        memset((void *)phys, 0, 4096);
+        temp_phys[p] = phys;
+    }
+    usize chunk_cap = (usize)ELF_LOAD_CHUNK_SIZE;
+    u8 stack_chunk[1024];
+    u8 *heap_chunk = (u8 *)malloc_kern(chunk_cap);
+    u8 *chunk_buf = heap_chunk ? heap_chunk : stack_chunk;
+    if (!heap_chunk)
+        chunk_cap = sizeof(stack_chunk);
+    bool has_io_err = false;
+    for (int i = 0; i < ehdr->e_phnum_ && !has_io_err; i++)
+    {
+        const struct elf64_phdr *phdr = &phdrs[i];
+        if (phdr->p_type_ != PT_LOAD || phdr->p_memsz_ == 0)
+            continue;
+        u64 file_size = phdr->p_filesz_;
+        if (file_size > phdr->p_memsz_)
+            file_size = phdr->p_memsz_;
+        if (file_size == 0)
+            continue;
+        vfs__seek(fd, (int)phdr->p_offset_);
+        u64 remaining = file_size;
+        u64 cur_rel = phdr->p_vaddr_;
+        while (remaining > 0)
+        {
+            u64 want = remaining > chunk_cap ? chunk_cap : remaining;
+            int r = vfs__read(fd, chunk_buf, (int)want);
+            if (r <= 0)
+            {
+                has_io_err = true;
+                break;
+            }
+            int off = 0;
+            while (off < r)
+            {
+                u64 v = cur_rel + (u64)off;
+                u64 page_rel = v & ~0xFFFULL;
+                u64 page_off = v & 0xFFFULL;
+                int copy_n = r - off;
+                if (copy_n > (int)(4096ULL - page_off))
+                    copy_n = (int)(4096ULL - page_off);
+                const struct cached_lib_page *cp =
+                    elf__grp_cached_page(pages, num_pages, page_rel);
+                if (!cp)
+                {
+                    has_io_err = true;
+                    break;
+                }
+                int pidx = (int)(cp - pages);
+                memcpy((void *)(temp_phys[pidx] + page_off), chunk_buf + off, (usize)copy_n);
+                off += copy_n;
+            }
+            cur_rel += (u64)r;
+            remaining -= (u64)r;
+        }
+    }
+    if (heap_chunk)
+        mfree_kern(heap_chunk);
+    if (has_io_err)
+    {
+        for (int p = 0; p < num_pages; p++)
+            pmm__mfree_page((void *)temp_phys[p]);
+        mfree_kern(pages);
+        mfree_kern(temp_phys);
+        return 0;
+    }
+    bool has_rw_err = false;
+    for (int p = 0; p < num_pages; p++)
+    {
+        if (!(pages[p].flags_ & PAGE_WRITE))
+        {
+            pages[p].ro_phys_ = temp_phys[p];
+        }
+        else
+        {
+            const u64 *words = (const u64 *)temp_phys[p];
+            bool is_nonzero = false;
+            for (int w = 0; w < 512; w++)
+            {
+                if (words[w] != 0)
+                {
+                    is_nonzero = true;
+                    break;
+                }
+            }
+            if (is_nonzero)
+            {
+                pages[p].rw_template_ = (u8 *)malloc_kern(4096);
+                if (!pages[p].rw_template_)
+                    has_rw_err = true;
+                else
+                    memcpy(pages[p].rw_template_, (const void *)temp_phys[p], 4096);
+            }
+            pmm__mfree_page((void *)temp_phys[p]);
+        }
+    }
+    mfree_kern(temp_phys);
+    struct shared_lib_cache_entry *entry =
+        (struct shared_lib_cache_entry *)malloc_kern(sizeof(struct shared_lib_cache_entry));
+    if (!entry || has_rw_err)
+    {
+        for (int p = 0; p < num_pages; p++)
+        {
+            if (pages[p].ro_phys_)
+                pmm__mfree_page((void *)pages[p].ro_phys_);
+            if (pages[p].rw_template_)
+                mfree_kern(pages[p].rw_template_);
+        }
+        mfree_kern(pages);
+        if (entry)
+            mfree_kern(entry);
+        return 0;
+    }
+    memset(entry, 0, sizeof(*entry));
+    struct cached_lib_page *shrunk = (struct cached_lib_page *)malloc_kern(
+        sizeof(struct cached_lib_page) * (u64)num_pages);
+    if (shrunk)
+    {
+        memcpy(shrunk, pages, sizeof(struct cached_lib_page) * (u64)num_pages);
+        mfree_kern(pages);
+        entry->pages_ = shrunk;
+    }
+    else
+    {
+        entry->pages_ = pages;
+    }
+    entry->num_pages_ = num_pages;
+    entry->rel_end_vaddr_ = rel_max_vaddr;
+    strncpy(entry->path_, found_path, sizeof(entry->path_) - 1);
+    entry->ino_ = st->st_ino_;
+    entry->size_ = st->size_;
+    entry->mtime_ = st->mtime_;
+    entry->ehdr_phnum_ = ehdr->e_phnum_;
+    u16 dl_cnt = (ehdr->e_phnum_ > MAX_DL_OBJ_PHDRS) ? MAX_DL_OBJ_PHDRS : ehdr->e_phnum_;
+    memcpy(entry->dl_phdrs_, phdrs, dl_cnt * sizeof(struct elf64_phdr));
+    entry->lib_tmpl_ = *lib_tmpl;
+    entry->lib_tmpl_.sym_count_ = elf__fetch_sym_count(0, entry->pages_, entry->num_pages_, 0, lib_tmpl->dt_hash_, lib_tmpl->dt_gnu_hash_);
+    elf__mk_dynsym_cache(0, entry->pages_, entry->num_pages_, 0, lib_tmpl->dt_symtab_, lib_tmpl->dt_syment_, lib_tmpl->dt_strtab_, lib_tmpl->dt_strsz_, lib_tmpl->dt_hash_, lib_tmpl->dt_gnu_hash_, entry->lib_tmpl_.sym_count_, &entry->sym_cache_);
+    if (lib_tmpl->dt_strtab_ && num_needed > 0)
+    {
+        for (int n = 0; n < num_needed && entry->num_needed_ < 32; n++)
+        {
+            u64 off = needed_offsets[n];
+            char *dst = entry->needed_names_[entry->num_needed_];
+            if (entry->sym_cache_.strtab_ && off < entry->sym_cache_.strsz_)
+            {
+                strncpy(dst, entry->sym_cache_.strtab_ + off, 255);
+                dst[255] = '\0';
+            }
+            else
+            {
+                u64 k = 0;
+                while (k < 255 && (!lib_tmpl->dt_strsz_ || off + k < lib_tmpl->dt_strsz_))
+                {
+                    char ch = 0;
+                    if (elf__read_cached_pages(entry->pages_, entry->num_pages_, lib_tmpl->dt_strtab_ + off + k, &ch, 1) != 0 ||
+                        ch == '\0')
+                        break;
+                    dst[k++] = ch;
+                }
+                dst[k] = '\0';
+            }
+            if (dst[0])
+                entry->num_needed_++;
+        }
+    }
+    if (lib_tmpl->dt_rela_ && lib_tmpl->dt_relasz_ > 0 &&
+        lib_tmpl->dt_relasz_ <= MAX_CACHED_LIB_RELA)
+    {
+        entry->rela_buf_ = (u8 *)malloc_kern(lib_tmpl->dt_relasz_);
+        if (entry->rela_buf_)
+        {
+            if (elf__read_cached_pages(entry->pages_, entry->num_pages_, lib_tmpl->dt_rela_, entry->rela_buf_, lib_tmpl->dt_relasz_) == 0)
+            {
+                entry->rela_sz_ = lib_tmpl->dt_relasz_;
+            }
+            else
+            {
+                mfree_kern(entry->rela_buf_);
+                entry->rela_buf_ = 0;
+            }
+        }
+    }
+    if (lib_tmpl->dt_jmprel_ && lib_tmpl->dt_pltrelsz_ > 0 &&
+        lib_tmpl->dt_pltrelsz_ <= MAX_CACHED_LIB_RELA)
+    {
+        entry->jmprel_buf_ = (u8 *)malloc_kern(lib_tmpl->dt_pltrelsz_);
+        if (entry->jmprel_buf_)
+        {
+            if (elf__read_cached_pages(entry->pages_, entry->num_pages_, lib_tmpl->dt_jmprel_, entry->jmprel_buf_, lib_tmpl->dt_pltrelsz_) == 0)
+            {
+                entry->jmprel_sz_ = lib_tmpl->dt_pltrelsz_;
+            }
+            else
+            {
+                mfree_kern(entry->jmprel_buf_);
+                entry->jmprel_buf_ = 0;
+            }
+        }
+    }
+    entry->is_valid_ = true;
+    return entry;
+}
+int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *entry, const char *lib_name, u64 lib_base, struct loaded_shared_lib *out_lib, char needed_queue[][256], int *queue_len, int queue_cap, struct elf_init_fini_info *out_initfini)
+{
+    for (int p = 0; p < entry->num_pages_; p++)
+    {
+        const struct cached_lib_page *cp = &entry->pages_[p];
+        u64 curr_vaddr = lib_base + cp->rel_vaddr_;
+        if (!(cp->flags_ & PAGE_WRITE) && cp->ro_phys_)
+        {
+            if (pmm__fetch_ref(cp->ro_phys_) < 60000U)
+            {
+                pmm__inc_ref(cp->ro_phys_);
+                if (!vmm__map_page(pml4, curr_vaddr, cp->ro_phys_, cp->flags_))
+                {
+                    pmm__mfree_page((void *)cp->ro_phys_);
+                    return -err_nomem;
+                }
+            }
+            else
+            {
+                u64 phys = (u64)pmm__malloc_page();
+                if (!phys)
+                    return -err_nomem;
+                memcpy((void *)phys, (const void *)cp->ro_phys_, 4096);
+                if (!vmm__map_page(pml4, curr_vaddr, phys, cp->flags_))
+                {
+                    pmm__mfree_page((void *)phys);
+                    return -err_nomem;
+                }
+            }
+        }
+        else
+        {
+            u64 phys = (u64)pmm__malloc_page();
+            if (!phys)
+                return -err_nomem;
+            if (cp->rw_template_)
+                memcpy((void *)phys, cp->rw_template_, 4096);
+            else
+                memset((void *)phys, 0, 4096);
+            if (!vmm__map_page(pml4, curr_vaddr, phys, cp->flags_))
+            {
+                pmm__mfree_page((void *)phys);
+                return -err_nomem;
+            }
+        }
+    }
+    *out_lib = entry->lib_tmpl_;
+    strncpy(out_lib->name_, lib_name, 255);
+    out_lib->name_[255] = '\0';
+    out_lib->base_vaddr_ = lib_base;
+    out_lib->end_vaddr_ = lib_base + entry->rel_end_vaddr_;
+    if (needed_queue && queue_len)
+    {
+        for (int n = 0; n < entry->num_needed_ && *queue_len < queue_cap; n++)
+        {
+            strncpy(needed_queue[*queue_len], entry->needed_names_[n], 255);
+            needed_queue[*queue_len][255] = '\0';
+            if (needed_queue[*queue_len][0])
+                (*queue_len)++;
+        }
+    }
+    if (out_initfini && out_initfini->num_dl_objs_ < MAX_DL_OBJS)
+    {
+        struct elf_dl_obj_info *dobj = &out_initfini->dl_objs_[out_initfini->num_dl_objs_++];
+        memset(dobj, 0, sizeof(*dobj));
+        strncpy(dobj->name_, lib_name, sizeof(dobj->name_) - 1);
+        dobj->base_vaddr_ = lib_base;
+        u16 cnt = (entry->ehdr_phnum_ > MAX_DL_OBJ_PHDRS) ? MAX_DL_OBJ_PHDRS : entry->ehdr_phnum_;
+        dobj->phnum_ = cnt;
+        memcpy(dobj->phdrs_, entry->dl_phdrs_, cnt * sizeof(struct elf64_phdr));
+    }
+    return 0;
+}
+struct shared_lib_cache_entry *elf__grp_shared_cache(const char *path, const struct stat *st)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&shared_lib_cache_lock__, &flags);
+    struct shared_lib_cache_entry *hit = 0;
+    for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+    {
+        struct shared_lib_cache_entry *e = shared_lib_cache__[i];
+        if (e && e->is_valid_ &&
+            e->ino_ == st->st_ino_ &&
+            e->size_ == st->size_ &&
+            e->mtime_ == st->mtime_ &&
+            strcmp(e->path_, path) == 0)
+        {
+            hit = e;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+    return hit;
+}
+struct shared_lib_cache_entry *elf__add_shared_cache(struct shared_lib_cache_entry *cand, const struct stat *st)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&shared_lib_cache_lock__, &flags);
+    for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+    {
+        struct shared_lib_cache_entry *e = shared_lib_cache__[i];
+        if (e && e->is_valid_ &&
+            e->ino_ == st->st_ino_ &&
+            e->size_ == st->size_ &&
+            e->mtime_ == st->mtime_ &&
+            strcmp(e->path_, cand->path_) == 0)
+        {
+            spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+            mfree_shared_cache_entry(cand);
+            return e;
+        }
+    }
+    for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+    {
+        if (!shared_lib_cache__[i])
+        {
+            shared_lib_cache__[i] = cand;
+            spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+            return cand;
+        }
+    }
+    spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+    return 0;
+}
+
+// end
