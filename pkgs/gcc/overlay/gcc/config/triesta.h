@@ -16,6 +16,7 @@
 #undef LINK_SPEC
 #define LINK_SPEC "-m elf_x86_64_triesta -z noexecstack" \
                   " %{shared:-shared}" \
+                  " %{rdynamic:-export-dynamic}" \
                   " %{!shared:%{!static:-dynamic-linker /System/Libraries/ld.so} %{static:-static}}"
 
 #undef DRIVER_SELF_SPECS
