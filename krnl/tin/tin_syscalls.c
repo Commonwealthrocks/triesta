@@ -1,25 +1,11 @@
 // tin_syscalls.c
 // last updated: 20/11/2026
-#include "tin/tin_handle.h"
+#include "tin/tin_obj.h"
 #include "core/task.h"
-#include "mm/heap.h"
 #include "posix/errno.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
-struct tin_event_obj
-{
-    struct tin_kobj base_;
-    u32 flags_;
-    u32 signaled_;
-};
-static void tin_event__destroy(struct tin_kobj *obj)
-{
-    if (obj)
-        mfree_kern(obj);
-}
-static const struct tin_kobj_ops tin_event_ops__ = {
-    .destroy_ = tin_event__destroy};
-static struct hnd_table *ensure_cur_hnd_table(void)
+struct hnd_table *tin_hnd__ensure_cur_table(void)
 {
     if (!cur_task || !cur_task->is_ring3_ || !cur_task->vm_)
         return 0;
@@ -38,7 +24,7 @@ u64 sys_tin__handle_close(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
-    struct hnd_table *tbl = ensure_cur_hnd_table();
+    struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
         return (u64)-err_badf;
     return (u64)hnd__close(tbl, (tin_handle)arg1);
@@ -50,7 +36,7 @@ u64 sys_tin__handle_dup(u64 arg1, u64 arg2, u64 arg3)
     tin_handle *user_out = (tin_handle *)arg3;
     if (!user_out)
         return (u64)-err_fault;
-    struct hnd_table *tbl = ensure_cur_hnd_table();
+    struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
         return (u64)-err_nomem;
     tin_handle dst = TIN_HANDLE_INVALID;
@@ -71,7 +57,7 @@ u64 sys_tin__handle_info(u64 arg1, u64 arg2, u64 arg3)
     void *user_out = (void *)arg2;
     if (!user_out)
         return (u64)-err_fault;
-    struct hnd_table *tbl = ensure_cur_hnd_table();
+    struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
         return (u64)-err_badf;
     usize user_sz = 0;
@@ -89,56 +75,6 @@ u64 sys_tin__handle_info(u64 arg1, u64 arg2, u64 arg3)
     desc.size_ = to_copy;
     if (uaccess__to_user(user_out, &desc, to_copy) != 0)
         return (u64)-err_fault;
-    return 0;
-}
-u64 sys_tin__event_create(u64 arg1, u64 arg2, u64 arg3)
-{
-    (void)arg3;
-    u32 flags = (u32)arg1;
-    tin_handle *user_out = (tin_handle *)arg2;
-    if (flags != 0)
-        return (u64)-err_inval;
-    if (!user_out)
-        return (u64)-err_fault;
-    struct hnd_table *tbl = ensure_cur_hnd_table();
-    if (!tbl)
-        return (u64)-err_nomem;
-    struct tin_event_obj *ev = (struct tin_event_obj *)malloc_kern(sizeof(*ev));
-    if (!ev)
-        return (u64)-err_nomem;
-    ev->base_.kind_ = _tin_kind_event;
-    ev->base_.refcount_ = 1;
-    ev->base_.ops_ = &tin_event_ops__;
-    ev->flags_ = flags;
-    ev->signaled_ = 0;
-    tin_handle h = TIN_HANDLE_INVALID;
-    tin_rights rights = TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER | TIN_RIGHT_WAIT | TIN_RIGHT_SIGNAL;
-    int rc = hnd__alloc(tbl, &ev->base_, rights, 0, &h);
-    tin_kobj__unref(&ev->base_);
-    if (rc != 0)
-        return (u64)rc;
-    if (uaccess__to_user(user_out, &h, sizeof(h)) != 0)
-    {
-        hnd__close(tbl, h);
-        return (u64)-err_fault;
-    }
-    return 0;
-}
-u64 sys_tin__event_signal(u64 arg1, u64 arg2, u64 arg3)
-{
-    (void)arg2;
-    (void)arg3;
-    tin_handle h = (tin_handle)arg1;
-    struct hnd_table *tbl = ensure_cur_hnd_table();
-    if (!tbl)
-        return (u64)-err_badf;
-    struct tin_kobj *obj = 0;
-    int rc = hnd__get(tbl, h, _tin_kind_event, TIN_RIGHT_SIGNAL, &obj, 0, 0);
-    if (rc != 0)
-        return (u64)rc;
-    struct tin_event_obj *ev = (struct tin_event_obj *)obj;
-    __atomic_store_n(&ev->signaled_, 1U, __ATOMIC_RELEASE);
-    tin_kobj__unref(obj);
     return 0;
 }
 
