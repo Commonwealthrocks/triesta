@@ -55,8 +55,9 @@ void chacha20_init(xchacha20_ctx *ctx, const u8 key[32], const u8 nonce[12])
     if (!ctx || !key || !nonce)
         return;
     mbedtls_chacha20_init(&ctx->ctx_);
-    mbedtls_chacha20_setkey(&ctx->ctx_, key);
-    mbedtls_chacha20_starts(&ctx->ctx_, nonce, 0);
+    if (mbedtls_chacha20_setkey(&ctx->ctx_, key) != 0 ||
+        mbedtls_chacha20_starts(&ctx->ctx_, nonce, 0) != 0)
+        mbedtls_chacha20_free(&ctx->ctx_);
 }
 void xchacha20_init(xchacha20_ctx *ctx, const u8 key[32], const u8 nonce[24])
 {
@@ -101,8 +102,16 @@ void chacha20_poly1305_encrypt(const u8 key[32], const u8 nonce[12], const u8 *a
 {
     mbedtls_chachapoly_context ctx;
     mbedtls_chachapoly_init(&ctx);
+    int rc = -1;
     if (mbedtls_chachapoly_setkey(&ctx, key) == 0)
-        mbedtls_chachapoly_encrypt_and_tag(&ctx, in_len, nonce, ad, ad_len, in, out, out_mac);
+        rc = mbedtls_chachapoly_encrypt_and_tag(&ctx, in_len, nonce, ad, ad_len, in, out, out_mac);
+    if (rc != 0)
+    {
+        if (out && in_len > 0)
+            explicit_bzero(out, in_len);
+        if (out_mac)
+            explicit_bzero(out_mac, 16);
+    }
     mbedtls_chachapoly_free(&ctx);
 }
 int chacha20_poly1305_decrypt(const u8 key[32], const u8 nonce[12], const u8 *ad, usize ad_len, const u8 *in, u8 *out, usize in_len, const u8 mac_in[16])
