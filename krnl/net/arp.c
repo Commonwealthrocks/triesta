@@ -1,12 +1,12 @@
 // arp.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include "arp.h"
 #include "net.h"
 #include "core/task.h"
 #include "posix/errno.h"
 #include "drivers/netdev.h"
 #include "dlib/string.h"
-#define ARP_CACHE_SIZE 16
+#define ARP_CACHE_SIZE 128
 struct arp_entry
 {
     u32 ip_;
