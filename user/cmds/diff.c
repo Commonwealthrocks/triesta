@@ -1,5 +1,5 @@
 // diff.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -177,8 +177,10 @@ static int diff_dirs(const char *d1, const char *d2)
         return 0;
     if (!cmd__walk_enter(&diff_guard__, d1, diff_guard__.depth_ == 0))
         return 0;
-    struct tin_dirent *e1 = (struct tin_dirent *)malloc(1024 * sizeof(*e1));
-    struct tin_dirent *e2 = (struct tin_dirent *)malloc(1024 * sizeof(*e2));
+    int c1 = 0;
+    struct tin_dirent *e1 = cmd__alloc_readdir("diff", d1, 1024, &c1, NULL);
+    int c2 = 0;
+    struct tin_dirent *e2 = e1 ? cmd__alloc_readdir("diff", d2, 1024, &c2, NULL) : NULL;
     if (!e1 || !e2)
     {
         free(e1);
@@ -186,8 +188,6 @@ static int diff_dirs(const char *d1, const char *d2)
         cmd__walk_leave(&diff_guard__);
         return 2;
     }
-    int c1 = triesta_readdir(d1, e1, 1024);
-    int c2 = triesta_readdir(d2, e2, 1024);
     int rc = 0;
     for (int i = 0; i < c1; i++)
     {
