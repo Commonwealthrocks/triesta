@@ -1,5 +1,5 @@
 // tin_ipc.c
-// last updated: 13/12/2026
+// last updated: 21/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "core/wait.h"
@@ -251,6 +251,8 @@ struct tin_chan_ep
     struct tin_chan_core *core_;
     int side_;
 };
+#define TIN_MAX_ACTIVE_CHANS 256
+static volatile i32 tin_chan_active__ = 0;
 static void free_chan_msg_contents(struct tin_chan_msg *m)
 {
     if (m->data_)
@@ -310,6 +312,7 @@ static void tin_chan__destroy(struct tin_kobj *obj)
                 free_chan_msg_contents(m);
             }
             mfree_kern(c);
+            __atomic_sub_fetch(&tin_chan_active__, 1, __ATOMIC_RELEASE);
         }
     }
     mfree_kern(ep);
@@ -342,6 +345,11 @@ u64 sys_tin__chan_create(u64 arg1, u64 arg2, u64 arg3)
     struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
         return (u64)-err_nomem;
+    if (__atomic_add_fetch(&tin_chan_active__, 1, __ATOMIC_ACQ_REL) > TIN_MAX_ACTIVE_CHANS)
+    {
+        __atomic_sub_fetch(&tin_chan_active__, 1, __ATOMIC_RELEASE);
+        return (u64)-err_mfile;
+    }
     struct tin_chan_core *core = (struct tin_chan_core *)malloc_kern(sizeof(*core));
     struct tin_chan_ep *ep0 = (struct tin_chan_ep *)malloc_kern(sizeof(*ep0));
     struct tin_chan_ep *ep1 = (struct tin_chan_ep *)malloc_kern(sizeof(*ep1));
@@ -353,6 +361,7 @@ u64 sys_tin__chan_create(u64 arg1, u64 arg2, u64 arg3)
             mfree_kern(ep0);
         if (core)
             mfree_kern(core);
+        __atomic_sub_fetch(&tin_chan_active__, 1, __ATOMIC_RELEASE);
         return (u64)-err_nomem;
     }
     memset(core, 0, sizeof(*core));
@@ -532,6 +541,11 @@ u64 sys_tin__chan_recv(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_inval;
     if (req.msg_cap_ > TIN_ABI_MAX_MSG || req.nh_cap_ > TIN_ABI_MAX_MSG_HND)
         return (u64)-err_inval;
+    if ((req.msg_cap_ > 0 && !is_user_ptr_valid(req.msg_, req.msg_cap_)) ||
+        (req.nh_cap_ > 0 && !is_user_ptr_valid(req.hs_, req.nh_cap_ * sizeof(tin_handle))) ||
+        (req.out_msg_len_ && !is_user_ptr_valid(req.out_msg_len_, sizeof(usize))) ||
+        (req.out_nh_ && !is_user_ptr_valid(req.out_nh_, sizeof(usize))))
+        return (u64)-err_fault;
     struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
         return (u64)-err_badf;
