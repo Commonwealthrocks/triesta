@@ -1,5 +1,5 @@
 // tree.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,7 +90,7 @@ static void walk_tree(const char *dir_path, int depth, const struct tree_opts *o
         printf("%s", is_last ? "\\-- " : "|-- ");
         if (opts->is_show_size_ && !entries[i].is_dir)
             printf("[%8u] ", entries[i].size);
-        char child_path[512];
+        char child_path[PATH_MAX];
         cmd__join_path(child_path, sizeof(child_path), dir_path, entries[i].name);
         const char *label = opts->is_full_path_ ? child_path : entries[i].name;
         const char *col = fetch_tree_color(entries[i].name, entries[i].is_dir, is_tty);
@@ -176,7 +176,7 @@ int main(int argc, char **argv)
         else if (argv[i][0] != '-')
             target_path = argv[i];
     }
-    char cwd_buf[256];
+    char cwd_buf[PATH_MAX];
     if (!target_path)
     {
         if (!cmd__fmt_cwd(cwd_buf, sizeof(cwd_buf)))
