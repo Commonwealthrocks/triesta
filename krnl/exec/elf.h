@@ -1,5 +1,5 @@
 // elf.h
-// last updated: 30/11/2026
+// last updated: 09/12/2026
 #pragma once
 #include "types.h"
 #define EI_NIDENT 16
@@ -147,6 +147,10 @@ int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int a
 int elf__load_exec_from_node_ex(struct vfs_node *exe_node, const char *label, int argc, char *const argv[], int envc, char *const envp[], u32 profile_mask, const struct elf_spawn_cred *cred, struct task **out_task);
 int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, char *const envp[], const char *flat_cmdline);
 void elf__exec_cache_inval_path(const char *path);
+void elf__exec_cache_inval_ino(u32 dev, u32 ino);
+void elf__exec_cache_inval_dev(u32 dev);
 void elf__dyn_cache_inval_path(const char *path);
+void elf__dyn_cache_inval_ino(u32 dev, u32 ino);
+void elf__dyn_cache_inval_dev(u32 dev);
 
 // end
