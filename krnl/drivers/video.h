@@ -1,5 +1,5 @@
 // video.h
-// last updated: 07/12/2026
+// last updated: 14/12/2026
 #pragma once
 #include "types.h"
 #define FB_ADDR (*(volatile u32 *)0x0900)
@@ -27,6 +27,7 @@ void video__draw_cell_mono(int x, int y, int cell_w, int cell_h, int gx, int gy,
 void video__set_clip(int x, int y, int w, int h);
 void video__reset_clip(void);
 void fill_rect(int x, int y, int w, int h, u32 color);
+void video__init_pat_cpu(void);
 void video__init(void);
 bool is_video_active(void);
 void video__flush(void);
