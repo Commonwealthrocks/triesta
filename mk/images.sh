@@ -133,8 +133,90 @@ mk_ext2() {
               "$stg/System/Server/ssh/ssh_host_ed25519_key" "$stg/System/Server/ssh/ssh_host_ecdsa_key"
     chmod 644 "$stg/System/Server/ssh/sshd_config" "$stg/System/Server/ssh/ssh_config" "$stg/System/Server/ssh/"*.pub
     chmod 700 "$stg/System/Server/ssh-empty" "$stg/Users/Common" "$stg/Users/Guest"
+    stamp_posix_ini "$stg"
+    chmod 644 "$stg/System/Configuration/posix.ini"
+    chown 0:0 "$stg/System/Configuration/posix.ini"
     rm -f rootfs.ext2
     /usr/sbin/mke2fs -F -t ext2 -b 4096 -d "$stg" rootfs.ext2 512M
+}
+stamp_posix_ini() {
+    stg_root="$1"
+    ini_file="$stg_root/System/Configuration/posix.ini"
+    [ -f "$ini_file" ] || return 0
+    python3 - "$stg_root" "$ini_file" <<'PYEOF'
+import hashlib, os, sys
+stg, ini_path = sys.argv[1], sys.argv[2]
+def resolve_case(root, vpath):
+    cur = root
+    for part in [p for p in vpath.strip('/').split('/') if p]:
+        exact = os.path.join(cur, part)
+        if os.path.exists(exact):
+            cur = exact
+            continue
+        if not os.path.isdir(cur):
+            return None
+        hit = None
+        for entry in os.listdir(cur):
+            if entry.lower() == part.lower():
+                hit = os.path.join(cur, entry)
+                break
+        if not hit:
+            return None
+        cur = hit
+    return cur
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+def is_elf(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(4) == b'\x7fELF'
+    except OSError:
+        return False
+lines = open(ini_path, 'r', encoding='utf-8').read().splitlines()
+out = []
+sec = ''
+seen = set()
+for raw in lines:
+    s = raw.strip()
+    if s.startswith('[') and s.endswith(']'):
+        sec = s[1:-1].strip().lower()
+        out.append(raw)
+        continue
+    if sec != 'omission_zone' or not s or s[0] in ';#' or '=' not in s:
+        out.append(raw)
+        continue
+    left, right = s.split('=', 1)
+    pat = left.strip()
+    pledges = right.split('|', 1)[0].strip()
+    resolved = resolve_case(stg, pat)
+    if not resolved:
+        continue
+    if pat.endswith('/') and os.path.isdir(resolved):
+        for dirpath, dirnames, filenames in os.walk(resolved):
+            dirnames.sort()
+            filenames.sort()
+            for fn in filenames:
+                fp = os.path.join(dirpath, fn)
+                if os.path.isfile(fp) and not os.path.islink(fp) and is_elf(fp):
+                    rel = '/' + os.path.relpath(fp, stg).replace(os.sep, '/')
+                    if rel.lower() not in seen:
+                        seen.add(rel.lower())
+                        out.append(f'{rel}={pledges}|sha256:{sha256_file(fp)}')
+    elif os.path.isfile(resolved):
+        rel = '/' + os.path.relpath(resolved, stg).replace(os.sep, '/')
+        if rel.lower() not in seen:
+            seen.add(rel.lower())
+            out.append(f'{rel}={pledges}|sha256:{sha256_file(resolved)}')
+with open(ini_path, 'w', encoding='utf-8', newline='\n') as f:
+    f.write('\n'.join(out) + '\n')
+PYEOF
 }
 mk_fat32() {
     rm -f fat32.img
