@@ -1,5 +1,5 @@
 // mman.h
-// last updated: 13/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <stddef.h>
 #include <sys/syscall.h>
@@ -19,6 +19,9 @@
 #define MADV_SEQUENTIAL 2
 #define MADV_WILLNEED 3
 #define MADV_DONTNEED 4
+#define MADV_FREE 8
+#define MREMAP_MAYMOVE 1
+#define MREMAP_FIXED 2
 #define MCL_CURRENT 1
 #define MCL_FUTURE 2
 #define MS_ASYNC 1
@@ -31,6 +34,7 @@ extern "C"
     void *mmap(void *addr, unsigned long long length, int prot, int flags, int fd, long long offset);
     int munmap(void *addr, unsigned long long length);
     int mprotect(void *addr, unsigned long long length, int prot);
+    void *mremap(void *old_address, size_t old_size, size_t new_size, int flags, ...);
     int madvise(void *addr, size_t length, int advice);
     int mlock(const void *addr, size_t len);
     int munlock(const void *addr, size_t len);
