@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -74,7 +74,7 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
         }
         else
         {
-            uctx.r11_ = frame[14];
+            uctx.r11_ = task->is_sigret_iretq_ ? task->sigret_r11_ : frame[14];
             uctx.r10_ = frame[4];
             uctx.r9_ = frame[5];
             uctx.r8_ = frame[6];
@@ -82,7 +82,7 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
             uctx.rdi_ = frame[8];
             uctx.rsi_ = frame[9];
             uctx.rdx_ = frame[10];
-            uctx.rcx_ = frame[13];
+            uctx.rcx_ = task->is_sigret_iretq_ ? task->sigret_rcx_ : frame[13];
             uctx.rbx_ = frame[11];
             uctx.rax_ = frame[12];
         }
@@ -95,6 +95,7 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
         if (uaccess__to_user((void *)frame_top, &uctx, sizeof(uctx)) != 0 ||
             uaccess__to_user((void *)new_sp, &ret_addr, sizeof(u64)) != 0)
             return 0;
+        task->is_sigret_iretq_ = false;
         task->blocked_signals_ |=
             (task->sig_action_masks_[sig] | (1U << sig)) &
             ~((1U << 9) | (1U << 19));
@@ -277,8 +278,56 @@ u64 sys_sigreturn_handler(u64 arg1, u64 arg2, u64 arg3)
     frame[13] = uctx.rip_;
     frame[14] = (uctx.rflags_ & ~0x3F7100ULL) | 0x202ULL;
     frame[15] = uctx.rsp_;
+    cur_task->sigret_rcx_ = uctx.rcx_;
+    cur_task->sigret_r11_ = uctx.r11_;
+    cur_task->is_sigret_iretq_ = true;
     cur_task->blocked_signals_ = uctx.saved_blocked_ & ~((1U << 9) | (1U << 19));
     return uctx.rax_;
+}
+int syscall__take_sigret(u64 *frame)
+{
+    if (!cur_task || !cur_task->is_sigret_iretq_ || !frame)
+        return 0;
+    u64 r15 = frame[0];
+    u64 r14 = frame[1];
+    u64 r13 = frame[2];
+    u64 r12 = frame[3];
+    u64 r10 = frame[4];
+    u64 r9 = frame[5];
+    u64 r8 = frame[6];
+    u64 rbp = frame[7];
+    u64 rdi = frame[8];
+    u64 rsi = frame[9];
+    u64 rdx = frame[10];
+    u64 rbx = frame[11];
+    u64 rax = frame[12];
+    u64 rip = frame[13];
+    u64 rflags = frame[14];
+    u64 rsp = frame[15];
+    u64 rcx = cur_task->sigret_rcx_;
+    u64 r11 = cur_task->sigret_r11_;
+    cur_task->is_sigret_iretq_ = false;
+    frame[-4] = r15;
+    frame[-3] = r14;
+    frame[-2] = r13;
+    frame[-1] = r12;
+    frame[0] = r11;
+    frame[1] = r10;
+    frame[2] = r9;
+    frame[3] = r8;
+    frame[4] = rbp;
+    frame[5] = rdi;
+    frame[6] = rsi;
+    frame[7] = rdx;
+    frame[8] = rcx;
+    frame[9] = rbx;
+    frame[10] = rax;
+    frame[11] = rip;
+    frame[12] = 0x2BULL;
+    frame[13] = rflags;
+    frame[14] = rsp;
+    frame[15] = 0x23ULL;
+    return 1;
 }
 void syscall__check_sigs(u64 *rbp)
 {
