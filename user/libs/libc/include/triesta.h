@@ -1,5 +1,5 @@
 // triesta.h
-// last updated: 29/11/2026
+// last updated: 26/12/2026
 #pragma once
 #include <fcntl.h>
 #include <poll.h>
@@ -28,6 +28,7 @@ extern "C"
             return exec2(path, args);
         return exec(path);
     }
+    int getargs(char *buf, int size);
     static inline int tin_getargs(char *buf, int size)
     {
         return getargs(buf, size);
