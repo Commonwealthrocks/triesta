@@ -1,5 +1,5 @@
 // printf.c
-// last updated: 04/12/2026
+// last updated: 12/12/2026
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,7 +120,7 @@ int main(int argc, char **argv)
     else if (idx < argc && is_help_flag(argv[idx]))
     {
         static const char *const usage[] = {"printf <format> [arguments...]"};
-        static const struct cmd_opt_doc opts[] = {{"-h, --help, /?", "display this help and exit"}};
+        static const struct cmd_opt_doc opts[] = {{"-h, --help", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"printf", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
         return 0;
