@@ -1,0 +1,34 @@
+// video.h
+// last updated: 17/11/2026
+#pragma once
+#include "types.h"
+#define FB_ADDR (*(volatile u32 *)0x0900)
+#define FB_PITCH (*(volatile u16 *)0x0904)
+#define FB_BPP (*(volatile u8 *)0x0906)
+#define FB_WIDTH (*(volatile u16 *)0x0908)
+#define FB_HEIGHT (*(volatile u16 *)0x090A)
+static inline int video__fetch_w(void)
+{
+    u16 w = FB_WIDTH;
+    return w > 0 ? (int)w : 1024;
+}
+static inline int video__fetch_h(void)
+{
+    u16 h = FB_HEIGHT;
+    return h > 0 ? (int)h : 768;
+}
+#define SCREEN_W (video__fetch_w())
+#define SCREEN_H (video__fetch_h())
+void put_pixel(int x, int y, u32 color);
+void put_pixel_no_dirty(int x, int y, u32 color);
+void video__mark_dirty(int x, int y, int w, int h);
+void video__draw_glyph(int x, int y, int w, int h, const u8 *bmp, u32 color);
+void video__set_clip(int x, int y, int w, int h);
+void video__reset_clip(void);
+void fill_rect(int x, int y, int w, int h, u32 color);
+void video__init(void);
+void video__flush(void);
+u8 *video__fetch_backbuf(void);
+void video__scroll_up(int lines, u32 bg_color);
+
+// end
