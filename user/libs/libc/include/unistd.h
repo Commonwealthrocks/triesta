@@ -1,5 +1,5 @@
 // unistd.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #define _POSIX_VERSION 200809L
 #define _POSIX_THREADS 200809L
@@ -71,6 +71,8 @@ extern "C"
     void *sbrk(long long increment);
     int unlink(const char *path);
     int unlinkat(int dirfd, const char *pathname, int flags);
+    int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags);
+    int symlinkat(const char *target, int newdirfd, const char *linkpath);
     int rename(const char *old_path, const char *new_path);
     int execve(const char *path, char *const argv[], char *const envp[]);
     int execv(const char *path, char *const argv[]);
