@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -223,6 +223,10 @@ bool is_ioctl_pledge_ok(struct task *task, u64 req)
     case TCFLSH:
     case TIOCGWINSZ:
     case TIOCGPGRP:
+    case TIOCGPTN:
+    case TIOCSPTLCK:
+    case FBIOGET_VSCREENINFO:
+    case FBIOGET_FSCREENINFO:
     case FIONREAD:
     case FIONBIO:
         if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_UNIX))
