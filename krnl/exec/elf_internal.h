@@ -1,5 +1,5 @@
 // elf_internal.h
-// last updated: 09/12/2026
+// last updated: 13/12/2026
 #pragma once
 #include "exec/elf.h"
 #include "exec/elf_dynamic.h"
@@ -116,13 +116,13 @@ u64 elf__fetch_sym_count(u64 *pml4, const struct cached_lib_page *pages, int num
 void mfree_dynsym_cache(struct dyn_sym_cache *cache);
 void elf__mk_dynsym_cache(u64 *pml4, const struct cached_lib_page *pages, int num_pages, u64 base_vaddr, u64 dt_symtab, u64 dt_syment, u64 dt_strtab, u64 dt_strsz, u64 dt_hash, u64 dt_gnu_hash, u64 sym_count, struct dyn_sym_cache *out_cache);
 u64 elf__grp_sym_across_libs(u64 *pml4, const char *name, const struct loaded_shared_lib *libs, const struct dyn_sym_cache *const *lib_caches, int num_libs);
-int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz, u64 ent_sz, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const u8 *cached_rela, u64 cached_rela_sz, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, const char *ctx_tag);
+int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 obj_end, u64 exec_tls_sz, u64 rela_vaddr, u64 total_sz, u64 ent_sz, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const u8 *cached_rela, u64 cached_rela_sz, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, const char *ctx_tag);
 int elf__reloc_shared_lib(u64 *pml4, const struct loaded_shared_lib *lib, const struct dyn_sym_cache *obj_cache, const struct shared_lib_cache_entry *cached_entry, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs);
 void elf__fetch_obj_init(u64 *pml4, u64 base, u64 dt_init, u64 dt_init_array, u64 dt_init_arraysz, struct elf_init_fini_info *out);
 void elf__fetch_obj_fini(u64 *pml4, u64 base, u64 dt_fini, u64 dt_fini_array, u64 dt_fini_arraysz, struct elf_init_fini_info *out);
 void elf__parse_dyn_entries(const struct elf64_dyn *dyns, int num_dyn, struct loaded_shared_lib *out_lib, u64 *out_needed_offsets, int *out_num_needed, bool *out_has_textrel);
 void mfree_shared_cache_entry(struct shared_lib_cache_entry *entry);
-struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_path, const struct stat *st, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, const struct loaded_shared_lib *lib_tmpl, const u64 *needed_offsets, int num_needed);
+struct shared_lib_cache_entry *mk_shared_cache_entry(struct vfs_node *node, const char *found_path, const struct stat *st, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, const struct loaded_shared_lib *lib_tmpl, const u64 *needed_offsets, int num_needed);
 int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *entry, const char *lib_name, int slot_idx, u64 lib_base, struct loaded_shared_lib *out_lib, struct needed_req *needed_queue, int *queue_len, int queue_cap, struct elf_init_fini_info *out_initfini);
 struct shared_lib_cache_entry *elf__grp_shared_cache(const char *path, const struct stat *st);
 struct shared_lib_cache_entry *elf__add_shared_cache(struct shared_lib_cache_entry *cand, const struct stat *st);
