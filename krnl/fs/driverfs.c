@@ -5,7 +5,7 @@
 #include "crypto/random.h"
 #include "dlib/string.h"
 #include "drivers/blkdev.h"
-#include "drivers/e1000.h"
+#include "drivers/netdev.h"
 #include "drivers/sound.h"
 #include "drivers/video.h"
 #include "ext2.h"
@@ -258,14 +258,19 @@ static char *drv__gen_net(u32 *out_len)
 {
     struct drv_buf db = {0, 0, 0};
     u8 mac[6] = {0};
-    drv__append(&db, "driver: intel 82540em (e1000)\n");
-    if (!e1000__fetch_mac(mac))
+    const struct net_dev *nd = netdev__fetch_active();
+    drv__append(&db, "driver: ");
+    drv__append(&db, (nd && nd->desc_[0]) ? nd->desc_ : "none");
+    drv__append(&db, "\n");
+    if (!nd || !netdev__fetch_mac(mac))
     {
         drv__append(&db, "link:   down\n");
         *out_len = db.len_;
         return db.data_;
     }
-    drv__append(&db, "mac:    ");
+    drv__append(&db, "iface:  ");
+    drv__append(&db, nd->name_);
+    drv__append(&db, "\nmac:    ");
     for (int i = 0; i < 6; i++)
     {
         drv__append_u64(&db, mac[i], 16, 2, false);
@@ -280,7 +285,7 @@ static char *drv__gen_net(u32 *out_len)
     drv__append_ip(&db, net__fetch_gw());
     drv__append(&db, "\ndns:    ");
     drv__append_ip(&db, net__fetch_dns());
-    drv__append(&db, "\nlink:   up\n");
+    drv__append(&db, netdev__is_link_up() ? "\nlink:   up\n" : "\nlink:   down\n");
     *out_len = db.len_;
     return db.data_;
 }
