@@ -1,5 +1,5 @@
 // tcp_core.c
-// last updated: 15/12/2026
+// last updated: 17/12/2026
 #include "tcp_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -184,6 +184,8 @@ void tcp__poll_sock__(struct tcp_socket *sock)
         {
             sock->so_error_ = err_timedout;
             sock->state_ = _tcp_closed;
+            if (sock->is_orphaned_)
+                sock->is_in_use_ = false;
             return;
         }
         sock->seq_num_ -= (u32)unacked;
@@ -196,33 +198,41 @@ void tcp__poll_sock__(struct tcp_socket *sock)
                     TCP_TX_BUF_SIZE;
     if (available > 0 && unacked < sock->remote_window_)
     {
-        int to_send = available;
-        int window_space = sock->remote_window_ - unacked;
-        if (to_send > window_space)
-            to_send = window_space;
-        if (to_send > 1460)
-            to_send = 1460;
-        if (to_send <= 0)
-            return;
-        u8 *chunk = (u8 *)malloc_kern((usize)to_send);
-        if (!chunk)
-            return;
-        int cur = sock->tx_nxt_;
-        for (int i = 0; i < to_send; i++)
+        u8 *chunk = (u8 *)malloc_kern(1460);
+        if (chunk)
         {
-            chunk[i] = sock->tx_buf_[cur];
-            cur = (cur + 1) % TCP_TX_BUF_SIZE;
+            int burst = 0;
+            while (available > 0 && unacked < sock->remote_window_ && burst < 8)
+            {
+                int to_send = available;
+                int window_space = sock->remote_window_ - unacked;
+                if (to_send > window_space)
+                    to_send = window_space;
+                if (to_send > 1460)
+                    to_send = 1460;
+                if (to_send <= 0)
+                    break;
+                int cur = sock->tx_nxt_;
+                for (int i = 0; i < to_send; i++)
+                {
+                    chunk[i] = sock->tx_buf_[cur];
+                    cur = (cur + 1) % TCP_TX_BUF_SIZE;
+                }
+                if (!tcp__send_seg(sock, TCP_PSH | TCP_ACK, chunk, (u16)to_send))
+                    break;
+                sock->tx_nxt_ = cur;
+                sock->last_tx_time_ = timer_ticks__;
+                unacked += to_send;
+                available -= to_send;
+                burst++;
+            }
+            mfree_kern(chunk);
         }
-        if (tcp__send_seg(sock, TCP_PSH | TCP_ACK, chunk, (u16)to_send))
-        {
-            sock->tx_nxt_ = cur;
-            sock->last_tx_time_ = timer_ticks__;
-        }
-        mfree_kern(chunk);
     }
     if (sock->has_fin_pending_ && sock->tx_head_ == sock->tx_tail_)
     {
         sock->has_fin_pending_ = false;
+        sock->last_tx_time_ = timer_ticks__;
         if (sock->state_ == _tcp_established)
         {
             sock->state_ = _tcp_fin_wait_1;
@@ -233,6 +243,24 @@ void tcp__poll_sock__(struct tcp_socket *sock)
             sock->state_ = _tcp_last_ack;
             tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
         }
+    }
+    else if (!sock->has_fin_pending_ && unacked == 0 &&
+             sock->state_ == _tcp_fin_wait_1 &&
+             (timer_ticks__ - sock->last_tx_time_) > 200)
+    {
+        sock->retransmits_++;
+        if (sock->retransmits_ >= 10)
+        {
+            sock->so_error_ = err_timedout;
+            sock->state_ = _tcp_closed;
+            if (sock->is_orphaned_)
+                sock->is_in_use_ = false;
+            return;
+        }
+        sock->seq_num_--;
+        if (!tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0))
+            sock->seq_num_++;
+        sock->last_tx_time_ = timer_ticks__;
     }
 }
 void tcp__poll_all(void)
@@ -248,10 +276,27 @@ void tcp__poll_all(void)
     {
         if (!tcp_sockets__[i].is_in_use_)
             continue;
-        if (tcp_sockets__[i].state_ == _tcp_established ||
-            tcp_sockets__[i].state_ == _tcp_close_wait ||
-            tcp_sockets__[i].state_ == _tcp_fin_wait_1)
+        if (tcp_sockets__[i].state_ == _tcp_established || tcp_sockets__[i].state_ == _tcp_close_wait || tcp_sockets__[i].state_ == _tcp_fin_wait_1)
             tcp__poll_sock__(&tcp_sockets__[i]);
+        else if (tcp_sockets__[i].state_ == _tcp_last_ack)
+        {
+            if ((timer_ticks__ - tcp_sockets__[i].last_tx_time_) > 200)
+            {
+                tcp_sockets__[i].retransmits_++;
+                if (tcp_sockets__[i].retransmits_ >= 10)
+                {
+                    tcp_sockets__[i].so_error_ = err_timedout;
+                    tcp_sockets__[i].state_ = _tcp_closed;
+                    if (tcp_sockets__[i].is_orphaned_)
+                        tcp_sockets__[i].is_in_use_ = false;
+                    continue;
+                }
+                tcp_sockets__[i].seq_num_--;
+                if (!tcp__send_seg(&tcp_sockets__[i], TCP_FIN | TCP_ACK, 0, 0))
+                    tcp_sockets__[i].seq_num_++;
+                tcp_sockets__[i].last_tx_time_ = timer_ticks__;
+            }
+        }
         else if (tcp_sockets__[i].state_ == _tcp_syn_sent)
         {
             if ((timer_ticks__ - tcp_sockets__[i].last_tx_time_) > 125)
@@ -288,15 +333,21 @@ void tcp__poll_all(void)
         }
         else if (tcp_sockets__[i].state_ == _tcp_time_wait)
         {
-            if ((timer_ticks__ - tcp_sockets__[i].last_tx_time_) > 500)
+            u64 tw_lim = tcp_sockets__[i].is_orphaned_ ? 100ULL : 500ULL;
+            if ((timer_ticks__ - tcp_sockets__[i].last_tx_time_) > tw_lim)
             {
                 tcp_sockets__[i].state_ = _tcp_closed;
-                if (tcp_sockets__[i].parent_listener_ >= 0 && !tcp_sockets__[i].is_accepted_)
+                if ((tcp_sockets__[i].parent_listener_ >= 0 && !tcp_sockets__[i].is_accepted_) ||
+                    tcp_sockets__[i].is_orphaned_)
                 {
                     tcp_sockets__[i].is_in_use_ = false;
                     tcp_sockets__[i].parent_listener_ = -1;
                 }
             }
+        }
+        else if (tcp_sockets__[i].state_ == _tcp_closed && tcp_sockets__[i].is_orphaned_)
+        {
+            tcp_sockets__[i].is_in_use_ = false;
         }
     }
     net__unlock(flags);
