@@ -1,9 +1,10 @@
 // poll.c
-// last updated: 13/12/2026
+// last updated: 23/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "core/task.h"
+#include "core/wait.h"
 #include "fs/vfs.h"
 #include "fs/devfs.h"
 #include "fs/pipe.h"
@@ -24,6 +25,22 @@ struct pollfd
 #define POLLHUP 0x0010
 #define POLLNVAL 0x0020
 extern volatile u64 timer_ticks__;
+static struct wait_queue poll_wq__ = {SMP_SPINLOCK_INIT, 0};
+static volatile u64 poll_gen__ = 0;
+void poll__notify(void)
+{
+    __atomic_add_fetch(&poll_gen__, 1ULL, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&poll_wq__.head_, __ATOMIC_ACQUIRE))
+        wq__wake_all(&poll_wq__);
+}
+u64 poll__fetch_gen(void)
+{
+    return __atomic_load_n(&poll_gen__, __ATOMIC_ACQUIRE);
+}
+void poll__wait_gen(u64 seen_gen, bool has_timeout, u64 wake_tick)
+{
+    wq__sleep_seq(&poll_wq__, &poll_gen__, seen_gen, has_timeout, wake_tick);
+}
 u32 poll__eval_node(struct vfs_node *node, int fd, u32 req_events)
 {
     if (node && node->poll_)
@@ -76,7 +93,7 @@ u32 poll__eval_node(struct vfs_node *node, int fd, u32 req_events)
     }
     return rev;
 }
-static int check_poll_fds(struct pollfd *fds, u64 nfds)
+static int check_poll_fds(struct pollfd *fds, u64 nfds, u64 *out_next_tick)
 {
     int ready_count = 0;
     for (u64 i = 0; i < nfds; i++)
@@ -99,6 +116,12 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
             continue;
         }
         fds[i].revents_ = (i16)poll__eval_node(node, fd, (u32)(u16)fds[i].events_);
+        if (node && out_next_tick)
+        {
+            u64 t_tick = timerfd__next_wake_tick(node);
+            if (t_tick != 0 && (*out_next_tick == 0 || t_tick < *out_next_tick))
+                *out_next_tick = t_tick;
+        }
         if (node)
             vfs__rel_node(node);
         if (fds[i].revents_)
@@ -122,7 +145,9 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
         if (!user_fds || uaccess__from_user(kfds, user_fds, sizeof(struct pollfd) * nfds) != 0)
             return (u64)-err_fault;
     }
-    int ready = check_poll_fds(kfds, nfds);
+    u64 seen_gen = poll__fetch_gen();
+    u64 next_timer = 0;
+    int ready = check_poll_fds(kfds, nfds, &next_timer);
     if (ready > 0 || timeout_ms == 0)
     {
         if (nfds > 0 && uaccess__to_user(user_fds, kfds, sizeof(struct pollfd) * nfds) != 0)
@@ -131,12 +156,19 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     u64 start_tick = timer_ticks__;
     u64 wait_ticks = (timeout_ms > 0) ? (((u64)(u32)timeout_ms + 3ULL) / 4ULL) : 0ULL;
-    while (timeout_ms < 0 || (timer_ticks__ - start_tick) < wait_ticks)
+    u64 deadline = (timeout_ms > 0) ? (start_tick + wait_ticks) : 0ULL;
+    while (timeout_ms < 0 || timer_ticks__ < deadline)
     {
         if (task__pending_unblocked(cur_task))
             return (u64)-err_intr;
-        task__yield();
-        ready = check_poll_fds(kfds, nfds);
+        bool has_to = (timeout_ms > 0) || (next_timer != 0);
+        u64 wake_t = deadline;
+        if (next_timer != 0 && (wake_t == 0 || next_timer < wake_t))
+            wake_t = next_timer;
+        poll__wait_gen(seen_gen, has_to, wake_t);
+        seen_gen = poll__fetch_gen();
+        next_timer = 0;
+        ready = check_poll_fds(kfds, nfds, &next_timer);
         if (ready > 0)
         {
             if (nfds > 0 && uaccess__to_user(user_fds, kfds, sizeof(struct pollfd) * nfds) != 0)
