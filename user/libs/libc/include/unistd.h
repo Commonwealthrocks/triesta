@@ -1,7 +1,11 @@
 // unistd.h
-// last updated: 30/11/2026
+// last updated: 12/12/2026
 #pragma once
 #define _POSIX_VERSION 200809L
+#define _POSIX_THREADS 200809L
+#define _POSIX_TIMERS 200809L
+#define _POSIX_MONOTONIC_CLOCK 200809L
+#define _POSIX_THREAD_SAFE_FUNCTIONS 200809L
 #include <stdint.h>
 #include <sys/types.h>
 #include <sys/stat.h>
