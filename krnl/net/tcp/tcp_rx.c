@@ -1,5 +1,5 @@
 // tcp_rx.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "tcp_internal.h"
 #include "drivers/terminal.h"
 #include "dlib/string.h"
@@ -27,7 +27,12 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
     struct tcp_socket *sock = 0;
     for (int i = 0; i < MAX_TCP_SOCKETS; i++)
     {
-        if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].local_port_ == dest_port && tcp_sockets__[i].remote_ip_ == ip->src_ip_ && tcp_sockets__[i].remote_port_ == src_port)
+        if (tcp_sockets__[i].is_in_use_ &&
+            tcp_sockets__[i].state_ != _tcp_listen &&
+            tcp_sockets__[i].state_ != _tcp_closed &&
+            tcp_sockets__[i].local_port_ == dest_port &&
+            tcp_sockets__[i].remote_ip_ == ip->src_ip_ &&
+            tcp_sockets__[i].remote_port_ == src_port)
         {
             sock = &tcp_sockets__[i];
             break;
@@ -98,17 +103,31 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
     }
     if (tcp->flags_ & TCP_RST)
     {
+        bool rst_valid = false;
+        if (sock->state_ == _tcp_syn_sent)
+            rst_valid = ((tcp->flags_ & TCP_ACK) != 0 && ack == sock->seq_num_);
+        else
+            rst_valid = (seq == sock->ack_num_) ||
+                        ((u32)(seq - sock->ack_num_) <= 65536U);
+        if (!rst_valid)
+        {
+            net__unlock(flags);
+            return;
+        }
         sock->so_error_ = (sock->state_ == _tcp_syn_sent)
-            ? err_connrefused
-            : err_connreset;
+                              ? err_connrefused
+                              : err_connreset;
         sock->has_reset_rx_ = true;
         sock->state_ = _tcp_closed;
         net__unlock(flags);
         return;
     }
-    sock->remote_window_ = win;
-    if (tcp->flags_ & TCP_ACK)
+    if ((tcp->flags_ & TCP_ACK) &&
+        (sock->state_ == _tcp_established || sock->state_ == _tcp_fin_wait_1 ||
+         sock->state_ == _tcp_fin_wait_2 || sock->state_ == _tcp_close_wait ||
+         sock->state_ == _tcp_last_ack))
     {
+        sock->remote_window_ = win;
         int unacked = (sock->tx_nxt_ - sock->tx_head_ + TCP_TX_BUF_SIZE) %
                       TCP_TX_BUF_SIZE;
         if (unacked > 0)
@@ -124,79 +143,89 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
     }
     switch (sock->state_)
     {
-        case _tcp_syn_received:
-            if (tcp->flags_ & TCP_ACK)
-                sock->state_ = _tcp_established;
-            if (data_len == 0)
-                break;
-            // fall through when ack carries initial payload
-        case _tcp_syn_sent:
-            if ((tcp->flags_ & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK))
+    case _tcp_syn_received:
+        if ((tcp->flags_ & TCP_ACK) && ack == sock->seq_num_)
+        {
+            sock->remote_window_ = win;
+            sock->state_ = _tcp_established;
+            if (data_len > 0 || (tcp->flags_ & TCP_FIN))
+                goto rx_established;
+        }
+        break;
+    case _tcp_syn_sent:
+        if ((tcp->flags_ & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
+            ack == sock->seq_num_)
+        {
+            sock->remote_window_ = win;
+            sock->ack_num_ = seq + 1;
+            sock->state_ = _tcp_established;
+            tcp__send_seg(sock, TCP_ACK, 0, 0);
+        }
+        break;
+    case _tcp_established:
+    rx_established:
+        if (data_len > 0)
+        {
+            if (seq == sock->ack_num_)
             {
-                sock->ack_num_ = seq + 1;
-                sock->state_ = _tcp_established;
-                tcp__send_seg(sock, TCP_ACK, 0, 0);
-            }
-            break;
-        case _tcp_established:
-            if (data_len > 0)
-            {
-                if (seq == sock->ack_num_)
+                int accepted = 0;
+                int dropped = 0;
+                for (int i = 0; i < data_len; i++)
                 {
-                    int dropped = 0;
-                    for (int i = 0; i < data_len; i++)
+                    int next_tail = (sock->rx_tail_ + 1) % TCP_RX_BUF_SIZE;
+                    if (next_tail != sock->rx_head_)
                     {
-                        int next_tail = (sock->rx_tail_ + 1) % TCP_RX_BUF_SIZE;
-                        if (next_tail != sock->rx_head_)
-                        {
-                            sock->rx_buf_[sock->rx_tail_] = data[i];
-                            sock->rx_tail_ = next_tail;
-                        }
-                        else
-                            dropped++;
+                        sock->rx_buf_[sock->rx_tail_] = data[i];
+                        sock->rx_tail_ = next_tail;
+                        accepted++;
                     }
-                    if (dropped > 0)
-                        term__print("tcp buffer overflow dropped bytes\n");
-                    sock->ack_num_ += data_len;
-                    tcp__send_seg(sock, TCP_ACK, 0, 0);
+                    else
+                    {
+                        dropped++;
+                    }
                 }
-                else
-                {
-                    term__print("tcp out of order: seq != ack_num\n");
-                    tcp__send_seg(sock, TCP_ACK, 0, 0);
-                }
-            }
-            if (tcp->flags_ & TCP_FIN)
-            {
-                sock->ack_num_ = seq + 1;
-                sock->state_ = _tcp_close_wait;
+                if (dropped > 0)
+                    term__print("tcp buffer overflow dropped bytes\n");
+                sock->ack_num_ += (u32)accepted;
                 tcp__send_seg(sock, TCP_ACK, 0, 0);
             }
-            break;
-        case _tcp_fin_wait_1:
-            if (tcp->flags_ & TCP_ACK)
-                sock->state_ = _tcp_fin_wait_2;
-            if (tcp->flags_ & TCP_FIN)
+            else
             {
-                sock->ack_num_ = seq + 1;
+                term__print("tcp out of order: seq != ack_num\n");
                 tcp__send_seg(sock, TCP_ACK, 0, 0);
-                sock->state_ = _tcp_time_wait;
             }
-            break;
-        case _tcp_fin_wait_2:
-            if (tcp->flags_ & TCP_FIN)
-            {
-                sock->ack_num_ = seq + 1;
-                tcp__send_seg(sock, TCP_ACK, 0, 0);
-                sock->state_ = _tcp_time_wait;
-            }
-            break;
-        case _tcp_last_ack:
-            if (tcp->flags_ & TCP_ACK)
-                sock->state_ = _tcp_closed;
-            break;
-        default:
-            break;
+        }
+        if ((tcp->flags_ & TCP_FIN) && seq + data_len == sock->ack_num_)
+        {
+            sock->ack_num_++;
+            sock->state_ = _tcp_close_wait;
+            tcp__send_seg(sock, TCP_ACK, 0, 0);
+        }
+        break;
+    case _tcp_fin_wait_1:
+        if ((tcp->flags_ & TCP_ACK) && ack == sock->seq_num_)
+            sock->state_ = _tcp_fin_wait_2;
+        if ((tcp->flags_ & TCP_FIN) && seq == sock->ack_num_)
+        {
+            sock->ack_num_++;
+            tcp__send_seg(sock, TCP_ACK, 0, 0);
+            sock->state_ = _tcp_time_wait;
+        }
+        break;
+    case _tcp_fin_wait_2:
+        if ((tcp->flags_ & TCP_FIN) && seq == sock->ack_num_)
+        {
+            sock->ack_num_++;
+            tcp__send_seg(sock, TCP_ACK, 0, 0);
+            sock->state_ = _tcp_time_wait;
+        }
+        break;
+    case _tcp_last_ack:
+        if ((tcp->flags_ & TCP_ACK) && ack == sock->seq_num_)
+            sock->state_ = _tcp_closed;
+        break;
+    default:
+        break;
     }
     net__unlock(flags);
 }
