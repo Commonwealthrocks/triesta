@@ -1,5 +1,5 @@
 // touch.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -22,19 +22,43 @@ static void print_help(void)
 int main(int argc, char **argv)
 {
     bool is_no_create = false;
-    const char *files[128];
+    bool end_opts = false;
+    const char *files[256];
     int nfiles = 0;
     for (int i = 1; i < argc; i++)
     {
         char *arg = argv[i];
-        if (is_help_flag(arg))
+        if (!end_opts && strcmp(arg, "--") == 0)
+        {
+            end_opts = true;
+            continue;
+        }
+        if (!end_opts && is_help_flag(arg))
         {
             print_help();
             return 0;
         }
-        if (strcmp(arg, "-c") == 0 || strcmp(arg, "/c") == 0 || strcmp(arg, "/no-create") == 0)
+        if (!end_opts && (strcmp(arg, "/c") == 0 || strcmp(arg, "/no-create") == 0 || strcmp(arg, "--no-create") == 0))
+        {
             is_no_create = true;
-        else if (nfiles < 128)
+            continue;
+        }
+        if (!end_opts && arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
+        {
+            for (int k = 1; arg[k]; k++)
+            {
+                if (arg[k] == 'c')
+                    is_no_create = true;
+                else if (arg[k] == 'r' || arg[k] == 't' || arg[k] == 'd')
+                {
+                    if (!arg[k + 1] && i + 1 < argc)
+                        i++;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (nfiles < 256)
             files[nfiles++] = arg;
     }
     if (nfiles == 0)
