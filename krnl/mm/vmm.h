@@ -1,5 +1,5 @@
 // vmm.h
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #pragma once
 #include "types.h"
 #define PAGE_PRESENT (1ULL << 0)
@@ -10,6 +10,7 @@
 #define PAGE_COW (1ULL << 9)
 #define PAGE_MMIO (1ULL << 10)
 #define PAGE_SHARED (1ULL << 11)
+#define PAGE_PROT_NONE (1ULL << 52)
 #define PAGE_NX (1ULL << 63)
 #define PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
 #ifndef PAGE_SIZE
