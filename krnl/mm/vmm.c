@@ -1,6 +1,7 @@
 // vmm.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "vmm.h"
+#include "page_cache.h"
 #include "pmm.h"
 #include "arch/smp.h"
 #include "core/serial.h"
@@ -589,6 +590,7 @@ void rm_pml4(u64 *pml4)
         pmm__mfree_page((void *)pdpt);
     }
     pmm__mfree_page((void *)pml4);
+    page_cache__reap_unused();
 }
 void vmm__init(void)
 {
