@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 25/12/2026
+// last updated: 26/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -167,7 +167,7 @@ u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
     u32 new_flags = 0;
     if (user_promises)
     {
-        char promises[256];
+        char promises[512];
         if (uaccess__str_from_user(promises, user_promises, sizeof(promises)) < 0)
             return (u64)-err_fault;
         int rc = sandbox__parse_pledge_tokens(promises, false, &new_flags);
@@ -177,7 +177,7 @@ u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
     u32 new_exec = 0;
     if (user_exec)
     {
-        char exec_buf[256];
+        char exec_buf[512];
         if (uaccess__str_from_user(exec_buf, user_exec, sizeof(exec_buf)) < 0)
             return (u64)-err_fault;
         int rc = sandbox__parse_pledge_tokens(exec_buf, false, &new_exec);
@@ -215,6 +215,47 @@ u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
     task__sync_tgid_sandbox(cur_task);
     return 0;
 }
+void sandbox__free_unveil_paths(char **paths, int count)
+{
+    if (!paths)
+        return;
+    if (count > MAX_UNVEIL_PATHS)
+        count = MAX_UNVEIL_PATHS;
+    for (int i = 0; i < count; i++)
+    {
+        if (paths[i])
+            mfree_kern(paths[i]);
+    }
+    mfree_kern(paths);
+}
+char **sandbox__clone_unveil_paths(char *const *src, int count)
+{
+    if (!src)
+        return 0;
+    if (count < 0)
+        count = 0;
+    if (count > MAX_UNVEIL_PATHS)
+        count = MAX_UNVEIL_PATHS;
+    char **dst = (char **)malloc_kern((usize)MAX_UNVEIL_PATHS * sizeof(char *));
+    if (!dst)
+        return 0;
+    memset(dst, 0, (usize)MAX_UNVEIL_PATHS * sizeof(char *));
+    for (int i = 0; i < count; i++)
+    {
+        if (!src[i])
+            continue;
+        usize len = strlen(src[i]);
+        char *copy = (char *)malloc_kern(len + 1);
+        if (!copy)
+        {
+            sandbox__free_unveil_paths(dst, i);
+            return 0;
+        }
+        memcpy(copy, src[i], len + 1);
+        dst[i] = copy;
+    }
+    return dst;
+}
 u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
@@ -240,14 +281,29 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     if (cur_task->is_unveil_locked_ || !path || !perms_str)
         return (u64)-err_perm;
-    char kpath[256];
+    char *kpath = vfs__path_alloc();
+    char *norm = vfs__path_alloc();
+    if (!kpath || !norm)
+    {
+        vfs__path_free(kpath);
+        vfs__path_free(norm);
+        return (u64)-err_nomem;
+    }
     char kperms[16];
-    isize r_path = uaccess__str_from_user(kpath, path, sizeof(kpath));
+    isize r_path = uaccess__str_from_user(kpath, path, VFS_PATH_MAX);
     if (r_path < 0)
+    {
+        vfs__path_free(kpath);
+        vfs__path_free(norm);
         return (u64)r_path;
+    }
     isize r_perms = uaccess__str_from_user(kperms, perms_str, sizeof(kperms));
     if (r_perms < 0)
+    {
+        vfs__path_free(kpath);
+        vfs__path_free(norm);
         return (u64)r_perms;
+    }
     u32 perms = 0;
     for (int i = 0; kperms[i]; i++)
     {
@@ -260,10 +316,22 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
         else if (kperms[i] == 'c')
             perms |= UNVEIL_CREATE;
     }
-    char norm[256];
-    int nrc = sandbox__norm_path(kpath, cur_task->cwd_, norm, sizeof(norm));
+    int nrc = sandbox__norm_path(kpath, cur_task->cwd_, norm, VFS_PATH_MAX);
+    vfs__path_free(kpath);
     if (nrc < 0)
+    {
+        vfs__path_free(norm);
         return (u64)nrc;
+    }
+    usize nlen = strlen(norm);
+    char *pdup = (char *)malloc_kern(nlen + 1);
+    if (!pdup)
+    {
+        vfs__path_free(norm);
+        return (u64)-err_nomem;
+    }
+    memcpy(pdup, norm, nlen + 1);
+    vfs__path_free(norm);
     if (cur_task->vm_)
     {
         irq_flags_t sf;
@@ -271,37 +339,40 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
         if (cur_task->vm_->is_unveil_locked_)
         {
             spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+            mfree_kern(pdup);
             return (u64)-err_perm;
         }
         if (!cur_task->vm_->unveil_paths_)
         {
-            char (*new_paths)[256] = (char (*)[256])malloc_kern(MAX_UNVEIL_PATHS * 256);
+            char **new_paths = (char **)malloc_kern((usize)MAX_UNVEIL_PATHS * sizeof(char *));
             if (!new_paths)
             {
                 spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+                mfree_kern(pdup);
                 return (u64)-err_nomem;
             }
-            memset(new_paths, 0, MAX_UNVEIL_PATHS * 256);
+            memset(new_paths, 0, (usize)MAX_UNVEIL_PATHS * sizeof(char *));
             cur_task->vm_->unveil_paths_ = new_paths;
         }
         for (int i = 0; i < cur_task->vm_->unveil_count_; i++)
         {
-            if (is_path_case_eq(cur_task->vm_->unveil_paths_[i], norm))
+            if (cur_task->vm_->unveil_paths_[i] && is_path_case_eq(cur_task->vm_->unveil_paths_[i], pdup))
             {
                 cur_task->vm_->unveil_perms_[i] &= perms;
                 spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+                mfree_kern(pdup);
                 return 0;
             }
         }
         if (cur_task->vm_->unveil_count_ >= MAX_UNVEIL_PATHS)
         {
             spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
+            mfree_kern(pdup);
             return (u64)-err_perm;
         }
         cur_task->vm_->is_unveil_active_ = true;
         int idx = cur_task->vm_->unveil_count_++;
-        strncpy(cur_task->vm_->unveil_paths_[idx], norm, 255);
-        cur_task->vm_->unveil_paths_[idx][255] = '\0';
+        cur_task->vm_->unveil_paths_[idx] = pdup;
         cur_task->vm_->unveil_perms_[idx] = perms;
         spin_unlock_irqrestore(&cur_task->vm_->sandbox_lock__, sf);
         cur_task->is_unveil_active_ = true;
@@ -310,25 +381,31 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     if (!cur_task->unveil_paths_)
     {
-        cur_task->unveil_paths_ = (char (*)[256])malloc_kern(MAX_UNVEIL_PATHS * 256);
+        cur_task->unveil_paths_ = (char **)malloc_kern((usize)MAX_UNVEIL_PATHS * sizeof(char *));
         if (!cur_task->unveil_paths_)
+        {
+            mfree_kern(pdup);
             return (u64)-err_nomem;
-        memset(cur_task->unveil_paths_, 0, MAX_UNVEIL_PATHS * 256);
+        }
+        memset(cur_task->unveil_paths_, 0, (usize)MAX_UNVEIL_PATHS * sizeof(char *));
     }
     for (int i = 0; i < cur_task->unveil_count_; i++)
     {
-        if (is_path_case_eq(cur_task->unveil_paths_[i], norm))
+        if (cur_task->unveil_paths_[i] && is_path_case_eq(cur_task->unveil_paths_[i], pdup))
         {
             cur_task->unveil_perms_[i] &= perms;
+            mfree_kern(pdup);
             return 0;
         }
     }
     if (cur_task->unveil_count_ >= MAX_UNVEIL_PATHS)
+    {
+        mfree_kern(pdup);
         return (u64)-err_perm;
+    }
     cur_task->is_unveil_active_ = 1;
     int idx = cur_task->unveil_count_++;
-    strncpy(cur_task->unveil_paths_[idx], norm, 255);
-    cur_task->unveil_paths_[idx][255] = '\0';
+    cur_task->unveil_paths_[idx] = pdup;
     cur_task->unveil_perms_[idx] = perms;
     return 0;
 }
@@ -528,6 +605,7 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_LSTAT:
     case SYS_READLINK:
     case SYS_READDIR:
+    case SYS_READDIR_OFF:
     case SYS_CHDIR:
     case SYS_ACCESS:
     case SYS_TIN_FS_STAT:
@@ -700,7 +778,7 @@ bool is_unveil_safe_ok(struct task *task, const char *safe_path, u32 req_perms)
         u32 best_perms = 0;
         for (int i = 0; i < task->vm_->unveil_count_; i++)
         {
-            if (is_path_prefix(safe_path, task->vm_->unveil_paths_[i]))
+            if (task->vm_->unveil_paths_[i] && is_path_prefix(safe_path, task->vm_->unveil_paths_[i]))
             {
                 int plen = (int)strlen(task->vm_->unveil_paths_[i]);
                 if (plen > best_len)
@@ -723,7 +801,7 @@ bool is_unveil_safe_ok(struct task *task, const char *safe_path, u32 req_perms)
     u32 best_perms = 0;
     for (int i = 0; i < task->unveil_count_; i++)
     {
-        if (is_path_prefix(safe_path, task->unveil_paths_[i]))
+        if (task->unveil_paths_[i] && is_path_prefix(safe_path, task->unveil_paths_[i]))
         {
             int plen = (int)strlen(task->unveil_paths_[i]);
             if (plen > best_len)
@@ -741,9 +819,13 @@ bool is_unveil_ok(struct task *task, const char *path, u32 req_perms)
 {
     if (!task || !task->is_ring3_ || !task->is_unveil_active_ || !path)
         return true;
-    char norm[256];
-    sandbox__norm_path(path, task->cwd_, norm, sizeof(norm));
-    return is_unveil_safe_ok(task, norm, req_perms);
+    char *norm = vfs__path_alloc();
+    if (!norm)
+        return false;
+    sandbox__norm_path(path, task->cwd_, norm, VFS_PATH_MAX);
+    bool ok = is_unveil_safe_ok(task, norm, req_perms);
+    vfs__path_free(norm);
+    return ok;
 }
 bool is_unveil_canon_ok(struct task *task, const char *path, bool is_follow_last, u32 req_perms, int *out_err)
 {
@@ -755,15 +837,24 @@ bool is_unveil_canon_ok(struct task *task, const char *path, bool is_follow_last
             *out_err = -err_acces;
         return false;
     }
-    char canon[256];
-    int rc = vfs__resolve_canon(path, is_follow_last, canon, (int)sizeof(canon));
+    char *canon = vfs__path_alloc();
+    if (!canon)
+    {
+        if (out_err)
+            *out_err = -err_nomem;
+        return false;
+    }
+    int rc = vfs__resolve_canon(path, is_follow_last, canon, VFS_PATH_MAX);
     if (rc < 0)
     {
+        vfs__path_free(canon);
         if (out_err)
             *out_err = rc;
         return false;
     }
-    if (!is_unveil_safe_ok(task, canon, req_perms))
+    bool ok = is_unveil_safe_ok(task, canon, req_perms);
+    vfs__path_free(canon);
+    if (!ok)
     {
         if (out_err)
             *out_err = -err_acces;
