@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include "keyboard.h"
 #include "arch/acpi.h"
 #include "arch/apic.h"
@@ -14,6 +14,7 @@
 #include "drivers/terminal.h"
 #include "drivers/video.h"
 #include "posix/errno.h"
+#include "posix/termios.h"
 extern volatile u64 timer_ticks__;
 #define KBD_BUF_SIZE 65536
 static char kbd_buf__[KBD_BUF_SIZE];
@@ -68,34 +69,63 @@ bool is_serial_console(void)
 {
     return is_serial_active__ != 0;
 }
-static bool has_console_sigint_target(void)
+static bool has_console_sig_target(int sig)
 {
     int fg_pgid = console__fetch_fg_pgrp();
-    if (fg_pgid > 1 && task__pgrp_accepts_sig(fg_pgid, 2))
+    if (fg_pgid > 1 && task__pgrp_accepts_sig(fg_pgid, sig))
         return true;
-    return fg_task__ && fg_task__->state_ != _task_dead && fg_task__->sig_handlers_[2] != (void (*)(int))1;
+    return fg_task__ && fg_task__->state_ != _task_dead && fg_task__->sig_handlers_[sig] != (void (*)(int))1;
 }
-static bool kbd__try_console_sigint(bool flush_video)
+static int match_console_tty_sig(u8 uc, const char **out_echo)
+{
+    if (!is_console_sig() || uc == 0)
+        return 0;
+    static const struct
+    {
+        int cc_idx_;
+        int sig_;
+        const char *echo_;
+    } map[] = {
+        {VINTR, 2, "^C\n"},
+        {VQUIT, 3, "^\\\n"},
+        {VSUSP, 20, "^Z\n"}};
+    for (u32 i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+    {
+        if (uc == console__fetch_cc(map[i].cc_idx_))
+        {
+            if (out_echo)
+                *out_echo = map[i].echo_;
+            return map[i].sig_;
+        }
+    }
+    return 0;
+}
+static bool kbd__try_console_sig(int sig, const char *echo_str, bool flush_video)
 {
     int target_pgid = console__fetch_fg_pgrp();
-    if (target_pgid > 1 && !task__pgrp_accepts_sig(target_pgid, 2))
+    if (target_pgid > 1 && !task__pgrp_accepts_sig(target_pgid, sig))
         target_pgid = 0;
     if (target_pgid <= 1 && fg_task__ && fg_task__->state_ != _task_dead &&
-        fg_task__->sig_handlers_[2] != (void (*)(int))1)
+        fg_task__->sig_handlers_[sig] != (void (*)(int))1)
     {
         target_pgid = (fg_task__->pgid_ > 1) ? fg_task__->pgid_ : fg_task__->pid_;
     }
     if (target_pgid <= 1)
         return false;
-    if (is_console_echo())
+    if (is_console_echo() && echo_str)
     {
-        term__print("^C\n");
+        term__print(echo_str);
         if (flush_video)
             video__flush();
     }
-    if (task__send_sig_pgrp(target_pgid, 2) < 0 &&
+    if (task__send_sig_pgrp(target_pgid, sig) < 0 &&
         fg_task__ && fg_task__->state_ != _task_dead)
-        task__kill(fg_task__);
+    {
+        if (sig == 2)
+            task__kill(fg_task__);
+        else
+            task__send_sig(fg_task__, sig);
+    }
     return true;
 }
 // locked: caller holds kbd_lock__ ->
@@ -259,7 +289,9 @@ void kbd__handle_hid_boot(const u8 report[8])
             c = kbd__filter_in_char__(c, &drop);
             if (!drop && c)
             {
-                if (c == 3 && is_console_sig() && kbd__try_console_sigint(true))
+                const char *echo_s = 0;
+                int tty_sig = match_console_tty_sig((u8)c, &echo_s);
+                if (tty_sig != 0 && kbd__try_console_sig(tty_sig, echo_s, true))
                     continue;
                 irq_flags_t kflags;
                 spin_lock_irqsave(&kbd_lock__, &kflags);
@@ -355,7 +387,9 @@ void kbd__irq(void)
             c = kbd__filter_in_char__(c, &drop);
             if (drop)
                 c = 0;
-            if (c == 3 && is_console_sig() && kbd__try_console_sigint(true))
+            const char *echo_s = 0;
+            int tty_sig = match_console_tty_sig((u8)c, &echo_s);
+            if (tty_sig != 0 && kbd__try_console_sig(tty_sig, echo_s, true))
             {
                 is_ext_key__ = false;
                 if (is_apic_enabled())
@@ -386,7 +420,8 @@ void console__poll_serial(void)
     static u64 last_ser_cr_tick__ = 0;
     irq_flags_t rx_flags;
     spin_lock_irqsave(&serial_rx_lock__, &rx_flags);
-    bool trig_sigint = false;
+    int trig_sig = 0;
+    const char *trig_echo = 0;
     char batch[128];
     int batch_len = 0;
     while (has_serial_rx() && batch_len < (int)sizeof(batch))
@@ -415,9 +450,12 @@ void console__poll_serial(void)
         sc = kbd__filter_in_char__(sc, &drop);
         if (drop)
             continue;
-        if (sc == 3 && is_console_sig() && has_console_sigint_target())
+        const char *sig_echo = 0;
+        int tty_sig = match_console_tty_sig((u8)sc, &sig_echo);
+        if (tty_sig != 0 && has_console_sig_target(tty_sig))
         {
-            trig_sigint = true;
+            trig_sig = tty_sig;
+            trig_echo = sig_echo;
             continue;
         }
         batch[batch_len++] = sc;
@@ -432,8 +470,8 @@ void console__poll_serial(void)
         spin_unlock_irqrestore(&kbd_lock__, kflags);
     }
     spin_unlock_irqrestore(&serial_rx_lock__, rx_flags);
-    if (trig_sigint)
-        kbd__try_console_sigint(false);
+    if (trig_sig != 0)
+        kbd__try_console_sig(trig_sig, trig_echo, false);
 }
 void serial__irq4(void)
 {
