@@ -1,5 +1,5 @@
 // socket.h
-// last updated: 12/12/2026
+// last updated: 20/12/2026
 #pragma once
 #include "types.h"
 #include "fs/vfs.h"
@@ -62,6 +62,7 @@ u64 sys_socketpair_handler(u64 arg1, u64 arg2, u64 arg3);
 u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3);
 u64 sys_listen_handler(u64 arg1, u64 arg2, u64 arg3);
 u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3);
+u64 sys_accept4_handler(u64 arg1, u64 arg2, u64 arg3);
 u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3);
 u64 sys_sendto_handler(u64 arg1, u64 arg2, u64 arg3);
 u64 sys_recvfrom_handler(u64 arg1, u64 arg2, u64 arg3);
