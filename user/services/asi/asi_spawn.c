@@ -1,5 +1,5 @@
 // asi_spawn.c
-// last updated: 24/11/2026
+// last updated: 01/12/2026
 #include "asi.h"
 static bool tokenize_cmd(const char *cmd_line, char *exe_out, usize exe_cap, char *blob, usize blob_cap, usize *out_bi, u32 *out_argc)
 {
@@ -161,7 +161,7 @@ tin_handle asi__spawn_service(const struct service *s, const char *cmd_override,
     }
     else
     {
-        tin_fs_open(asi_root_h__, "dev/null", 8, TIN_OPEN_READ, TIN_RIGHT_READ | TIN_RIGHT_STAT, 0, &null_h);
+        tin_fs_open(asi_root_h__, "System/Drivers/null", 19, TIN_OPEN_READ, TIN_RIGHT_READ | TIN_RIGHT_STAT | TIN_RIGHT_TRANSFER, 0, &null_h);
         if (null_h != TIN_HANDLE_INVALID)
         {
             inh[inh_n].src_ = null_h;
@@ -171,7 +171,7 @@ tin_handle asi__spawn_service(const struct service *s, const char *cmd_override,
         }
         char log_rel[64];
         build_svc_log_rel(s->name_, log_rel, sizeof(log_rel));
-        tin_fs_open(asi_root_h__, log_rel, strlen(log_rel), TIN_OPEN_WRITE | TIN_OPEN_CREAT | TIN_OPEN_APPEND, TIN_RIGHT_WRITE | TIN_RIGHT_READ | TIN_RIGHT_STAT, 0640U, &log_h);
+        tin_fs_open(asi_root_h__, log_rel, strlen(log_rel), TIN_OPEN_WRITE | TIN_OPEN_CREAT | TIN_OPEN_APPEND, TIN_RIGHT_WRITE | TIN_RIGHT_READ | TIN_RIGHT_STAT | TIN_RIGHT_TRANSFER, 0644U, &log_h);
         tin_handle out_src = (log_h != TIN_HANDLE_INVALID) ? log_h : null_h;
         if (out_src != TIN_HANDLE_INVALID)
         {
