@@ -1,20 +1,24 @@
 // ramfs.c
-// last updated: 18/11/2026
+// last updated: 20/11/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
 #include "core/task.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
+#include "fs/ext2.h"
 #define RAMFS_MAX_NODES 128
+#define RAMFS_MAX_DENTRIES 256
 #define RAMFS_INITIAL_CAP 1024
 #define RAMFS_MAX_BYTES (16ULL * 1024ULL * 1024ULL)
+#define RAMFS_MAX_SYMLINK_DEPTH 8
 extern u32 ext2__fetch_unix_time(void);
-struct ramfs_entry
+struct ramfs_inode
 {
-    char name_[64];
-    int parent_idx_;
+    bool is_used_;
     bool is_dir_;
+    bool is_symlink_;
+    int parent_dir_ino_;
     u32 size_;
     u32 cap_;
     u8 *data_;
@@ -23,15 +27,21 @@ struct ramfs_entry
     u32 uid_;
     u32 gid_;
     u32 mtime_;
+    u32 nlink_;
     int open_refs_;
-    bool is_unlinked_;
-    bool is_used_;
 };
-static struct ramfs_entry ramfs_nodes__[RAMFS_MAX_NODES];
+struct ramfs_dentry
+{
+    bool is_used_;
+    char name_[64];
+    int parent_ino_;
+    int ino_idx_;
+};
+static struct ramfs_inode ramfs_inodes__[RAMFS_MAX_NODES];
+static struct ramfs_dentry ramfs_dentries__[RAMFS_MAX_DENTRIES];
 static bool is_ramfs_init__ = false;
 static u64 ramfs_total_bytes__ = 0;
 static smp_spinlock_t ramfs_lock__ = SMP_SPINLOCK_INIT;
-// locked ->
 static bool is_ramfs_in_group__(u32 gid)
 {
     if (!cur_task)
@@ -48,19 +58,19 @@ static bool is_ramfs_in_group__(u32 gid)
     }
     return false;
 }
-static int ramfs__check_perm__(int idx, int flags)
+static int ramfs__check_perm__(int ino_idx, int flags)
 {
-    if (idx < 0 || idx >= RAMFS_MAX_NODES || !ramfs_nodes__[idx].is_used_)
+    if (ino_idx < 0 || ino_idx >= RAMFS_MAX_NODES || !ramfs_inodes__[ino_idx].is_used_)
         return -err_noent;
     if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
         return 0;
     if ((flags & 3) == 3)
         return -err_inval;
-    u32 mode = ramfs_nodes__[idx].mode_;
+    u32 mode = ramfs_inodes__[ino_idx].mode_;
     u32 perms;
-    if ((u32)cur_task->euid_ == ramfs_nodes__[idx].uid_)
+    if ((u32)cur_task->euid_ == ramfs_inodes__[ino_idx].uid_)
         perms = (mode >> 6) & 7;
-    else if (is_ramfs_in_group__(ramfs_nodes__[idx].gid_))
+    else if (is_ramfs_in_group__(ramfs_inodes__[ino_idx].gid_))
         perms = (mode >> 3) & 7;
     else
         perms = mode & 7;
@@ -74,49 +84,56 @@ static int ramfs__check_perm__(int idx, int flags)
         return -err_acces;
     return 0;
 }
-// locked ->
-static int ramfs__check_sticky__(int parent_idx, int target_idx)
+static int ramfs__check_sticky__(int parent_ino, int target_ino)
 {
-    if (parent_idx < 0 || target_idx < 0)
+    if (parent_ino < 0 || target_ino < 0)
         return 0;
     if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
         return 0;
-    if (ramfs_nodes__[parent_idx].mode_ & 01000)
+    if (ramfs_inodes__[parent_ino].mode_ & 01000)
     {
-        if ((u32)cur_task->euid_ != ramfs_nodes__[parent_idx].uid_ && (u32)cur_task->euid_ != ramfs_nodes__[target_idx].uid_)
+        if ((u32)cur_task->euid_ != ramfs_inodes__[parent_ino].uid_ &&
+            (u32)cur_task->euid_ != ramfs_inodes__[target_ino].uid_)
             return -err_acces;
     }
     return 0;
 }
-// locked ->
+static void ramfs__free_inode_storage__(int ino_idx)
+{
+    struct ramfs_inode *e = &ramfs_inodes__[ino_idx];
+    if (e->cap_ > 0 && ramfs_total_bytes__ >= e->cap_)
+        ramfs_total_bytes__ -= e->cap_;
+    if (e->data_)
+    {
+        mfree_kern(e->data_);
+        e->data_ = 0;
+    }
+    e->size_ = 0;
+    e->cap_ = 0;
+    e->is_used_ = false;
+    e->is_dir_ = false;
+    e->is_symlink_ = false;
+    e->nlink_ = 0;
+    e->open_refs_ = 0;
+}
 static void ramfs__init__(void)
 {
     if (is_ramfs_init__)
         return;
     for (int i = 0; i < RAMFS_MAX_NODES; i++)
+        memset(&ramfs_inodes__[i], 0, sizeof(ramfs_inodes__[i]));
+    for (int i = 0; i < RAMFS_MAX_DENTRIES; i++)
     {
-        ramfs_nodes__[i].is_used_ = false;
-        ramfs_nodes__[i].name_[0] = '\0';
-        ramfs_nodes__[i].parent_idx_ = -1;
-        ramfs_nodes__[i].is_dir_ = false;
-        ramfs_nodes__[i].size_ = 0;
-        ramfs_nodes__[i].cap_ = 0;
-        ramfs_nodes__[i].data_ = 0;
-        ramfs_nodes__[i].mode_ = 0644;
-        ramfs_nodes__[i].flags_ = 0;
-        ramfs_nodes__[i].uid_ = 0;
-        ramfs_nodes__[i].gid_ = 0;
-        ramfs_nodes__[i].mtime_ = 0;
-        ramfs_nodes__[i].open_refs_ = 0;
-        ramfs_nodes__[i].is_unlinked_ = false;
+        ramfs_dentries__[i].is_used_ = false;
+        ramfs_dentries__[i].name_[0] = '\0';
+        ramfs_dentries__[i].parent_ino_ = -1;
+        ramfs_dentries__[i].ino_idx_ = -1;
     }
-    ramfs_nodes__[0].is_used_ = true;
-    strcpy(ramfs_nodes__[0].name_, "/");
-    ramfs_nodes__[0].parent_idx_ = 0;
-    ramfs_nodes__[0].is_dir_ = true;
-    ramfs_nodes__[0].mode_ = 01777;
-    ramfs_nodes__[0].uid_ = 0;
-    ramfs_nodes__[0].gid_ = 0;
+    ramfs_inodes__[0].is_used_ = true;
+    ramfs_inodes__[0].is_dir_ = true;
+    ramfs_inodes__[0].parent_dir_ino_ = 0;
+    ramfs_inodes__[0].mode_ = 01777;
+    ramfs_inodes__[0].nlink_ = 2;
     ramfs_total_bytes__ = 0;
     is_ramfs_init__ = true;
 }
@@ -127,104 +144,251 @@ void ramfs__init(void)
     ramfs__init__();
     spin_unlock_irqrestore(&ramfs_lock__, flags);
 }
-// locked ->
-static int ramfs__find_child__(int parent_idx, const char *name)
+static int ramfs__find_child_dentry__(int parent_ino, const char *name)
 {
-    for (int i = 1; i < RAMFS_MAX_NODES; i++)
+    for (int i = 0; i < RAMFS_MAX_DENTRIES; i++)
     {
-        if (ramfs_nodes__[i].is_used_ && !ramfs_nodes__[i].is_unlinked_ &&
-            ramfs_nodes__[i].parent_idx_ == parent_idx)
+        if (ramfs_dentries__[i].is_used_ && ramfs_dentries__[i].parent_ino_ == parent_ino)
         {
-            if (strcmp(ramfs_nodes__[i].name_, name) == 0)
+            if (strcmp(ramfs_dentries__[i].name_, name) == 0)
                 return i;
         }
     }
     return -1;
 }
-// locked ->
-static int ramfs__alloc_entry__(int parent_idx, const char *name, bool is_dir, u32 mode)
+static int ramfs__alloc_dentry__(int parent_ino, const char *name, int ino_idx)
 {
-    for (int i = 1; i < RAMFS_MAX_NODES; i++)
+    for (int i = 0; i < RAMFS_MAX_DENTRIES; i++)
     {
-        if (!ramfs_nodes__[i].is_used_)
+        if (!ramfs_dentries__[i].is_used_)
         {
-            ramfs_nodes__[i].is_used_ = true;
-            ramfs_nodes__[i].open_refs_ = 0;
-            ramfs_nodes__[i].is_unlinked_ = false;
-            strncpy(ramfs_nodes__[i].name_, name, 63);
-            ramfs_nodes__[i].name_[63] = '\0';
-            ramfs_nodes__[i].parent_idx_ = parent_idx;
-            ramfs_nodes__[i].is_dir_ = is_dir;
-            ramfs_nodes__[i].size_ = 0;
-            ramfs_nodes__[i].cap_ = 0;
-            ramfs_nodes__[i].data_ = 0;
-            ramfs_nodes__[i].mode_ = mode ? mode : (is_dir ? 0777 : 0666);
-            ramfs_nodes__[i].uid_ = cur_task ? (u32)cur_task->euid_ : 0;
-            ramfs_nodes__[i].gid_ = cur_task ? (u32)cur_task->gid_ : 0;
-            ramfs_nodes__[i].mtime_ = 0;
+            ramfs_dentries__[i].is_used_ = true;
+            strncpy(ramfs_dentries__[i].name_, name, 63);
+            ramfs_dentries__[i].name_[63] = '\0';
+            ramfs_dentries__[i].parent_ino_ = parent_ino;
+            ramfs_dentries__[i].ino_idx_ = ino_idx;
             return i;
         }
     }
     return -1;
 }
-// locked ->
-static int ramfs__resolve_path__(const char *path, int *out_idx, int *out_parent_idx, char *out_leaf)
+static int ramfs__alloc_inode__(int parent_dir_ino, bool is_dir, bool is_symlink, u32 mode)
 {
-    if (!path || path[0] == '\0' || (path[0] == '/' && path[1] == '\0'))
+    for (int i = 1; i < RAMFS_MAX_NODES; i++)
     {
-        if (out_idx)
-            *out_idx = 0;
-        if (out_parent_idx)
-            *out_parent_idx = 0;
+        if (!ramfs_inodes__[i].is_used_)
+        {
+            memset(&ramfs_inodes__[i], 0, sizeof(ramfs_inodes__[i]));
+            ramfs_inodes__[i].is_used_ = true;
+            ramfs_inodes__[i].is_dir_ = is_dir;
+            ramfs_inodes__[i].is_symlink_ = is_symlink;
+            ramfs_inodes__[i].parent_dir_ino_ = is_dir ? parent_dir_ino : -1;
+            ramfs_inodes__[i].mode_ = mode ? mode : (is_symlink ? 0777U : (is_dir ? 0777U : 0666U));
+            ramfs_inodes__[i].uid_ = cur_task ? (u32)cur_task->euid_ : 0;
+            ramfs_inodes__[i].gid_ = cur_task ? (u32)cur_task->gid_ : 0;
+            ramfs_inodes__[i].mtime_ = ext2__fetch_unix_time();
+            ramfs_inodes__[i].nlink_ = 1;
+            return i;
+        }
+    }
+    return -1;
+}
+static int ramfs__alloc_entry__(int parent_ino, const char *name, bool is_dir, bool is_symlink, u32 mode, int *out_dentry)
+{
+    int ino = ramfs__alloc_inode__(parent_ino, is_dir, is_symlink, mode);
+    if (ino < 0)
+        return -1;
+    int den = ramfs__alloc_dentry__(parent_ino, name, ino);
+    if (den < 0)
+    {
+        ramfs__free_inode_storage__(ino);
+        return -1;
+    }
+    if (out_dentry)
+        *out_dentry = den;
+    return ino;
+}
+static const char *strip_mount_prefix(const char *path, const char *mp)
+{
+    if (!path || path[0] != '/')
+        return path;
+    if (mp && mp[0] && strcmp(mp, "/") != 0)
+    {
+        usize mlen = strlen(mp);
+        bool match = true;
+        for (usize i = 0; i < mlen; i++)
+        {
+            char a = path[i];
+            char b = mp[i];
+            if (a >= 'A' && a <= 'Z')
+                a += 32;
+            if (b >= 'A' && b <= 'Z')
+                b += 32;
+            if (a != b)
+            {
+                match = false;
+                break;
+            }
+        }
+        if (match && (path[mlen] == '\0' || path[mlen] == '/'))
+            return path[mlen] ? (path + mlen) : "/";
+    }
+    return path;
+}
+static int ramfs__resolve_path_ex__(struct vfs_mount *mount, const char *path, int *out_ino, int *out_dentry, int *out_parent_ino, char *out_leaf, bool follow_last)
+{
+    char cur_buf[256];
+    const char *mp = mount ? mount->mount_point_ : "/tmp";
+    const char *norm_in = strip_mount_prefix(path, mp);
+    if (!norm_in || norm_in[0] == '\0' || (norm_in[0] == '/' && norm_in[1] == '\0'))
+    {
+        if (out_ino)
+            *out_ino = 0;
+        if (out_dentry)
+            *out_dentry = -1;
+        if (out_parent_ino)
+            *out_parent_ino = 0;
         if (out_leaf)
             out_leaf[0] = '\0';
         return 0;
     }
-    const char *p = path;
-    int curr_idx = 0;
-    char token[64];
-    while (*p)
+    strncpy(cur_buf, norm_in, sizeof(cur_buf) - 1);
+    cur_buf[sizeof(cur_buf) - 1] = '\0';
+    int cur_ino = 0;
+    for (int depth = 0; depth <= RAMFS_MAX_SYMLINK_DEPTH; depth++)
     {
-        while (*p == '/')
-            p++;
-        if (*p == '\0')
-            break;
-        int tlen = 0;
-        while (*p && *p != '/' && tlen < 63)
-            token[tlen++] = *p++;
-        token[tlen] = '\0';
+        const char *p = cur_buf;
+        if (*p == '/')
+            cur_ino = 0;
         while (*p == '/')
             p++;
         if (*p == '\0')
         {
+            if (out_ino)
+                *out_ino = cur_ino;
+            if (out_dentry)
+                *out_dentry = -1;
+            if (out_parent_ino)
+                *out_parent_ino = ramfs_inodes__[cur_ino].is_dir_ ? ramfs_inodes__[cur_ino].parent_dir_ino_ : 0;
             if (out_leaf)
-                strcpy(out_leaf, token);
-            if (out_parent_idx)
-                *out_parent_idx = curr_idx;
-            int child = ramfs__find_child__(curr_idx, token);
-            if (out_idx)
-                *out_idx = child;
-            return (child >= 0) ? 0 : -err_noent;
+                out_leaf[0] = '\0';
+            return 0;
         }
-        else
+        bool restarted = false;
+        while (*p)
         {
-            int next = ramfs__find_child__(curr_idx, token);
-            if (next < 0)
+            char token[64];
+            int tlen = 0;
+            while (*p && *p != '/' && tlen < 63)
+                token[tlen++] = *p++;
+            token[tlen] = '\0';
+            while (*p == '/')
+                p++;
+            bool is_last = (*p == '\0');
+            if (strcmp(token, ".") == 0)
+            {
+                if (is_last)
+                {
+                    if (out_ino)
+                        *out_ino = cur_ino;
+                    if (out_dentry)
+                        *out_dentry = -1;
+                    if (out_parent_ino)
+                        *out_parent_ino = ramfs_inodes__[cur_ino].parent_dir_ino_;
+                    if (out_leaf)
+                        out_leaf[0] = '\0';
+                    return 0;
+                }
+                continue;
+            }
+            if (strcmp(token, "..") == 0)
+            {
+                if (ramfs_inodes__[cur_ino].is_dir_ && ramfs_inodes__[cur_ino].parent_dir_ino_ >= 0)
+                    cur_ino = ramfs_inodes__[cur_ino].parent_dir_ino_;
+                if (is_last)
+                {
+                    if (out_ino)
+                        *out_ino = cur_ino;
+                    if (out_dentry)
+                        *out_dentry = -1;
+                    if (out_parent_ino)
+                        *out_parent_ino = ramfs_inodes__[cur_ino].parent_dir_ino_;
+                    if (out_leaf)
+                        out_leaf[0] = '\0';
+                    return 0;
+                }
+                continue;
+            }
+            int den = ramfs__find_child_dentry__(cur_ino, token);
+            int child = (den >= 0) ? ramfs_dentries__[den].ino_idx_ : -1;
+            if (child >= 0 && ramfs_inodes__[child].is_symlink_ && (!is_last || follow_last))
+            {
+                if (depth >= RAMFS_MAX_SYMLINK_DEPTH)
+                    return -err_loop;
+                if (!ramfs_inodes__[child].data_ || ramfs_inodes__[child].size_ == 0)
+                    return -err_noent;
+                char target[256];
+                u32 tsz = ramfs_inodes__[child].size_;
+                if (tsz >= sizeof(target))
+                    tsz = (u32)(sizeof(target) - 1);
+                memcpy(target, ramfs_inodes__[child].data_, tsz);
+                target[tsz] = '\0';
+                const char *stripped = strip_mount_prefix(target, mp);
+                char combined[256];
+                if (!is_last)
+                {
+                    usize sl = strlen(stripped);
+                    usize rl = strlen(p);
+                    if (sl + 1 + rl >= sizeof(combined))
+                        return -err_nametoolong;
+                    strcpy(combined, stripped);
+                    strcat(combined, "/");
+                    strcat(combined, p);
+                }
+                else
+                {
+                    strncpy(combined, stripped, sizeof(combined) - 1);
+                    combined[sizeof(combined) - 1] = '\0';
+                }
+                strncpy(cur_buf, combined, sizeof(cur_buf) - 1);
+                cur_buf[sizeof(cur_buf) - 1] = '\0';
+                if (cur_buf[0] == '/')
+                    cur_ino = 0;
+                restarted = true;
+                break;
+            }
+            if (is_last)
+            {
+                if (out_leaf)
+                    strcpy(out_leaf, token);
+                if (out_parent_ino)
+                    *out_parent_ino = cur_ino;
+                if (out_dentry)
+                    *out_dentry = den;
+                if (out_ino)
+                    *out_ino = child;
+                return (child >= 0) ? 0 : -err_noent;
+            }
+            if (child < 0)
                 return -err_noent;
-            if (!ramfs_nodes__[next].is_dir_)
+            if (!ramfs_inodes__[child].is_dir_)
                 return -err_notdir;
-            curr_idx = next;
+            cur_ino = child;
         }
+        if (!restarted)
+            break;
     }
-    if (out_idx)
-        *out_idx = curr_idx;
-    return 0;
+    return -err_loop;
+}
+static int ramfs__resolve_path__(const char *path, int *out_ino, int *out_parent_ino, char *out_leaf)
+{
+    return ramfs__resolve_path_ex__(0, path, out_ino, 0, out_parent_ino, out_leaf, true);
 }
 static int ramfs__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
 {
     if (!node || !node->ptr_ || !out_buf || sz == 0)
         return 0;
-    struct ramfs_entry *e = (struct ramfs_entry *)node->ptr_;
+    struct ramfs_inode *e = (struct ramfs_inode *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&ramfs_lock__, &flags);
     if (!e->is_used_ || off >= e->size_)
@@ -253,7 +417,7 @@ static int ramfs__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
 {
     if (!node || !node->ptr_ || !buf || sz == 0)
         return 0;
-    struct ramfs_entry *e = (struct ramfs_entry *)node->ptr_;
+    struct ramfs_inode *e = (struct ramfs_inode *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&ramfs_lock__, &flags);
     if (!e->is_used_)
@@ -314,24 +478,15 @@ static void ramfs__node_close(struct vfs_node *node)
 {
     if (!node || !node->ptr_)
         return;
-    struct ramfs_entry *e = (struct ramfs_entry *)node->ptr_;
+    struct ramfs_inode *e = (struct ramfs_inode *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&ramfs_lock__, &flags);
     if (e->open_refs_ > 0)
         e->open_refs_--;
-    if (e->is_unlinked_ && e->open_refs_ <= 0)
+    if (e->nlink_ == 0 && e->open_refs_ <= 0 && e->is_used_)
     {
-        if (e->cap_ > 0 && ramfs_total_bytes__ >= e->cap_)
-            ramfs_total_bytes__ -= e->cap_;
-        if (e->data_)
-        {
-            mfree_kern(e->data_);
-            e->data_ = 0;
-        }
-        e->size_ = 0;
-        e->cap_ = 0;
-        e->is_used_ = false;
-        e->is_unlinked_ = false;
+        int idx = (int)(e - ramfs_inodes__);
+        ramfs__free_inode_storage__(idx);
     }
     spin_unlock_irqrestore(&ramfs_lock__, flags);
 }
@@ -339,7 +494,7 @@ static int ramfs__node_truncate(struct vfs_node *node, u32 new_sz)
 {
     if (!node || !node->ptr_)
         return -err_badf;
-    struct ramfs_entry *e = (struct ramfs_entry *)node->ptr_;
+    struct ramfs_inode *e = (struct ramfs_inode *)node->ptr_;
     irq_flags_t flags;
     spin_lock_irqsave(&ramfs_lock__, &flags);
     if (!e->is_used_)
@@ -438,22 +593,29 @@ static int ramfs__mount(int drive, struct vfs_mount *mount)
 }
 static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node)
 {
-    (void)mount;
     if (!path || !out_node)
         return -err_inval;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
+    bool follow_last = ((flags & O_NOFOLLOW) == 0) && ((flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL));
     int idx = -1;
     int parent_idx = -1;
     char leaf[64] = {0};
-    int rres = ramfs__resolve_path__(path, &idx, &parent_idx, leaf);
-    if (rres == -err_notdir)
+    int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, &parent_idx, leaf, follow_last);
+    if (rres == -err_notdir || rres == -err_loop)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return -err_notdir;
+        return rres;
     }
     bool is_found = (rres == 0 && idx >= 0);
+    if (is_found && ramfs_inodes__[idx].is_symlink_)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
+            return -err_exist;
+        return -err_loop;
+    }
     if (!is_found)
     {
         if (!(flags & O_CREAT))
@@ -471,16 +633,14 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
             return -err_acces;
         }
-        if (is_ramfs_write_blocked(ramfs_nodes__[parent_idx].flags_, true))
+        if (is_ramfs_write_blocked(ramfs_inodes__[parent_idx].flags_, true))
         {
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
             return -err_perm;
         }
         u32 um = (cur_task && cur_task->is_ring3_) ? (u32)(cur_task->umask_ & 0777U) : 022U;
         u32 create_mode = (flags & 0x20000000U) ? (u32)((flags >> 20) & 0777U) : (0666U & ~um);
-        idx = ramfs__alloc_entry__(parent_idx, leaf, false, create_mode);
-        if (idx >= 0)
-            ramfs_nodes__[idx].flags_ = 0;
+        idx = ramfs__alloc_entry__(parent_idx, leaf, false, false, create_mode, 0);
         if (idx < 0)
         {
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
@@ -502,28 +662,28 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
         if (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND))
         {
             bool is_app = ((flags & O_APPEND) != 0) && !(flags & O_TRUNC);
-            if (is_ramfs_write_blocked(ramfs_nodes__[idx].flags_, is_app))
+            if (is_ramfs_write_blocked(ramfs_inodes__[idx].flags_, is_app))
             {
                 spin_unlock_irqrestore(&ramfs_lock__, irq_f);
                 return -err_perm;
             }
         }
-        if (ramfs_nodes__[idx].is_dir_ && (flags & (O_WRONLY | O_RDWR | O_TRUNC)))
+        if (ramfs_inodes__[idx].is_dir_ && (flags & (O_WRONLY | O_RDWR | O_TRUNC)))
         {
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
             return -err_isdir;
         }
         if (flags & O_TRUNC)
         {
-            if (ramfs_nodes__[idx].cap_ > 0 && ramfs_total_bytes__ >= ramfs_nodes__[idx].cap_)
-                ramfs_total_bytes__ -= ramfs_nodes__[idx].cap_;
-            if (ramfs_nodes__[idx].data_)
+            if (ramfs_inodes__[idx].cap_ > 0 && ramfs_total_bytes__ >= ramfs_inodes__[idx].cap_)
+                ramfs_total_bytes__ -= ramfs_inodes__[idx].cap_;
+            if (ramfs_inodes__[idx].data_)
             {
-                mfree_kern(ramfs_nodes__[idx].data_);
-                ramfs_nodes__[idx].data_ = 0;
+                mfree_kern(ramfs_inodes__[idx].data_);
+                ramfs_inodes__[idx].data_ = 0;
             }
-            ramfs_nodes__[idx].size_ = 0;
-            ramfs_nodes__[idx].cap_ = 0;
+            ramfs_inodes__[idx].size_ = 0;
+            ramfs_inodes__[idx].cap_ = 0;
         }
     }
     struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
@@ -533,41 +693,40 @@ static int ramfs__open_node(struct vfs_mount *mount, const char *path, int flags
         return -err_nomem;
     }
     memset(node, 0, sizeof(struct vfs_node));
-    strncpy(node->name_, ramfs_nodes__[idx].name_, 255);
-    node->size_ = ramfs_nodes__[idx].size_;
+    strncpy(node->name_, leaf[0] ? leaf : "/", 255);
+    node->size_ = ramfs_inodes__[idx].size_;
     node->inode_ = (u32)(idx + 1);
-    node->mode_ = (ramfs_nodes__[idx].is_dir_ ? 0040000U : 0100000U) | (ramfs_nodes__[idx].mode_ & 07777U);
-    node->uid_ = ramfs_nodes__[idx].uid_;
-    node->gid_ = ramfs_nodes__[idx].gid_;
-    node->mtime_ = ramfs_nodes__[idx].mtime_;
+    node->mode_ = (ramfs_inodes__[idx].is_dir_ ? 0040000U : 0100000U) | (ramfs_inodes__[idx].mode_ & 07777U);
+    node->uid_ = ramfs_inodes__[idx].uid_;
+    node->gid_ = ramfs_inodes__[idx].gid_;
+    node->mtime_ = ramfs_inodes__[idx].mtime_;
     node->flags_ = (u32)flags;
     node->refcount_ = 1;
     node->read_ = ramfs__node_read;
     node->write_ = ramfs__node_write;
     node->close_ = ramfs__node_close;
     node->truncate_ = ramfs__node_truncate;
-    node->ptr_ = &ramfs_nodes__[idx];
-    ramfs_nodes__[idx].open_refs_++;
+    node->ptr_ = &ramfs_inodes__[idx];
+    ramfs_inodes__[idx].open_refs_++;
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     *out_node = node;
     return 0;
 }
 static int ramfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
 {
-    (void)mount;
     if (!entries || max_entries <= 0)
         return -err_inval;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int dir_idx = -1;
-    int rres = ramfs__resolve_path__(path, &dir_idx, 0, 0);
+    int rres = ramfs__resolve_path_ex__(mount, path, &dir_idx, 0, 0, 0, true);
     if (rres != 0 || dir_idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir) ? -err_notdir : -err_noent;
+        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
     }
-    if (!ramfs_nodes__[dir_idx].is_dir_)
+    if (!ramfs_inodes__[dir_idx].is_dir_)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_notdir;
@@ -587,16 +746,19 @@ static int ramfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_
         entries[count].size_ = 0;
         count++;
     }
-    for (int i = 1; i < RAMFS_MAX_NODES && count < max_entries; i++)
+    for (int i = 0; i < RAMFS_MAX_DENTRIES && count < max_entries; i++)
     {
-        if (ramfs_nodes__[i].is_used_ && !ramfs_nodes__[i].is_unlinked_ &&
-            ramfs_nodes__[i].parent_idx_ == dir_idx)
+        if (ramfs_dentries__[i].is_used_ && ramfs_dentries__[i].parent_ino_ == dir_idx)
         {
-            strncpy(entries[count].name_, ramfs_nodes__[i].name_, 63);
-            entries[count].name_[63] = '\0';
-            entries[count].is_dir_ = ramfs_nodes__[i].is_dir_;
-            entries[count].size_ = ramfs_nodes__[i].size_;
-            count++;
+            int ino = ramfs_dentries__[i].ino_idx_;
+            if (ino >= 0 && ino < RAMFS_MAX_NODES && ramfs_inodes__[ino].is_used_)
+            {
+                strncpy(entries[count].name_, ramfs_dentries__[i].name_, 63);
+                entries[count].name_[63] = '\0';
+                entries[count].is_dir_ = ramfs_inodes__[ino].is_dir_;
+                entries[count].size_ = ramfs_inodes__[ino].size_;
+                count++;
+            }
         }
     }
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
@@ -604,18 +766,17 @@ static int ramfs__readdir(struct vfs_mount *mount, const char *path, struct vfs_
 }
 static int ramfs__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode)
 {
-    (void)mount;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int idx = -1;
     int parent_idx = -1;
     char leaf[64] = {0};
-    int rres = ramfs__resolve_path__(path, &idx, &parent_idx, leaf);
-    if (rres == -err_notdir)
+    int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, &parent_idx, leaf, false);
+    if (rres == -err_notdir || rres == -err_loop)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return -err_notdir;
+        return rres;
     }
     if (rres == 0 && idx >= 0)
     {
@@ -632,16 +793,14 @@ static int ramfs__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_acces;
     }
-    if (is_ramfs_write_blocked(ramfs_nodes__[parent_idx].flags_, true))
+    if (is_ramfs_write_blocked(ramfs_inodes__[parent_idx].flags_, true))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
     }
     u32 um = (cur_task && cur_task->is_ring3_) ? (u32)(cur_task->umask_ & 0777U) : 022U;
     u32 dir_mode = ((mode ? (mode & 0777U) : 0777U) & ~um) & 0777U;
-    int new_idx = ramfs__alloc_entry__(parent_idx, leaf, true, dir_mode);
-    if (new_idx >= 0)
-        ramfs_nodes__[new_idx].flags_ = 0;
+    int new_idx = ramfs__alloc_entry__(parent_idx, leaf, true, false, dir_mode, 0);
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return (new_idx >= 0) ? 0 : -err_nospc;
 }
@@ -651,16 +810,17 @@ static int ramfs__mkdir(struct vfs_mount *mount, const char *path)
 }
 static int ramfs__unlink(struct vfs_mount *mount, const char *path)
 {
-    (void)mount;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int idx = -1;
+    int den = -1;
     int parent_idx = -1;
-    if (ramfs__resolve_path__(path, &idx, &parent_idx, 0) != 0 || idx <= 0)
+    int rres = ramfs__resolve_path_ex__(mount, path, &idx, &den, &parent_idx, 0, false);
+    if (rres != 0 || idx <= 0 || den < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return -err_noent;
+        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
     }
     if (parent_idx >= 0)
     {
@@ -670,75 +830,61 @@ static int ramfs__unlink(struct vfs_mount *mount, const char *path)
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
             return -err_acces;
         }
-        if (ramfs_nodes__[parent_idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+        if (ramfs_inodes__[parent_idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
         {
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
             return -err_perm;
         }
     }
-    if (ramfs_nodes__[idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
+    if (ramfs_inodes__[idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
     }
-    if (ramfs_nodes__[idx].is_dir_)
+    if (ramfs_inodes__[idx].is_dir_)
     {
-        for (int i = 1; i < RAMFS_MAX_NODES; i++)
+        for (int i = 0; i < RAMFS_MAX_DENTRIES; i++)
         {
-            if (ramfs_nodes__[i].is_used_ && !ramfs_nodes__[i].is_unlinked_ &&
-                ramfs_nodes__[i].parent_idx_ == idx)
+            if (ramfs_dentries__[i].is_used_ && ramfs_dentries__[i].parent_ino_ == idx)
             {
                 spin_unlock_irqrestore(&ramfs_lock__, irq_f);
                 return -err_notempty;
             }
         }
     }
-    if (ramfs_nodes__[idx].open_refs_ > 0)
-    {
-        ramfs_nodes__[idx].is_unlinked_ = true;
-        ramfs_nodes__[idx].parent_idx_ = -1;
-        ramfs_nodes__[idx].name_[0] = '\0';
-    }
-    else
-    {
-        if (ramfs_nodes__[idx].cap_ > 0 && ramfs_total_bytes__ >= ramfs_nodes__[idx].cap_)
-            ramfs_total_bytes__ -= ramfs_nodes__[idx].cap_;
-        if (ramfs_nodes__[idx].data_)
-        {
-            mfree_kern(ramfs_nodes__[idx].data_);
-            ramfs_nodes__[idx].data_ = 0;
-        }
-        ramfs_nodes__[idx].size_ = 0;
-        ramfs_nodes__[idx].cap_ = 0;
-        ramfs_nodes__[idx].is_used_ = false;
-        ramfs_nodes__[idx].is_unlinked_ = false;
-        ramfs_nodes__[idx].name_[0] = '\0';
-    }
+    ramfs_dentries__[den].is_used_ = false;
+    ramfs_dentries__[den].name_[0] = '\0';
+    ramfs_dentries__[den].parent_ino_ = -1;
+    ramfs_dentries__[den].ino_idx_ = -1;
+    if (ramfs_inodes__[idx].nlink_ > 0)
+        ramfs_inodes__[idx].nlink_--;
+    if (ramfs_inodes__[idx].nlink_ == 0 && ramfs_inodes__[idx].open_refs_ <= 0)
+        ramfs__free_inode_storage__(idx);
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
 static int ramfs__rename(struct vfs_mount *mount, const char *old_path, const char *new_path)
 {
-    (void)mount;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int old_idx = -1;
+    int old_den = -1;
     int old_parent = -1;
-    int ores = ramfs__resolve_path__(old_path, &old_idx, &old_parent, 0);
-    if (ores != 0 || old_idx <= 0)
+    int ores = ramfs__resolve_path_ex__(mount, old_path, &old_idx, &old_den, &old_parent, 0, false);
+    if (ores != 0 || old_idx <= 0 || old_den < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (ores == -err_notdir) ? -err_notdir : -err_noent;
+        return (ores == -err_notdir || ores == -err_loop) ? ores : -err_noent;
     }
     int new_idx = -1;
     int new_parent = -1;
     char leaf[64] = {0};
-    int nres = ramfs__resolve_path__(new_path, &new_idx, &new_parent, leaf);
-    if (nres == -err_notdir)
+    int nres = ramfs__resolve_path_ex__(mount, new_path, &new_idx, 0, &new_parent, leaf, false);
+    if (nres == -err_notdir || nres == -err_loop)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return -err_notdir;
+        return nres;
     }
     if (new_idx >= 0)
     {
@@ -758,13 +904,13 @@ static int ramfs__rename(struct vfs_mount *mount, const char *old_path, const ch
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
             return -err_acces;
         }
-        if (ramfs_nodes__[old_parent].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+        if (ramfs_inodes__[old_parent].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
         {
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
             return -err_perm;
         }
     }
-    if (ramfs_nodes__[old_idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
+    if (ramfs_inodes__[old_idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
@@ -774,97 +920,251 @@ static int ramfs__rename(struct vfs_mount *mount, const char *old_path, const ch
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_acces;
     }
-    if (ramfs_nodes__[new_parent].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+    if (ramfs_inodes__[new_parent].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
     }
-    if (ramfs_nodes__[old_idx].is_dir_)
+    if (ramfs_inodes__[old_idx].is_dir_)
     {
         int walk = new_parent;
-        while (walk >= 0)
+        while (walk > 0)
         {
             if (walk == old_idx)
             {
                 spin_unlock_irqrestore(&ramfs_lock__, irq_f);
                 return -err_inval;
             }
-            walk = ramfs_nodes__[walk].parent_idx_;
+            walk = ramfs_inodes__[walk].parent_dir_ino_;
         }
+        ramfs_inodes__[old_idx].parent_dir_ino_ = new_parent;
     }
-    strncpy(ramfs_nodes__[old_idx].name_, leaf, 63);
-    ramfs_nodes__[old_idx].name_[63] = '\0';
-    ramfs_nodes__[old_idx].parent_idx_ = new_parent;
+    strncpy(ramfs_dentries__[old_den].name_, leaf, 63);
+    ramfs_dentries__[old_den].name_[63] = '\0';
+    ramfs_dentries__[old_den].parent_ino_ = new_parent;
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
-static int ramfs__stat(struct vfs_mount *mount, const char *path, struct stat *out_st)
+static int ramfs_fill_stat(struct vfs_mount *mount, const char *path, struct stat *out_st, bool follow_last)
 {
-    (void)mount;
     if (!out_st)
         return -err_inval;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int idx = -1;
-    int rres = ramfs__resolve_path__(path, &idx, 0, 0);
+    int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, 0, 0, follow_last);
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir) ? -err_notdir : -err_noent;
+        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
     }
-    out_st->size_ = ramfs_nodes__[idx].size_;
-    out_st->is_dir_ = ramfs_nodes__[idx].is_dir_ ? 1 : 0;
-    out_st->mode_ = (ramfs_nodes__[idx].is_dir_ ? 0040000U : 0100000U) | (ramfs_nodes__[idx].mode_ & 07777U);
-    out_st->uid_ = ramfs_nodes__[idx].uid_;
-    out_st->gid_ = ramfs_nodes__[idx].gid_;
-    out_st->mtime_ = ramfs_nodes__[idx].mtime_;
+    u32 ftype = ramfs_inodes__[idx].is_symlink_ ? EXT2_S_IFLNK : (ramfs_inodes__[idx].is_dir_ ? 0040000U : 0100000U);
+    out_st->size_ = ramfs_inodes__[idx].size_;
+    out_st->is_dir_ = ramfs_inodes__[idx].is_dir_ ? 1 : 0;
+    out_st->mode_ = ftype | (ramfs_inodes__[idx].mode_ & 07777U);
+    out_st->uid_ = ramfs_inodes__[idx].uid_;
+    out_st->gid_ = ramfs_inodes__[idx].gid_;
+    out_st->mtime_ = ramfs_inodes__[idx].mtime_;
     out_st->st_ino_ = (u32)(idx + 1);
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
-static int ramfs__chmod(struct vfs_mount *mount, const char *path, u32 mode)
+static int ramfs__stat(struct vfs_mount *mount, const char *path, struct stat *out_st)
 {
-    (void)mount;
+    return ramfs_fill_stat(mount, path, out_st, true);
+}
+static int ramfs__lstat(struct vfs_mount *mount, const char *path, struct stat *out_st)
+{
+    return ramfs_fill_stat(mount, path, out_st, false);
+}
+static int ramfs__link(struct vfs_mount *mount, const char *old_path, const char *new_path)
+{
+    irq_flags_t irq_f;
+    spin_lock_irqsave(&ramfs_lock__, &irq_f);
+    ramfs__init__();
+    int target_ino = -1;
+    int rres = ramfs__resolve_path_ex__(mount, old_path, &target_ino, 0, 0, 0, true);
+    if (rres != 0 || target_ino <= 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+    }
+    if (ramfs_inodes__[target_ino].is_dir_)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_perm;
+    }
+    int new_ino = -1;
+    int new_parent = -1;
+    char leaf[64] = {0};
+    int nres = ramfs__resolve_path_ex__(mount, new_path, &new_ino, 0, &new_parent, leaf, false);
+    if (nres == -err_notdir || nres == -err_loop)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return nres;
+    }
+    if (new_ino >= 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_exist;
+    }
+    if (new_parent < 0 || leaf[0] == '\0')
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_noent;
+    }
+    if (ramfs__check_perm__(new_parent, O_WRONLY) != 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_acces;
+    }
+    if (is_ramfs_write_blocked(ramfs_inodes__[new_parent].flags_, true))
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_perm;
+    }
+    if (ramfs__alloc_dentry__(new_parent, leaf, target_ino) < 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_nospc;
+    }
+    ramfs_inodes__[target_ino].nlink_++;
+    spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+    return 0;
+}
+static int ramfs__symlink(struct vfs_mount *mount, const char *target, const char *link_path)
+{
+    if (!target || target[0] == '\0')
+        return -err_inval;
+    usize tlen = strlen(target);
+    if (tlen > 255)
+        return -err_nametoolong;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int idx = -1;
-    if (ramfs__resolve_path__(path, &idx, 0, 0) != 0 || idx < 0)
+    int parent_idx = -1;
+    char leaf[64] = {0};
+    int rres = ramfs__resolve_path_ex__(mount, link_path, &idx, 0, &parent_idx, leaf, false);
+    if (rres == -err_notdir || rres == -err_loop)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return rres;
+    }
+    if (rres == 0 && idx >= 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_exist;
+    }
+    if (parent_idx < 0 || leaf[0] == '\0')
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_noent;
+    }
+    if (ramfs__check_perm__(parent_idx, O_WRONLY) != 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_acces;
+    }
+    if (is_ramfs_write_blocked(ramfs_inodes__[parent_idx].flags_, true))
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_perm;
+    }
+    if (ramfs_total_bytes__ + tlen + 1 > RAMFS_MAX_BYTES)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_nospc;
+    }
+    u8 *buf = (u8 *)malloc_kern(tlen + 1);
+    if (!buf)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_nomem;
+    }
+    memcpy(buf, target, tlen + 1);
+    int ino = ramfs__alloc_entry__(parent_idx, leaf, false, true, 0777U, 0);
+    if (ino < 0)
+    {
+        mfree_kern(buf);
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_nospc;
+    }
+    ramfs_inodes__[ino].data_ = buf;
+    ramfs_inodes__[ino].size_ = (u32)tlen;
+    ramfs_inodes__[ino].cap_ = (u32)(tlen + 1);
+    ramfs_total_bytes__ += (u64)(tlen + 1);
+    spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+    return 0;
+}
+static int ramfs__readlink(struct vfs_mount *mount, const char *path, char *out_buf, int max_len)
+{
+    if (!out_buf || max_len <= 0)
+        return -err_inval;
+    irq_flags_t irq_f;
+    spin_lock_irqsave(&ramfs_lock__, &irq_f);
+    ramfs__init__();
+    int idx = -1;
+    int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, 0, 0, false);
+    if (rres != 0 || idx < 0)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
+    }
+    if (!ramfs_inodes__[idx].is_symlink_)
+    {
+        spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+        return -err_inval;
+    }
+    u32 to_copy = ramfs_inodes__[idx].size_;
+    if (to_copy > (u32)max_len)
+        to_copy = (u32)max_len;
+    if (to_copy > 0 && ramfs_inodes__[idx].data_)
+        memcpy(out_buf, ramfs_inodes__[idx].data_, to_copy);
+    spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+    return (int)to_copy;
+}
+static int ramfs__chmod(struct vfs_mount *mount, const char *path, u32 mode)
+{
+    irq_flags_t irq_f;
+    spin_lock_irqsave(&ramfs_lock__, &irq_f);
+    ramfs__init__();
+    int idx = -1;
+    if (ramfs__resolve_path_ex__(mount, path, &idx, 0, 0, 0, true) != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_noent;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
-        (u32)cur_task->euid_ != ramfs_nodes__[idx].uid_)
+        (u32)cur_task->euid_ != ramfs_inodes__[idx].uid_)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
     }
-    if (ramfs_nodes__[idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+    if (ramfs_inodes__[idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
         mode &= ~06000U;
-    ramfs_nodes__[idx].mode_ = mode;
+    ramfs_inodes__[idx].mode_ = mode;
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
 static int ramfs__chown(struct vfs_mount *mount, const char *path, u32 uid, u32 gid)
 {
-    (void)mount;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int idx = -1;
-    if (ramfs__resolve_path__(path, &idx, 0, 0) != 0 || idx < 0)
+    if (ramfs__resolve_path_ex__(mount, path, &idx, 0, 0, 0, false) != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_noent;
     }
-    if (ramfs_nodes__[idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
+    if (ramfs_inodes__[idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
@@ -875,90 +1175,87 @@ static int ramfs__chown(struct vfs_mount *mount, const char *path, u32 uid, u32 
         return -err_perm;
     }
     if (uid != (u32)-1)
-        ramfs_nodes__[idx].uid_ = uid;
+        ramfs_inodes__[idx].uid_ = uid;
     if (gid != (u32)-1)
-        ramfs_nodes__[idx].gid_ = gid;
+        ramfs_inodes__[idx].gid_ = gid;
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
 static int ramfs__get_flags(struct vfs_mount *mount, const char *path, u32 *out_flags)
 {
-    (void)mount;
     if (!out_flags)
         return -err_inval;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int idx = -1;
-    int rres = ramfs__resolve_path__(path, &idx, 0, 0);
+    int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, 0, 0, false);
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir) ? -err_notdir : -err_noent;
+        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
     }
-    *out_flags = ramfs_nodes__[idx].flags_;
+    *out_flags = ramfs_inodes__[idx].flags_;
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
 static int ramfs__set_flags(struct vfs_mount *mount, const char *path, u32 new_flags)
 {
-    (void)mount;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int idx = -1;
-    int rres = ramfs__resolve_path__(path, &idx, 0, 0);
+    int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, 0, 0, true);
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir) ? -err_notdir : -err_noent;
+        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
     {
-        if ((u32)cur_task->euid_ != ramfs_nodes__[idx].uid_)
+        if ((u32)cur_task->euid_ != ramfs_inodes__[idx].uid_)
         {
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
             return -err_perm;
         }
         u32 root_only = TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND;
-        if (((ramfs_nodes__[idx].flags_ ^ new_flags) & root_only) != 0)
+        if (((ramfs_inodes__[idx].flags_ ^ new_flags) & root_only) != 0)
         {
             spin_unlock_irqrestore(&ramfs_lock__, irq_f);
             return -err_perm;
         }
     }
     u32 allowed = TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_NODUMP | TRIESTA_FL_HIDDEN | TRIESTA_FL_SYSTEM | TRIESTA_FL_READONLY;
-    ramfs_nodes__[idx].flags_ = (ramfs_nodes__[idx].flags_ & ~allowed) | (new_flags & allowed);
+    ramfs_inodes__[idx].flags_ = (ramfs_inodes__[idx].flags_ & ~allowed) | (new_flags & allowed);
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
 static int ramfs__utime(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime)
 {
-    (void)mount;
     (void)atime;
     irq_flags_t irq_f;
     spin_lock_irqsave(&ramfs_lock__, &irq_f);
     ramfs__init__();
     int idx = -1;
-    int rres = ramfs__resolve_path__(path, &idx, 0, 0);
+    int rres = ramfs__resolve_path_ex__(mount, path, &idx, 0, 0, 0, true);
     if (rres != 0 || idx < 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
-        return (rres == -err_notdir) ? -err_notdir : -err_noent;
+        return (rres == -err_notdir || rres == -err_loop) ? rres : -err_noent;
     }
-    if (ramfs_nodes__[idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
+    if (ramfs_inodes__[idx].flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
-        (u32)cur_task->euid_ != ramfs_nodes__[idx].uid_ &&
+        (u32)cur_task->euid_ != ramfs_inodes__[idx].uid_ &&
         ramfs__check_perm__(idx, O_WRONLY) != 0)
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_acces;
     }
-    ramfs_nodes__[idx].mtime_ = mtime ? mtime : ext2__fetch_unix_time();
+    ramfs_inodes__[idx].mtime_ = mtime ? mtime : ext2__fetch_unix_time();
     spin_unlock_irqrestore(&ramfs_lock__, irq_f);
     return 0;
 }
@@ -977,6 +1274,10 @@ struct vfs_fs_ops ramfs_fs_ops__ =
         .chown_ = ramfs__chown,
         .get_flags_ = ramfs__get_flags,
         .set_flags_ = ramfs__set_flags,
-        .utime_ = ramfs__utime};
+        .utime_ = ramfs__utime,
+        .link_ = ramfs__link,
+        .symlink_ = ramfs__symlink,
+        .readlink_ = ramfs__readlink,
+        .lstat_ = ramfs__lstat};
 
 // end
