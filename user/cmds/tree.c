@@ -1,5 +1,5 @@
 // tree.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,7 +7,7 @@
 #include <unistd.h>
 #include "cmd_common.h"
 #define MAX_DEPTH 32
-#define MAX_ENTRIES 64
+#define MAX_ENTRIES 1024
 struct tree_opts
 {
     bool is_show_all_;
@@ -143,6 +143,31 @@ int main(int argc, char **argv)
         {
             print_usage();
             return 0;
+        }
+        else if (argv[i][0] == '-' && argv[i][1] != '\0' && argv[i][1] != '-')
+        {
+            for (int k = 1; argv[i][k]; k++)
+            {
+                if (argv[i][k] == 'a')
+                    opts.is_show_all_ = true;
+                else if (argv[i][k] == 'd')
+                    opts.is_dirs_only_ = true;
+                else if (argv[i][k] == 's')
+                    opts.is_show_size_ = true;
+                else if (argv[i][k] == 'f')
+                    opts.is_full_path_ = true;
+                else if (argv[i][k] == 'L')
+                {
+                    const char *v = argv[i][k + 1] ? (argv[i] + k + 1) : ((i + 1 < argc) ? argv[++i] : NULL);
+                    if (v)
+                    {
+                        opts.max_level_ = atoi(v);
+                        if (opts.max_level_ < 1)
+                            opts.max_level_ = 1;
+                    }
+                    break;
+                }
+            }
         }
         else if (argv[i][0] != '-')
             target_path = argv[i];
