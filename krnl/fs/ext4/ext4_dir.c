@@ -1,5 +1,5 @@
 // ext4_dir.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -138,6 +138,8 @@ int ext4__dir_add_entry(struct ext4_fs_info *fs, u32 dir_ino, struct ext4_inode 
     usize nlen = strlen(name);
     if (nlen > 255U)
         return -err_nametoolong;
+    if (fs->has_csum_ && (dir_in->i_flags_ & EXT4_FL_INDEX))
+        return -err_opnotsupp;
     u16 need = dir_entry_min_len((u8)nlen);
     u32 usable = dir_usable_sz(fs);
     u8 *blk = (u8 *)malloc_kern(fs->blk_sz_);
@@ -254,6 +256,8 @@ int ext4__dir_rm_entry(struct ext4_fs_info *fs, u32 dir_ino, struct ext4_inode *
     usize nlen = strlen(name);
     if (nlen > 255U)
         return -err_nametoolong;
+    if (fs->has_csum_ && (dir_in->i_flags_ & EXT4_FL_INDEX))
+        return -err_opnotsupp;
     u8 *blk = (u8 *)malloc_kern(fs->blk_sz_);
     if (!blk)
         return -err_nomem;
@@ -307,6 +311,8 @@ int ext4__dir_replace_entry(struct ext4_fs_info *fs, u32 dir_ino, struct ext4_in
     usize nlen = strlen(name);
     if (nlen > 255U)
         return -err_nametoolong;
+    if (fs->has_csum_ && (dir_in->i_flags_ & EXT4_FL_INDEX))
+        return -err_opnotsupp;
     u8 *blk = (u8 *)malloc_kern(fs->blk_sz_);
     if (!blk)
         return -err_nomem;
@@ -500,7 +506,7 @@ int ext4__resolve_path(struct ext4_fs_info *fs, const char *path, bool follow_la
                 rc = -err_notdir;
                 goto done;
             }
-            if ((cur_in.i_mode_ & 01U) == 0)
+            if ((cur_in.i_mode_ & 0111U) != 0111U)
                 is_pub_walk = false;
             if (!is_ext4_perm_ok(&cur_in, 1U))
             {
