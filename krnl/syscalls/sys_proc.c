@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -428,6 +428,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     child->is_posix_allowed_ = cur_task->is_posix_allowed_;
     child->is_posix_oz_ = cur_task->is_posix_oz_;
     child->umask_ = cur_task->umask_;
+    irq_flags_t fpu_flags = irq_save();
     fpu__save(cur_task->fpu_state_);
     {
         u32 fs_lo, fs_hi, gs_lo, gs_hi;
@@ -439,6 +440,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     memcpy(child->fpu_state_, cur_task->fpu_state_, sizeof(child->fpu_state_));
     child->user_fs_base_ = cur_task->user_fs_base_;
     child->user_gs_base_ = cur_task->user_gs_base_;
+    irq_restore(fpu_flags);
     void (**parent_sh)(int) = task__sig_handlers(cur_task);
     void (**parent_sr)(void) = task__sig_restorers(cur_task);
     u32 *parent_sm = task__sig_action_masks(cur_task);
@@ -896,10 +898,12 @@ u64 sys_set_tls_handler(u64 arg1, u64 arg2, u64 arg3)
         return cur_task->user_fs_base_;
     if (arg1 != 0 && (arg1 < 0x400000000ULL || arg1 >= 0x8000000000ULL))
         return (u64)-err_inval;
+    irq_flags_t tf = irq_save();
     cur_task->user_fs_base_ = arg1;
     u32 lo = (u32)(arg1 & 0xFFFFFFFFU);
     u32 hi = (u32)(arg1 >> 32);
     __asm__ __volatile__("wrmsr" : : "c"(0xC0000100U), "a"(lo), "d"(hi));
+    irq_restore(tf);
     return 0;
 }
 
