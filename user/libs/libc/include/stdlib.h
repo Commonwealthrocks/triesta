@@ -1,5 +1,5 @@
 // stdlib.h
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -97,6 +97,7 @@ extern "C"
     int grantpt(int fd);
     int unlockpt(int fd);
     char *ptsname(int fd);
+    int ptsname_r(int fd, char *buf, size_t buflen);
     int __cxa_atexit(void (*func)(void *), void *arg, void *dso_handle);
     void __cxa_finalize(void *dso_handle);
 #ifdef __cplusplus
