@@ -63,6 +63,7 @@ static volatile bool is_pwrbtn_pending__ = false;
 static volatile i32 irq_in_flight__ = 0;
 static volatile i32 work_in_flight__ = 0;
 static struct uacpi_irq_hook irq_hooks__[UACPI_MAX_IRQ_HOOKS];
+static smp_spinlock_t irq_hook_lock__ = SMP_SPINLOCK_INIT;
 static smp_spinlock_t work_lock__ = SMP_SPINLOCK_INIT;
 static struct uacpi_work_slot work_ring__[UACPI_WORK_QUEUE_CAP];
 static u32 work_head__ = 0;
@@ -127,48 +128,52 @@ void uacpi_kernel_pci_device_close(uacpi_handle handle)
 {
     (void)handle;
 }
-static void pci_unpack_handle(uacpi_handle handle, u8 *out_bus, u8 *out_dev, u8 *out_func)
+static bool pci_unpack_handle(uacpi_handle handle, u8 *out_bus, u8 *out_dev, u8 *out_func)
 {
     u64 v = (u64)handle;
+    if ((v & (1ULL << 32)) == 0)
+        return false;
     *out_bus = (u8)((v >> 16) & 0xFFU);
     *out_dev = (u8)((v >> 8) & 0x1FU);
     *out_func = (u8)(v & 0x07U);
+    return true;
 }
 uacpi_status uacpi_kernel_pci_read8(uacpi_handle device, uacpi_size offset, uacpi_u8 *value)
 {
-    if (!value || offset >= 4096U)
-        return UACPI_STATUS_INVALID_ARGUMENT;
     u8 bus, dev, func;
-    pci_unpack_handle(device, &bus, &dev, &func);
+    if (!value || offset >= 4096U || !pci_unpack_handle(device, &bus, &dev, &func))
+        return UACPI_STATUS_INVALID_ARGUMENT;
     u32 d = pci__fetch_ext_cfg32(bus, dev, func, (u16)(offset & ~3U));
     *value = (u8)((d >> ((offset & 3U) * 8U)) & 0xFFU);
     return UACPI_STATUS_OK;
 }
 uacpi_status uacpi_kernel_pci_read16(uacpi_handle device, uacpi_size offset, uacpi_u16 *value)
 {
-    if (!value || (offset & 1U) != 0 || offset >= 4096U)
-        return UACPI_STATUS_INVALID_ARGUMENT;
     u8 bus, dev, func;
-    pci_unpack_handle(device, &bus, &dev, &func);
+    if (!value || (offset & 1U) != 0 || offset >= 4096U || !pci_unpack_handle(device, &bus, &dev, &func))
+        return UACPI_STATUS_INVALID_ARGUMENT;
     u32 d = pci__fetch_ext_cfg32(bus, dev, func, (u16)(offset & ~3U));
     *value = (u16)((d >> ((offset & 2U) * 8U)) & 0xFFFFU);
     return UACPI_STATUS_OK;
 }
 uacpi_status uacpi_kernel_pci_read32(uacpi_handle device, uacpi_size offset, uacpi_u32 *value)
 {
-    if (!value || (offset & 3U) != 0 || offset >= 4096U)
-        return UACPI_STATUS_INVALID_ARGUMENT;
     u8 bus, dev, func;
-    pci_unpack_handle(device, &bus, &dev, &func);
+    if (!value || (offset & 3U) != 0 || offset >= 4096U || !pci_unpack_handle(device, &bus, &dev, &func))
+        return UACPI_STATUS_INVALID_ARGUMENT;
     *value = pci__fetch_ext_cfg32(bus, dev, func, (u16)offset);
     return UACPI_STATUS_OK;
 }
 uacpi_status uacpi_kernel_pci_write8(uacpi_handle device, uacpi_size offset, uacpi_u8 value)
 {
-    if (offset >= 4096U)
-        return UACPI_STATUS_INVALID_ARGUMENT;
     u8 bus, dev, func;
-    pci_unpack_handle(device, &bus, &dev, &func);
+    if (offset >= 4096U || !pci_unpack_handle(device, &bus, &dev, &func))
+        return UACPI_STATUS_INVALID_ARGUMENT;
+    if (offset < 256U)
+    {
+        pci__write_cfg8(bus, dev, func, (u8)offset, value);
+        return UACPI_STATUS_OK;
+    }
     u16 aligned = (u16)(offset & ~3U);
     u32 shift = (u32)(offset & 3U) * 8U;
     u32 cur = pci__fetch_ext_cfg32(bus, dev, func, aligned);
@@ -178,10 +183,14 @@ uacpi_status uacpi_kernel_pci_write8(uacpi_handle device, uacpi_size offset, uac
 }
 uacpi_status uacpi_kernel_pci_write16(uacpi_handle device, uacpi_size offset, uacpi_u16 value)
 {
-    if ((offset & 1U) != 0 || offset >= 4096U)
-        return UACPI_STATUS_INVALID_ARGUMENT;
     u8 bus, dev, func;
-    pci_unpack_handle(device, &bus, &dev, &func);
+    if ((offset & 1U) != 0 || offset >= 4096U || !pci_unpack_handle(device, &bus, &dev, &func))
+        return UACPI_STATUS_INVALID_ARGUMENT;
+    if (offset < 256U)
+    {
+        pci__write_cfg16(bus, dev, func, (u8)offset, value);
+        return UACPI_STATUS_OK;
+    }
     u16 aligned = (u16)(offset & ~3U);
     u32 shift = (u32)(offset & 2U) * 8U;
     u32 cur = pci__fetch_ext_cfg32(bus, dev, func, aligned);
@@ -191,18 +200,32 @@ uacpi_status uacpi_kernel_pci_write16(uacpi_handle device, uacpi_size offset, ua
 }
 uacpi_status uacpi_kernel_pci_write32(uacpi_handle device, uacpi_size offset, uacpi_u32 value)
 {
-    if ((offset & 3U) != 0 || offset >= 4096U)
-        return UACPI_STATUS_INVALID_ARGUMENT;
     u8 bus, dev, func;
-    pci_unpack_handle(device, &bus, &dev, &func);
+    if ((offset & 3U) != 0 || offset >= 4096U || !pci_unpack_handle(device, &bus, &dev, &func))
+        return UACPI_STATUS_INVALID_ARGUMENT;
     pci__write_ext_cfg32(bus, dev, func, (u16)offset, value);
     return UACPI_STATUS_OK;
 }
+static bool is_io_handle_valid(uacpi_handle handle, uacpi_size offset, uacpi_size width, u16 *out_port)
+{
+    u64 v = (u64)handle;
+    if ((v & (1ULL << 32)) == 0)
+        return false;
+    u64 base = v & 0xFFFFULL;
+    u64 len = (v >> 16) & 0xFFFFULL;
+    if (len == 0)
+        len = 0x10000ULL;
+    if (offset > len || width > len - offset || base + offset + width > 0x10000ULL)
+        return false;
+    *out_port = (u16)(base + offset);
+    return true;
+}
 uacpi_status uacpi_kernel_io_map(uacpi_io_addr base, uacpi_size len, uacpi_handle *out_handle)
 {
-    if (!out_handle || len == 0 || base > 0xFFFFULL)
+    if (!out_handle || len == 0 || len > 0x10000ULL || base > 0xFFFFULL || base + len > 0x10000ULL)
         return UACPI_STATUS_INVALID_ARGUMENT;
-    *out_handle = (uacpi_handle)(base | 0x10000ULL);
+    u64 enc_len = (len == 0x10000ULL) ? 0ULL : (u64)len;
+    *out_handle = (uacpi_handle)((u64)base | (enc_len << 16) | (1ULL << 32));
     return UACPI_STATUS_OK;
 }
 void uacpi_kernel_io_unmap(uacpi_handle handle)
@@ -211,43 +234,49 @@ void uacpi_kernel_io_unmap(uacpi_handle handle)
 }
 uacpi_status uacpi_kernel_io_read8(uacpi_handle handle, uacpi_size offset, uacpi_u8 *out_value)
 {
-    if (!out_value)
+    u16 port = 0;
+    if (!out_value || !is_io_handle_valid(handle, offset, 1U, &port))
         return UACPI_STATUS_INVALID_ARGUMENT;
-    u16 port = (u16)(((u64)handle & 0xFFFFULL) + offset);
     *out_value = inb(port);
     return UACPI_STATUS_OK;
 }
 uacpi_status uacpi_kernel_io_read16(uacpi_handle handle, uacpi_size offset, uacpi_u16 *out_value)
 {
-    if (!out_value)
+    u16 port = 0;
+    if (!out_value || !is_io_handle_valid(handle, offset, 2U, &port))
         return UACPI_STATUS_INVALID_ARGUMENT;
-    u16 port = (u16)(((u64)handle & 0xFFFFULL) + offset);
     *out_value = inw(port);
     return UACPI_STATUS_OK;
 }
 uacpi_status uacpi_kernel_io_read32(uacpi_handle handle, uacpi_size offset, uacpi_u32 *out_value)
 {
-    if (!out_value)
+    u16 port = 0;
+    if (!out_value || !is_io_handle_valid(handle, offset, 4U, &port))
         return UACPI_STATUS_INVALID_ARGUMENT;
-    u16 port = (u16)(((u64)handle & 0xFFFFULL) + offset);
     *out_value = inl(port);
     return UACPI_STATUS_OK;
 }
 uacpi_status uacpi_kernel_io_write8(uacpi_handle handle, uacpi_size offset, uacpi_u8 in_value)
 {
-    u16 port = (u16)(((u64)handle & 0xFFFFULL) + offset);
+    u16 port = 0;
+    if (!is_io_handle_valid(handle, offset, 1U, &port))
+        return UACPI_STATUS_INVALID_ARGUMENT;
     outb(port, in_value);
     return UACPI_STATUS_OK;
 }
 uacpi_status uacpi_kernel_io_write16(uacpi_handle handle, uacpi_size offset, uacpi_u16 in_value)
 {
-    u16 port = (u16)(((u64)handle & 0xFFFFULL) + offset);
+    u16 port = 0;
+    if (!is_io_handle_valid(handle, offset, 2U, &port))
+        return UACPI_STATUS_INVALID_ARGUMENT;
     outw(port, in_value);
     return UACPI_STATUS_OK;
 }
 uacpi_status uacpi_kernel_io_write32(uacpi_handle handle, uacpi_size offset, uacpi_u32 in_value)
 {
-    u16 port = (u16)(((u64)handle & 0xFFFFULL) + offset);
+    u16 port = 0;
+    if (!is_io_handle_valid(handle, offset, 4U, &port))
+        return UACPI_STATUS_INVALID_ARGUMENT;
     outl(port, in_value);
     return UACPI_STATUS_OK;
 }
@@ -385,10 +414,18 @@ uacpi_status uacpi_kernel_handle_firmware_request(uacpi_firmware_request *req)
 static void uacpi_irq_thunk(void *ctx)
 {
     struct uacpi_irq_hook *hk = (struct uacpi_irq_hook *)ctx;
-    if (!hk || !hk->is_used_ || !hk->fn_)
+    if (!hk)
         return;
-    __atomic_add_fetch(&irq_in_flight__, 1, __ATOMIC_ACQ_REL);
-    hk->fn_(hk->ctx_);
+    irq_flags_t f;
+    spin_lock_irqsave(&irq_hook_lock__, &f);
+    uacpi_interrupt_handler fn = hk->is_used_ ? hk->fn_ : 0;
+    uacpi_handle hctx = hk->ctx_;
+    if (fn)
+        __atomic_add_fetch(&irq_in_flight__, 1, __ATOMIC_ACQ_REL);
+    spin_unlock_irqrestore(&irq_hook_lock__, f);
+    if (!fn)
+        return;
+    fn(hctx);
     __atomic_sub_fetch(&irq_in_flight__, 1, __ATOMIC_ACQ_REL);
 }
 uacpi_status uacpi_kernel_install_interrupt_handler(
@@ -397,30 +434,37 @@ uacpi_status uacpi_kernel_install_interrupt_handler(
 {
     if (!handler || !out_irq_handle || !is_ioapic_ready())
         return UACPI_STATUS_INVALID_ARGUMENT;
+    u16 iso_flags = 0;
+    u32 gsi = (irq < 16U) ? acpi__map_isa_irq_flags((u8)irq, &iso_flags) : irq;
+    u8 vec = irq__alloc_gsi_vector(gsi);
+    if (vec == 0)
+        return UACPI_STATUS_OUT_OF_MEMORY;
+    irq_flags_t f;
+    spin_lock_irqsave(&irq_hook_lock__, &f);
     int slot = -1;
     for (int i = 0; i < UACPI_MAX_IRQ_HOOKS; i++)
     {
         if (!irq_hooks__[i].is_used_)
         {
             slot = i;
+            irq_hooks__[i].is_used_ = true;
+            irq_hooks__[i].vec_ = vec;
+            irq_hooks__[i].gsi_ = gsi;
+            irq_hooks__[i].fn_ = handler;
+            irq_hooks__[i].ctx_ = ctx;
             break;
         }
     }
+    spin_unlock_irqrestore(&irq_hook_lock__, f);
     if (slot < 0)
         return UACPI_STATUS_OUT_OF_MEMORY;
-    u16 iso_flags = 0;
-    u32 gsi = (irq < 16U) ? acpi__map_isa_irq_flags((u8)irq, &iso_flags) : irq;
-    u8 vec = irq__alloc_gsi_vector(gsi);
-    if (vec == 0)
-        return UACPI_STATUS_OUT_OF_MEMORY;
-    irq_hooks__[slot].is_used_ = true;
-    irq_hooks__[slot].vec_ = vec;
-    irq_hooks__[slot].gsi_ = gsi;
-    irq_hooks__[slot].fn_ = handler;
-    irq_hooks__[slot].ctx_ = ctx;
     if (!irq__register(vec, uacpi_irq_thunk, &irq_hooks__[slot]))
     {
+        spin_lock_irqsave(&irq_hook_lock__, &f);
         irq_hooks__[slot].is_used_ = false;
+        irq_hooks__[slot].fn_ = 0;
+        irq_hooks__[slot].ctx_ = 0;
+        spin_unlock_irqrestore(&irq_hook_lock__, f);
         return UACPI_STATUS_INTERNAL_ERROR;
     }
     bool is_level = ((iso_flags & 0x0CU) != 0x04U);
@@ -435,11 +479,19 @@ uacpi_status uacpi_kernel_uninstall_interrupt_handler(
 {
     (void)handler;
     struct uacpi_irq_hook *hk = (struct uacpi_irq_hook *)irq_handle;
-    if (!hk)
+    if (!hk || hk < &irq_hooks__[0] || hk >= &irq_hooks__[UACPI_MAX_IRQ_HOOKS])
         return UACPI_STATUS_INVALID_ARGUMENT;
+    irq_flags_t f;
+    spin_lock_irqsave(&irq_hook_lock__, &f);
+    u8 vec = hk->vec_;
+    u32 gsi = hk->gsi_;
     hk->is_used_ = false;
     hk->fn_ = 0;
     hk->ctx_ = 0;
+    spin_unlock_irqrestore(&irq_hook_lock__, f);
+    if (vec != 0)
+        irq__unregister(vec, uacpi_irq_thunk, hk);
+    ioapic__mask_irq(gsi);
     return UACPI_STATUS_OK;
 }
 uacpi_handle uacpi_kernel_create_work_item(void)
@@ -505,11 +557,20 @@ void uacpi_bridge__poll_work(void)
 }
 uacpi_status uacpi_kernel_wait_for_work_completion(void)
 {
-    for (int i = 0; i < 100000 && __atomic_load_n(&irq_in_flight__, __ATOMIC_ACQUIRE) > 0; i++)
+    u64 start = tsc__fetch_us();
+    while (tsc__fetch_us() - start < 2000000ULL)
+    {
+        uacpi_bridge__poll_work();
+        bool is_irq_idle = (__atomic_load_n(&irq_in_flight__, __ATOMIC_ACQUIRE) == 0);
+        bool is_work_idle = (__atomic_load_n(&work_in_flight__, __ATOMIC_ACQUIRE) == 0);
+        irq_flags_t f;
+        spin_lock_irqsave(&work_lock__, &f);
+        bool is_q_empty = (work_tail__ == work_head__);
+        spin_unlock_irqrestore(&work_lock__, f);
+        if (is_irq_idle && is_work_idle && is_q_empty)
+            break;
         __asm__ __volatile__("pause");
-    uacpi_bridge__poll_work();
-    for (int i = 0; i < 100000 && __atomic_load_n(&work_in_flight__, __ATOMIC_ACQUIRE) > 0; i++)
-        __asm__ __volatile__("pause");
+    }
     return UACPI_STATUS_OK;
 }
 static uacpi_interrupt_ret uacpi_pwrbtn_cb(uacpi_handle ctx)
