@@ -7,6 +7,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 int exec(const char *path)
@@ -194,8 +195,24 @@ int fork(void)
         __pthread_atfork_parent();
     return rc;
 }
+int vfork(void)
+{
+    return fork();
+}
 int waitpid(int pid, int *status, int options) { return (int)__syscall_ret(syscall3(SYS_WAITPID, (i64)pid, (i64)status, (i64)options)); }
 int wait(int *status) { return waitpid(-1, status, 0); }
+pid_t wait3(int *status, int options, struct rusage *rusage)
+{
+    if (rusage)
+        memset(rusage, 0, sizeof(*rusage));
+    return (pid_t)waitpid(-1, status, options);
+}
+pid_t wait4(pid_t pid, int *status, int options, struct rusage *rusage)
+{
+    if (rusage)
+        memset(rusage, 0, sizeof(*rusage));
+    return (pid_t)waitpid((int)pid, status, options);
+}
 void _exit(int status)
 {
     syscall1(SYS_EXIT, (i64)status);
