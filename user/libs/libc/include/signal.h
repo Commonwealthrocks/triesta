@@ -1,5 +1,5 @@
 // signal.h
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #pragma once
 #define _SIGNAL_H 1
 #define SIGHUP 1
@@ -46,6 +46,7 @@ typedef int sig_atomic_t;
 #define SA_NOCLDWAIT 0x00000002
 #define SA_SIGINFO 0x00000004
 #define SA_RESTORER 0x04000000
+#define SA_ONSTACK 0x08000000
 #define SA_RESTART 0x10000000
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
