@@ -1,5 +1,5 @@
 // blkdev.h
-// last updated: 06/12/2026
+// last updated: 09/12/2026
 #pragma once
 #include "types.h"
 #define BLKDEV_MAX 32
@@ -12,6 +12,7 @@ struct blk_dev
     bool is_part_;
     bool is_efi_esp_;
     bool is_triesta_root_;
+    bool is_bcache_bypass_;
     int parent_drive_;
     u64 part_start_lba_;
     char name_[16];
