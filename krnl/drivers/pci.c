@@ -1,5 +1,5 @@
 // pci.c
-// last updated: 02/12/2026
+// last updated: 13/12/2026
 #include "pci.h"
 #include "ahci.h"
 #include "ata.h"
@@ -8,6 +8,7 @@
 #include "netdev.h"
 #include "nvme.h"
 #include "r8169.h"
+#include "virtio_blk.h"
 #include "virtio_net.h"
 #include "virtio_rng.h"
 #include "xhci.h"
@@ -263,6 +264,12 @@ void pci__init(void)
                     drv_name = "virtio-net";
                     term__print("pci: VirtIO-net controller initialized\n");
                     vnet__init_dev((u8)bus, slot, func);
+                }
+                else if (vendor == 0x1AF4U && (device == 0x1001U || device == 0x1042U))
+                {
+                    drv_name = "virtio-blk";
+                    term__print("pci: VirtIO-blk storage controller initialized\n");
+                    virtio_blk__init_dev((u8)bus, slot, func);
                 }
                 else if (vendor == 0x1AF4U && (device == 0x1005U || device == 0x1044U))
                 {
