@@ -51,7 +51,7 @@ static int pipe__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
             pipe_put_locked(p, flags);
             return -err_again;
         }
-        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        if (cur_task && task__pending_unblocked(cur_task))
         {
             pipe_put_locked(p, flags);
             return -err_intr;
@@ -67,7 +67,7 @@ static int pipe__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
             pipe_put_locked(p, flags);
             return -err_perm;
         }
-        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        if (cur_task && task__pending_unblocked(cur_task))
         {
             pipe_put_locked(p, flags);
             return -err_intr;
@@ -123,7 +123,7 @@ static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
                 pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_again;
             }
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
             {
                 pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_intr;
@@ -141,7 +141,7 @@ static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
                 pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_perm;
             }
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
             {
                 pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_intr;
