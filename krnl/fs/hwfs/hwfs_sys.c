@@ -1,5 +1,5 @@
 // hwfs_sys.c
-// last updated: 01/12/2026
+// last updated: 21/12/2026
 #include "hwfs_internal.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -41,8 +41,9 @@ int hwfs__screen_read(const char *sub, struct hw_buf *out)
         hw__buf_u64(out, phys ? pitch : 0U, 10, 0, false);
     else if (hw__strcasecmp(sub, "fb_addr") == 0)
     {
+        bool is_unpriv = (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0);
         hw__buf_app(out, "0x");
-        hw__buf_u64(out, phys, 16, 8, false);
+        hw__buf_u64(out, is_unpriv ? 0ULL : phys, 16, 8, false);
     }
     else if (hw__strcasecmp(sub, "status") == 0)
         hw__buf_app(out, phys ? "active" : "headless");
