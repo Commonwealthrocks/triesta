@@ -1,5 +1,5 @@
 // mmap.c
-// last updated: 01/12/2026
+// last updated: 04/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -19,11 +19,20 @@ struct mmap_shared_region
     u64 aligned_len_;
     u64 file_len_;
     i64 offset_;
+    bool can_write_;
     struct vfs_node *node_;
     struct mmap_shared_region *next_;
 };
+struct mmap_flush_snap
+{
+    u64 vaddr_;
+    u64 aligned_len_;
+    u64 file_len_;
+    i64 offset_;
+    struct vfs_node *node_;
+};
 static smp_spinlock_t mmap_shared_lock__ = SMP_SPINLOCK_INIT;
-static void flush_shared_region_range(struct mmap_shared_region *reg, u64 *pml4, u64 start, u64 end)
+static void flush_shared_snap_range(const struct mmap_flush_snap *reg, u64 *pml4, u64 start, u64 end)
 {
     if (!reg || !reg->node_ || !reg->node_->write_ || !pml4)
         return;
@@ -50,37 +59,58 @@ static void flush_shared_region_range(struct mmap_shared_region *reg, u64 *pml4,
         *pte &= ~PAGE_DIRTY_BIT;
     }
 }
-void mmap__flush_vm_range(struct task_vm *vm, u64 *pml4, u64 addr, u64 len, bool clear_regions)
+void mmap__flush_vm_range(struct task_vm *vm, u64 *pml4, u64 addr, u64 len, bool is_clear_regions)
 {
     if (!vm)
         return;
+    if (len != 0 && (addr > ~0ULL - len || addr + len > ~0ULL - 4095ULL))
+        return;
     u64 q_start = (len == 0) ? 0ULL : (addr & ~0xFFFULL);
     u64 q_end = (len == 0) ? 0ULL : ((addr + len + 4095ULL) & ~0xFFFULL);
+    struct mmap_flush_snap snaps[64];
+    int nsnaps = 0;
+    struct mmap_shared_region *dropped = 0;
     irq_flags_t f;
     spin_lock_irqsave(&mmap_shared_lock__, &f);
-    struct mmap_shared_region *head = vm->mmap_shared_;
     struct mmap_shared_region **pp = &vm->mmap_shared_;
     while (*pp)
     {
         struct mmap_shared_region *cur = *pp;
-        bool overlap = (len == 0) || (cur->vaddr_ < q_end && (cur->vaddr_ + cur->aligned_len_) > q_start);
-        if (overlap && pml4)
-            flush_shared_region_range(cur, pml4, q_start, q_end);
-        bool drop = clear_regions || (len != 0 && cur->vaddr_ >= q_start && (cur->vaddr_ + cur->aligned_len_) <= q_end);
-        if (drop)
+        bool is_overlap = (len == 0) || (cur->vaddr_ < q_end && (cur->vaddr_ + cur->aligned_len_) > q_start);
+        if (is_overlap && pml4 && cur->can_write_ && cur->node_ && cur->node_->write_ && nsnaps < 64)
+        {
+            snaps[nsnaps].vaddr_ = cur->vaddr_;
+            snaps[nsnaps].aligned_len_ = cur->aligned_len_;
+            snaps[nsnaps].file_len_ = cur->file_len_;
+            snaps[nsnaps].offset_ = cur->offset_;
+            snaps[nsnaps].node_ = cur->node_;
+            __sync_add_and_fetch(&cur->node_->refcount_, 1);
+            nsnaps++;
+        }
+        bool is_drop = is_clear_regions || (len != 0 && cur->vaddr_ >= q_start && (cur->vaddr_ + cur->aligned_len_) <= q_end);
+        if (is_drop)
         {
             *pp = cur->next_;
-            spin_unlock_irqrestore(&mmap_shared_lock__, f);
-            if (cur->node_)
-                vfs__rel_node(cur->node_);
-            mfree_kern(cur);
-            spin_lock_irqsave(&mmap_shared_lock__, &f);
+            cur->next_ = dropped;
+            dropped = cur;
             continue;
         }
         pp = &cur->next_;
     }
-    (void)head;
     spin_unlock_irqrestore(&mmap_shared_lock__, f);
+    for (int i = 0; i < nsnaps; i++)
+    {
+        flush_shared_snap_range(&snaps[i], pml4, q_start, q_end);
+        vfs__rel_node(snaps[i].node_);
+    }
+    while (dropped)
+    {
+        struct mmap_shared_region *nxt = dropped->next_;
+        if (dropped->node_)
+            vfs__rel_node(dropped->node_);
+        mfree_kern(dropped);
+        dropped = nxt;
+    }
 }
 void mmap__release_shared_regions(struct task_vm *vm)
 {
@@ -147,6 +177,12 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         {
             if (file_node)
                 vfs__rel_node(file_node);
+            return (u64)MAP_FAILED;
+        }
+        if ((kargs.flags_ & MAP_SHARED) && (kargs.prot_ & PROT_WRITE) &&
+            (file_node->flags_ & 3U) != O_RDWR)
+        {
+            vfs__rel_node(file_node);
             return (u64)MAP_FAILED;
         }
         if (file_node->mmap_phys_)
@@ -327,9 +363,9 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             return (u64)MAP_FAILED;
         }
     }
-    if (is_file_backed && !is_mmio_map && (kargs.flags_ & MAP_SHARED) &&
-        (kargs.prot_ & PROT_WRITE) && file_node && file_node->write_ && cur_task->vm_)
+    if (is_file_backed && (kargs.flags_ & MAP_SHARED) && file_node && cur_task->vm_)
     {
+        bool can_wr = ((file_node->flags_ & 3U) == O_RDWR) && (is_mmio_map || file_node->write_ != 0);
         struct mmap_shared_region *reg = (struct mmap_shared_region *)malloc_kern(sizeof(struct mmap_shared_region));
         if (reg)
         {
@@ -337,13 +373,21 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             reg->aligned_len_ = aligned_len;
             reg->file_len_ = kargs.length_;
             reg->offset_ = kargs.offset_;
-            reg->node_ = file_node;
+            reg->can_write_ = can_wr;
+            if (!is_mmio_map && can_wr)
+            {
+                reg->node_ = file_node;
+                file_node = 0;
+            }
+            else
+            {
+                reg->node_ = 0;
+            }
             irq_flags_t sf;
             spin_lock_irqsave(&mmap_shared_lock__, &sf);
             reg->next_ = cur_task->vm_->mmap_shared_;
             cur_task->vm_->mmap_shared_ = reg;
             spin_unlock_irqrestore(&mmap_shared_lock__, sf);
-            file_node = 0;
         }
     }
     if (file_node)
@@ -383,7 +427,9 @@ u64 sys_msync_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     u64 addr = arg1;
     u64 length = arg2;
-    if ((addr & 0xFFFULL) != 0)
+    if ((addr & 0xFFFULL) != 0 || length > MMAP_MAX_LEN)
+        return (u64)-err_inval;
+    if (length > 0 && (addr < MMAP_MIN_ADDR || length > (MMAP_MAX_ADDR - addr)))
         return (u64)-err_inval;
     if (!cur_task || !cur_task->cr3_)
         return (u64)-err_inval;
@@ -407,11 +453,31 @@ u64 sys_mprotect_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!cur_task || !cur_task->cr3_)
         return (u64)-err_nomem;
     u64 num_pages = (length + 4095ULL) / 4096ULL;
+    u64 span_bytes = num_pages * 4096ULL;
+    if ((prot & PROT_WRITE) && cur_task->vm_)
+    {
+        bool is_denied = false;
+        irq_flags_t sf;
+        spin_lock_irqsave(&mmap_shared_lock__, &sf);
+        struct mmap_shared_region *cur = cur_task->vm_->mmap_shared_;
+        while (cur)
+        {
+            if (cur->vaddr_ < addr + span_bytes && (cur->vaddr_ + cur->aligned_len_) > addr && !cur->can_write_)
+            {
+                is_denied = true;
+                break;
+            }
+            cur = cur->next_;
+        }
+        spin_unlock_irqrestore(&mmap_shared_lock__, sf);
+        if (is_denied)
+            return (u64)-err_acces;
+    }
     irq_flags_t vm_flags = 0;
     if (cur_task->vm_)
     {
         spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
-        int check_rc = tin_mem__check_mprotect(cur_task->vm_, addr, num_pages * 4096ULL, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
+        int check_rc = tin_mem__check_mprotect(cur_task->vm_, addr, span_bytes, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0);
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
         if (check_rc != 0)
             return (u64)check_rc;
