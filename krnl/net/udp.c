@@ -1,5 +1,5 @@
 // udp.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "udp.h"
 #include "net.h"
 #include "net/dhcp.h"
@@ -229,6 +229,9 @@ void udp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
                 if (pkt->len_ > 0)
                     memcpy(pkt->payload_, data, pkt->len_);
                 sock->tail_ = next_tail;
+                net__unlock(flags);
+                net__notify();
+                return;
             }
             break;
         }
@@ -250,9 +253,7 @@ void udp__send(u32 dest_ip, u16 dest_port, u16 src_port, const void *data, u16 l
     if ((!data && len > 0) || len > 1472)
         return;
     u16 total_len = (u16)(sizeof(struct udp_hdr) + len);
-    u8 *packet = (u8 *)malloc_kern(total_len);
-    if (!packet)
-        return;
+    u8 packet[1480];
     struct udp_hdr *udp = (struct udp_hdr *)packet;
     udp->src_port_ = net__htons(src_port);
     udp->dest_port_ = net__htons(dest_port);
@@ -264,7 +265,8 @@ void udp__send(u32 dest_ip, u16 dest_port, u16 src_port, const void *data, u16 l
     u16 sum = udp__calc_cksum(src_ip, dest_ip, packet, total_len);
     udp->checksum_ = sum ? sum : 0xFFFFU;
     ipv4__send(dest_ip, IPV4_PROTO_UDP, packet, total_len);
-    mfree_kern(packet);
+    if ((dest_ip & 0xFFU) == 127U)
+        net__drain_loopback();
 }
 int udp__sock_bind(int existing_idx, u32 existing_gen, u16 port, u32 *out_gen)
 {
