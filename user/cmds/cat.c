@@ -1,5 +1,5 @@
 // cat.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -10,29 +10,43 @@
 int main(int argc, char **argv)
 {
     bool is_numbered = false;
-    const char *filenames[128];
+    bool end_opts = false;
+    const char *filenames[256];
     int num_files = 0;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-n") == 0 || strcmp(argv[i], "/n") == 0 || strcmp(argv[i], "/N") == 0)
-            is_numbered = true;
-        else if (is_help_flag(argv[i]))
+        if (!end_opts && strcmp(argv[i], "--") == 0)
         {
-            static const char *const usage[] = {"cat [options] [files...]"};
-            static const struct cmd_opt_doc opts[] = {
-                {"-n, /n, /N", "number all output lines"},
-                {"-h, --help, /?, /h", "display this help and exit"}};
-            static const struct cmd_help_spec spec = {"cat", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
-            cmd__print_help(&spec);
-            return 0;
+            end_opts = true;
+            continue;
         }
-        else if (num_files < 128)
+        if (!end_opts)
+        {
+            if (strcmp(argv[i], "-n") == 0 || strcmp(argv[i], "/n") == 0 || strcmp(argv[i], "/N") == 0)
+            {
+                is_numbered = true;
+                continue;
+            }
+            if (strcmp(argv[i], "-u") == 0)
+                continue;
+            if (is_help_flag(argv[i]))
+            {
+                static const char *const usage[] = {"cat [options] [files...]"};
+                static const struct cmd_opt_doc opts[] = {
+                    {"-n, /n, /N", "number all output lines"},
+                    {"-u", "unbuffered output (POSIX)"},
+                    {"-h, --help, /?, /h", "display this help and exit"}};
+                static const struct cmd_help_spec spec = {"cat", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+                cmd__print_help(&spec);
+                return 0;
+            }
+        }
+        if (num_files < 256)
             filenames[num_files++] = argv[i];
     }
     if (num_files == 0)
         filenames[num_files++] = "-";
     int line_counter = 1;
-    bool is_last_nl = true;
     bool had_err = false;
     for (int f = 0; f < num_files; f++)
     {
@@ -55,45 +69,40 @@ int main(int argc, char **argv)
                 continue;
             }
         }
-        char buf[256];
+        char buf[4096];
         int read_bytes;
         bool is_line_start = true;
-        while ((read_bytes = read(fd, buf, sizeof(buf) - 1)) > 0)
+        while ((read_bytes = read(fd, buf, sizeof(buf))) > 0)
         {
-            buf[read_bytes] = '\0';
-            for (int k = 0; k < read_bytes; k++)
+            if (!is_numbered)
             {
-                char ch = buf[k];
-                if (is_numbered && is_line_start)
+                fwrite(buf, 1, (usize)read_bytes, stdout);
+            }
+            else
+            {
+                for (int k = 0; k < read_bytes; k++)
                 {
-                    printf("%6d  ", line_counter++);
-                    is_line_start = false;
+                    char ch = buf[k];
+                    if (is_line_start)
+                    {
+                        printf("%6d\t", line_counter++);
+                        is_line_start = false;
+                    }
+                    putchar(ch);
+                    if (ch == '\n')
+                        is_line_start = true;
                 }
-                putchar(ch);
-                if (ch == '\n')
-                {
-                    is_line_start = true;
-                    is_last_nl = true;
-                }
-                else
-                    is_last_nl = false;
             }
         }
         if (read_bytes < 0)
         {
-            if (!is_last_nl)
-                putchar('\n');
             cmd__err_errno_line("cat", errno, "error reading '%s'", filenames[f]);
             had_err = true;
-            is_last_nl = true;
         }
         if (fd != 0)
             close(fd);
     }
-    if (!is_last_nl)
-        printf("\n");
-    if (had_err)
-        fprintf(stderr, "\n");
+    fflush(stdout);
     return had_err ? 1 : 0;
 }
 
