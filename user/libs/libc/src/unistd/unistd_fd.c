@@ -1,5 +1,5 @@
 // unistd_fd.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -12,30 +12,14 @@
 #include <sys/uio.h>
 #define MAX_FD_PATH_SLOTS 256
 #define FD_PATH_BUF_MAX 512
-static volatile int fd_path_lock__ = 0;
-static char fd_paths__[MAX_FD_PATH_SLOTS][FD_PATH_BUF_MAX];
-static u8 fd_path_valid__[MAX_FD_PATH_SLOTS];
-static inline void lock_fd_paths(void)
-{
-    while (__sync_lock_test_and_set(&fd_path_lock__, 1) != 0)
-    {
-    }
-}
-static inline void unlock_fd_paths(void)
-{
-    __sync_lock_release(&fd_path_lock__);
-}
 void __libc_fd_path_atfork_prepare(void)
 {
-    lock_fd_paths();
 }
 void __libc_fd_path_atfork_parent(void)
 {
-    unlock_fd_paths();
 }
 void __libc_fd_path_atfork_child(void)
 {
-    __atomic_store_n(&fd_path_lock__, 0, __ATOMIC_RELAXED);
 }
 static bool is_abs_or_drive_path(const char *path)
 {
@@ -80,87 +64,12 @@ static int join_base_and_rel(const char *base, const char *rel, char *out_buf, u
     memcpy(out_buf + pos, rel, rlen + 1);
     return 0;
 }
-static void track_fd_open_path(int fd, const char *path)
-{
-    if (fd < 0 || fd >= MAX_FD_PATH_SLOTS || !path || !path[0])
-        return;
-    int saved_err = errno;
-    char resolved[FD_PATH_BUF_MAX];
-    bool ok = false;
-    if (realpath(path, resolved))
-    {
-        ok = true;
-    }
-    else if (is_abs_or_drive_path(path))
-    {
-        usize plen = strlen(path);
-        if (plen < sizeof(resolved))
-        {
-            memcpy(resolved, path, plen + 1);
-            ok = true;
-        }
-    }
-    else
-    {
-        char cwd[FD_PATH_BUF_MAX];
-        if (getcwd(cwd, (int)sizeof(cwd)) && join_base_and_rel(cwd, path, resolved, sizeof(resolved)) == 0)
-            ok = true;
-    }
-    errno = saved_err;
-    lock_fd_paths();
-    if (ok)
-    {
-        memcpy(fd_paths__[fd], resolved, strlen(resolved) + 1);
-        fd_path_valid__[fd] = 1;
-    }
-    else
-    {
-        fd_path_valid__[fd] = 0;
-    }
-    unlock_fd_paths();
-}
-static void track_fd_dup(int oldfd, int newfd)
-{
-    if (newfd < 0 || newfd >= MAX_FD_PATH_SLOTS || oldfd == newfd)
-        return;
-    lock_fd_paths();
-    if (oldfd >= 0 && oldfd < MAX_FD_PATH_SLOTS && fd_path_valid__[oldfd])
-    {
-        memcpy(fd_paths__[newfd], fd_paths__[oldfd], FD_PATH_BUF_MAX);
-        fd_path_valid__[newfd] = 1;
-    }
-    else
-    {
-        fd_path_valid__[newfd] = 0;
-    }
-    unlock_fd_paths();
-}
-static void track_fd_close(int fd)
-{
-    if (fd < 0 || fd >= MAX_FD_PATH_SLOTS)
-        return;
-    lock_fd_paths();
-    fd_path_valid__[fd] = 0;
-    fd_paths__[fd][0] = '\0';
-    unlock_fd_paths();
-}
 bool __fd_fetch_path(int fd, char *out_buf, usize out_sz)
 {
-    if (fd < 0 || fd >= MAX_FD_PATH_SLOTS || !out_buf || out_sz == 0)
+    if (fd < 0 || !out_buf || out_sz == 0)
         return false;
-    lock_fd_paths();
-    bool ok = false;
-    if (fd_path_valid__[fd])
-    {
-        usize len = strlen(fd_paths__[fd]);
-        if (len < out_sz)
-        {
-            memcpy(out_buf, fd_paths__[fd], len + 1);
-            ok = true;
-        }
-    }
-    unlock_fd_paths();
-    return ok;
+    i64 rc = syscall3(SYS_FDPATH, (i64)fd, (i64)out_buf, (i64)out_sz);
+    return rc >= 0;
 }
 int __resolve_at_path(int dirfd, const char *pathname, char *out_buf, usize out_sz)
 {
@@ -300,8 +209,6 @@ int open(const char *path, int flags, ...)
         __builtin_va_end(va);
     }
     int fd = (int)__syscall_ret(syscall3(SYS_OPEN, (i64)path, flags, mode));
-    if (fd >= 0)
-        track_fd_open_path(fd, path);
     return fd;
 }
 int openat(int dirfd, const char *pathname, int flags, ...)
@@ -344,31 +251,19 @@ int fchdir(int fd)
 }
 int close(int fd)
 {
-    int rc = (int)__syscall_ret(syscall1(SYS_CLOSE, (i64)fd));
-    if (rc == 0)
-        track_fd_close(fd);
-    return rc;
+    return (int)__syscall_ret(syscall1(SYS_CLOSE, (i64)fd));
 }
 int dup(int oldfd)
 {
-    int newfd = (int)__syscall_ret(syscall1(SYS_DUP, (i64)oldfd));
-    if (newfd >= 0)
-        track_fd_dup(oldfd, newfd);
-    return newfd;
+    return (int)__syscall_ret(syscall1(SYS_DUP, (i64)oldfd));
 }
 int dup2(int oldfd, int newfd)
 {
-    int rc = (int)__syscall_ret(syscall2(SYS_DUP2, (i64)oldfd, (i64)newfd));
-    if (rc >= 0 && oldfd != newfd)
-        track_fd_dup(oldfd, newfd);
-    return rc;
+    return (int)__syscall_ret(syscall2(SYS_DUP2, (i64)oldfd, (i64)newfd));
 }
 int dup3(int oldfd, int newfd, int flags)
 {
-    int rc = (int)__syscall_ret(syscall3(SYS_DUP3, (i64)oldfd, (i64)newfd, (i64)flags));
-    if (rc >= 0 && oldfd != newfd)
-        track_fd_dup(oldfd, newfd);
-    return rc;
+    return (int)__syscall_ret(syscall3(SYS_DUP3, (i64)oldfd, (i64)newfd, (i64)flags));
 }
 int pipe(int fds[2])
 {
@@ -404,10 +299,7 @@ int fcntl(int fd, int cmd, ...)
         arg = __builtin_va_arg(va, i64);
         __builtin_va_end(va);
     }
-    int rc = (int)__syscall_ret(syscall3(SYS_FCNTL, (i64)fd, (i64)cmd, arg));
-    if (rc >= 0 && (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC))
-        track_fd_dup(fd, rc);
-    return rc;
+    return (int)__syscall_ret(syscall3(SYS_FCNTL, (i64)fd, (i64)cmd, arg));
 }
 int ioctl(int fd, unsigned long request, ...)
 {
