@@ -1,9 +1,10 @@
 // acpi.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "acpi.h"
 #include "apic.h"
 #include "core/serial.h"
 #include "dlib/string.h"
+#include "mm/vmm.h"
 static struct acpi_rsdp *rsdp__ = 0;
 static struct acpi_madt *madt__ = 0;
 static struct smp_cpu_info smp_cpus__[MAX_CPUS];
@@ -33,6 +34,14 @@ static struct acpi_rsdp *grp_rsdp_range(u64 start, u64 end)
 }
 static struct acpi_rsdp *grp_rsdp(void)
 {
+    if (*(const volatile u32 *)0x090C == 0x54524945U)
+    {
+        u64 uefi_rsdp = *(const volatile u64 *)0x0910;
+        if (uefi_rsdp != 0 && uefi_rsdp < 0x100000000ULL &&
+            memcmp((const void *)uefi_rsdp, "RSD PTR ", 8) == 0 &&
+            is_checksum_ok((const u8 *)uefi_rsdp, 20))
+            return (struct acpi_rsdp *)uefi_rsdp;
+    }
     u16 ebda_seg = *(const u16 *)0x040E;
     if (ebda_seg)
     {
@@ -69,27 +78,52 @@ int acpi__init(void)
     serial__puts(", Rev: ");
     serial__putc('0' + rsdp__->rev_);
     serial__puts(")\n");
-    struct acpi_sdt_hdr *rsdt = (struct acpi_sdt_hdr *)((u64)rsdp__->rsdt_addr_);
-    if (!rsdt || memcmp(rsdt->sig_, "RSDT", 4) != 0 ||
-        !is_checksum_ok((const u8 *)rsdt, (int)rsdt->len_))
+    if (rsdp__->rev_ >= 2 && rsdp__->xsdt_addr_ != 0 && rsdp__->xsdt_addr_ < 0x100000000ULL)
     {
-        serial__puts("kernel: ACPI: invalid RSDT table.\n");
-        return 0;
-    }
-    int entry_cnt = (int)((rsdt->len_ - sizeof(struct acpi_sdt_hdr)) / 4);
-    const u32 *entries = (const u32 *)((u64)rsdt + sizeof(struct acpi_sdt_hdr));
-    for (int i = 0; i < entry_cnt; i++)
-    {
-        struct acpi_sdt_hdr *hdr = (struct acpi_sdt_hdr *)((u64)entries[i]);
-        if (!hdr)
-            continue;
-        if (memcmp(hdr->sig_, "APIC", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
-            madt__ = (struct acpi_madt *)hdr;
-        else if (memcmp(hdr->sig_, "VGIA", 4) == 0 &&
-                 hdr->len_ >= sizeof(struct acpi_sdt_hdr) + 8 &&
-                 is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+        struct acpi_sdt_hdr *xsdt = (struct acpi_sdt_hdr *)rsdp__->xsdt_addr_;
+        if (memcmp(xsdt->sig_, "XSDT", 4) == 0 &&
+            is_checksum_ok((const u8 *)xsdt, (int)xsdt->len_))
         {
-            vmgenid_phys_base__ = *(const u64 *)((const u8 *)hdr + sizeof(struct acpi_sdt_hdr));
+            int x_cnt = (int)((xsdt->len_ - sizeof(struct acpi_sdt_hdr)) / 8);
+            const u64 *x_ents = (const u64 *)((u64)xsdt + sizeof(struct acpi_sdt_hdr));
+            for (int i = 0; i < x_cnt; i++)
+            {
+                if (x_ents[i] == 0 || x_ents[i] >= 0x100000000ULL)
+                    continue;
+                struct acpi_sdt_hdr *hdr = (struct acpi_sdt_hdr *)x_ents[i];
+                if (memcmp(hdr->sig_, "APIC", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+                    madt__ = (struct acpi_madt *)hdr;
+                else if (memcmp(hdr->sig_, "VGIA", 4) == 0 &&
+                         hdr->len_ >= sizeof(struct acpi_sdt_hdr) + 8 &&
+                         is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+                    vmgenid_phys_base__ = *(const u64 *)((const u8 *)hdr + sizeof(struct acpi_sdt_hdr));
+            }
+        }
+    }
+    if (!madt__ && rsdp__->rsdt_addr_ != 0)
+    {
+        struct acpi_sdt_hdr *rsdt = (struct acpi_sdt_hdr *)((u64)rsdp__->rsdt_addr_);
+        if (!rsdt || memcmp(rsdt->sig_, "RSDT", 4) != 0 ||
+            !is_checksum_ok((const u8 *)rsdt, (int)rsdt->len_))
+        {
+            serial__puts("kernel: ACPI: invalid RSDT table.\n");
+            return 0;
+        }
+        int entry_cnt = (int)((rsdt->len_ - sizeof(struct acpi_sdt_hdr)) / 4);
+        const u32 *entries = (const u32 *)((u64)rsdt + sizeof(struct acpi_sdt_hdr));
+        for (int i = 0; i < entry_cnt; i++)
+        {
+            struct acpi_sdt_hdr *hdr = (struct acpi_sdt_hdr *)((u64)entries[i]);
+            if (!hdr)
+                continue;
+            if (memcmp(hdr->sig_, "APIC", 4) == 0 && is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+                madt__ = (struct acpi_madt *)hdr;
+            else if (memcmp(hdr->sig_, "VGIA", 4) == 0 &&
+                     hdr->len_ >= sizeof(struct acpi_sdt_hdr) + 8 &&
+                     is_checksum_ok((const u8 *)hdr, (int)hdr->len_))
+            {
+                vmgenid_phys_base__ = *(const u64 *)((const u8 *)hdr + sizeof(struct acpi_sdt_hdr));
+            }
         }
     }
     if (!madt__)
