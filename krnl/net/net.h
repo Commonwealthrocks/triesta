@@ -1,5 +1,5 @@
 // net.h
-// last updated: 17/11/2026
+// last updated: 01/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
@@ -16,6 +16,8 @@ struct eth_hdr
 } __attribute__((packed));
 #define ETH_TYPE_ARP 0x0806
 #define ETH_TYPE_IPV4 0x0800
+void net__init_stack(void);
+bool net__dhcp_acquire(void);
 void net__init(void);
 void net__poll(void);
 void net__poll_try(void);
