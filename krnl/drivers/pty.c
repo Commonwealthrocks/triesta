@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -9,10 +9,16 @@
 #include "syscalls/uaccess.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
-static struct pty_pair ptys__[MAX_PTYS];
+static struct pty_pair *ptys__ = 0;
 static smp_spinlock_t pty_tbl_lock__ = SMP_SPINLOCK_INIT;
 void pty__init(void)
 {
+    if (!ptys__)
+    {
+        ptys__ = (struct pty_pair *)malloc_kern(sizeof(struct pty_pair) * (usize)MAX_PTYS);
+        if (!ptys__)
+            return;
+    }
     for (int i = 0; i < MAX_PTYS; i++)
     {
         memset(&ptys__[i], 0, sizeof(struct pty_pair));
@@ -903,6 +909,10 @@ static void pty__slave_close(struct vfs_node *node)
 }
 static struct pty_pair *pty__alloc_slot(int init_slave_refs, bool is_locked)
 {
+    if (!ptys__)
+        pty__init();
+    if (!ptys__)
+        return 0;
     irq_flags_t flags;
     spin_lock_irqsave(&pty_tbl_lock__, &flags);
     int slot = -1;
@@ -997,7 +1007,7 @@ int pty__alloc_ptmx(struct vfs_node **out_master_node)
 }
 bool is_pty_active(int id)
 {
-    if (id < 0 || id >= MAX_PTYS)
+    if (!ptys__ || id < 0 || id >= MAX_PTYS)
         return false;
     irq_flags_t flags;
     spin_lock_irqsave(&pty_tbl_lock__, &flags);
@@ -1007,24 +1017,23 @@ bool is_pty_active(int id)
 }
 bool is_pty_slave_unlocked(int id)
 {
-    if (id < 0 || id >= MAX_PTYS)
+    if (!ptys__ || id < 0 || id >= MAX_PTYS)
         return false;
     irq_flags_t flags;
     spin_lock_irqsave(&pty_tbl_lock__, &flags);
-    bool ok = ptys__[id].is_used_ && !ptys__[id].is_locked_ &&
-              (ptys__[id].master_refs_ > 0 || ptys__[id].slave_refs_ > 0);
+    bool ok = ptys__[id].is_used_ && !ptys__[id].is_locked_ && (ptys__[id].master_refs_ > 0 || ptys__[id].slave_refs_ > 0);
     spin_unlock_irqrestore(&pty_tbl_lock__, flags);
     return ok;
 }
 struct pty_pair *pty__fetch_by_id(int id)
 {
-    if (id < 0 || id >= MAX_PTYS)
+    if (!ptys__ || id < 0 || id >= MAX_PTYS)
         return 0;
     return ptys__[id].is_used_ ? &ptys__[id] : 0;
 }
 struct vfs_node *mk_pty_slave_node(int id)
 {
-    if (id < 0 || id >= MAX_PTYS)
+    if (!ptys__ || id < 0 || id >= MAX_PTYS)
         return 0;
     struct vfs_node *slave_node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
     if (!slave_node)
