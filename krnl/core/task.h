@@ -1,5 +1,5 @@
 // task.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -256,6 +256,7 @@ int task__send_sig_pgrp_async(int pgid, int signum);
 int task__send_sig_fg_async(int signum);
 bool task__pgrp_accepts_sig(int pgid, int signum);
 bool is_task_pgrp_settable(const struct task *caller, int pgid);
+bool is_task_pgrp_orphaned(int pgid, int sid);
 bool is_task_pid_alive_unstopped(int pid);
 void task__restore_fg_pid(int prev_pid, const struct task *exclude);
 int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void (*handler)(int));
