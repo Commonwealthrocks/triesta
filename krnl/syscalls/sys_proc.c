@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -258,6 +258,8 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
             int child_pid = cont_child->pid_;
             int st_val = 0xffff;
             spin_unlock_irqrestore(&global_task_lock__, flags);
+            if (is_took_fg)
+                fg_task__ = prev_fg;
             if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
                 return (u64)-err_fault;
             return (u64)child_pid;
@@ -506,12 +508,12 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     task__enq(child);
     return (u64)child->pid_;
 }
-static int execve_copy_strvec(const char *const *user_vec, int *out_count, char **out_vec, char *pool, int *pool_used, int pool_cap)
+static int execve_copy_strvec(const char *const *user_vec, int *out_count, char **out_vec, int max_vec, char *pool, int *pool_used, int pool_cap)
 {
     *out_count = 0;
     if (!user_vec)
         return 0;
-    for (int i = 0; i < EXECVE_MAX_VEC; i++)
+    for (int i = 0; i < max_vec; i++)
     {
         const char *user_str = 0;
         if (uaccess__from_user(&user_str, &user_vec[i], sizeof(const char *)) != 0)
@@ -523,6 +525,8 @@ static int execve_copy_strvec(const char *const *user_vec, int *out_count, char 
             return -err_2big;
         char *dst = pool + *pool_used;
         isize copied = uaccess__str_from_user(dst, user_str, (u64)rem);
+        if (copied == -err_nametoolong)
+            return -err_2big;
         if (copied < 0)
             return -err_fault;
         if (copied >= rem - 1)
@@ -544,24 +548,48 @@ u64 sys_execve_handler(u64 arg1, u64 arg2, u64 arg3)
     int uerr = -err_acces;
     if (!is_unveil_canon_ok(cur_task, kpath, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
         return (u64)uerr;
-    char *str_pool = (char *)malloc_kern(EXECVE_ARG_MAX_BYTES);
-    char **kargv = (char **)malloc_kern(sizeof(char *) * EXECVE_MAX_VEC);
-    char **kenvp = (char **)malloc_kern(sizeof(char *) * EXECVE_MAX_VEC);
-    if (!str_pool || !kargv || !kenvp)
-    {
-        if (str_pool)
-            mfree_kern(str_pool);
-        if (kargv)
-            mfree_kern(kargv);
-        if (kenvp)
-            mfree_kern(kenvp);
-        return (u64)-err_nomem;
-    }
+    int pool_cap = 16384;
+    int max_vec = 256;
+    char *str_pool = 0;
+    char **kargv = 0;
+    char **kenvp = 0;
     int argc = 0;
     int envc = 0;
-    int pool_used = 0;
-    int r1 = execve_copy_strvec((const char *const *)arg2, &argc, kargv, str_pool, &pool_used, EXECVE_ARG_MAX_BYTES);
-    int r2 = (r1 == 0) ? execve_copy_strvec((const char *const *)arg3, &envc, kenvp, str_pool, &pool_used, EXECVE_ARG_MAX_BYTES) : r1;
+    int r2 = -err_nomem;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        str_pool = (char *)malloc_kern((usize)pool_cap);
+        kargv = (char **)malloc_kern(sizeof(char *) * (usize)max_vec);
+        kenvp = (char **)malloc_kern(sizeof(char *) * (usize)max_vec);
+        if (!str_pool || !kargv || !kenvp)
+        {
+            if (str_pool)
+                mfree_kern(str_pool);
+            if (kargv)
+                mfree_kern(kargv);
+            if (kenvp)
+                mfree_kern(kenvp);
+            return (u64)-err_nomem;
+        }
+        argc = 0;
+        envc = 0;
+        int pool_used = 0;
+        int r1 = execve_copy_strvec((const char *const *)arg2, &argc, kargv, max_vec, str_pool, &pool_used, pool_cap);
+        r2 = (r1 == 0) ? execve_copy_strvec((const char *const *)arg3, &envc, kenvp, max_vec, str_pool, &pool_used, pool_cap) : r1;
+        if (r2 == -err_2big && pass == 0)
+        {
+            mfree_kern(str_pool);
+            mfree_kern(kargv);
+            mfree_kern(kenvp);
+            str_pool = 0;
+            kargv = 0;
+            kenvp = 0;
+            pool_cap = EXECVE_ARG_MAX_BYTES;
+            max_vec = EXECVE_MAX_VEC;
+            continue;
+        }
+        break;
+    }
     if (r2 < 0 || argc <= 0)
     {
         mfree_kern(str_pool);
