@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "keyboard.h"
 #include "arch/acpi.h"
 #include "arch/apic.h"
@@ -140,7 +140,7 @@ static bool kbd__try_console_sig(int sig, const char *echo_str, bool flush_video
     if (target_pgid > 1 && !task__pgrp_accepts_sig(target_pgid, sig))
         target_pgid = 0;
     if (target_pgid <= 1 && fg_task__ && fg_task__->state_ != _task_dead &&
-        fg_task__->sig_handlers_[sig] != (void (*)(int))1)
+        task__sig_handlers(fg_task__)[sig] != (void (*)(int))1)
     {
         target_pgid = (fg_task__->pgid_ > 1) ? fg_task__->pgid_ : fg_task__->pid_;
     }
@@ -574,14 +574,14 @@ int kbd__fetch_char_block_ex(char *out_c)
                 *out_c = c;
             return 0;
         }
-        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        if (cur_task && task__pending_unblocked(cur_task))
         {
             spin_unlock_irqrestore(&kbd_lock__, flags);
             return -err_intr;
         }
         wq__sleep_unlock(&kbd_wait__, &kbd_lock__, &flags);
         spin_unlock_irqrestore(&kbd_lock__, flags);
-        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        if (cur_task && task__pending_unblocked(cur_task))
             return -err_intr;
     }
 }
