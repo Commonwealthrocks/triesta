@@ -1,5 +1,5 @@
 // timerfd.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "arch/tsc.h"
@@ -110,7 +110,7 @@ static int timerfd__read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
             spin_unlock_irqrestore(&t->lock__, flags);
             return -err_again;
         }
-        if (cur_task && task__pending_unblocked(cur_task))
+        if (cur_task && (cur_task->state_ == _task_dead || task__pending_unblocked(cur_task)))
         {
             spin_unlock_irqrestore(&t->lock__, flags);
             return -err_intr;
@@ -121,7 +121,7 @@ static int timerfd__read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
             continue;
         }
         u64 rem_ns = t->expire_ns_ - now;
-        u64 rem_ticks = (rem_ns + 3999999ULL) / 4000000ULL;
+        u64 rem_ticks = (rem_ns / 4000000ULL) + ((rem_ns % 4000000ULL) ? 1ULL : 0ULL);
         if (rem_ticks == 0)
             rem_ticks = 1ULL;
         u64 wake_tick = timer_ticks__ + rem_ticks;
@@ -241,7 +241,7 @@ u64 sys_timerfd_settime_handler(u64 arg1, u64 arg2, u64 arg3)
     else
     {
         t->is_armed_ = true;
-        t->expire_ns_ = (tflags & TFD_TIMER_ABSTIME) ? val_ns : (now + val_ns);
+        t->expire_ns_ = (tflags & TFD_TIMER_ABSTIME) ? val_ns : ((val_ns > (~0ULL - now)) ? ~0ULL : (now + val_ns));
         t->interval_ns_ = int_ns;
     }
     wq__wake_all(&t->wq_);
