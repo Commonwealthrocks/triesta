@@ -1,5 +1,5 @@
 // mv.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,27 +21,65 @@ int main(int argc, char **argv)
 {
     bool is_force = false;
     bool is_verbose = false;
+    bool end_opts = false;
     const char *targets[128];
     int num_targets = 0;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "/f") == 0 || strcmp(argv[i], "-y") == 0 || strcmp(argv[i], "/y") == 0 || strcmp(argv[i], "/Y") == 0 || strcmp(argv[i], "/F") == 0)
-            is_force = true;
-        else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "/v") == 0 || strcmp(argv[i], "/V") == 0)
-            is_verbose = true;
-        else if (is_help_flag(argv[i]))
+        const char *a = argv[i];
+        if (!end_opts && strcmp(a, "--") == 0)
         {
-            static const char *const usage[] = {"mv [options] <source...> <destination>"};
-            static const struct cmd_opt_doc opts[] = {
-                {"-f, -y, /f, /y", "force overwrite destination files"},
-                {"-v, /v, /V", "explain what is being done"},
-                {"-h, --help, /?, /h", "display this help and exit"}};
-            static const struct cmd_help_spec spec = {"mv", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
-            cmd__print_help(&spec);
-            return 0;
+            end_opts = true;
+            continue;
         }
-        else if (num_targets < 128)
-            targets[num_targets++] = argv[i];
+        if (!end_opts)
+        {
+            if (is_help_flag(a))
+            {
+                static const char *const usage[] = {"mv [options] <source...> <destination>"};
+                static const struct cmd_opt_doc opts[] = {
+                    {"-f, -y, --force, /f, /y", "force overwrite destination files"},
+                    {"-v, --verbose, /v, /V", "explain what is being done"},
+                    {"-h, --help, /?, /h", "display this help and exit"}};
+                static const struct cmd_help_spec spec = {"mv", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+                cmd__print_help(&spec);
+                return 0;
+            }
+            if (strcmp(a, "--force") == 0 || strcmp(a, "/f") == 0 || strcmp(a, "/y") == 0 || strcmp(a, "/Y") == 0 || strcmp(a, "/F") == 0)
+            {
+                is_force = true;
+                continue;
+            }
+            if (strcmp(a, "--verbose") == 0 || strcmp(a, "/v") == 0 || strcmp(a, "/V") == 0)
+            {
+                is_verbose = true;
+                continue;
+            }
+            if (a[0] == '-' && a[1] != '\0' && a[1] != '-')
+            {
+                bool f = is_force, v = is_verbose, ok = true;
+                for (int j = 1; a[j]; j++)
+                {
+                    if (a[j] == 'f' || a[j] == 'y')
+                        f = true;
+                    else if (a[j] == 'v')
+                        v = true;
+                    else
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok)
+                {
+                    is_force = f;
+                    is_verbose = v;
+                    continue;
+                }
+            }
+        }
+        if (num_targets < 128)
+            targets[num_targets++] = a;
     }
     if (num_targets < 2)
     {
