@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -141,20 +141,32 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     struct stat st;
     if (stat(path, &st) < 0 || st.is_dir || S_ISDIR(st.st_mode))
         return -err_noent;
-    char *arg_buf = (char *)malloc(SHELL_LINE_MAX);
-    char **argv = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
+    usize in_len = input ? strlen(input) : 0;
+    usize abuf_sz = in_len + 32;
+    if (abuf_sz > SHELL_LINE_MAX)
+        abuf_sz = SHELL_LINE_MAX;
+    int arg_cap = (int)(in_len / 2) + 16;
+    if (arg_cap < 64)
+        arg_cap = 64;
+    if (arg_cap > SHELL_MAX_ARGS)
+        arg_cap = SHELL_MAX_ARGS;
+    char *arg_buf = (char *)malloc(abuf_sz);
+    char **argv = (char **)malloc((usize)arg_cap * sizeof(char *));
     if (!arg_buf || !argv)
     {
         free(arg_buf);
         free(argv);
         return -err_nomem;
     }
-    int argc = shell__split_argv(input, arg_buf, SHELL_LINE_MAX, argv, SHELL_MAX_ARGS);
+    int argc = shell__split_argv(input, arg_buf, abuf_sz, argv, arg_cap);
     if (argc == 0)
     {
         argv[0] = (char *)path;
         argv[1] = NULL;
     }
+    bool is_jobctl = is_shell_interactive__;
+    fflush(stdout);
+    fflush(stderr);
     int pid = fork();
     if (pid < 0)
     {
@@ -164,14 +176,19 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     }
     if (pid == 0)
     {
-        setpgid(0, 0);
-        signal(SIGINT, SIG_DFL);
-        signal(SIGQUIT, SIG_DFL);
-        signal(SIGTSTP, SIG_DFL);
-        signal(SIGTTIN, SIG_DFL);
-        signal(SIGTTOU, SIG_DFL);
-        if (!is_bg && isatty(0))
-            tcsetpgrp(0, getpid());
+        is_shell_interactive__ = false;
+        if (is_jobctl || is_bg)
+            setpgid(0, 0);
+        if (is_jobctl)
+        {
+            signal(SIGINT, SIG_DFL);
+            signal(SIGQUIT, SIG_DFL);
+            signal(SIGTSTP, SIG_DFL);
+            signal(SIGTTIN, SIG_DFL);
+            signal(SIGTTOU, SIG_DFL);
+            if (!is_bg && isatty(0))
+                tcsetpgrp(0, getpid());
+        }
         execve(path, argv, environ);
         int saved_err = errno;
         fprintf(stderr, "shell: '%s': %s\n\n", path, shell__win_err_msg(saved_err, false));
@@ -179,18 +196,26 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     }
     free(arg_buf);
     free(argv);
-    setpgid(pid, pid);
+    if (is_jobctl || is_bg)
+        setpgid(pid, pid);
     if (is_bg)
     {
         jobs__add(pid, input);
         return 0;
     }
-    int shell_pgrp = getpgrp();
-    if (isatty(0))
+    int shell_pgrp = is_jobctl ? getpgrp() : 0;
+    if (is_jobctl && isatty(0))
         tcsetpgrp(0, pid);
     int status = 0;
-    int wr = waitpid(pid, &status, WUNTRACED);
-    if (isatty(0) && shell_pgrp > 0)
+    int wr = -1;
+    for (;;)
+    {
+        wr = waitpid(pid, &status, is_jobctl ? WUNTRACED : 0);
+        if (wr < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+    if (is_jobctl && isatty(0) && shell_pgrp > 0)
         tcsetpgrp(0, shell_pgrp);
     if (wr < 0)
         return -err_io;
@@ -198,7 +223,7 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
         return WEXITSTATUS(status);
     if (WIFSIGNALED(status))
         return 128 + WTERMSIG(status);
-    if (WIFSTOPPED(status))
+    if (is_jobctl && WIFSTOPPED(status))
     {
         jobs__add_stopped(pid, input);
         return 128 + WSTOPSIG(status);
@@ -511,12 +536,22 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
     int builtin_exit = 0;
     if (shell__try_builtin(input, &builtin_exit))
         return builtin_exit;
+    if (has_shell_funcs())
     {
-        char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
+        usize in_len = strlen(input);
+        usize abuf_sz = in_len + 32;
+        if (abuf_sz > SHELL_LINE_MAX)
+            abuf_sz = SHELL_LINE_MAX;
+        int arg_cap = (int)(in_len / 2) + 16;
+        if (arg_cap < 64)
+            arg_cap = 64;
+        if (arg_cap > SHELL_MAX_ARGS)
+            arg_cap = SHELL_MAX_ARGS;
+        char *abuf = (char *)malloc(abuf_sz);
+        char **av = (char **)malloc((usize)arg_cap * sizeof(char *));
         if (abuf && av)
         {
-            int ac = shell__split_argv(input, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
+            int ac = shell__split_argv(input, abuf, abuf_sz, av, arg_cap);
             int fn_rc = 0;
             if (ac > 0 && shell__try_call_func(av[0], ac, av, &fn_rc))
             {
@@ -636,7 +671,7 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
         const char *fmt_sep =
             (dlen == 1 && (dir_clean[0] == '/' || dir_clean[0] == '\\')) ? "" : (sep == '/' ? "/" : "\\");
         char exec_path[256];
-        const char *exts[3] = {".elf", "", ".exe"};
+        const char *exts[3] = {"", ".elf", ".exe"};
         for (int ei = 0; ei < 3; ei++)
         {
             snprintf(exec_path, sizeof(exec_path), "%s%s%s%s", dir_clean, fmt_sep, actual_cmd, exts[ei]);
@@ -687,22 +722,59 @@ static void exec__trace_cmd(const char *cmd)
     fputc('\n', stderr);
     fflush(stderr);
 }
+static char *exec_scratch_pool__[5] = {NULL, NULL, NULL, NULL, NULL};
+static bool is_exec_scratch_busy__ = false;
 int shell__exec_one_ex(char *input, bool is_bg)
 {
     if (!input || input[0] == '\0')
         return 0;
-    char *aliased = (char *)malloc(SHELL_LINE_MAX);
-    char *cmd_expanded = (char *)malloc(SHELL_LINE_MAX);
-    char *var_expanded = (char *)malloc(SHELL_LINE_MAX);
-    char *expanded = (char *)malloc(SHELL_LINE_MAX);
-    char *env_val = (char *)malloc(SHELL_LINE_MAX);
+    bool is_using_pool = false;
+    char *aliased = NULL;
+    char *cmd_expanded = NULL;
+    char *var_expanded = NULL;
+    char *expanded = NULL;
+    char *env_val = NULL;
+    if (!is_exec_scratch_busy__)
+    {
+        bool is_pool_ok = true;
+        for (int bi = 0; bi < 5; bi++)
+        {
+            if (!exec_scratch_pool__[bi])
+                exec_scratch_pool__[bi] = (char *)malloc(SHELL_LINE_MAX);
+            if (!exec_scratch_pool__[bi])
+                is_pool_ok = false;
+        }
+        if (is_pool_ok)
+        {
+            is_exec_scratch_busy__ = true;
+            is_using_pool = true;
+            aliased = exec_scratch_pool__[0];
+            cmd_expanded = exec_scratch_pool__[1];
+            var_expanded = exec_scratch_pool__[2];
+            expanded = exec_scratch_pool__[3];
+            env_val = exec_scratch_pool__[4];
+        }
+    }
+    if (!is_using_pool)
+    {
+        aliased = (char *)malloc(SHELL_LINE_MAX);
+        cmd_expanded = (char *)malloc(SHELL_LINE_MAX);
+        var_expanded = (char *)malloc(SHELL_LINE_MAX);
+        expanded = (char *)malloc(SHELL_LINE_MAX);
+        env_val = (char *)malloc(SHELL_LINE_MAX);
+    }
     if (!aliased || !cmd_expanded || !var_expanded || !expanded || !env_val)
     {
-        free(aliased);
-        free(cmd_expanded);
-        free(var_expanded);
-        free(expanded);
-        free(env_val);
+        if (!is_using_pool)
+        {
+            free(aliased);
+            free(cmd_expanded);
+            free(var_expanded);
+            free(expanded);
+            free(env_val);
+        }
+        else
+            is_exec_scratch_busy__ = false;
         return 1;
     }
     snprintf(aliased, SHELL_LINE_MAX, "%s", input);
@@ -712,11 +784,16 @@ int shell__exec_one_ex(char *input, bool is_bg)
         raw_p++;
     if (*raw_p == '\0')
     {
-        free(aliased);
-        free(cmd_expanded);
-        free(var_expanded);
-        free(expanded);
-        free(env_val);
+        if (is_using_pool)
+            is_exec_scratch_busy__ = false;
+        else
+        {
+            free(aliased);
+            free(cmd_expanded);
+            free(var_expanded);
+            free(expanded);
+            free(env_val);
+        }
         return 0;
     }
     struct saved_env
@@ -834,11 +911,18 @@ int shell__exec_one_ex(char *input, bool is_bg)
                 free(saved[s].old_val_);
         }
     }
-    free(aliased);
-    free(cmd_expanded);
-    free(var_expanded);
-    free(expanded);
-    free(env_val);
+    if (is_using_pool)
+    {
+        is_exec_scratch_busy__ = false;
+    }
+    else
+    {
+        free(aliased);
+        free(cmd_expanded);
+        free(var_expanded);
+        free(expanded);
+        free(env_val);
+    }
     return rc;
 }
 
