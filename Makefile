@@ -16,7 +16,7 @@ OPTFLAGS = -O2 -fno-strict-aliasing -fno-builtin -fno-tree-loop-distribute-patte
 DEPFLAGS = -MMD -MP
 COMMON_FLAGS = -std=gnu17 -m64 -mabi=sysv $(OPTFLAGS) $(DEPFLAGS) -ffreestanding -nostdlib -mno-red-zone -mno-stack-arg-probe
 KRNL_CFLAGS = $(COMMON_FLAGS) -mgeneral-regs-only -fno-pie -I$(KRNL_DIR)
-USER_INC_FLAGS = -Iuser/libs/libc/include -Iuser/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
+USER_INC_FLAGS = -Iuser/libs/libc/include -Iuser/libs/libtin32b/include -Iuser/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
 USER_CFLAGS = $(COMMON_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(USER_INC_FLAGS)
 USER_PIC_CFLAGS = $(COMMON_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(USER_INC_FLAGS)
 rwildcard = $(shell find $(1) -type f -name '$(2)')
@@ -33,6 +33,9 @@ LIBC_SO = $(OBJ_DIR)/libc.so
 LIBM_A = $(OBJ_DIR)/libm.a
 LIBDL_A = $(OBJ_DIR)/libdl.a
 LIBPTHREAD_A = $(OBJ_DIR)/libpthread.a
+LIBTIN32B_SRCS = $(call rwildcard,user/libs/libtin32b/src,*.c)
+LIBTIN32B_OBJS = $(patsubst user/libs/libtin32b/src/%.c,$(OBJ_DIR)/libtin32b/%.o,$(LIBTIN32B_SRCS))
+LIBTIN32B_A = $(OBJ_DIR)/libtin32b.a
 LIBCRYPTO_SRCS = $(filter-out user/libs/libcrypto/src/mbedtls_platform_entropy.c,$(call rwildcard,user/libs/libcrypto/src,*.c))
 LIBCRYPTO_OBJS = $(patsubst user/libs/libcrypto/src/%.c,$(OBJ_DIR)/libcrypto/%.o,$(LIBCRYPTO_SRCS))
 LIBCRYPTO_PIC_OBJS = $(patsubst user/libs/libcrypto/src/%.c,$(OBJ_DIR)/libcrypto_pic/%.o,$(LIBCRYPTO_SRCS))
@@ -81,7 +84,7 @@ BASE_FS_FILES = \
 	user/libs/libc/include/tin32b.h
 IMAGE_DEPS = \
 	$(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf $(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
-	$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(CRT_OBJS) \
+	$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBTIN32B_A) $(CRT_OBJS) \
 	$(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) \
 	$(LIBZ_A) $(LIBZ_SO) $(LIBCURL_A) $(LIBCURL_SO) \
 	$(LIBNCURSES_A) $(LIBNCURSES_SO) $(LIBPANEL_A) $(LIBPANEL_SO) \
@@ -90,7 +93,7 @@ IMAGE_DEPS = \
 	$(GNU_BINUTILS_STAMP) $(GCC_STAMP) \
 	$(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) $(NANO_SYNTAX_FILES) $(BASE_FS_FILES)
 SYSROOT ?= $(HOME)/triesta-toolchain/sysroot
-export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A CRT_OBJS \
+export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A LIBTIN32B_A CRT_OBJS \
 	LIBCRYPTO_A LIBCRYPTO_SO CRYPTO_PKG_A CRYPTO_PKG_SO LIBZ_A LIBZ_SO \
 	LIBCURL_A LIBCURL_SO LIBNCURSES_A LIBNCURSES_SO LIBPANEL_A LIBPANEL_SO \
 	LIBMENU_A LIBMENU_SO LIBFORM_A LIBFORM_SO CMD_ELFS NANO_ELF CURL_ELF \
@@ -99,7 +102,7 @@ export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A CRT_OBJS \
 all: os.bin rootfs.ext2 fat32.img
 kernel: os.bin
 user: $(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf $(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
-	$(LIBC_A) $(LIBC_SO) $(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CMD_ELFS) tests
+	$(LIBC_A) $(LIBC_SO) $(LIBTIN32B_A) $(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CMD_ELFS) tests
 pkgs: $(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(LIBPANEL_A) $(LIBPANEL_SO) $(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
 	$(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) $(LIBCURL_A) $(LIBCURL_SO) \
@@ -158,6 +161,12 @@ $(LIBDL_A):
 $(LIBPTHREAD_A): $(OBJ_DIR)/libc/pthread.o
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
+$(OBJ_DIR)/libtin32b/%.o: user/libs/libtin32b/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+$(LIBTIN32B_A): $(LIBTIN32B_OBJS)
+	@mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
 $(OBJ_DIR)/libcrypto/%.o: user/libs/libcrypto/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(PKG_POSIX_CFLAGS) -c $< -o $@
@@ -207,9 +216,9 @@ $(OBJ_DIR)/cmds/%.elf: $(OBJ_DIR)/cmds/%.o $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) $(L
 $(OBJ_DIR)/tests/%.o: user/tests/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
-$(OBJ_DIR)/tests/%.elf: $(OBJ_DIR)/tests/%.o $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
+$(OBJ_DIR)/tests/%.elf: $(OBJ_DIR)/tests/%.o $(OBJ_DIR)/libc/crt0.o $(LIBTIN32B_A) $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $< --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
+	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $< $(LIBTIN32B_A) --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
 $(OBJ_DIR)/tests/libdltest.o: user/tests/dltest/libdltest.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
@@ -251,15 +260,15 @@ clean-os:
 	rm -rf \
 		$(OBJ_DIR)/arch $(OBJ_DIR)/core $(OBJ_DIR)/dlib $(OBJ_DIR)/drivers \
 		$(OBJ_DIR)/exec $(OBJ_DIR)/fs $(OBJ_DIR)/mm $(OBJ_DIR)/net \
-		$(OBJ_DIR)/posix $(OBJ_DIR)/security $(OBJ_DIR)/syscalls \
-		$(OBJ_DIR)/libc $(OBJ_DIR)/libc_pic $(OBJ_DIR)/libcrypto $(OBJ_DIR)/libcrypto_pic \
+		$(OBJ_DIR)/posix $(OBJ_DIR)/security $(OBJ_DIR)/syscalls $(OBJ_DIR)/tin \
+		$(OBJ_DIR)/libc $(OBJ_DIR)/libc_pic $(OBJ_DIR)/libtin32b $(OBJ_DIR)/libcrypto $(OBJ_DIR)/libcrypto_pic \
 		$(OBJ_DIR)/shell $(OBJ_DIR)/services $(OBJ_DIR)/tests \
 		$(OBJ_DIR)/cmds/*.o $(OBJ_DIR)/cmds/*.d $(OBJ_DIR)/cmds/edit \
 		$(CMD_ELFS) $(OBJ_DIR)/user_asi.* \
 		$(OBJ_DIR)/boot.bin $(OBJ_DIR)/efi_boot.o $(OBJ_DIR)/BOOTX64.EFI $(OBJ_DIR)/isr.* $(OBJ_DIR)/trampoline.bin \
 		$(OBJ_DIR)/kernel.* $(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf \
 		$(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
-		$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) \
+		$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBTIN32B_A) \
 		$(LIBCRYPTO_A) $(LIBCRYPTO_SO) os.bin fat32.img rootfs.ext2 uefi.img offset
 clean-pkgs:
 	rm -rf \
