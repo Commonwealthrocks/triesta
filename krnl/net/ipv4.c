@@ -43,6 +43,12 @@ void ipv4__recv(const void *payload, u16 len)
     u16 total_len = net__ntohs(ip->len_);
     if (total_len < (u16)hdr_len || total_len > len)
         return;
+    u32 my_ip = net__fetch_ip();
+    u32 my_mask = net__fetch_subnet();
+    u32 bcast = (my_ip != 0 && my_mask != 0) ? (my_ip | ~my_mask) : 0xFFFFFFFFU;
+    bool is_dst_ok = (ip->dest_ip_ == 0xFFFFFFFFU) || (my_ip != 0 && (ip->dest_ip_ == my_ip || ip->dest_ip_ == bcast)) || ((ip->dest_ip_ & 0xFFU) == 127U && (ip->src_ip_ & 0xFFU) == 127U) || (my_ip == 0 && ip->protocol_ == IPV4_PROTO_UDP);
+    if (!is_dst_ok)
+        return;
     const void *ip_payload = (const u8 *)payload + hdr_len;
     u16 ip_payload_len = (u16)(total_len - (u16)hdr_len);
     if (ip->protocol_ == IPV4_PROTO_ICMP)
