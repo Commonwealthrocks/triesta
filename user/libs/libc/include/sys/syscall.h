@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #pragma once
 #define SYS_PRINT 1
 #define SYS_EXIT 2
@@ -150,6 +150,9 @@ struct sys_mmap_args
 #define SYS_ACCEPT4 145
 #define SYS_SETITIMER 146
 #define SYS_GETITIMER 147
+#define SYS_PREAD 148
+#define SYS_PWRITE 149
+#define SYS_LCHOWN 150
 #define POSIX_CTRL_CHECK 1
 #define POSIX_CTRL_RELOAD 2
 #define POSIX_CTRL_STATUS 3
@@ -257,6 +260,14 @@ struct sys_accept4_args
     int flags;
     void *addr;
     unsigned int *addrlen;
+};
+struct sys_pio_args
+{
+    int fd;
+    unsigned int pad;
+    void *buf;
+    unsigned long long count;
+    long long offset;
 };
 #ifndef __ASSEMBLER__
 long long syscall0(long long num);
