@@ -84,7 +84,6 @@ extern "C"
     int fsync(int fd);
     int fdatasync(int fd);
     int stat(const char *path, struct stat *st);
-    int getargs(char *buf, int size);
     unsigned long long uptime(void);
     unsigned int sleep(unsigned int seconds);
     int usleep(useconds_t usec);
@@ -110,6 +109,7 @@ extern "C"
     int getppid(void);
     int sched_getcpu(void);
     int fork(void);
+    int vfork(void);
     int poweroff(void);
     int reboot(void);
     long sysconf(int name);
