@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "pmm.h"
 #include "e820.h"
 #include "arch/smp.h"
@@ -105,8 +105,8 @@ void pmm__init(void)
     u64 min_base = (kernel_end_addr + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
     if (min_base < 0x200000ULL)
         min_base = 0x200000ULL;
-    u64 bitmap_addr = min_base;
-    // keep pmm metadata strictly < 4 gib and clear of ext e820 buffer
+    u64 bitmap_addr = 0;
+    bool has_meta = false;
     for (u32 i = 0; i < count; i++)
     {
         if (map[i].type_ != E820_USABLE || map[i].base_addr_ >= meta_ceiling)
@@ -117,13 +117,20 @@ void pmm__init(void)
         if (cand_start < min_base)
             cand_start = min_base;
         u64 end_aligned = region_end & ~((u64)PAGE_SIZE - 1);
-        if (cand_start < map_end && cand_start + meta_size > map_start)
+        if (cand_start < map_end && cand_start <= ~0ULL - meta_size && cand_start + meta_size > map_start)
             cand_start = (map_end + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
         if (end_aligned > cand_start && (end_aligned - cand_start) >= meta_size)
         {
             bitmap_addr = cand_start;
+            has_meta = true;
             break;
         }
+    }
+    if (!has_meta)
+    {
+        serial__puts("pmm: fatal: no usable < 4 GiBs region for metadata\n");
+        for (;;)
+            __asm__ __volatile__("cli; hlt");
     }
     pmm_bitmap__ = (u8 *)bitmap_addr;
     pmm_refcnt__ = (u32 *)(bitmap_addr + bitmap_aligned);
@@ -140,8 +147,22 @@ void pmm__init(void)
         u64 avail_lim = ceiling - map[i].base_addr_;
         u64 region_end = (map[i].len_ > avail_lim) ? ceiling : (map[i].base_addr_ + map[i].len_);
         u64 end_page = region_end / PAGE_SIZE;
-        for (u64 p = start_page; p < end_page; p++)
+        for (u64 p = start_page; p < end_page && p < pmm_total_pages__; p++)
             rm_pmm_bit__(p);
+    }
+    // re-reserve any non-usable e820 ranges overlapping usable entries
+    for (u32 i = 0; i < count; i++)
+    {
+        if (map[i].type_ == E820_USABLE || map[i].len_ == 0 || map[i].base_addr_ >= ceiling)
+            continue;
+        u64 start_page = map[i].base_addr_ / PAGE_SIZE;
+        u64 avail_lim = ceiling - map[i].base_addr_;
+        u64 region_end = (map[i].len_ > avail_lim) ? ceiling : (map[i].base_addr_ + map[i].len_);
+        u64 end_page = (region_end + PAGE_SIZE - 1) / PAGE_SIZE;
+        if (end_page > pmm_total_pages__)
+            end_page = pmm_total_pages__;
+        for (u64 p = start_page; p < end_page; p++)
+            set_pmm_bit__(p);
     }
     u64 prot_end = (min_base > 0x800000ULL) ? min_base : 0x800000ULL;
     pmm_prot_pages__ = (prot_end / PAGE_SIZE) + 1;
