@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "pmm.h"
 #include "e820.h"
 #include "arch/smp.h"
@@ -22,6 +22,8 @@ static smp_spinlock_t pmm_lock__ = 0;
 static bool is_pmm_mag_ready__ = false;
 static volatile i32 pmm_in_reclaim__ = 0;
 extern int bcache__shrink(int max_blocks);
+extern int page_cache__shrink(int max_pages);
+extern int task__oom_kill_largest(void);
 static int pmm__try_reclaim(int pages, u32 alloc_flags, irq_flags_t entry_rflags)
 {
     if ((alloc_flags & PMM_NO_RECLAIM) != 0)
@@ -31,6 +33,10 @@ static int pmm__try_reclaim(int pages, u32 alloc_flags, irq_flags_t entry_rflags
     if (__atomic_exchange_n(&pmm_in_reclaim__, 1, __ATOMIC_ACQ_REL) != 0)
         return 0;
     int freed = bcache__shrink(pages);
+    if (freed < pages)
+        freed += page_cache__shrink(pages - freed);
+    if (freed == 0)
+        task__oom_kill_largest();
     __atomic_store_n(&pmm_in_reclaim__, 0, __ATOMIC_RELEASE);
     return freed;
 }
@@ -631,6 +637,26 @@ u64 pmm__fetch_total_pages(void)
 u64 pmm__fetch_used_pages(void)
 {
     return __atomic_load_n(&pmm_used_pages__, __ATOMIC_RELAXED);
+}
+u64 pmm__fetch_free_pages(void)
+{
+    u64 lim = __atomic_load_n(&pmm_alloc_limit__, __ATOMIC_ACQUIRE);
+    u64 used = __atomic_load_n(&pmm_used_pages__, __ATOMIC_RELAXED);
+    return (lim > used) ? (lim - used) : 0;
+}
+int pmm__reclaim_now(int pages)
+{
+    if (pages <= 0)
+        pages = 32;
+    int freed = pmm__drain_local_mag();
+    if (__atomic_exchange_n(&pmm_in_reclaim__, 1, __ATOMIC_ACQ_REL) == 0)
+    {
+        freed += bcache__shrink(pages);
+        if (freed < pages)
+            freed += page_cache__shrink(pages - freed);
+        __atomic_store_n(&pmm_in_reclaim__, 0, __ATOMIC_RELEASE);
+    }
+    return freed;
 }
 
 // end
