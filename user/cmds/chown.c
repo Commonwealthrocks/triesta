@@ -1,5 +1,5 @@
 // chown.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -91,7 +91,7 @@ static int apply_chown(const char *path, u32 target_uid, u32 target_gid, bool is
             {
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0 || strcmp(entries[i].name, "lost+found") == 0)
                     continue;
-                char subpath[512];
+                char subpath[PATH_MAX];
                 cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
                 if (apply_chown(subpath, target_uid, target_gid, is_recursive, is_verbose, is_changes) != 0)
                     ret = 1;
@@ -108,7 +108,12 @@ int main(int argc, char **argv)
     bool is_verbose = false;
     bool is_changes = false;
     const char *spec_str = NULL;
-    const char *files[128];
+    const char **files = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!files)
+    {
+        cmd__err_errno("chown", ENOMEM, "out of memory");
+        return 1;
+    }
     int num_files = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -143,16 +148,17 @@ int main(int argc, char **argv)
             }
             else if (!spec_str)
                 spec_str = arg;
-            else if (num_files < 128)
+            else
                 files[num_files++] = arg;
         }
         else if (!spec_str)
             spec_str = arg;
-        else if (num_files < 128)
+        else
             files[num_files++] = arg;
     }
     if (!spec_str || num_files == 0)
     {
+        free(files);
         cmd__usage_err("chown", "missing owner or file operand");
         return 1;
     }
