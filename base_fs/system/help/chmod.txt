@@ -1,0 +1,22 @@
+NAME
+    chmod - change file mode bits and optional TriestaOS attribute flags
+
+SYNOPSIS
+    chmod [options] <mode> <file...>
+
+DESCRIPTION
+    Changes file permissions using octal modes (0755, 4755, 644) or symbolic
+    clauses ([ugoa][+-=][rwxXst]). Also accepts --flags=SPEC (or +R/+I/+A).
+
+OPTIONS
+    -R, -r, /s       Recurse into directories
+    -v, /v           Report mode changes for every file
+    -c, /c           Report only when changes occur
+    --flags=SPEC     Apply flag changes (e.g. +r,-h or R,I)
+    -h, /?, --help   Show usage information
+
+EXAMPLES
+    chmod +x script.sh
+    chmod 0755 myprog.elf
+    chmod u+rw,go-w config.ini
+
