@@ -1,5 +1,5 @@
 // losetup.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -79,7 +79,7 @@ static int list_loops(void)
 }
 static int attach_loop(const char *dev_path, const char *file_path)
 {
-    char canon[256];
+    char canon[PATH_MAX];
     const char *src = realpath(file_path, canon) ? canon : file_path;
     int fd = open(dev_path, O_RDWR);
     if (fd < 0)
