@@ -1,5 +1,5 @@
 ## Makefile
-## last updated: 24/11/2026
+## last updated: 25/11/2026
 .PHONY: all kernel user pkgs images uefi tests sysroot \
 	run run-only run-uefi boot qemu qemu-accel qemu-noaccel run-vga debug \
 	clean clean-os clean-pkgs rebuild rebuild-os rebuild-pkgs help
@@ -65,8 +65,6 @@ LIBFORM_A = $(OBJ_DIR)/libformw.a
 LIBFORM_SO = $(OBJ_DIR)/libformw.so
 CMD_SRCS = $(wildcard user/cmds/*.c)
 CMD_ELFS = $(patsubst user/cmds/%.c,$(OBJ_DIR)/cmds/%.elf,$(CMD_SRCS))
-EDIT_SUB_SRCS = $(wildcard user/cmds/edit/*.c)
-EDIT_SUB_OBJS = $(patsubst user/cmds/edit/%.c,$(OBJ_DIR)/cmds/edit/%.o,$(EDIT_SUB_SRCS))
 SHELL_SRCS = $(wildcard user/shell/*.c)
 SHELL_OBJS = $(patsubst user/shell/%.c,$(OBJ_DIR)/shell/%.o,$(SHELL_SRCS))
 ASI_SRCS = $(wildcard user/services/asi/*.c)
@@ -203,15 +201,6 @@ $(OBJ_DIR)/services/telnetd/%.o: user/services/telnetd/%.c
 $(OBJ_DIR)/telnetd.elf: $(TELNETD_OBJS) $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
 	@mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(TELNETD_OBJS) --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
-$(OBJ_DIR)/cmds/edit/%.o: user/cmds/edit/%.c
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Iuser/cmds/edit -I$(NCURSES_DIR)/include -c $< -o $@
-$(OBJ_DIR)/cmds/edit.o: user/cmds/edit.c
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Iuser/cmds/edit -I$(NCURSES_DIR)/include -c $< -o $@
-$(OBJ_DIR)/cmds/edit.elf: $(OBJ_DIR)/cmds/edit.o $(EDIT_SUB_OBJS) $(OBJ_DIR)/libc/crt0.o $(LIBNCURSES_SO) $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
-	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(OBJ_DIR)/cmds/edit.o $(EDIT_SUB_OBJS) $(LIBNCURSES_SO) --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
 $(OBJ_DIR)/cmds/%.o: user/cmds/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
@@ -276,7 +265,7 @@ clean-os:
 		$(OBJ_DIR)/posix $(OBJ_DIR)/security $(OBJ_DIR)/syscalls $(OBJ_DIR)/tin \
 		$(OBJ_DIR)/libc $(OBJ_DIR)/libc_pic $(OBJ_DIR)/libtin32b $(OBJ_DIR)/libcrypto $(OBJ_DIR)/libcrypto_pic \
 		$(OBJ_DIR)/shell $(OBJ_DIR)/services $(OBJ_DIR)/tests \
-		$(OBJ_DIR)/cmds/*.o $(OBJ_DIR)/cmds/*.d $(OBJ_DIR)/cmds/edit \
+		$(OBJ_DIR)/cmds/*.o $(OBJ_DIR)/cmds/*.d \
 		$(CMD_ELFS) $(OBJ_DIR)/user_asi.* \
 		$(OBJ_DIR)/boot.bin $(OBJ_DIR)/efi_boot.o $(OBJ_DIR)/BOOTX64.EFI $(OBJ_DIR)/isr.* $(OBJ_DIR)/trampoline.bin \
 		$(OBJ_DIR)/kernel.* $(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf \
@@ -322,8 +311,7 @@ help:
 ALL_OS_DEP_FILES = $(patsubst %.o,%.d,$(KRNL_OBJS) $(BOOT_OBJS) \
 	$(LIBC_OBJS) $(LIBC_SO_OBJS) $(CRT_OBJS) $(LIBTIN32B_OBJS) $(OBJ_DIR)/tin_crt0.o \
 	$(LIBCRYPTO_OBJS) $(LIBCRYPTO_PIC_OBJS) \
-	$(EDIT_SUB_OBJS) $(SHELL_OBJS) $(ASI_OBJS) $(TELNETD_OBJS)) \
-	$(OBJ_DIR)/cmds/edit.d \
+	$(SHELL_OBJS) $(ASI_OBJS) $(TELNETD_OBJS)) \
 	$(patsubst $(OBJ_DIR)/cmds/%.elf,$(OBJ_DIR)/cmds/%.d,$(CMD_ELFS)) \
 	$(patsubst $(OBJ_DIR)/tests/%.elf,$(OBJ_DIR)/tests/%.d,$(TEST_ELFS))
 ALL_PKG_DEP_FILES = $(patsubst %.o,%.d,$(ZLIB_OBJS) $(ZLIB_PIC_OBJS) \
