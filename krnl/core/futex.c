@@ -1,5 +1,5 @@
 // futex.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "core/futex.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -26,10 +26,10 @@ static struct futex_bucket futex_buckets__[FUTEX_BUCKETS];
 extern volatile u64 timer_ticks__;
 static void futex__key(u64 cr3, u64 uaddr, u64 *out_space, u64 *out_off)
 {
-    u64 *pte = vmm__fetch_pte((u64 *)cr3, uaddr & ~0xFFFULL);
-    if (pte && (*pte & PAGE_PRESENT) && (*pte & PAGE_SHARED))
+    u64 shared_phys = 0;
+    if (vmm__fetch_user_shared_phys((u64 *)cr3, uaddr, &shared_phys))
     {
-        *out_space = (*pte & PTE_ADDR_MASK);
+        *out_space = shared_phys;
         *out_off = (uaddr & 0xFFFULL);
         return;
     }
@@ -83,14 +83,11 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
     waiter.task_ = cur_task;
     waiter.woken_ = false;
     waiter.next_ = 0;
-    u64 *pte = vmm__fetch_pte((u64 *)cr3, uaddr & ~0xFFFULL);
-    if (!pte || !(*pte & PAGE_PRESENT) || !(*pte & PAGE_USER))
+    if (!vmm__read_user_i32_atomic((u64 *)cr3, uaddr, &cur_val))
     {
         spin_unlock_irqrestore(&b->lock__, flags);
         return -err_fault;
     }
-    u64 phys_addr = (*pte & PTE_ADDR_MASK) | (uaddr & 0xFFFULL);
-    cur_val = *(const volatile i32 *)phys_addr;
     if (cur_val != expected)
     {
         spin_unlock_irqrestore(&b->lock__, flags);
@@ -152,21 +149,28 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
             __asm__ __volatile__("sti\n\thlt\n\tcli");
             irq_restore(wf);
         }
-        else if (!__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE) && !has_timeout)
-        {
-            cur_task->state_ = _task_waiting;
-            sent_resched = false;
-            irq_restore(wf);
-        }
-        else if (!__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE) && has_timeout && timer_ticks__ < deadline)
-        {
-            cur_task->state_ = _task_sleeping;
-            sched__arm_sleep_tick(deadline);
-            irq_restore(wf);
-        }
         else
         {
             irq_restore(wf);
+            irq_flags_t bf;
+            spin_lock_irqsave(&b->lock__, &bf);
+            if (!__atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE) &&
+                cur_task->state_ != _task_dead &&
+                task__pending_unblocked(cur_task) == 0)
+            {
+                if (!has_timeout)
+                {
+                    cur_task->state_ = _task_waiting;
+                    sent_resched = false;
+                }
+                else if (timer_ticks__ < deadline)
+                {
+                    cur_task->state_ = _task_sleeping;
+                    sched__arm_sleep_tick(deadline);
+                    sent_resched = false;
+                }
+            }
+            spin_unlock_irqrestore(&b->lock__, bf);
         }
     }
     irq_flags_t end_flags;
