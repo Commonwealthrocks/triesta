@@ -1,5 +1,5 @@
 // mmap.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -265,7 +265,7 @@ int mmap__clone_shared_regions(struct task_vm *dst_vm, struct task_vm *src_vm)
 #define MAP_FAILED ((void *)-1)
 #define MMAP_MIN_ADDR 0x1000000000ULL
 #define MMAP_MAX_ADDR 0x2000000000ULL
-#define MMAP_MAX_LEN (256ULL * 1024ULL * 1024ULL)
+#define MMAP_MAX_LEN (4096ULL * 1024ULL * 1024ULL)
 // locked: caller must hold vm->vm_lock__ ->
 static void vma__sync_high_locked(struct task_vm *vm)
 {
