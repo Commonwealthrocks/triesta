@@ -1,0 +1,361 @@
+// sandbox.c
+// last updated: 17/11/2026
+#include "sandbox.h"
+#include "syscalls/syscall.h"
+#include "syscalls/uaccess.h"
+#include "core/serial.h"
+#include "dlib/string.h"
+#include "mm/heap.h"
+#include "posix/errno.h"
+extern void path__norm_full(const char *in_path, const char *cwd, char *out_path, int out_sz);
+static u32 parse_pledge_str(const char *promises)
+{
+    u32 flags = 0;
+    char buf[256];
+    strncpy(buf, promises, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    char *tok = buf;
+    while (*tok)
+    {
+        while (*tok == ' ' || *tok == '\t' || *tok == ',')
+            tok++;
+        if (!*tok)
+            break;
+        char *nxt = tok;
+        while (*nxt && *nxt != ' ' && *nxt != '\t' && *nxt != ',')
+            nxt++;
+        char save = *nxt;
+        *nxt = '\0';
+        if (strcmp(tok, "stdio") == 0)
+            flags |= PLEDGE_STDIO;
+        else if (strcmp(tok, "rpath") == 0)
+            flags |= PLEDGE_RPATH;
+        else if (strcmp(tok, "wpath") == 0)
+            flags |= PLEDGE_WPATH;
+        else if (strcmp(tok, "cpath") == 0)
+            flags |= PLEDGE_CPATH;
+        else if (strcmp(tok, "inet") == 0)
+            flags |= PLEDGE_INET;
+        else if (strcmp(tok, "unix") == 0)
+            flags |= PLEDGE_UNIX;
+        else if (strcmp(tok, "proc") == 0)
+            flags |= PLEDGE_PROC;
+        else if (strcmp(tok, "config") == 0)
+            flags |= PLEDGE_CONFIG;
+        if (save)
+            *nxt = save;
+        tok = nxt;
+    }
+    return flags;
+}
+static void sandbox__norm_path(const char *src, const char *cwd, char *out_dst, int max_len)
+{
+    if (!cwd || !cwd[0])
+        cwd = "/";
+    path__norm_full(src, cwd, out_dst, max_len);
+}
+static void sandbox__abort_pledge(struct task *task, u64 sys_num)
+{
+    serial__puts("\nsecurity: disallowed pledge API '");
+    serial__puts(task->cmdline_);
+    serial__puts("' (PID ");
+    serial__put_dec(task->pid_);
+    serial__puts(") unpledged syscall #");
+    serial__put_dec(sys_num);
+    serial__puts("\n");
+    task__send_sig(task, 9);
+}
+static bool is_path_prefix(const char *full, const char *prefix)
+{
+    if (!prefix || !prefix[0])
+        return false;
+    int i = 0;
+    while (prefix[i])
+    {
+        char c1 = full[i];
+        char c2 = prefix[i];
+        if (c1 >= 'A' && c1 <= 'Z')
+            c1 += 32;
+        if (c2 >= 'A' && c2 <= 'Z')
+            c2 += 32;
+        if (c1 != c2)
+            return false;
+        i++;
+    }
+    return full[i] == '\0' || full[i] == '/' || (i > 0 && prefix[i - 1] == '/');
+}
+u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    const char *user_promises = (const char *)arg1;
+    if (!user_promises)
+        return 0;
+    char promises[256];
+    if (uaccess__str_from_user(promises, user_promises, sizeof(promises)) < 0)
+        return (u64)-err_fault;
+    extern struct task *cur_task;
+    if (!cur_task)
+        return (u64)-err_perm;
+    u32 new_flags = parse_pledge_str(promises);
+    if (!cur_task->is_pledge_active_)
+    {
+        cur_task->is_pledge_active_ = 1;
+        cur_task->pledge_flags_ = new_flags;
+    }
+    else
+    {
+        cur_task->pledge_flags_ &= new_flags;
+    }
+    return 0;
+}
+u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg3;
+    const char *path = (const char *)arg1;
+    const char *perms_str = (const char *)arg2;
+    extern struct task *cur_task;
+    if (!cur_task)
+        return (u64)-err_perm;
+    if (!path && !perms_str)
+    {
+        cur_task->is_unveil_locked_ = 1;
+        return 0;
+    }
+    if (cur_task->is_unveil_locked_ || !path || !perms_str)
+        return (u64)-err_perm;
+    char kpath[256];
+    char kperms[16];
+    if (uaccess__str_from_user(kpath, path, sizeof(kpath)) < 0 ||
+        uaccess__str_from_user(kperms, perms_str, sizeof(kperms)) < 0)
+        return (u64)-err_fault;
+    u32 perms = 0;
+    for (int i = 0; kperms[i]; i++)
+    {
+        if (kperms[i] == 'r')
+            perms |= UNVEIL_READ;
+        else if (kperms[i] == 'w')
+            perms |= UNVEIL_WRITE;
+        else if (kperms[i] == 'x')
+            perms |= UNVEIL_EXEC;
+        else if (kperms[i] == 'c')
+            perms |= UNVEIL_CREATE;
+    }
+    char norm[256];
+    sandbox__norm_path(kpath, cur_task->cwd_, norm, sizeof(norm));
+    if (!cur_task->unveil_paths_)
+    {
+        cur_task->unveil_paths_ = (char (*)[256])malloc_kern(MAX_UNVEIL_PATHS * 256);
+        if (!cur_task->unveil_paths_)
+            return (u64)-err_nomem;
+        memset(cur_task->unveil_paths_, 0, MAX_UNVEIL_PATHS * 256);
+    }
+    for (int i = 0; i < cur_task->unveil_count_; i++)
+    {
+        if (strcmp(cur_task->unveil_paths_[i], norm) == 0)
+        {
+            cur_task->unveil_perms_[i] &= perms;
+            return 0;
+        }
+    }
+    if (cur_task->unveil_count_ >= MAX_UNVEIL_PATHS)
+        return (u64)-err_perm;
+    cur_task->is_unveil_active_ = 1;
+    int idx = cur_task->unveil_count_++;
+    strncpy(cur_task->unveil_paths_[idx], norm, 255);
+    cur_task->unveil_paths_[idx][255] = '\0';
+    cur_task->unveil_perms_[idx] = perms;
+    return 0;
+}
+bool is_open_pledge_ok(struct task *task, int flags)
+{
+    if (!task || !task->is_ring3_ || !task->is_pledge_active_)
+        return true;
+    u32 req = PLEDGE_STDIO;
+    if ((flags & 3) == 0 || (flags & 2))
+        req |= PLEDGE_RPATH;
+    if (flags & (1 | 2 | 0x0200 | 0x0400))
+        req |= PLEDGE_WPATH;
+    if (flags & 0x0040)
+        req |= PLEDGE_CPATH;
+    if ((task->pledge_flags_ & req) == req)
+        return true;
+    sandbox__abort_pledge(task, SYS_OPEN);
+    return false;
+}
+bool is_pledge_ok(struct task *task, u64 sys_num)
+{
+    if (!task || !task->is_ring3_ || !task->is_pledge_active_)
+        return true;
+    u32 req = 0;
+    switch (sys_num)
+    {
+    case SYS_PRINT:
+    case SYS_EXIT:
+    case SYS_READ:
+    case SYS_WRITE:
+    case SYS_CLOSE:
+    case SYS_BRK:
+    case SYS_DUP:
+    case SYS_DUP2:
+    case SYS_FCNTL:
+    case SYS_LSEEK:
+    case SYS_FSTAT:
+    case SYS_FTRUNCATE:
+    case SYS_SYNC:
+    case SYS_GETCWD:
+    case SYS_TIME:
+    case SYS_SYSINFO:
+    case SYS_GETARGS:
+    case SYS_GETRANDOM:
+    case SYS_SLEEP:
+    case SYS_YIELD:
+    case SYS_ISATTY:
+    case SYS_MMAP:
+    case SYS_MUNMAP:
+    case SYS_POLL:
+    case SYS_GETUID:
+    case SYS_GETEUID:
+    case SYS_GETGID:
+    case SYS_GETEGID:
+    case SYS_GETGROUPS:
+    case SYS_GETUSER:
+    case SYS_GETPID:
+    case SYS_GETPPID:
+    case SYS_GETPGRP:
+    case SYS_GETPGID:
+    case SYS_GETCPU:
+    case SYS_RTC:
+    case SYS_CLOCK_GETTIME:
+    case SYS_NANOSLEEP:
+    case SYS_MPROTECT:
+    case SYS_UNAME:
+    case SYS_SIGPROCMASK:
+    case SYS_SIGACTION:
+    case SYS_SIGRETURN:
+    case SYS_PLEDGE:
+    case SYS_UNVEIL:
+    case SYS_UMASK:
+        req = PLEDGE_STDIO;
+        break;
+    case SYS_OPEN:
+        if (task->pledge_flags_ & (PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_CPATH))
+            return true;
+        req = PLEDGE_RPATH;
+        break;
+    case SYS_STAT:
+    case SYS_READDIR:
+    case SYS_CHDIR:
+    case SYS_ACCESS:
+        req = PLEDGE_RPATH;
+        break;
+    case SYS_MKDIR:
+    case SYS_RMDIR:
+    case SYS_UNLINK:
+    case SYS_RENAME:
+        req = PLEDGE_CPATH;
+        break;
+    case SYS_DNS_RESOLVE:
+    case SYS_TCP_CONNECT:
+    case SYS_TCP_SEND:
+    case SYS_TCP_RECV:
+    case SYS_TCP_CLOSE:
+    case SYS_TCP_STATUS:
+    case SYS_TCP_DATA_AVAILABLE:
+    case SYS_TCP_LISTEN:
+    case SYS_TCP_ACCEPT:
+    case SYS_UDP_BIND:
+    case SYS_UDP_RECV:
+    case SYS_UDP_SEND:
+    case SYS_UDP_CLOSE:
+    case SYS_NET_POLL:
+    case SYS_NETINFO:
+    case SYS_SOCKET:
+    case SYS_BIND:
+    case SYS_LISTEN:
+    case SYS_ACCEPT:
+    case SYS_CONNECT:
+        req = PLEDGE_INET;
+        break;
+    case SYS_SOCKETPAIR:
+    case SYS_SENDTO:
+    case SYS_RECVFROM:
+    case SYS_SENDMSG:
+    case SYS_RECVMSG:
+    case SYS_SHUTDOWN:
+    case SYS_SETSOCKOPT:
+    case SYS_GETSOCKOPT:
+    case SYS_GETSOCKNAME:
+    case SYS_GETPEERNAME:
+        if (task->pledge_flags_ & (PLEDGE_INET | PLEDGE_UNIX))
+            return true;
+        req = PLEDGE_UNIX;
+        break;
+    case SYS_PIPE:
+    case SYS_SHM_CREATE:
+    case SYS_SHM_MAP:
+    case SYS_SHM_DESTROY:
+    case SYS_OPENPTY:
+    case SYS_IOCTL:
+        req = PLEDGE_UNIX;
+        break;
+    case SYS_EXEC:
+    case SYS_EXECVE:
+    case SYS_FORK:
+    case SYS_KILL:
+    case SYS_SIGNAL:
+    case SYS_WAITPID:
+    case SYS_SETSID:
+    case SYS_SETPGID:
+        req = PLEDGE_PROC;
+        break;
+    case SYS_CHMOD:
+    case SYS_FCHMOD:
+    case SYS_CHOWN:
+    case SYS_FCHOWN:
+    case SYS_SETUID:
+    case SYS_SETGID:
+    case SYS_SETRESUID:
+    case SYS_SETRESGID:
+    case SYS_SETGROUPS:
+    case SYS_CHROOT:
+    case SYS_POWEROFF:
+        req = PLEDGE_CONFIG;
+        break;
+    case SYS_UTIME:
+        req = PLEDGE_WPATH;
+        break;
+    case SYS_CHFLAGS:
+        if (task->pledge_flags_ & (PLEDGE_RPATH | PLEDGE_CONFIG))
+            return true;
+        req = PLEDGE_RPATH;
+        break;
+    default:
+        sandbox__abort_pledge(task, sys_num);
+        return false;
+    }
+    if ((task->pledge_flags_ & req) == req)
+        return true;
+    sandbox__abort_pledge(task, sys_num);
+    return false;
+}
+bool is_unveil_ok(struct task *task, const char *path, u32 req_perms)
+{
+    if (!task || !task->is_ring3_ || !task->is_unveil_active_ || !path)
+        return true;
+    if (!task->unveil_paths_)
+        return false;
+    char norm[256];
+    sandbox__norm_path(path, task->cwd_, norm, sizeof(norm));
+    for (int i = 0; i < task->unveil_count_; i++)
+    {
+        if (is_path_prefix(norm, task->unveil_paths_[i]))
+        {
+            if ((task->unveil_perms_[i] & req_perms) == req_perms)
+                return true;
+        }
+    }
+    return false;
+}
+
+// end
