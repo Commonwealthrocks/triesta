@@ -9,9 +9,9 @@ DESCRIPTION
     resolving names dynamically against /System/Configuration/users.ini.
 
 OPTIONS
-    -R, -r, /s       Recurse into directories
-    -v, /v           Verbose output
-    -h, /?, --help   Show usage information
+    -R, -r           Recurse into directories
+    -v               Verbose output
+    -h, --help       Show usage information
 
 EXAMPLES
     chown Common file.txt
