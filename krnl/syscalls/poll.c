@@ -38,7 +38,7 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
             ready_count++;
             continue;
         }
-        struct vfs_node *node = cur_task->fds_[fd];
+        struct vfs_node *node = vfs__get_fd(fd);
         if (!node && fd != 0 && fd != 1 && fd != 2)
         {
             fds[i].revents_ = POLLNVAL;
@@ -48,6 +48,7 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
         if (node && node->is_pty_)
         {
             fds[i].revents_ |= (i16)pty__poll_events(node, fds[i].events_);
+            vfs__rel_node(node);
             if (fds[i].revents_)
                 ready_count++;
             continue;
@@ -55,6 +56,7 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
         if (node && node->is_socket_)
         {
             fds[i].revents_ |= (i16)sock__poll_events(node, fds[i].events_);
+            vfs__rel_node(node);
             if (fds[i].revents_)
                 ready_count++;
             continue;
@@ -88,6 +90,8 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
                     fds[i].revents_ |= POLLOUT;
             }
         }
+        if (node)
+            vfs__rel_node(node);
         if (fds[i].revents_)
             ready_count++;
     }
