@@ -1,5 +1,5 @@
 // stdlib_misc.c
-// last updated: 29/11/2026
+// last updated: 06/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -110,6 +110,48 @@ char *mktemp(char *tmpl)
     errno = EEXIST;
     return tmpl;
 }
+static bool parse_drive_pfx_libc(const char *s, int *out_len, char *out_id, int id_cap)
+{
+    if (!s || !s[0])
+        return false;
+    if (((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':')
+    {
+        if (out_len)
+            *out_len = 2;
+        if (out_id && id_cap >= 2)
+        {
+            char c = s[0];
+            if (c >= 'A' && c <= 'Z')
+                c = (char)(c + 32);
+            out_id[0] = c;
+            out_id[1] = '\0';
+        }
+        return true;
+    }
+    if (s[0] == '_')
+    {
+        int i = 1;
+        while (s[i] >= '0' && s[i] <= '9' && i < 10)
+            i++;
+        if (i > 1 && ((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z')) && s[i + 1] == ':')
+        {
+            if (out_len)
+                *out_len = i + 2;
+            if (out_id && id_cap > i + 1)
+            {
+                for (int k = 0; k < i; k++)
+                    out_id[k] = s[k];
+                char c = s[i];
+                if (c >= 'A' && c <= 'Z')
+                    c = (char)(c + 32);
+                out_id[i] = c;
+                out_id[i + 1] = '\0';
+            }
+            return true;
+        }
+    }
+    return false;
+}
 char *realpath(const char *path, char *resolved_path)
 {
     if (!path)
@@ -124,14 +166,83 @@ char *realpath(const char *path, char *resolved_path)
     }
     char work[1024];
     usize wpos = 0;
-    if (path[0] != '/' && !(((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':'))
+    const char *p = path;
+    int dpfx_len = 0;
+    char drv_id[16] = {0};
+    bool has_drv = parse_drive_pfx_libc(p, &dpfx_len, drv_id, sizeof(drv_id));
+    if (!has_drv && (p[0] == '/' || p[0] == '\\'))
+    {
+        int sub_len = 0;
+        if (parse_drive_pfx_libc(p + 1, &sub_len, drv_id, sizeof(drv_id)) &&
+            (p[1 + sub_len] == '\0' || p[1 + sub_len] == '/' || p[1 + sub_len] == '\\'))
+        {
+            p++;
+            dpfx_len = sub_len;
+            has_drv = true;
+        }
+    }
+    if (has_drv)
+    {
+        p += dpfx_len;
+        if (drv_id[0] == 'c' && drv_id[1] == '\0')
+        {
+            work[wpos++] = '/';
+        }
+        else
+        {
+            const char *base = "/System/Drives/";
+            for (int k = 0; base[k] && wpos + 2 < sizeof(work); k++)
+                work[wpos++] = base[k];
+            for (int k = 0; drv_id[k] && wpos + 2 < sizeof(work); k++)
+                work[wpos++] = drv_id[k];
+            work[wpos++] = '/';
+        }
+        while (*p == '/' || *p == '\\')
+            p++;
+    }
+    else if (p[0] == '\\')
+    {
+        char cwd[1024];
+        if (getcwd(cwd, sizeof(cwd)) && strncmp(cwd, "/System/Drives/", 15) == 0)
+        {
+            const char *d = cwd + 15;
+            usize dlen = 0;
+            while (d[dlen] && d[dlen] != '/' && dlen < 15)
+                dlen++;
+            if (dlen > 0 && wpos + 16 + dlen < sizeof(work))
+            {
+                memcpy(work + wpos, "/System/Drives/", 15);
+                wpos += 15;
+                memcpy(work + wpos, d, dlen);
+                wpos += dlen;
+                work[wpos++] = '/';
+            }
+        }
+        if (wpos == 0)
+            work[wpos++] = '/';
+        while (*p == '\\' || *p == '/')
+            p++;
+    }
+    else if (p[0] != '/')
     {
         char cwd[1024];
         if (!getcwd(cwd, sizeof(cwd)))
             return 0;
         const char *c = cwd;
-        if (((c[0] >= 'A' && c[0] <= 'Z') || (c[0] >= 'a' && c[0] <= 'z')) && c[1] == ':')
-            c += 2;
+        int cpfx = 0;
+        char cid[16] = {0};
+        if (parse_drive_pfx_libc(c, &cpfx, cid, sizeof(cid)))
+        {
+            c += cpfx;
+            if (!(cid[0] == 'c' && cid[1] == '\0'))
+            {
+                const char *base = "/System/Drives/";
+                for (int k = 0; base[k] && wpos + 2 < sizeof(work); k++)
+                    work[wpos++] = base[k];
+                for (int k = 0; cid[k] && wpos + 2 < sizeof(work); k++)
+                    work[wpos++] = cid[k];
+            }
+        }
         while (*c && wpos + 2 < sizeof(work))
         {
             work[wpos++] = (*c == '\\') ? '/' : *c;
@@ -140,19 +251,6 @@ char *realpath(const char *path, char *resolved_path)
         if (wpos == 0 || work[wpos - 1] != '/')
             work[wpos++] = '/';
     }
-    const char *p = path;
-    while (*p == '/' || *p == '\\')
-    {
-        if (p[1] && (((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':') &&
-            (p[3] == '\0' || p[3] == '/' || p[3] == '\\'))
-        {
-            p++;
-            break;
-        }
-        break;
-    }
-    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
-        p += 2;
     while (*p && wpos + 1 < sizeof(work))
     {
         work[wpos++] = (*p == '\\') ? '/' : *p;
