@@ -1,5 +1,5 @@
 // elf.h
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #pragma once
 #include "types.h"
 #define EI_NIDENT 16
@@ -38,6 +38,7 @@ struct elf64_phdr
 #define PT_SHLIB 5
 #define PT_PHDR 6
 #define PT_TLS 7
+#define PT_GNU_RELRO 0x6474e552U
 #define DT_NULL 0
 #define DT_NEEDED 1
 #define DT_PLTRELSZ 2
@@ -97,6 +98,9 @@ struct elf64_phdr
 #define R_X86_64_GOTPCREL 9
 #define R_X86_64_32 10
 #define R_X86_64_32S 11
+#define R_X86_64_DTPMOD64 16
+#define R_X86_64_DTPOFF64 17
+#define R_X86_64_TPOFF64 18
 #define ELF64_R_SYM(i) ((i) >> 32)
 #define ELF64_R_TYPE(i) ((i) & 0xffffffffL)
 #define ELF64_ST_BIND(i) ((i) >> 4)
