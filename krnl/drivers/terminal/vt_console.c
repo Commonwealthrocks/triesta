@@ -1,5 +1,5 @@
 // vt_console.c
-// last updated: 12/12/2026
+// last updated: 15/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/video.h"
@@ -282,7 +282,7 @@ static u32 vt__ansi_256(int idx)
             0x000000AA, 0x00AA00AA, 0x0000AAAA, 0x00C0C0C0,
             0x00555555, 0x00FF5555, 0x0055FF55, 0x00FFFF55,
             0x005555FF, 0x00FF55FF, 0x0055FFFF, 0x00FFFFFF};
-    if (idx < 0)
+    if (idx < 0 || idx > 255)
         return COL_WHITE;
     if (idx < 16)
         return base16__[idx];
