@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -376,7 +376,50 @@ int vfs__ioctl(int fd, u64 req, void *arg)
         if (req == 0x5401 && arg)
             return console__tcgets((struct termios *)arg);
         if ((req == 0x5402 || req == 0x5403 || req == 0x5404) && arg)
+        {
+            if (req == 0x5404)
+                console__flush_input();
             return console__tcsets((const struct termios *)arg);
+        }
+        if (req == 0x540F && arg)
+        {
+            *(int *)arg = console__fetch_fg_pgrp();
+            return 0;
+        }
+        if (req == 0x5410 && arg)
+        {
+            int pgid = *(const int *)arg;
+            if (pgid <= 0)
+                return -err_inval;
+            int bg_rc = console__check_bg_tcset();
+            if (bg_rc < 0)
+                return bg_rc;
+            console__set_fg_pgrp(pgid);
+            return 0;
+        }
+        if (req == 0x540E)
+            return 0;
+        if (req == 0x541B && arg)
+        {
+            *(int *)arg = console__avail_bytes();
+            return 0;
+        }
+        if (req == 0x540B)
+        {
+            int sel = (int)(u64)arg;
+            if (sel == 0 || sel == 2)
+                console__flush_input();
+            return 0;
+        }
+        if (req == 0x540A)
+        {
+            int act = (int)(u64)arg;
+            if (act == 0)
+                console__set_output_paused(true);
+            else if (act == 1)
+                console__set_output_paused(false);
+            return 0;
+        }
         return -err_notty;
     }
     struct vfs_node *node = vfs__get_fd(fd);
