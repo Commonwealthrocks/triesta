@@ -150,6 +150,18 @@ mk_rootfs() {
     if [ -f "$ninja_pkg/bin/ninja" ]; then
         cp "$ninja_pkg/bin/ninja" "$stg/System/Commands/ninja"
     fi
+    le_pkg="$OBJ_DIR/pkgs/libevent/usr"
+    if [ -f "$le_pkg/lib/libevent_core.a" ]; then
+        mkdir -p "$stg/System/Libraries/libevent/include" "$stg/System/Libraries/libevent/lib"
+        cp -a "$le_pkg/include/"* "$stg/System/Libraries/libevent/include/"
+        cp -a "$le_pkg/lib/"libevent*.a "$stg/System/Libraries/libevent/lib/"
+        cp -alf "$stg/System/Libraries/libevent/include/"* "$stg/System/POSIX/Include/"
+        cp -alf "$stg/System/Libraries/libevent/lib/"* "$stg/System/POSIX/Lib/"
+    fi
+    tmux_pkg="$OBJ_DIR/pkgs/tmux/usr"
+    if [ -f "$tmux_pkg/bin/tmux" ]; then
+        cp "$tmux_pkg/bin/tmux" "$stg/System/Commands/tmux"
+    fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
         mkdir -p "$stg/System/Libraries/cmake/bin" "$stg/System/Libraries/cmake/share" "$stg/System/POSIX/Share"
