@@ -44,6 +44,7 @@ typedef void (*vfs_close_fn)(struct vfs_node *node);
 typedef int (*vfs_ioctl_fn)(struct vfs_node *node, u64 req, void *arg);
 typedef int (*vfs_truncate_fn)(struct vfs_node *node, u32 new_sz);
 typedef u64 (*vfs_mmap_phys_fn)(struct vfs_node *node, u64 off);
+typedef u32 (*vfs_poll_fn)(struct vfs_node *node);
 struct vfs_node
 {
     char name_[256];
@@ -62,6 +63,7 @@ struct vfs_node
     vfs_ioctl_fn ioctl_;
     vfs_truncate_fn truncate_;
     vfs_mmap_phys_fn mmap_phys_;
+    vfs_poll_fn poll_;
     // 1 = pty master
     // 2 = pty slave
     // 0 = other
@@ -194,5 +196,6 @@ int vfs__resolve_drive(const char *label, char *out_mp, int cap);
 int vfs__match_drive_for_path(const char *canon_path, char *out_label, int label_cap, const char **out_rel);
 struct vfs_mount *vfs__find_mount_by_drive(const char *label_or_id);
 bool is_vfs_mount_alive(const struct vfs_mount *m, u32 mount_id);
+u32 poll__eval_node(struct vfs_node *node, int fd, u32 req_events);
 
 // end
