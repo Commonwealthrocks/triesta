@@ -1,7 +1,8 @@
 // vfs.h
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #pragma once
 #include "types.h"
+#include "core/lock.h"
 #define O_RDONLY 0x0000
 #define O_WRONLY 0x0001
 #define O_RDWR 0x0002
@@ -78,6 +79,7 @@ struct vfs_node
     int is_pty_;
     int is_socket_;
     int refcount_;
+    smp_spinlock_t io_lock__;
     struct vfs_mount *mount_;
     char vfs_path_[256];
     void *ptr_;
