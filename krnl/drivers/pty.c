@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -452,7 +452,7 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
             if (written > 0 && (!is_canon || pty__m2s_has_ready(pty)))
                 wq__wake_all(&pty->slave_wait_);
             wq__sleep_unlock(&pty->master_wait_, &pty->lock__, &flags);
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return written > 0 ? (int)written : -err_intr;
@@ -553,7 +553,7 @@ static int pty__slave_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_again;
             }
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_intr;
@@ -564,7 +564,7 @@ static int pty__slave_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_perm;
             }
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_intr;
@@ -623,7 +623,7 @@ static int pty__slave_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_again;
             }
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_intr;
@@ -652,7 +652,7 @@ static int pty__slave_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_again;
             }
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_intr;
@@ -663,7 +663,7 @@ static int pty__slave_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_perm;
             }
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return -err_intr;
@@ -715,7 +715,7 @@ static int pty__slave_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
             }
             wq__wake_all(&pty->master_wait_);
             wq__sleep_unlock(&pty->slave_wait_, &pty->lock__, &flags);
-            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            if (cur_task && task__pending_unblocked(cur_task))
             {
                 spin_unlock_irqrestore(&pty->lock__, flags);
                 return written > 0 ? (int)written : -err_intr;
