@@ -1,5 +1,5 @@
 // procfs_pid.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -7,7 +7,7 @@
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
-#define PROC_MAX_MAP_RANGES 512
+#define PROC_MAX_MAP_RANGES 4096
 struct proc_map_range
 {
     u64 start_;
