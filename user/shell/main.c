@@ -3,6 +3,7 @@
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
+int shell_root_pid__ = 0;
 static const char *main__basename(const char *p)
 {
     if (!p)
@@ -188,6 +189,7 @@ int main(int argc, char **argv)
             chdir(home);
         }
     }
+    shell_root_pid__ = (int)getpid();
     shell__sync_cwd();
     if (cmd_to_eval)
     {
