@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 12/12/2026
+// last updated: 23/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -338,57 +338,123 @@ static int exec__parse_raw_env_prefix(char **io_input, char *out_name, usize nam
     if (!raw)
         return -err_nomem;
     usize rpos = 0;
-    char q = 0;
-    bool is_in_bt = false;
-    int paren = 0;
-    int brace = 0;
-    while (*s)
+    const char *orig = s;
+    int si = 0;
+    while (orig[si])
     {
-        if (q == 0 && !is_in_bt && paren == 0 && brace == 0 && (*s == ' ' || *s == '\t'))
+        char c = orig[si];
+        if (c == ' ' || c == '\t')
             break;
-        if (q != '\'' && *s == '\\' && s[1])
+        if (c == '\\' && orig[si + 1])
         {
             if (rpos + 2 < SHELL_LINE_MAX)
             {
-                raw[rpos++] = *s++;
-                raw[rpos++] = *s++;
+                raw[rpos++] = orig[si++];
+                raw[rpos++] = orig[si++];
             }
             else
-                s += 2;
+                si += 2;
             continue;
         }
-        if (q != '\'' && *s == '`')
+        if (c == '\'')
         {
-            is_in_bt = !is_in_bt;
-            if (rpos + 1 < SHELL_LINE_MAX)
-                raw[rpos++] = *s;
-            s++;
+            int start = si++;
+            while (orig[si] && orig[si] != '\'')
+                si++;
+            if (orig[si] == '\'')
+                si++;
+            int take = si - start;
+            if (rpos + (usize)take < SHELL_LINE_MAX)
+            {
+                memcpy(raw + rpos, orig + start, (usize)take);
+                rpos += (usize)take;
+            }
             continue;
         }
-        if (!is_in_bt && (*s == '\'' || *s == '"'))
+        if (c == '"')
         {
-            if (q == 0)
-                q = *s;
-            else if (q == *s)
-                q = 0;
+            int start = si;
+            si = shell__skip_double_quote(orig, si);
+            if (orig[si] == '"')
+                si++;
+            int take = si - start;
+            if (rpos + (usize)take < SHELL_LINE_MAX)
+            {
+                memcpy(raw + rpos, orig + start, (usize)take);
+                rpos += (usize)take;
+            }
+            continue;
         }
-        else if (q != '\'' && !is_in_bt)
+        if (c == '`')
         {
-            if (*s == '$' && s[1] == '(')
-                paren++;
-            else if (*s == '(' && paren > 0)
-                paren++;
-            else if (*s == ')' && paren > 0)
-                paren--;
-            else if (*s == '$' && s[1] == '{')
-                brace++;
-            else if (*s == '}' && brace > 0)
-                brace--;
+            int start = si++;
+            while (orig[si] && orig[si] != '`')
+            {
+                if (orig[si] == '\\' && orig[si + 1])
+                    si += 2;
+                else
+                    si++;
+            }
+            if (orig[si] == '`')
+                si++;
+            int take = si - start;
+            if (rpos + (usize)take < SHELL_LINE_MAX)
+            {
+                memcpy(raw + rpos, orig + start, (usize)take);
+                rpos += (usize)take;
+            }
+            continue;
+        }
+        if (c == '$' && orig[si + 1] == '(' && orig[si + 2] == '(')
+        {
+            int e = shell__find_arith_end(orig, si + 3);
+            if (e >= 0)
+            {
+                int take = (e + 2) - si;
+                if (rpos + (usize)take < SHELL_LINE_MAX)
+                {
+                    memcpy(raw + rpos, orig + si, (usize)take);
+                    rpos += (usize)take;
+                }
+                si = e + 2;
+                continue;
+            }
+        }
+        if (c == '$' && orig[si + 1] == '(')
+        {
+            int e = shell__find_cmdsub_end(orig, si + 2);
+            if (e >= 0)
+            {
+                int take = (e + 1) - si;
+                if (rpos + (usize)take < SHELL_LINE_MAX)
+                {
+                    memcpy(raw + rpos, orig + si, (usize)take);
+                    rpos += (usize)take;
+                }
+                si = e + 1;
+                continue;
+            }
+        }
+        if (c == '$' && orig[si + 1] == '{')
+        {
+            int e = shell__find_brace_end(orig, si + 2);
+            if (e >= 0)
+            {
+                int take = (e + 1) - si;
+                if (rpos + (usize)take < SHELL_LINE_MAX)
+                {
+                    memcpy(raw + rpos, orig + si, (usize)take);
+                    rpos += (usize)take;
+                }
+                si = e + 1;
+                continue;
+            }
         }
         if (rpos + 1 < SHELL_LINE_MAX)
-            raw[rpos++] = *s;
-        s++;
+            raw[rpos++] = orig[si];
+        si++;
     }
+    s += si;
     raw[rpos] = '\0';
     shell__expand_word(raw, out_val, (int)val_cap);
     free(raw);
@@ -824,7 +890,7 @@ int shell__exec_one_ex(char *input, bool is_bg)
     int rc = has_policy_err ? 1 : (has_shell_cmdsub__ ? shell_cmdsub_rc__ : 0);
     if (*raw_p != '\0' && !has_policy_err)
     {
-        shell__expand_cmdsub(raw_p, cmd_expanded, SHELL_LINE_MAX);
+        shell__expand_braces(raw_p, cmd_expanded, SHELL_LINE_MAX);
         shell__expand_vars(cmd_expanded, var_expanded, SHELL_LINE_MAX);
         if (has_shell_nounset_err__)
         {
