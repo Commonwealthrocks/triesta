@@ -49,6 +49,14 @@ int jobs__add(int pid, const char *cmd)
     printf("[%d] %d\n", jid, pid);
     return jid;
 }
+static int jobs__decode_status(int status)
+{
+    if (WIFEXITED(status))
+        return WEXITSTATUS(status);
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return status;
+}
 void jobs__poll(void)
 {
     int status = 0;
@@ -60,7 +68,7 @@ void jobs__poll(void)
             if (jobs_table__[i].state_ == _job_running &&
                 jobs_table__[i].pid_ == pid)
             {
-                int code = WIFEXITED(status) ? WEXITSTATUS(status) : status;
+                int code = jobs__decode_status(status);
                 jobs_table__[i].state_ = _job_done;
                 jobs_table__[i].exit_code_ = code;
                 printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
@@ -79,7 +87,7 @@ void jobs__poll(void)
                 int dead_status = 0;
                 int r = waitpid(jobs_table__[i].pid_, &dead_status, WNOHANG);
                 if (r > 0)
-                    jobs_table__[i].exit_code_ = dead_status;
+                    jobs_table__[i].exit_code_ = jobs__decode_status(dead_status);
                 printf("[%d]+ done                  %s\n", jobs_table__[i].id_, jobs_table__[i].cmd_);
                 jobs_table__[i].state_ = _job_empty;
             }
@@ -116,10 +124,11 @@ int jobs__wait(int job_id)
             {
                 int status = 0;
                 waitpid(jobs_table__[i].pid_, &status, 0);
-                jobs_table__[i].exit_code_ = status;
-                printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, status, jobs_table__[i].cmd_);
+                int code = jobs__decode_status(status);
+                jobs_table__[i].exit_code_ = code;
+                printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
                 jobs_table__[i].state_ = _job_empty;
-                return status;
+                return code;
             }
         }
         fprintf(stderr, "wait: %%%d: no such job.\n\n", job_id);
@@ -132,8 +141,9 @@ int jobs__wait(int job_id)
         {
             int status = 0;
             waitpid(jobs_table__[i].pid_, &status, 0);
-            jobs_table__[i].exit_code_ = status;
-            printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, status, jobs_table__[i].cmd_);
+            int code = jobs__decode_status(status);
+            jobs_table__[i].exit_code_ = code;
+            printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
             jobs_table__[i].state_ = _job_empty;
             wait_count++;
         }
@@ -176,10 +186,10 @@ int jobs__fg(int job_id)
     ioctl(0, TIOCSPGRP, &target_pid);
     int status = 0;
     waitpid(target_pid, &status, 0);
-    int self_pid = getpid();
-    ioctl(0, TIOCSPGRP, &self_pid);
+    int self_pgrp = getpgrp();
+    ioctl(0, TIOCSPGRP, &self_pgrp);
     jobs_table__[slot].state_ = _job_empty;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : status;
+    return jobs__decode_status(status);
 }
 int jobs__resolve_pid(const char *spec)
 {
