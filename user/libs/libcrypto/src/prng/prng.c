@@ -13,7 +13,17 @@ static mbedtls_ctr_drbg_context prng_ctr_drbg__;
 static bool is_drbg_ready__ = false;
 static int drbg_pid__ = -1;
 static usize bytes_since_reseed__ = 0;
-static int prng_seed_fresh(void)
+static volatile int prng_lock__ = 0;
+static inline void prng__lock(void)
+{
+    while (__atomic_test_and_set(&prng_lock__, __ATOMIC_ACQUIRE))
+        __asm__ __volatile__("pause");
+}
+static inline void prng__unlock(void)
+{
+    __atomic_clear(&prng_lock__, __ATOMIC_RELEASE);
+}
+static int prng_seed_fresh__(void)
 {
     struct
     {
@@ -53,16 +63,16 @@ static int prng_seed_fresh(void)
     bytes_since_reseed__ = 0;
     return 0;
 }
-static int prng_ensure_ready(bool should_reseed)
+static int prng_ensure_ready__(bool should_reseed)
 {
     int cur_pid = getpid();
     if (!is_drbg_ready__ || drbg_pid__ != cur_pid)
-        return prng_seed_fresh();
+        return prng_seed_fresh__();
     if (should_reseed || bytes_since_reseed__ >= PRNG_RESEED_BYTES)
     {
         u8 extra[32];
         if (getentropy(extra, sizeof(extra)) != 0)
-            return prng_seed_fresh();
+            return -err_io;
         int ret = mbedtls_ctr_drbg_reseed(&prng_ctr_drbg__, extra, sizeof(extra));
         explicit_bzero(extra, sizeof(extra));
         if (ret != 0)
@@ -73,20 +83,25 @@ static int prng_ensure_ready(bool should_reseed)
 }
 int prng_init(void)
 {
-    return prng_seed_fresh();
+    prng__lock();
+    int rc = prng_seed_fresh__();
+    prng__unlock();
+    return rc;
 }
 void prng_stir(int n)
 {
     (void)n;
-    (void)prng_ensure_ready(true);
+    prng__lock();
+    (void)prng_ensure_ready__(true);
+    prng__unlock();
 }
-int prng_bytes(void *out, usize len)
+static int prng_bytes__(void *out, usize len)
 {
     if (!out)
         return -err_inval;
     if (len == 0)
         return 0;
-    if (prng_ensure_ready(false) != 0)
+    if (prng_ensure_ready__(false) != 0)
     {
         explicit_bzero(out, len);
         return -err_io;
@@ -100,7 +115,7 @@ int prng_bytes(void *out, usize len)
             chunk = MBEDTLS_CTR_DRBG_MAX_REQUEST;
         if (bytes_since_reseed__ + chunk > PRNG_RESEED_BYTES)
         {
-            if (prng_ensure_ready(true) != 0)
+            if (prng_ensure_ready__(true) != 0)
             {
                 explicit_bzero(out, len);
                 return -err_io;
@@ -116,18 +131,29 @@ int prng_bytes(void *out, usize len)
     }
     return 0;
 }
+int prng_bytes(void *out, usize len)
+{
+    prng__lock();
+    int rc = prng_bytes__(out, len);
+    prng__unlock();
+    return rc;
+}
 int prng_nonce(void *out, usize len)
 {
     if (!out)
         return -err_inval;
     if (len == 0)
         return 0;
-    if (prng_ensure_ready(true) != 0)
+    prng__lock();
+    if (prng_ensure_ready__(true) != 0)
     {
         explicit_bzero(out, len);
+        prng__unlock();
         return -err_io;
     }
-    return prng_bytes(out, len);
+    int rc = prng_bytes__(out, len);
+    prng__unlock();
+    return rc;
 }
 
 // end
