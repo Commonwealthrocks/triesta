@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "fs/fat32.h"
@@ -75,7 +75,7 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     extern struct vfs_fs_ops proc_fs_ops__;
     extern struct vfs_fs_ops dev_fs_ops__;
     serial__puts("kernel: mounting rootfs...\n");
-    if (vfs__mount("/", 1, &ext2_fs_ops__) == 0)
+    if (blk__fetch_dev(1) && vfs__mount("/", 1, &ext2_fs_ops__) == 0)
     {
         fs_ok = 0;
         serial__puts("kernel: mounted ext2 on / (drive 1)\n");
@@ -98,10 +98,10 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
                 }
             }
         }
-        if (fs_ok != 0 && vfs__mount("/", 1, &fat32_fs_ops__) == 0)
+        if (fs_ok != 0 && blk__fetch_dev(1) && vfs__mount("/", 1, &fat32_fs_ops__) == 0)
         {
             fs_ok = 0;
-            serial__puts("kernel: mounted fat32 on /\n");
+            serial__puts("kernel: mounted FAT32 on /\n");
         }
         if (fs_ok != 0)
             serial__puts("kernel: failed to mount /\n");
