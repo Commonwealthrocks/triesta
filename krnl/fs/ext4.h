@@ -1,8 +1,9 @@
 // ext4.h
-// last updated: 16/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include "vfs.h"
 #include "core/lock.h"
+#include "core/wait.h"
 #define EXT4_MAGIC 0xEF53U
 #define EXT4_VALID_FS 0x0001U
 #define EXT4_ERROR_FS 0x0002U
@@ -225,7 +226,7 @@ struct ext4_inode
 struct ext4_fs_info
 {
     int drive_;
-    smp_spinlock_t lock_;
+    struct kmutex lock_;
     struct ext4_superblock sb_;
     u32 blk_sz_;
     u32 sects_per_blk_;
@@ -246,6 +247,9 @@ struct ext4_fs_info
     u8 *bgd_raw_;
     u8 *bgd_dirty_;
     u8 *dir_scratch_;
+    u8 *bmp_scratch_;
+    u8 *io_scratch_;
+    u8 *ext_scratch_;
 };
 extern struct vfs_fs_ops ext4_fs_ops__;
 void ext4__invalidate_drive(int drive);
