@@ -1,12 +1,12 @@
 // tree.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
-#define MAX_DEPTH   32
+#define MAX_DEPTH 32
 #define MAX_ENTRIES 64
 struct tree_opts
 {
@@ -20,27 +20,6 @@ static int total_dirs__ = 0;
 static int total_files__ = 0;
 static u64 total_bytes__ = 0;
 static bool is_last_stack__[MAX_DEPTH];
-static bool has_suffix(const char *str, const char *suffix)
-{
-    usize slen = strlen(str);
-    usize xlen = strlen(suffix);
-    if (slen < xlen)
-        return false;
-    return strcmp(str + slen - xlen, suffix) == 0;
-}
-static void print_colored_name(const char *name, bool is_dir)
-{
-    if (is_dir)
-        printf("\033[1;34m%s\033[0m", name);
-    else if (has_suffix(name, ".elf") || has_suffix(name, ".exe") || has_suffix(name, ".bin"))
-        printf("\033[1;32m%s\033[0m", name);
-    else if (has_suffix(name, ".ini") || has_suffix(name, ".conf"))
-        printf("\033[1;33m%s\033[0m", name);
-    else if (has_suffix(name, ".c") || has_suffix(name, ".h") || has_suffix(name, ".asm"))
-        printf("\033[1;36m%s\033[0m", name);
-    else
-        printf("%s", name);
-}
 static void walk_tree(const char *dir_path, int depth, const struct tree_opts *opts)
 {
     if (depth >= opts->max_level_ || depth >= MAX_DEPTH)
@@ -92,9 +71,9 @@ static void walk_tree(const char *dir_path, int depth, const struct tree_opts *o
         char child_path[256];
         cmd__join_path(child_path, sizeof(child_path), dir_path, entries[i].name);
         if (opts->is_full_path_)
-            print_colored_name(child_path, entries[i].is_dir != 0);
+            printf("%s", child_path);
         else
-            print_colored_name(entries[i].name, entries[i].is_dir != 0);
+            printf("%s", entries[i].name);
         printf("\n");
         if (entries[i].is_dir)
         {
@@ -111,14 +90,16 @@ static void walk_tree(const char *dir_path, int depth, const struct tree_opts *o
 }
 static void print_usage(void)
 {
-    printf("usage: tree [path] [-a] [-d] [-f] [-s] [-L level]\n\n");
-    printf("Options:\n");
-    printf("  -a, /a      All files are listed (including hidden files)\n");
-    printf("  -d, /d      List directories only\n");
-    printf("  -f, /f      Print the full path prefix for each file\n");
-    printf("  -s, /s      Print the size in bytes of each file\n");
-    printf("  -L level    Max display depth of the directory tree\n");
-    printf("  -h, /?      Print this help message\n\n");
+    static const char *const usage[] = {"tree [path] [-a] [-d] [-f] [-s] [-L level]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-a, /a", "list all files including hidden entries"},
+        {"-d, /d", "list directories only"},
+        {"-f, /f", "print full path prefix for each file"},
+        {"-s, /s", "print size in bytes of each file"},
+        {"-L, /L <level>", "max display depth of directory tree"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"tree", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
@@ -155,7 +136,7 @@ int main(int argc, char **argv)
             strcpy(cwd_buf, ".");
         target_path = cwd_buf;
     }
-    printf("\033[1;34m%s\033[0m\n", target_path);
+    printf("%s\n", target_path);
     walk_tree(target_path, 0, &opts);
     if (opts.is_dirs_only_)
         printf("\n%d directories\n", total_dirs__);
