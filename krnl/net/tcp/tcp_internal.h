@@ -1,5 +1,5 @@
 // tcp_internal.h
-// last updated: 18/11/2026
+// last updated: 25/11/2026
 #pragma once
 #include "net/tcp.h"
 #include "net/net.h"
@@ -61,5 +61,6 @@ bool is_tcp_cksum_valid(u32 src_ip, u32 dest_ip, const void *tcp_pkt, u16 tcp_le
 bool tcp__send_raw(u32 local_ip, u32 remote_ip, u16 local_port, u16 remote_port, u32 seq_num, u32 ack_num, u16 window_size, u8 flags, const void *data, u16 data_len);
 bool tcp__send_seg(struct tcp_socket *sock, u8 flags, const void *data, u16 data_len);
 void tcp__poll_sock__(struct tcp_socket *sock);
+void tcp__abort_listen_children_locked(int listener_idx);
 
 // end
