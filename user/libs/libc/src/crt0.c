@@ -1,5 +1,5 @@
 // crt0.c
-// last updated: 28/11/2026
+// last updated: 22/12/2026
 #include <stdlib.h>
 #include <triesta_types.h>
 #include <unistd.h>
@@ -9,6 +9,7 @@ extern void __libc_init_environ(char **envp);
 extern void __libc_set_fini_list(void (**fini_list)(void));
 extern void __libc_set_dl_objs(const void *objs);
 extern void __libc_set_exec_phdrs(const void *phdr, u16 phnum);
+extern void __libc_set_secure(bool is_secure);
 __attribute__((weak)) extern void (*__preinit_array_start[])(void);
 __attribute__((weak)) extern void (*__preinit_array_end[])(void);
 __attribute__((weak)) extern void (*__init_array_start[])(void);
@@ -121,12 +122,15 @@ __attribute__((no_stack_protector)) int __libc_start_main(u64 *sp)
         while (*p != 0)
             p++;
         p++;
+        bool is_secure = false;
         while (p[0] != AT_NULL)
         {
             if (p[0] == AT_PHDR)
                 exec_phdr = (const void *)p[1];
             else if (p[0] == AT_PHNUM)
                 exec_phnum = (u16)p[1];
+            else if (p[0] == 23ULL)
+                is_secure = (p[1] != 0);
             else if (p[0] == AT_TRIESTA_INITS)
                 init_list = (void (**)(void))p[1];
             else if (p[0] == AT_TRIESTA_FINIS)
@@ -135,6 +139,7 @@ __attribute__((no_stack_protector)) int __libc_start_main(u64 *sp)
                 dl_objs = (const void *)p[1];
             p += 2;
         }
+        __libc_set_secure(is_secure);
     }
     __libc_init_main_tcb(exec_phdr, exec_phnum);
     if (exec_phdr)
