@@ -1,10 +1,11 @@
 // tin_syscalls.c
-// last updated: 21/11/2026
+// last updated: 25/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "posix/errno.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
+#include "dlib/string.h"
 struct hnd_table *tin_hnd__ensure_cur_table(void)
 {
     if (!cur_task || !cur_task->is_ring3_ || !cur_task->vm_)
@@ -68,7 +69,7 @@ u64 sys_tin__handle_info(u64 arg1, u64 arg2, u64 arg3)
     if (user_sz < sizeof(usize) || user_sz > 4096ULL)
         return (u64)-err_inval;
     struct tin_handle_desc desc;
-    desc.obj_id_ = 0;
+    memset(&desc, 0, sizeof(desc));
     int rc = hnd__info(tbl, h, &desc);
     if (rc != 0)
         return (u64)rc;
