@@ -88,6 +88,20 @@ long sysconf(int name)
         return 100L;
     case _SC_NGROUPS_MAX:
         return 64L;
+    case _SC_LINE_MAX:
+        return 4096L;
+    case _SC_IOV_MAX:
+        return 1024L;
+    case _SC_GETGR_R_SIZE_MAX:
+    case _SC_GETPW_R_SIZE_MAX:
+        return 1024L;
+    case _SC_LOGIN_NAME_MAX:
+    case _SC_TTY_NAME_MAX:
+        return 64L;
+    case _SC_SYMLOOP_MAX:
+        return 40L;
+    case _SC_HOST_NAME_MAX:
+        return 255L;
     case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN:
         return 4L;
