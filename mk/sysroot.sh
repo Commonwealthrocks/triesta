@@ -1,6 +1,6 @@
 #!/bin/sh
 ## sysroot.sh
-## last updated: 26/12/2026
+## last updated: 27/12/2026
 set -eu
 sysroot="${SYSROOT:?}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -17,6 +17,7 @@ cp "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" "$LIBSSP_A" "$LIBSSP_NS_A" "$L
    "$LIBPANEL_A" "$LIBPANEL_SO" "$LIBMENU_A" "$LIBMENU_SO" "$LIBFORM_A" "$LIBFORM_SO" \
    $CRT_OBJS "$LIBC_SO" $CRYPTO_PKG_A $CRYPTO_PKG_SO "$LIBCRYPTO_A" "$LIBCRYPTO_SO" \
    "$LIBZ_A" "$LIBZ_SO" "$LIBCURL_A" "$LIBCURL_SO" "$sysroot/usr/lib/"
+cp "$LIBPTHREAD_A" "$sysroot/usr/lib/librt.a"
 for alias in libncurses libcurses libtinfo; do
     cp "$sysroot/usr/lib/libncursesw.a" "$sysroot/usr/lib/$alias.a"
     [ "$alias" != "libcurses" ] && cp "$sysroot/usr/lib/libncursesw.so" "$sysroot/usr/lib/$alias.so"
