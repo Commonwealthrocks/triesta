@@ -1,5 +1,5 @@
 // vmm.h
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #pragma once
 #include "types.h"
 #define PAGE_PRESENT (1ULL << 0)
@@ -24,6 +24,7 @@ void vmm__unmap_range(u64 *pml4, u64 addr, u64 num_pages);
 void vmm__set_pml4(u64 *pml4);
 u64 *mk_pml4(void);
 u64 *mk_pml4_cow(u64 *parent_pml4);
+u64 *mk_pml4_cow_no_flush(u64 *parent_pml4);
 u64 *vmm__fetch_pte(u64 *pml4, u64 vaddr);
 u64 vmm__pin_shared_dirty_page(u64 *pml4, u64 vaddr, bool is_force);
 bool vmm__handle_cow(u64 *pml4, u64 fault_addr);
