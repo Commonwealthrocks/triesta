@@ -1,5 +1,5 @@
 // unistd_fd.c
-// last updated: 13/12/2026
+// last updated: 16/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -9,7 +9,6 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
-extern int _socket_close(int sockfd);
 #define MAX_FD_PATH_SLOTS 256
 #define FD_PATH_BUF_MAX 512
 static volatile int fd_path_lock__ = 0;
@@ -332,8 +331,6 @@ int fchdir(int fd)
 }
 int close(int fd)
 {
-    if (fd >= 1000)
-        return _socket_close(fd);
     int rc = (int)__syscall_ret(syscall1(SYS_CLOSE, (i64)fd));
     if (rc == 0)
         track_fd_close(fd);
