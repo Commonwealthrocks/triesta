@@ -311,12 +311,14 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
         char clean[1024];
         while (written < count)
         {
+            if (cur_task && task__pending_unblocked(cur_task))
+                return written > 0 ? (u64)written : (u64)-err_intr;
             int chunk = count - written;
-            if (chunk > 1023)
-                chunk = 1023;
+            if (chunk > 255)
+                chunk = 255;
             if (uaccess__from_user(temp, buf + written, (u64)chunk) != 0)
                 return written > 0 ? (u64)written : (u64)-err_fault;
-            if (count - written > 1023)
+            if (count - written > 255)
             {
                 for (int b = chunk - 1; b >= chunk - 16 && b > 0; b--)
                 {
@@ -333,7 +335,6 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
                     {
                         int need = (lead < 0xE0) ? 2 : (lead < 0xF0) ? 3
                                                                      : 4;
-                        // ???
                         if (b + need > chunk)
                             chunk = b;
                         break;
