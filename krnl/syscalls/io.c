@@ -1,5 +1,5 @@
 // io.c
-// last updated: 21/12/2026
+// last updated: 22/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -980,6 +980,162 @@ u64 sys_utime_handler(u64 arg1, u64 arg2, u64 arg3)
         mt = (kt.modtime_ <= 0) ? 0U : ((kt.modtime_ > 0xFFFFFFFFLL) ? 0xFFFFFFFFU : (u32)kt.modtime_);
     }
     return (u64)vfs__utime(kpath, at, mt);
+}
+u64 sys_pread_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    struct sys_pio_args ka;
+    if (!arg1 || uaccess__from_user(&ka, (const void *)arg1, sizeof(ka)) != 0)
+        return (u64)-err_fault;
+    if (ka.offset_ < 0 || ka.count_ > 16ULL * 1024ULL * 1024ULL)
+        return (u64)-err_inval;
+    struct vfs_node *node = vfs__get_fd(ka.fd_);
+    if (!node)
+        return (u64)-err_badf;
+    if ((node->flags_ & 3) == O_WRONLY)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_badf;
+    }
+    if ((node->mode_ & 0170000U) == 0040000U)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_isdir;
+    }
+    if (ka.count_ == 0)
+    {
+        int sr = vfs__pread_node(node, (u8 *)&ka, 0, (u64)ka.offset_);
+        vfs__rel_node(node);
+        return (u64)sr;
+    }
+    if (!ka.buf_)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_fault;
+    }
+    u8 stack_buf[4096];
+    int cap = (int)sizeof(stack_buf);
+    u8 *big_buf = 0;
+    if (ka.count_ > 4096ULL)
+    {
+        int want = (ka.count_ > 32768ULL) ? 32768 : (int)ka.count_;
+        big_buf = (u8 *)malloc_kern((usize)want);
+        if (big_buf)
+            cap = want;
+    }
+    u8 *kbuf = big_buf ? big_buf : stack_buf;
+    int count = (int)ka.count_;
+    int total = 0;
+    u64 ret_val = 0;
+    while (total < count)
+    {
+        int chunk = count - total;
+        if (chunk > cap)
+            chunk = cap;
+        int res = vfs__pread_node(node, kbuf, chunk, (u64)ka.offset_ + (u64)total);
+        if (res < 0)
+        {
+            ret_val = total > 0 ? (u64)total : (u64)res;
+            goto pread_done;
+        }
+        if (res == 0)
+            break;
+        if (uaccess__to_user((u8 *)ka.buf_ + total, kbuf, (u64)res) != 0)
+        {
+            ret_val = total > 0 ? (u64)total : (u64)-err_fault;
+            goto pread_done;
+        }
+        total += res;
+        if (res < chunk)
+            break;
+    }
+    ret_val = (u64)total;
+pread_done:
+    if (big_buf)
+        mfree_kern(big_buf);
+    vfs__rel_node(node);
+    return ret_val;
+}
+u64 sys_pwrite_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    struct sys_pio_args ka;
+    if (!arg1 || uaccess__from_user(&ka, (const void *)arg1, sizeof(ka)) != 0)
+        return (u64)-err_fault;
+    if (ka.offset_ < 0 || ka.count_ > 16ULL * 1024ULL * 1024ULL)
+        return (u64)-err_inval;
+    struct vfs_node *node = vfs__get_fd(ka.fd_);
+    if (!node)
+        return (u64)-err_badf;
+    if ((node->flags_ & (O_WRONLY | O_RDWR)) == 0)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_badf;
+    }
+    if (ka.count_ == 0)
+    {
+        int sw = vfs__pwrite_node(node, (const u8 *)&ka, 0, (u64)ka.offset_);
+        vfs__rel_node(node);
+        return (u64)sw;
+    }
+    if (!ka.buf_)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_fault;
+    }
+    u8 stack_buf[4096];
+    int cap = (int)sizeof(stack_buf);
+    u8 *big_buf = 0;
+    if (ka.count_ > 4096ULL)
+    {
+        int want = (ka.count_ > 32768ULL) ? 32768 : (int)ka.count_;
+        big_buf = (u8 *)malloc_kern((usize)want);
+        if (big_buf)
+            cap = want;
+    }
+    u8 *kbuf = big_buf ? big_buf : stack_buf;
+    int count = (int)ka.count_;
+    int total = 0;
+    u64 ret_val = 0;
+    while (total < count)
+    {
+        int chunk = count - total;
+        if (chunk > cap)
+            chunk = cap;
+        if (uaccess__from_user(kbuf, (const u8 *)ka.buf_ + total, (u64)chunk) != 0)
+        {
+            ret_val = total > 0 ? (u64)total : (u64)-err_fault;
+            goto pwrite_done;
+        }
+        int res = vfs__pwrite_node(node, kbuf, chunk, (u64)ka.offset_ + (u64)total);
+        if (res < 0)
+        {
+            ret_val = total > 0 ? (u64)total : (u64)res;
+            goto pwrite_done;
+        }
+        total += res;
+        if (res < chunk)
+            break;
+    }
+    ret_val = (u64)total;
+pwrite_done:
+    if (big_buf)
+        mfree_kern(big_buf);
+    vfs__rel_node(node);
+    return ret_val;
+}
+u64 sys_lchown_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    char kpath[256];
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
+    int uerr = -err_acces;
+    if (!is_io_unveil_ok(kpath, false, UNVEIL_WRITE, &uerr))
+        return (u64)uerr;
+    return (u64)vfs__lchown(kpath, (u32)arg2, (u32)arg3);
 }
 
 // end
