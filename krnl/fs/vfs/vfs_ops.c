@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -618,10 +618,50 @@ int vfs__chdir(const char *path)
     int ares = vfs__access_abs(safe_path, 1);
     if (ares != 0)
         return ares;
-    int i = 0;
-    while (virt_path[i] && i < 255)
+    char final_cwd[256];
+    strncpy(final_cwd, virt_path, sizeof(final_cwd) - 1);
+    final_cwd[sizeof(final_cwd) - 1] = '\0';
+    bool is_chrooted = (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0');
+    if (!is_chrooted)
     {
-        cwd[i] = virt_path[i];
+        const char *rel_p = 0;
+        struct vfs_mount *m = vfs__resolve_mount_ref(virt_path, &rel_p);
+        if (m)
+        {
+            char rel_canon[256];
+            const char *use_rel = rel_p ? rel_p : "/";
+            if (m->ops_ && m->ops_->canon_path_ && use_rel[0] != '\0' && !(use_rel[0] == '/' && use_rel[1] == '\0'))
+            {
+                if (m->ops_->canon_path_(m, use_rel, rel_canon, (int)sizeof(rel_canon)) == 0)
+                    use_rel = rel_canon;
+            }
+            if (m->mount_point_[0] == '/' && m->mount_point_[1] == '\0')
+            {
+                strncpy(final_cwd, use_rel, sizeof(final_cwd) - 1);
+                final_cwd[sizeof(final_cwd) - 1] = '\0';
+            }
+            else if (use_rel[0] == '\0' || (use_rel[0] == '/' && use_rel[1] == '\0'))
+            {
+                strncpy(final_cwd, m->mount_point_, sizeof(final_cwd) - 1);
+                final_cwd[sizeof(final_cwd) - 1] = '\0';
+            }
+            else
+            {
+                usize mplen = strlen(m->mount_point_);
+                usize rlen = strlen(use_rel);
+                if (mplen + rlen < sizeof(final_cwd))
+                {
+                    memcpy(final_cwd, m->mount_point_, mplen);
+                    memcpy(final_cwd + mplen, use_rel, rlen + 1);
+                }
+            }
+            vfs__mount_dec_ref(m);
+        }
+    }
+    int i = 0;
+    while (final_cwd[i] && i < 255)
+    {
+        cwd[i] = final_cwd[i];
         i++;
     }
     cwd[i] = '\0';
