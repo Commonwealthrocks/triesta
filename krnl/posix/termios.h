@@ -1,5 +1,5 @@
 // termios.h
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #pragma once
 #include "types.h"
 typedef u8 cc_t;
@@ -12,11 +12,17 @@ struct termios
     tcflag_t c_oflag;
     tcflag_t c_cflag;
     tcflag_t c_lflag;
-    cc_t c_line;
     cc_t c_cc[NCCS];
-    speed_t c_ispeed;
-    speed_t c_ospeed;
 };
+struct winsize
+{
+    u16 ws_row;
+    u16 ws_col;
+    u16 ws_xpixel;
+    u16 ws_ypixel;
+};
+#define CS8 0000060
+#define CREAD 0000200
 #define VINTR 0
 #define VQUIT 1
 #define VERASE 2
@@ -63,9 +69,17 @@ struct termios
 #define TCSETS 0x5402
 #define TCSETSW 0x5403
 #define TCSETSF 0x5404
+#define TCFLSH 0x540B
+#define TIOCSCTTY 0x540E
+#define TIOCGPGRP 0x540F
+#define TIOCSPGRP 0x5410
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414
+#define FIONREAD 0x541B
+#define FIONBIO 0x5421
 #define TIOCNOTTY 0x5422
-#define TIOCSCTTY 0x540E
+#define TCIFLUSH 0
+#define TCOFLUSH 1
+#define TCIOFLUSH 2
 
 // end
