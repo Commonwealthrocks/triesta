@@ -1,5 +1,5 @@
 // autocomplete.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "shell.h"
 #define AC_MAX_MATCHES 1024
 static int last_tab_pos__ = -1;
@@ -186,7 +186,7 @@ static void ac__scan_path_cmds(const char *match_prefix)
         {
             if (entries[i].is_dir)
                 continue;
-            char name[64];
+            char name[256];
             snprintf(name, sizeof(name), "%s", entries[i].name);
             usize nl = strlen(name);
             if (nl > 4 && (ac__strcasecmp(name + nl - 4, ".elf") == 0 || ac__strcasecmp(name + nl - 4, ".exe") == 0))
