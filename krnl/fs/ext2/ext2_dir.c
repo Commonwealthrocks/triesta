@@ -1,5 +1,5 @@
 // ext2_dir.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "fs/custody.h"
@@ -246,7 +246,7 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
         while (*rem == '/')
             rem++;
         bool is_last = (*rem == '\0');
-        if (!(curr_inode.i_mode_ & EXT2_S_IFDIR))
+        if ((curr_inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR)
             return -err_notdir;
         if (ext2__check_dir_exec(&curr_inode, cur_task) != 0)
             return -err_acces;
