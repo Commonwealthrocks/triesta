@@ -1,5 +1,5 @@
 // uacpi_osl.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "arch/uacpi_bridge.h"
 #include "arch/acpi.h"
 #include "arch/apic.h"
@@ -22,6 +22,16 @@
 #define UACPI_MAX_IRQ_HOOKS 8
 #define UACPI_WORK_QUEUE_CAP 32
 #define UACPI_MAX_PRT_ROUTES 128
+#define UACPI_MMIO_CACHE_CAP 32
+struct uacpi_mmio_ent
+{
+    u64 phys_base_;
+    u64 size_;
+    u8 *va_base_;
+};
+static struct uacpi_mmio_ent uacpi_mmio_cache__[UACPI_MMIO_CACHE_CAP];
+static int uacpi_mmio_cnt__ = 0;
+static smp_spinlock_t uacpi_mmio_lock__ = SMP_SPINLOCK_INIT;
 struct uacpi_sem
 {
     volatile u32 count_;
@@ -86,10 +96,41 @@ void *uacpi_kernel_map(uacpi_phys_addr addr, uacpi_size len)
         return UACPI_MAP_FAILED;
     u64 p = (u64)addr;
     u64 l = (u64)len;
-    if (p < 0x80000000ULL && (p + l) > p && (p + l) <= 0x80000000ULL)
+    if (p + l < p)
+        return UACPI_MAP_FAILED;
+    if (p < 0x80000000ULL && (p + l) <= 0x80000000ULL)
         return (void *)p;
-    void *va = vmm__map_mmio(p, l);
-    return va ? va : UACPI_MAP_FAILED;
+    u64 aligned_p = p & ~0xFFFULL;
+    u64 page_off = p & 0xFFFULL;
+    u64 aligned_sz = (page_off + l + 0xFFFULL) & ~0xFFFULL;
+    irq_flags_t f;
+    spin_lock_irqsave(&uacpi_mmio_lock__, &f);
+    for (int i = 0; i < uacpi_mmio_cnt__; i++)
+    {
+        u64 cb = uacpi_mmio_cache__[i].phys_base_;
+        u64 ce = cb + uacpi_mmio_cache__[i].size_;
+        if (aligned_p >= cb && aligned_p + aligned_sz <= ce)
+        {
+            u8 *va = uacpi_mmio_cache__[i].va_base_ + (p - cb);
+            spin_unlock_irqrestore(&uacpi_mmio_lock__, f);
+            return va;
+        }
+    }
+    void *mapped = vmm__map_mmio(aligned_p, aligned_sz);
+    if (!mapped)
+    {
+        spin_unlock_irqrestore(&uacpi_mmio_lock__, f);
+        return UACPI_MAP_FAILED;
+    }
+    if (uacpi_mmio_cnt__ < UACPI_MMIO_CACHE_CAP)
+    {
+        uacpi_mmio_cache__[uacpi_mmio_cnt__].phys_base_ = aligned_p;
+        uacpi_mmio_cache__[uacpi_mmio_cnt__].size_ = aligned_sz;
+        uacpi_mmio_cache__[uacpi_mmio_cnt__].va_base_ = (u8 *)mapped;
+        uacpi_mmio_cnt__++;
+    }
+    spin_unlock_irqrestore(&uacpi_mmio_lock__, f);
+    return (u8 *)mapped + page_off;
 }
 void uacpi_kernel_unmap(void *addr, uacpi_size len)
 {
