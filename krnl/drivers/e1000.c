@@ -1,10 +1,11 @@
 // e1000.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "e1000.h"
 #include "pci.h"
 #include "crypto/random.h"
 #include "drivers/terminal.h"
 #include "mm/heap.h"
+#include "mm/vmm.h"
 #include "core/io.h"
 #include "core/lock.h"
 #include "dlib/string.h"
@@ -52,12 +53,29 @@ static u32 mmio_read_32(u32 off)
 static u16 e1000__read_eeprom(u8 addr)
 {
     mmio_write_32(E1000_REG_EERD, 1U | ((u32)addr << 8));
-    while ((mmio_read_32(E1000_REG_EERD) & (1U << 4)) == 0)
-        ;
-    return (u16)((mmio_read_32(E1000_REG_EERD) >> 16) & 0xFFFFU);
+    for (u32 spin = 0; spin < 100000U; spin++)
+    {
+        u32 val = mmio_read_32(E1000_REG_EERD);
+        if (val & 0x12U)
+            return (u16)((val >> 16) & 0xFFFFU);
+        __asm__ __volatile__("pause");
+    }
+    return 0;
 }
 static void e1000__read_mac(void)
 {
+    u32 ral = mmio_read_32(E1000_REG_RAL_BASE);
+    u32 rah = mmio_read_32(E1000_REG_RAH_BASE);
+    if ((rah & 0x80000000U) && (ral != 0 || (rah & 0xFFFFU) != 0))
+    {
+        mac__[0] = (u8)(ral & 0xFF);
+        mac__[1] = (u8)((ral >> 8) & 0xFF);
+        mac__[2] = (u8)((ral >> 16) & 0xFF);
+        mac__[3] = (u8)((ral >> 24) & 0xFF);
+        mac__[4] = (u8)(rah & 0xFF);
+        mac__[5] = (u8)((rah >> 8) & 0xFF);
+        return;
+    }
     u16 tmp = e1000__read_eeprom(0);
     mac__[0] = (u8)(tmp & 0xFF);
     mac__[1] = (u8)(tmp >> 8);
@@ -107,13 +125,19 @@ static void e1000__init_tx(void)
 }
 void e1000__init_dev(u8 bus, u8 slot, u8 func)
 {
-    u32 bar0 = pci__fetch_cfg32(bus, slot, func, 0x10);
-    if (bar0 & 1U)
+    u64 bar0_phys = 0;
+    bool is_io = false;
+    if (!pci__fetch_bar(bus, slot, func, 0, &bar0_phys, &is_io) || is_io || !bar0_phys)
     {
-        term__print("err: e1000 BAR0 is I/O instead of MMIO?\n");
+        term__print("err: e1000 BAR0 is invalid or I/O instead of MMIO\n");
         return;
     }
-    mmio_base__ = (u8 *)(u64)(bar0 & ~0xFU);
+    pci__enable_bus_master(bus, slot, func);
+    mmio_base__ = (u8 *)vmm__map_mmio(bar0_phys, 128U * 1024U);
+    if (!mmio_base__)
+        return;
+    u32 ctrl = mmio_read_32(E1000_REG_CTRL);
+    mmio_write_32(E1000_REG_CTRL, ctrl | (1U << 6));
     e1000__read_mac();
     csprng__add_entropy(mac__, 6);
     for (int i = 0; i < 128; i++)
