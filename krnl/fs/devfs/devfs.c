@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -590,7 +590,15 @@ static int dev__node_ioctl(struct vfs_node *node, u64 req, void *arg)
     {
         if (!arg)
             return -err_fault;
-        console__set_fg_pgrp(*(const int *)arg);
+        int pg = *(const int *)arg;
+        if (pg <= 1)
+            return -err_inval;
+        int bg_rc = console__check_bg_tcset();
+        if (bg_rc < 0)
+            return bg_rc;
+        if (!is_task_pgrp_settable(cur_task, pg))
+            return -err_perm;
+        console__set_fg_pgrp(pg);
         return 0;
     }
     if (req == TIOCGPGRP)
