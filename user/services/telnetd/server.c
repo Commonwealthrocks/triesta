@@ -1,6 +1,7 @@
 // server.c
-// last updated: 25/11/2026
+// last updated: 22/12/2026
 #include "telnetd.h"
+#include <sys/wait.h>
 int telnet__server_run(int port)
 {
     int listen_sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -28,11 +29,15 @@ int telnet__server_run(int port)
         return 1;
     }
     printf("telnetd: service active, listening on port %d\n", port);
+    int active_workers = 0;
     for (;;)
     {
         int wst = 0;
         while (waitpid(-1, &wst, WNOHANG) > 0)
-            ;
+        {
+            if (active_workers > 0)
+                active_workers--;
+        }
         struct sockaddr_in client_addr;
         socklen_t client_len = sizeof(client_addr);
         memset(&client_addr, 0, sizeof(client_addr));
@@ -43,6 +48,17 @@ int telnet__server_run(int port)
             continue;
         }
         fcntl(client_sock, F_SETFD, FD_CLOEXEC);
+        while (waitpid(-1, &wst, WNOHANG) > 0)
+        {
+            if (active_workers > 0)
+                active_workers--;
+        }
+        if (active_workers >= TELNET_MAX_CLIENTS)
+        {
+            telnet__send_str(client_sock, "Too many active sessions.\r\n");
+            close(client_sock);
+            continue;
+        }
         int worker_pid = fork();
         if (worker_pid < 0)
         {
@@ -52,6 +68,7 @@ int telnet__server_run(int port)
         }
         if (worker_pid > 0)
         {
+            active_workers++;
             close(client_sock);
             continue;
         }
@@ -65,17 +82,20 @@ int telnet__server_run(int port)
         bool is_authed = false;
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (telnet__auth(client_sock, username, sizeof(username), &uid) == 0)
+            int ar = telnet__auth(client_sock, username, sizeof(username), &uid);
+            if (ar == 0)
             {
                 is_authed = true;
                 break;
             }
+            if (ar == -err_io || ar == -err_timedout)
+                break;
         }
         if (is_authed)
         {
             printf("telnetd: user '%s' (UID %d) authenticated from "
                    "%d.%d.%d.%d\n",
-                   username, uid, (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+                   username, uid, ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
             telnet__run_session(client_sock, username, uid);
             printf("telnetd: session for '%s' closed\n", username);
         }
@@ -84,7 +104,7 @@ int telnet__server_run(int port)
             telnet__send_str(client_sock, "Access denied. Disconnecting.\r\n");
             printf("telnetd: authentication failed for client "
                    "%d.%d.%d.%d\n",
-                   (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+                   ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
         }
         close(client_sock);
         _exit(0);
