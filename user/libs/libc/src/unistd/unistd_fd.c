@@ -1,5 +1,5 @@
 // unistd_fd.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -24,6 +24,18 @@ static inline void lock_fd_paths(void)
 static inline void unlock_fd_paths(void)
 {
     __sync_lock_release(&fd_path_lock__);
+}
+void __libc_fd_path_atfork_prepare(void)
+{
+    lock_fd_paths();
+}
+void __libc_fd_path_atfork_parent(void)
+{
+    unlock_fd_paths();
+}
+void __libc_fd_path_atfork_child(void)
+{
+    __atomic_store_n(&fd_path_lock__, 0, __ATOMIC_RELAXED);
 }
 static bool is_abs_or_drive_path(const char *path)
 {
