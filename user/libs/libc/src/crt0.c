@@ -148,6 +148,7 @@ __attribute__((no_stack_protector)) int __libc_start_main(u64 *sp)
         __libc_set_dl_objs(dl_objs);
     if (argc == 0)
     {
+        extern int getargs(char *buf, int size);
         if (getargs(cmdline__, sizeof(cmdline__)) == 0 && cmdline__[0] != '\0')
             argc = parse_fallback_cmdline(cmdline__, fallback_argv__, 128);
         else
