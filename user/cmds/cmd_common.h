@@ -1,0 +1,97 @@
+// cmd_common.h
+// last updated: 17/11/2026
+#pragma once
+#include <ini.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <termios.h>
+#include <triesta_types.h>
+#include <unistd.h>
+static inline bool is_path_sep(char c)
+{
+    return c == '/' || c == '\\';
+}
+static inline bool is_help_flag(const char *arg)
+{
+    if (!arg)
+        return false;
+    return strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/H") == 0 || strcmp(arg, "/help") == 0;
+}
+static inline bool is_switch_or_flag(const char *arg)
+{
+    if (!arg || !arg[0])
+        return false;
+    if (arg[0] == '-' && arg[1] != '\0')
+        return true;
+    // treat single-slash tokens as DOS switches, not paths like /tmp/foo
+    if (arg[0] == '/' && arg[1] != '\0' && strchr(arg + 1, '/') == NULL && strchr(arg + 1, '\\') == NULL)
+    {
+        return true;
+        } return false; } static inline bool is_leap_year(u32 year) { return year % 4U == 0U && (year % 100U != 0U || year % 400U == 0U); } static inline void cmd__join_path(char *out_buf, usize cap, const char *base, const char *name) { if (!out_buf || cap == 0) { return;
+        } if (!base || !base[0]) { snprintf(out_buf, cap, "%s", name ? name : "");
+        return;
+        } if (!name || !name[0]) { snprintf(out_buf, cap, "%s", base);
+        return;
+        } usize blen = strlen(base); if (blen > 0 && is_path_sep(base[blen - 1])) { snprintf(out_buf, cap, "%s%s", base, name);
+        } else if (blen == 2 && base[1] == ':') { snprintf(out_buf, cap, "%s\\%s", base, name);
+        } else { char sep = (strchr(base, '\\') != NULL) ? '\\' : '/';
+        snprintf(out_buf, cap, "%s%c%s", base, sep, name);
+        } } static inline void cmd__uid_to_name(u32 uid, char *out_buf, usize cap) { if (!out_buf || cap == 0) { return;
+        } struct passwd *pw = getpwuid((uid_t)uid); if (pw && pw->pw_name && pw->pw_name[0]) { snprintf(out_buf, cap, "%s", pw->pw_name);
+        return;
+        } if (uid == 0) { snprintf(out_buf, cap, "root");
+        } else { snprintf(out_buf, cap, "%u", uid);
+        } } static inline void cmd__gid_to_name(u32 gid, char *out_buf, usize cap) { if (!out_buf || cap == 0) { return;
+        } if (gid == 5) { snprintf(out_buf, cap, "tty");
+        return;
+        } cmd__uid_to_name(gid, out_buf, cap); } static inline int cmd__grp_uid(const char *str, u32 *out_uid) { if (!str || !*str || !out_uid) { return -err_inval;
+        } bool all_digits = true; for (int i = 0; str[i]; i++) { if (str[i] < '0' || str[i] > '9') { all_digits = false; break; } } if (all_digits) { *out_uid = (u32)atoi(str);
+        return 0;
+        } struct passwd *pw = getpwnam(str); if (pw) { *out_uid = (u32)pw->pw_uid;
+        return 0;
+        } return -err_noent; } static inline int cmd__grp_gid(const char *str, u32 *out_gid) { if (!str || !*str || !out_gid) { return -err_inval;
+        } if (strcmp(str, "tty") == 0) { *out_gid = 5;
+        return 0;
+        } return cmd__grp_uid(str, out_gid); } static inline void cmd__fmt_mode(u32 mode, bool is_dir, char *out_mode) { if (S_ISDIR(mode) || is_dir) { out_mode[0] = 'd';
+        } else if (S_ISCHR(mode)) { out_mode[0] = 'c';
+        } else if (S_ISBLK(mode)) { out_mode[0] = 'b';
+        } else if (S_ISFIFO(mode)) { out_mode[0] = 'p';
+        } else if (S_ISLNK(mode)) { out_mode[0] = 'l';
+        } else if (S_ISSOCK(mode)) { out_mode[0] = 's';
+        } else { out_mode[0] = '-';
+        } out_mode[1] = (mode & 0400) ? 'r' : '-'; out_mode[2] = (mode & 0200) ? 'w' : '-'; out_mode[3] = (mode & 04000) ? ((mode & 0100) ? 's' : 'S') : ((mode & 0100) ? 'x' : '-'); out_mode[4] = (mode & 0040) ? 'r' : '-'; out_mode[5] = (mode & 0020) ? 'w' : '-'; out_mode[6] = (mode & 02000) ? ((mode & 0010) ? 's' : 'S') : ((mode & 0010) ? 'x' : '-'); out_mode[7] = (mode & 0004) ? 'r' : '-'; out_mode[8] = (mode & 0002) ? 'w' : '-'; out_mode[9] = (mode & 01000) ? ((mode & 0001) ? 't' : 'T') : ((mode & 0001) ? 'x' : '-'); out_mode[10] = '\0'; } static inline void cmd__fmt_flags_short(u32 fl, char *out_buf, usize cap) { if (!out_buf || cap == 0) { return;
+        } static const struct { u32 bit_;
+        char ch_;
+        } map[] = { {TRIESTA_FL_READONLY, 'R'}, {TRIESTA_FL_IMMUTABLE, 'I'}, {TRIESTA_FL_APPEND, 'A'}, {TRIESTA_FL_HIDDEN, 'H'}, {TRIESTA_FL_SYSTEM, 'S'}, {TRIESTA_FL_NODUMP, 'D'} }; usize pos = 0; for (usize i = 0; i < sizeof(map) / sizeof(map[0]); i++) { if ((fl & map[i].bit_) && pos + 1 < cap) { out_buf[pos++] = map[i].ch_; } } if (pos == 0 && pos + 1 < cap) { out_buf[pos++] = '-';
+        } out_buf[pos] = '\0'; } static inline void cmd__fmt_flags_long(u32 fl, char *out_buf, usize cap) { if (!out_buf || cap == 0) { return;
+        } out_buf[0] = '\0'; static const struct { u32 bit_;
+        const char *name_;
+        } defs[] = { {TRIESTA_FL_READONLY, "readonly"}, {TRIESTA_FL_IMMUTABLE, "immutable"}, {TRIESTA_FL_APPEND, "append"}, {TRIESTA_FL_HIDDEN, "hidden"}, {TRIESTA_FL_SYSTEM, "system"}, {TRIESTA_FL_NODUMP, "nodump"} }; bool is_first = true; for (usize i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) { if (fl & defs[i].bit_) { usize cur = strlen(out_buf); snprintf(out_buf + cur, cap - cur, "%s%s", is_first ? "" : ", ", defs[i].name_); is_first = false; } } if (is_first) { snprintf(out_buf, cap, "none");
+        } } static inline void cmd__fmt_unix_time(u32 ts, char *out_buf, usize cap) { if (!out_buf || cap == 0) { return;
+        } if (ts == 0) { snprintf(out_buf, cap, "n/a");
+        return;
+        } u32 sec = ts % 60U; ts /= 60U; u32 min = ts % 60U; ts /= 60U; u32 hr = ts % 24U; u32 days = ts / 24U; u32 year = 1970U; while (true) { u32 yd = 365U + (is_leap_year(year) ? 1U : 0U);
+        if (days < yd) { break; } days -= yd;
+        year++;
+        } static const u32 md[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; u32 mon = 0; u32 leap = is_leap_year(year) ? 1U : 0U; while (mon < 12) { u32 d = md[mon] + ((mon == 1U) ? leap : 0U);
+        if (days < d) { break; } days -= d;
+        mon++;
+        } snprintf(out_buf, cap, "%04u-%02u-%02u %02u:%02u:%02u UTC", year, mon + 1U, days + 1U, hr, min, sec); } static inline int cmd__read_password(char *out_buf, usize max_len) { if (!out_buf || max_len == 0) { return -err_inval;
+        } fflush(stdout); struct termios orig_term; bool has_tty = isatty(0) && tcgetattr(0, &orig_term) == 0; if (has_tty) { struct termios raw = orig_term;
+        raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ECHOE | ECHOK | ISIG);
+        raw.c_iflag &= ~(tcflag_t)(ICRNL);
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        tcsetattr(0, TCSANOW, &raw);
+        } usize idx = 0; bool is_aborted = false; while (true) { u8 uc = 0;
+        int r = read(0, &uc, 1);
+        if (r <= 0) { is_aborted = true; break; } if (uc == '\r' || uc == '\n') { write(1, "\n", 1); break; } if (uc == 3) { write(1, "^C\n", 3); is_aborted = true; break; } if (uc == '\033') { u8 next = 0; if (read(0, &next, 1) > 0) { if (next == '[') { while (true) { u8 ch = 0; if (read(0, &ch, 1) <= 0) { break; } if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '~') { break; } } } else if (next == 'O') { u8 ch = 0; read(0, &ch, 1); } } continue; } if (uc == 23 || uc == 31 || uc == 21) { while (idx > 0) { idx--; write(1, "\b \b", 3); } } else if (uc == '\b' || uc == 127) { if (idx > 0) { idx--; write(1, "\b \b", 3); } } else if (uc >= 32 && uc <= 126) { if (idx < max_len - 1) { out_buf[idx++] = (char)uc; write(1, "*", 1); } } } if (has_tty) { tcsetattr(0, TCSANOW, &orig_term);
+        } if (is_aborted) { explicit_bzero(out_buf, max_len);
+        return -err_io;
+        } out_buf[idx] = '\0'; return 0;
+    }
+
+// end
