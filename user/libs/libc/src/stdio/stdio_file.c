@@ -1,5 +1,5 @@
 // stdio_file.c
-// last updated: 19/11/2026
+// last updated: 25/11/2026
 #include "stdio_internal.h"
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +12,16 @@ struct _FILE __stdio_stdout = {1, _F_WRITE | _F_STATIC, -1, 0, 0, _OP_NONE, {0}}
 struct _FILE __stdio_stderr = {2, _F_WRITE | _F_STATIC | _F_UNBUF, -1, 0, 0, _OP_NONE, {0}};
 #define MAX_STREAM_TRACK 64
 static struct _FILE *open_streams__[MAX_STREAM_TRACK];
+static volatile int streams_lock__ = 0;
+static inline void lock_streams(void)
+{
+    while (__atomic_test_and_set(&streams_lock__, __ATOMIC_ACQUIRE))
+        __asm__ __volatile__("pause");
+}
+static inline void unlock_streams(void)
+{
+    __atomic_clear(&streams_lock__, __ATOMIC_RELEASE);
+}
 struct _FILE *__stdio_resolve_file(FILE *stream)
 {
     if (stream == &__stdio_stdin || stream == (FILE *)0)
@@ -24,25 +34,29 @@ struct _FILE *__stdio_resolve_file(FILE *stream)
 }
 static void track_stream(struct _FILE *f)
 {
+    lock_streams();
     for (int i = 0; i < MAX_STREAM_TRACK; i++)
     {
         if (!open_streams__[i])
         {
             open_streams__[i] = f;
-            return;
+            break;
         }
     }
+    unlock_streams();
 }
 static void untrack_stream(struct _FILE *f)
 {
+    lock_streams();
     for (int i = 0; i < MAX_STREAM_TRACK; i++)
     {
         if (open_streams__[i] == f)
         {
             open_streams__[i] = 0;
-            return;
+            break;
         }
     }
+    unlock_streams();
 }
 static int flush_write_buf(struct _FILE *f)
 {
@@ -72,11 +86,17 @@ int fflush(FILE *stream)
     {
         flush_write_buf(&__stdio_stdout);
         flush_write_buf(&__stdio_stderr);
+        struct _FILE *snap[MAX_STREAM_TRACK];
+        int cnt = 0;
+        lock_streams();
         for (int i = 0; i < MAX_STREAM_TRACK; i++)
         {
             if (open_streams__[i])
-                flush_write_buf(open_streams__[i]);
+                snap[cnt++] = open_streams__[i];
         }
+        unlock_streams();
+        for (int i = 0; i < cnt; i++)
+            flush_write_buf(snap[i]);
         return 0;
     }
     if (stream == &__stdio_stdout || stream == (FILE *)1)
@@ -369,6 +389,12 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream)
     struct _FILE *f = __stdio_resolve_file(stream);
     if (!f || !ptr || size == 0 || nmemb == 0 || !(f->flags_ & _F_READ))
         return 0;
+    if (nmemb > ((size_t)-1) / size)
+    {
+        f->flags_ |= _F_ERR;
+        errno = EOVERFLOW;
+        return 0;
+    }
     if (f->last_op_ == _OP_WRITE)
         flush_write_buf(f);
     f->last_op_ = _OP_READ;
@@ -432,6 +458,12 @@ size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
     struct _FILE *f = __stdio_resolve_file(stream);
     if (!f || !ptr || size == 0 || nmemb == 0 || !(f->flags_ & _F_WRITE))
         return 0;
+    if (nmemb > ((size_t)-1) / size)
+    {
+        f->flags_ |= _F_ERR;
+        errno = EOVERFLOW;
+        return 0;
+    }
     if (f->last_op_ == _OP_READ)
         discard_read_buf(f);
     f->last_op_ = _OP_WRITE;
