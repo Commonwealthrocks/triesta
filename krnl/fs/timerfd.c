@@ -1,5 +1,5 @@
 // timerfd.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "arch/tsc.h"
@@ -158,6 +158,28 @@ static bool is_timerfd_node(const struct vfs_node *node)
 {
     return (node && node->close_ == timerfd__close && node->ptr_ != 0);
 }
+u64 timerfd__next_wake_tick(struct vfs_node *node)
+{
+    if (!is_timerfd_node(node))
+        return 0;
+    struct timerfd_obj *t = (struct timerfd_obj *)node->ptr_;
+    irq_flags_t flags;
+    spin_lock_irqsave(&t->lock__, &flags);
+    if (!t->is_armed_)
+    {
+        spin_unlock_irqrestore(&t->lock__, flags);
+        return 0;
+    }
+    u64 now = timerfd__now_ns(t->clockid_);
+    u64 rem_ns = (t->expire_ns_ > now) ? (t->expire_ns_ - now) : 0ULL;
+    spin_unlock_irqrestore(&t->lock__, flags);
+    if (rem_ns == 0)
+        return timer_ticks__ + 1ULL;
+    u64 rem_ticks = (rem_ns / 4000000ULL) + ((rem_ns % 4000000ULL) ? 1ULL : 0ULL);
+    if (rem_ticks == 0)
+        rem_ticks = 1ULL;
+    return timer_ticks__ + rem_ticks;
+}
 u64 sys_timerfd_create_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
@@ -253,6 +275,7 @@ u64 sys_timerfd_settime_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     wq__wake_all(&t->wq_);
     spin_unlock_irqrestore(&t->lock__, flags);
+    poll__notify();
     vfs__rel_node(node);
     if (kargs.old_val_ && uaccess__to_user(kargs.old_val_, &oval, sizeof(oval)) != 0)
         return (u64)-err_fault;
