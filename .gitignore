@@ -1,7 +1,8 @@
 ## .gitignore
-## last updated: 18/11/2026
+## last updated: 16/12/2026
 *.img
 *.ext2
+*.ext4
 *.bin
 notes.txt
 offset
