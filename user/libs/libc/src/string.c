@@ -1,5 +1,5 @@
 // string.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include <stdint.h>
 #include <string.h>
 #include <triesta_types.h>
@@ -141,6 +141,30 @@ char *strncpy(char *dest, const char *src, size_t n)
         n--;
     }
     return dest;
+}
+char *stpcpy(char *dest, const char *src)
+{
+    while ((*dest = *src) != '\0')
+    {
+        dest++;
+        src++;
+    }
+    return dest;
+}
+char *stpncpy(char *dest, const char *src, size_t n)
+{
+    while (n && (*src != '\0'))
+    {
+        *dest++ = *src++;
+        n--;
+    }
+    char *end = dest;
+    while (n)
+    {
+        *dest++ = '\0';
+        n--;
+    }
+    return end;
 }
 int strcmp(const char *s1, const char *s2)
 {
