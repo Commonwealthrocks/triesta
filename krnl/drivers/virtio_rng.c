@@ -15,7 +15,10 @@
 #define VIO_REG_Q_SEL 0x0E
 #define VIO_REG_Q_NOTIFY 0x10
 #define VIO_REG_STATUS 0x12
+#define VIO_REG_ISR 0x13
 #define VRING_DESC_F_WRITE 2U
+#define VRING_AVAIL_F_NO_INTERRUPT 1U
+#define PCI_CMD_INTX_DISABLE 0x0400U
 struct vrng_desc
 {
     u64 addr_;
@@ -71,6 +74,9 @@ void virtio_rng__init_dev(u8 bus, u8 slot, u8 func)
         return;
     u16 io_base = (u16)bar0;
     pci__enable_bus_master(bus, slot, func);
+    // polling driver: suppress legacy PCI INTx to avoid shared GSI storms
+    u16 pcmd = pci__fetch_cfg16(bus, slot, func, 0x04);
+    pci__write_cfg16(bus, slot, func, 0x04, (u16)(pcmd | PCI_CMD_INTX_DISABLE));
     outb(io_base + VIO_REG_STATUS, 0);
     outb(io_base + VIO_REG_STATUS, 1);
     outb(io_base + VIO_REG_STATUS, 3);
@@ -111,8 +117,10 @@ void virtio_rng__init_dev(u8 bus, u8 slot, u8 func)
     vrng_ctx__.used_ = (struct vrng_used *)(qmem + used_off);
     vrng_ctx__.dma_buf_ = dbuf;
     vrng_ctx__.lock_ = SMP_SPINLOCK_INIT;
+    vrng_ctx__.avail_->flags_ = VRING_AVAIL_F_NO_INTERRUPT;
     outl(io_base + VIO_REG_Q_ADDR, (u32)((u64)qmem >> 12));
     outb(io_base + VIO_REG_STATUS, 7);
+    (void)inb(io_base + VIO_REG_ISR);
     vrng_ctx__.is_ready_ = true;
     serial__puts("virtio-rng: initialized paravirtual entropy device\n");
     csprng__reseed_now();
@@ -159,6 +167,7 @@ int virtio_rng__fetch_bytes(u8 *out_buf, u32 len)
         }
         __asm__ __volatile__("pause");
     }
+    (void)inb(vrng_ctx__.io_base_ + VIO_REG_ISR);
     spin_unlock_irqrestore(&vrng_ctx__.lock_, flags);
     return got;
 }
