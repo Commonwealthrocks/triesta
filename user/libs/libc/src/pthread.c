@@ -1,5 +1,5 @@
 // pthread.c
-// last updated: 27/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -213,10 +213,10 @@ int pthread_condattr_destroy(pthread_condattr_t *attr)
 }
 int pthread_cond_init(pthread_cond_t *cond, const pthread_condattr_t *attr)
 {
-    (void)attr;
     if (!cond)
         return EINVAL;
-    cond->seq = 0;
+    int clk = attr ? ((attr->pshared >> 8) & 0xFF) : CLOCK_REALTIME;
+    cond->seq = (clk == CLOCK_MONOTONIC) ? 1 : 0;
     return 0;
 }
 int pthread_cond_destroy(pthread_cond_t *cond)
@@ -253,7 +253,8 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const s
         if (__atomic_load_n(&cond->seq, __ATOMIC_ACQUIRE) != seq)
             break;
         struct timespec now;
-        if (clock_gettime(CLOCK_REALTIME, &now) != 0)
+        clockid_t clk = (seq & 1) ? CLOCK_MONOTONIC : CLOCK_REALTIME;
+        if (clock_gettime(clk, &now) != 0)
         {
             rc = EINVAL;
             break;
@@ -287,7 +288,7 @@ int pthread_cond_signal(pthread_cond_t *cond)
 {
     if (!cond)
         return EINVAL;
-    __atomic_add_fetch(&cond->seq, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&cond->seq, 2, __ATOMIC_RELEASE);
     futex_wake_raw(&cond->seq, 1);
     return 0;
 }
@@ -295,7 +296,7 @@ int pthread_cond_broadcast(pthread_cond_t *cond)
 {
     if (!cond)
         return EINVAL;
-    __atomic_add_fetch(&cond->seq, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&cond->seq, 2, __ATOMIC_RELEASE);
     futex_wake_raw(&cond->seq, 0x7FFFFFFF);
     return 0;
 }
@@ -380,6 +381,14 @@ int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clock_id)
         return EINVAL;
     if (clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC)
         return EINVAL;
+    attr->pshared = (attr->pshared & 0xFF) | ((clock_id & 0xFF) << 8);
+    return 0;
+}
+int pthread_condattr_getclock(const pthread_condattr_t *attr, clockid_t *clock_id)
+{
+    if (!attr || !clock_id)
+        return EINVAL;
+    *clock_id = (clockid_t)((attr->pshared >> 8) & 0xFF);
     return 0;
 }
 int pthread_attr_init(pthread_attr_t *attr)
