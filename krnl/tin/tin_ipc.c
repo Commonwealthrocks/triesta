@@ -1,5 +1,5 @@
 // tin_ipc.c
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "core/wait.h"
@@ -706,6 +706,7 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
     }
     int final_rc = 0;
     usize ready_idx = 0;
+    u32 start_wake = cur_task ? __atomic_load_n(&cur_task->wake_seq_, __ATOMIC_ACQUIRE) : 0U;
     for (;;)
     {
         u64 next_tick = user_deadline;
@@ -731,7 +732,7 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
             final_rc = -err_timedout;
             break;
         }
-        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        if (cur_task && ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) || __atomic_load_n(&cur_task->wake_seq_, __ATOMIC_ACQUIRE) != start_wake))
         {
             final_rc = -err_intr;
             break;
@@ -755,7 +756,8 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
                 cur_task->state_ = _task_running;
             while (cur_task->state_ == _task_sleeping && timer_ticks__ < cur_task->wake_tick_)
             {
-                if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
+                if ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) ||
+                    __atomic_load_n(&cur_task->wake_seq_, __ATOMIC_ACQUIRE) != start_wake)
                 {
                     cur_task->state_ = _task_running;
                     break;
