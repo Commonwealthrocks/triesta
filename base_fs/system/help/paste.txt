@@ -1,0 +1,5 @@
+NAME
+    paste - merge lines of files
+
+SYNOPSIS
+    paste [-d LIST] [-s] [file...]
