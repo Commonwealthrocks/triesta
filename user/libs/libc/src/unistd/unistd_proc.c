@@ -1,5 +1,5 @@
 // unistd_proc.c
-// last updated: 27/11/2026
+// last updated: 29/11/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -172,8 +172,11 @@ void _exit(int status)
 }
 int poweroff(void) { return (int)syscall0(SYS_POWEROFF); }
 int reboot(void) { return (int)syscall1(SYS_POWEROFF, 1); }
-unsigned int sleep(unsigned int ms)
+unsigned int sleep(unsigned int seconds)
 {
+    if (seconds == 0)
+        return 0;
+    u64 ms = (u64)seconds * 1000ULL;
     syscall1(SYS_SLEEP, (i64)ms);
     return 0;
 }
