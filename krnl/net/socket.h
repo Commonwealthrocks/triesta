@@ -1,5 +1,5 @@
 // socket.h
-// last updated: 20/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include "types.h"
 #include "fs/vfs.h"
@@ -31,8 +31,10 @@
 #define KRNL_SO_PEERCRED 17
 #define KRNL_SO_RCVTIMEO 20
 #define KRNL_SO_SNDTIMEO 21
+#define KRNL_SO_ACCEPTCONN 30
 #define KRNL_IPPROTO_TCP 6
 #define KRNL_TCP_NODELAY 1
+#define KRNL_TCP_MAXSEG 2
 struct krnl_ucred
 {
     i32 pid_;
