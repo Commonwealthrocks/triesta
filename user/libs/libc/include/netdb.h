@@ -56,13 +56,23 @@ struct servent
     int s_port;
     char *s_proto;
 };
+struct protoent
+{
+    char *p_name;
+    char **p_aliases;
+    int p_proto;
+};
 #ifdef __cplusplus
 extern "C"
 {
 #endif
     struct hostent *gethostbyname(const char *name);
     struct hostent *gethostbyaddr(const void *addr, socklen_t len, int type);
+    const char *hstrerror(int err);
     struct servent *getservbyname(const char *name, const char *proto);
+    struct servent *getservbyport(int port, const char *proto);
+    struct protoent *getprotobyname(const char *name);
+    struct protoent *getprotobynumber(int proto);
     int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res);
     void freeaddrinfo(struct addrinfo *res);
     const char *gai_strerror(int errcode);
