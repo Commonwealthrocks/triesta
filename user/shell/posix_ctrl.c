@@ -1,12 +1,18 @@
 // posix_ctrl.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 bool shell_posix_mode__ = false;
+bool is_shell_interactive__ = false;
 bool shell_errexit__ = false;
+bool is_shell_nounset__ = false;
+bool is_shell_xtrace__ = false;
+bool is_shell_noglob__ = false;
+bool is_shell_pipefail__ = false;
+bool has_shell_nounset_err__ = false;
 int shell_loop_ctrl__ = 0;
 bool shell_func_returning__ = false;
 int shell_func_retcode__ = 0;
@@ -14,6 +20,75 @@ int shell_lineno__ = 1;
 const char *shell_arg0__ = "shell";
 char **shell_pos_argv__ = NULL;
 int shell_pos_argc__ = 0;
+void shell__fmt_opt_flags(char *out_buf, usize cap)
+{
+    if (!out_buf || cap == 0)
+        return;
+    usize p = 0;
+    if (shell_errexit__ && p + 1 < cap)
+        out_buf[p++] = 'e';
+    if (is_shell_noglob__ && p + 1 < cap)
+        out_buf[p++] = 'f';
+    if (is_shell_nounset__ && p + 1 < cap)
+        out_buf[p++] = 'u';
+    if (is_shell_xtrace__ && p + 1 < cap)
+        out_buf[p++] = 'x';
+    out_buf[p] = '\0';
+}
+bool shell__set_opt_by_name(const char *name, bool is_on)
+{
+    if (!name)
+        return false;
+    if (strcmp(name, "errexit") == 0)
+    {
+        shell_errexit__ = is_on;
+        return true;
+    }
+    if (strcmp(name, "nounset") == 0)
+    {
+        is_shell_nounset__ = is_on;
+        return true;
+    }
+    if (strcmp(name, "xtrace") == 0)
+    {
+        is_shell_xtrace__ = is_on;
+        return true;
+    }
+    if (strcmp(name, "noglob") == 0)
+    {
+        is_shell_noglob__ = is_on;
+        return true;
+    }
+    if (strcmp(name, "pipefail") == 0)
+    {
+        is_shell_pipefail__ = is_on;
+        return true;
+    }
+    if (strcmp(name, "posix") == 0)
+        return true;
+    return false;
+}
+void shell__print_opts(bool is_reusable)
+{
+    struct opt_row
+    {
+        const char *name_;
+        bool is_on_;
+    };
+    struct opt_row rows[] = {
+        {"errexit", shell_errexit__},
+        {"noglob", is_shell_noglob__},
+        {"nounset", is_shell_nounset__},
+        {"pipefail", is_shell_pipefail__},
+        {"xtrace", is_shell_xtrace__}};
+    for (usize i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+    {
+        if (is_reusable)
+            printf("set %co %s\n", rows[i].is_on_ ? '-' : '+', rows[i].name_);
+        else
+            printf("%-16s%s\n", rows[i].name_, rows[i].is_on_ ? "on" : "off");
+    }
+}
 int shell__normalize_exit(int rc)
 {
     if (rc == 999)
@@ -521,13 +596,22 @@ static int ctrl__exec_compound_tail(char *input, int cend)
         dup2(pipefd[0], 0);
         close(pipefd[0]);
         int rc = shell__exec_cmd(rhs);
+        fflush(stdout);
+        fflush(stderr);
         shell__restore_fd(saved_stdin, 0);
+        int left_rc = 0;
         if (pid > 0)
         {
             int st = 0;
             waitpid(pid, &st, 0);
+            if (WIFEXITED(st))
+                left_rc = WEXITSTATUS(st);
+            else if (WIFSIGNALED(st))
+                left_rc = 128 + WTERMSIG(st);
         }
         rc = shell__normalize_exit(rc);
+        if (is_shell_pipefail__ && rc == 0 && left_rc != 0)
+            rc = left_rc;
         shell_last_exit__ = rc;
         return rc;
     }
@@ -561,6 +645,8 @@ static int ctrl__exec_compound_tail(char *input, int cend)
             after_redirs++;
         if (after_redirs[0] == ';')
         {
+            if (shell_errexit__ && rc != 0)
+                break;
             if (after_redirs[1])
                 rc = shell__exec_posix_block(after_redirs + 1);
             break;
