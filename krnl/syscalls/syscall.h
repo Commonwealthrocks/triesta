@@ -116,6 +116,8 @@
 #define SYS_GETPGID 117
 #define SYS_SENDMSG 118
 #define SYS_RECVMSG 119
+#define SYS_MOUNT 120
+#define SYS_UMOUNT 121
 struct sys_socketpair_args
 {
     i32 domain_;
