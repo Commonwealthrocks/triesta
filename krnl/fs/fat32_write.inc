@@ -291,55 +291,60 @@ static int fat32__rename__(struct fat32_fs_info *fs, const char *old_path, const
         return -err_noent;
     if (fat32__resolve_path__(fs, new_path, 0, 0) != 0)
         return -err_exist;
-    u8 target_attr = is_dir ? FAT_ATTR_DIRECTORY : 0;
-    u32 res = fat32__create_entry_ext__(fs, p_cluster_new, new_filename, is_dir, target_cluster, old_size, target_attr, false);
-    if (res == 0)
-        return -err_nospc;
     u32 cluster_size = (u32)fs->bpb_.sectors_per_cluster_ * fs->bpb_.bytes_per_sector_;
     u8 *cluster_buf = (u8 *)malloc_kern(cluster_size);
     if (!cluster_buf)
         return -err_nomem;
-    u32 current_cluster = p_cluster_old;
-    bool deleted = false;
-    while (current_cluster < 0x0FFFFFF8U && !deleted)
+    u32 old_lba = 0;
+    int old_off = -1;
+    u32 scan_cluster = p_cluster_old;
+    while (scan_cluster < 0x0FFFFFF8U && old_off < 0)
     {
-        u32 lba = fat32__cluster_to_lba(fs, current_cluster);
+        u32 lba = fat32__cluster_to_lba(fs, scan_cluster);
         blk__read_sects(fs->drive_, lba, fs->bpb_.sectors_per_cluster_, cluster_buf, false);
         for (int k = 0; k < fs->bpb_.sectors_per_cluster_ * fs->bpb_.bytes_per_sector_; k += 32)
         {
             struct fat32_dir_entry *entry = (struct fat32_dir_entry *)(cluster_buf + k);
             if (entry->name_[0] == 0x00)
                 break;
-            if ((u8)entry->name_[0] == 0xE5)
-                continue;
-            if (entry->attr_ == FAT_ATTR_LFN)
+            if ((u8)entry->name_[0] == 0xE5 || entry->attr_ == FAT_ATTR_LFN)
                 continue;
             u32 c = ((u32)entry->cluster_high_ << 16) | entry->cluster_low_;
             if (c == target_cluster)
             {
-                entry->name_[0] = (char)0xE5;
-                int j = k - 32;
-                while (j >= 0)
-                {
-                    struct fat32_dir_entry *prev = (struct fat32_dir_entry *)(cluster_buf + j);
-                    if (prev->attr_ == FAT_ATTR_LFN)
-                        prev->name_[0] = (char)0xE5;
-                    else
-                        break;
-                    j -= 32;
-                }
-                blk__write_sects(fs->drive_, lba, fs->bpb_.sectors_per_cluster_, cluster_buf);
-                deleted = true;
+                old_lba = lba;
+                old_off = k;
                 break;
             }
         }
-        current_cluster = fat32__fetch_next_cluster__(fs, current_cluster);
+        scan_cluster = fat32__fetch_next_cluster__(fs, scan_cluster);
     }
-    if (!deleted)
+    if (old_off < 0)
     {
         mfree_kern(cluster_buf);
         return -err_noent;
     }
+    u8 target_attr = is_dir ? FAT_ATTR_DIRECTORY : 0;
+    u32 res = fat32__create_entry_ext__(fs, p_cluster_new, new_filename, is_dir, target_cluster, old_size, target_attr, false);
+    if (res == 0)
+    {
+        mfree_kern(cluster_buf);
+        return -err_nospc;
+    }
+    blk__read_sects(fs->drive_, old_lba, fs->bpb_.sectors_per_cluster_, cluster_buf, false);
+    struct fat32_dir_entry *old_ent = (struct fat32_dir_entry *)(cluster_buf + old_off);
+    old_ent->name_[0] = (char)0xE5;
+    int j = old_off - 32;
+    while (j >= 0)
+    {
+        struct fat32_dir_entry *prev = (struct fat32_dir_entry *)(cluster_buf + j);
+        if (prev->attr_ == FAT_ATTR_LFN)
+            prev->name_[0] = (char)0xE5;
+        else
+            break;
+        j -= 32;
+    }
+    blk__write_sects(fs->drive_, old_lba, fs->bpb_.sectors_per_cluster_, cluster_buf);
     if (is_dir)
     {
         u32 lba = fat32__cluster_to_lba(fs, target_cluster);
