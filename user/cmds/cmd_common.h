@@ -1,5 +1,5 @@
 // cmd_common.h
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -668,11 +668,13 @@ static inline bool cmd__is_drives_root_dir(const char *path)
 {
     if (!path || !path[0])
         return false;
+    char rp[256];
+    const char *src = realpath(path, rp) ? rp : path;
     char norm[256];
     int n = 0;
-    for (int i = 0; path[i] && n < (int)sizeof(norm) - 1; i++)
+    for (int i = 0; src[i] && n < (int)sizeof(norm) - 1; i++)
     {
-        char c = path[i];
+        char c = src[i];
         if (c == '\\')
             c = '/';
         if (c >= 'A' && c <= 'Z')
