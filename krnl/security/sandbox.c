@@ -248,9 +248,30 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_TIN_HANDLE_INFO:
     case SYS_TIN_EVENT_CREATE:
     case SYS_TIN_EVENT_SIGNAL:
+    case SYS_TIN_EVENT_RESET:
+    case SYS_TIN_IO_READ:
+    case SYS_TIN_IO_WRITE:
+    case SYS_TIN_IO_PREAD:
+    case SYS_TIN_IO_PWRITE:
+    case SYS_TIN_PIPE_CREATE:
+    case SYS_TIN_FS_SYNC:
+    case SYS_TIN_CON_GET_MODE:
+    case SYS_TIN_CON_SET_MODE:
+    case SYS_TIN_CON_GET_SIZE:
+    case SYS_TIN_WAIT:
+    case SYS_TIN_TIMER_CREATE:
+    case SYS_TIN_TIMER_SET:
+    case SYS_TIN_CHAN_CREATE:
+    case SYS_TIN_CHAN_SEND:
+    case SYS_TIN_CHAN_RECV:
+    case SYS_TIN_STARTINFO:
+    case SYS_TIN_PROC_EXIT:
+    case SYS_TIN_PROC_SELF:
+    case SYS_TIN_THREAD_CREATE:
         req = PLEDGE_STDIO;
         break;
     case SYS_OPEN:
+    case SYS_TIN_FS_OPEN:
         if (task->pledge_flags_ & (PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_CPATH))
             return true;
         req = PLEDGE_RPATH;
@@ -261,6 +282,10 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_READDIR:
     case SYS_CHDIR:
     case SYS_ACCESS:
+    case SYS_TIN_FS_STAT:
+    case SYS_TIN_FS_READDIR:
+    case SYS_TIN_FS_READLINK:
+    case SYS_TIN_FS_STATVFS:
         req = PLEDGE_RPATH;
         break;
     case SYS_MKDIR:
@@ -269,6 +294,11 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_RENAME:
     case SYS_LINK:
     case SYS_SYMLINK:
+    case SYS_TIN_FS_MKDIR:
+    case SYS_TIN_FS_UNLINK:
+    case SYS_TIN_FS_RENAME:
+    case SYS_TIN_FS_LINK:
+    case SYS_TIN_FS_SYMLINK:
         req = PLEDGE_CPATH;
         break;
     case SYS_DNS_RESOLVE:
@@ -322,6 +352,10 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_WAITPID:
     case SYS_SETSID:
     case SYS_SETPGID:
+    case SYS_TIN_PROC_SPAWN:
+    case SYS_TIN_PROC_EXIT_CODE:
+    case SYS_TIN_PROC_KILL:
+    case SYS_TIN_PROC_LIST:
         req = PLEDGE_PROC;
         break;
     case SYS_CHMOD:
@@ -337,9 +371,15 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_POWEROFF:
     case SYS_MOUNT:
     case SYS_UMOUNT:
+    case SYS_TIN_FS_CHMOD:
+    case SYS_TIN_FS_CHOWN:
+    case SYS_TIN_FS_CHFLAGS:
+    case SYS_TIN_SYS_MOUNT:
+    case SYS_TIN_SYS_UMOUNT:
         req = PLEDGE_CONFIG;
         break;
     case SYS_UTIME:
+    case SYS_TIN_FS_TRUNCATE:
         req = PLEDGE_WPATH;
         break;
     case SYS_CHFLAGS:
