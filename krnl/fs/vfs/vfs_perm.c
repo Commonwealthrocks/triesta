@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 01/12/2026
+// last updated: 06/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -99,13 +99,18 @@ int vfs__check_dac_write(const char *safe_path)
             return -err_acces;
     }
     const char *rel = 0;
-    struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel);
-    if (m && m->ops_ && m->ops_->name_)
+    struct vfs_mount *m = vfs__resolve_mount_ref(safe_path, &rel);
+    if (m)
     {
-        const char *fsname = m->ops_->name_;
-        // ext2, ramfs and devpts enforce native POSIX inode / parent DAC
-        if (strcmp(fsname, "ext2") == 0 || strcmp(fsname, "ramfs") == 0 ||
-            strcmp(fsname, "devpts") == 0 || strcmp(fsname, "fat32") == 0)
+        bool is_ro = (m->flags_ & MNT_RDONLY) != 0;
+        const char *fsname = (m->ops_ && m->ops_->name_) ? m->ops_->name_ : 0;
+        bool is_writable_fs = fsname &&
+                              (strcmp(fsname, "ext2") == 0 || strcmp(fsname, "ramfs") == 0 ||
+                               strcmp(fsname, "devpts") == 0 || strcmp(fsname, "fat32") == 0);
+        vfs__mount_dec_ref(m);
+        if (is_ro)
+            return -err_rofs;
+        if (is_writable_fs)
             return 0;
     }
     return -err_acces;
@@ -120,6 +125,21 @@ int vfs__access(const char *path, int mode)
         return res;
     if (mode == 0)
         return 0;
+    char safe_path[256];
+    if (vfs__resolve_canon(path, true, safe_path, (int)sizeof(safe_path)) == 0)
+    {
+        const char *rel = 0;
+        struct vfs_mount *m = vfs__resolve_mount_ref(safe_path, &rel);
+        if (m)
+        {
+            u32 mflags = m->flags_;
+            vfs__mount_dec_ref(m);
+            if ((mode & 2) && (mflags & MNT_RDONLY))
+                return -err_rofs;
+            if ((mode & 1) && !st.is_dir_ && (mflags & MNT_NOEXEC))
+                return -err_acces;
+        }
+    }
     if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
     {
         if ((mode & 1) && !st.is_dir_ && !(st.mode_ & 0111))
