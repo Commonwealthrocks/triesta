@@ -1,5 +1,5 @@
 // tcp_rx.c
-// last updated: 25/11/2026
+// last updated: 13/12/2026
 #include "tcp_internal.h"
 #include "drivers/terminal.h"
 #include "dlib/string.h"
@@ -84,6 +84,7 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
                     struct tcp_socket *ns = &tcp_sockets__[new_idx];
                     memset(ns, 0, sizeof(struct tcp_socket));
                     ns->is_in_use_ = true;
+                    ns->gen_ = tcp_next_gen__++;
                     ns->state_ = _tcp_syn_received;
                     ns->owner_uid_ = tcp_sockets__[listener_idx].owner_uid_;
                     ns->local_ip_ = ip->dest_ip_ ? ip->dest_ip_ : net__fetch_ip();
@@ -145,6 +146,20 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
             {
                 sock->tx_head_ = (sock->tx_head_ + ack_diff) % TCP_TX_BUF_SIZE;
                 sock->retransmits_ = 0;
+                if (sock->has_fin_pending_ && sock->tx_head_ == sock->tx_tail_)
+                {
+                    sock->has_fin_pending_ = false;
+                    if (sock->state_ == _tcp_established)
+                    {
+                        sock->state_ = _tcp_fin_wait_1;
+                        tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+                    }
+                    else if (sock->state_ == _tcp_close_wait)
+                    {
+                        sock->state_ = _tcp_last_ack;
+                        tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
+                    }
+                }
             }
         }
     }
