@@ -1,5 +1,6 @@
 // locale.c
-// last updated: 17/11/2026
+// last updated: 27/11/2026
+#include <langinfo.h>
 #include <locale.h>
 #include <string.h>
 static struct lconv c_lconv__ = {
@@ -19,6 +20,12 @@ struct lconv *localeconv(void)
 int isblank(int c)
 {
     return c == ' ' || c == '\t';
+}
+char *nl_langinfo(nl_item item)
+{
+    if (item == CODESET)
+        return "UTF-8";
+    return "";
 }
 
 // end
