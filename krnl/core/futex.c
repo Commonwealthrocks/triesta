@@ -1,5 +1,5 @@
 // futex.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "core/futex.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -105,7 +105,7 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
         cur_task->state_ = _task_waiting;
     }
     __asm__ __volatile__("mfence" ::: "memory");
-    if ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) != 0 ||
+    if (task__pending_unblocked(cur_task) != 0 ||
         cur_task->state_ == _task_dead)
         cur_task->state_ = _task_running;
     spin_unlock_irqrestore(&b->lock__, flags);
@@ -119,7 +119,7 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
             signaled = true;
             break;
         }
-        if ((cur_task->pending_signals_ & ~cur_task->blocked_signals_) != 0)
+        if (task__pending_unblocked(cur_task) != 0)
         {
             cur_task->state_ = _task_running;
             signaled = true;
