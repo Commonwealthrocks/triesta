@@ -14,6 +14,7 @@ enum task_state
 };
 #define KSTACK_SIZE 32768
 struct vfs_node;
+struct hnd_table;
 struct task_vm
 {
     int refcount_;
@@ -24,6 +25,7 @@ struct task_vm
     u64 mmap_end_;
     struct vfs_node *fds_[256];
     u8 fd_flags_[256];
+    struct hnd_table *handles_;
 };
 struct task
 {
