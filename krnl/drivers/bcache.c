@@ -1,5 +1,5 @@
 // bcache.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "bcache.h"
 #include "blkdev.h"
 #include "dlib/string.h"
@@ -229,7 +229,7 @@ static struct bcache_block *bcache__fetch_blk__(int drive, u64 base_lba, irq_fla
     {
         spin_unlock_irqrestore(&bcache_lock__, *flags);
         struct bcache_block *new_blk = (struct bcache_block *)malloc_kern(sizeof(struct bcache_block));
-        u8 *new_data = new_blk ? (u8 *)pmm__malloc_page_raw() : 0;
+        u8 *new_data = new_blk ? (u8 *)pmm__malloc_page_raw_flags(PMM_NO_RECLAIM) : 0;
         spin_lock_irqsave(&bcache_lock__, flags);
         if (new_blk && new_data)
         {

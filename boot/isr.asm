@@ -1,5 +1,5 @@
 ;; isr.asm
-;; last updated: 30/11/2026
+;; last updated: 14/12/2026
 [bits 64]
 section .text
 global isr32
@@ -410,6 +410,7 @@ syscall_entry:
     mov [rsp + 32], r10
     mov r9, rbx
     call syscall__dispatch
+    cli
     mov rsp, rbx
     mov [rbx + 96], rax
     sub rsp, 48

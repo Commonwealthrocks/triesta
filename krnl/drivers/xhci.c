@@ -1,5 +1,5 @@
 // xhci.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "xhci.h"
 #include "blkdev.h"
 #include "keyboard.h"
@@ -107,7 +107,7 @@ static inline void xh_w64(volatile u8 *b, u32 off, u64 v)
 }
 static bool xh_ring_init(struct xhci_ring *r)
 {
-    struct xhci_trb *mem = (struct xhci_trb *)pmm__malloc_page();
+    struct xhci_trb *mem = (struct xhci_trb *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
     if (!mem)
         return false;
     memset(mem, 0, PAGE_SIZE);
@@ -416,8 +416,8 @@ static void xh_probe_port(struct xhci_ctrl *c, u8 port)
     u8 slot_id = xh_enable_slot(c);
     if (!slot_id || slot_id > c->max_slots_)
         return;
-    u8 *out_ctx = (u8 *)pmm__malloc_page();
-    u8 *in_ctx = (u8 *)pmm__malloc_page();
+    u8 *out_ctx = (u8 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
+    u8 *in_ctx = (u8 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
     if (!out_ctx || !in_ctx)
         return;
     memset(out_ctx, 0, PAGE_SIZE);
@@ -464,7 +464,7 @@ static void xh_probe_port(struct xhci_ctrl *c, u8 port)
         d->is_used_ = false;
         return;
     }
-    u8 *dma = (u8 *)pmm__malloc_page();
+    u8 *dma = (u8 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
     if (!dma)
     {
         d->is_used_ = false;
@@ -587,7 +587,7 @@ static void xh_probe_port(struct xhci_ctrl *c, u8 port)
     }
     if (bin_dci && bout_dci && xh_ring_init(&d->bulk_in_ring_) && xh_ring_init(&d->bulk_out_ring_))
     {
-        u8 *msc_dma = (u8 *)pmm__malloc_pages_raw(9);
+        u8 *msc_dma = (u8 *)pmm__malloc_pages_raw_flags(9, PMM_NO_RECLAIM);
         if (msc_dma)
         {
             u8 max_dci = (bin_dci > bout_dci) ? bin_dci : bout_dci;

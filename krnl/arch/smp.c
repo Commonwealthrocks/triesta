@@ -1,5 +1,5 @@
 // smp.c
-// last updated: 12/12/2026
+// last updated: 14/12/2026
 #include "smp.h"
 #include "apic.h"
 #include "acpi.h"
@@ -259,12 +259,31 @@ void smp__send_ipi(int target_cpu_id, u8 vector)
     lapic__set(LAPIC_ICR_LOW, 0x00004000U | vector);
     spin_unlock_irqrestore(&ipi_lock__, flags);
 }
+void preempt__disable(void)
+{
+    irq_flags_t flags = irq_save();
+    struct per_cpu *cpu = smp__fetch_cur_cpu();
+    if (cpu)
+        cpu->preempt_cnt_++;
+    irq_restore(flags);
+}
+void preempt__enable(void)
+{
+    irq_flags_t flags = irq_save();
+    struct per_cpu *cpu = smp__fetch_cur_cpu();
+    if (cpu && cpu->preempt_cnt_ > 0)
+        cpu->preempt_cnt_--;
+    irq_restore(flags);
+}
 void smp__broadcast_ipi(u8 vector, int include_self)
 {
     if (smp_online_cores__ <= 1)
         return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ipi_lock__, &flags);
     u32 shorthand = include_self ? 0x00084000U : 0x000C4000U;
     lapic__set(LAPIC_ICR_LOW, shorthand | vector);
+    spin_unlock_irqrestore(&ipi_lock__, flags);
 }
 void smp__tlb_ack(void)
 {
@@ -275,6 +294,7 @@ void smp__tlb_ack(void)
 }
 void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
 {
+    preempt__disable();
     u64 cur_cr3;
     __asm__ __volatile__("mov %%cr3, %0" : "=r"(cur_cr3));
     if (target_cr3 == 0 || (cur_cr3 & ~0xFFFULL) == (target_cr3 & ~0xFFFULL))
@@ -285,7 +305,10 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
             __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
     }
     if (__atomic_load_n(&smp_online_cores__, __ATOMIC_ACQUIRE) <= 1)
+    {
+        preempt__enable();
         return;
+    }
     int cur_cpu = smp__fetch_cpu_id();
     u32 target_mask = 0;
     extern u64 *kern_pml4__;
@@ -319,6 +342,7 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
         __atomic_store_n(&tlb_pending_mask__, 0, __ATOMIC_RELEASE);
         smp__unlock(&tlb_lock__);
     }
+    preempt__enable();
 }
 void smp__broadcast_tlb(u64 vaddr)
 {
