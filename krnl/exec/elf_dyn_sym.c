@@ -1,5 +1,5 @@
 // elf_dyn_sym.c
-// last updated: 09/12/2026
+// last updated: 15/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "core/serial.h"
@@ -177,6 +177,8 @@ static int read_obj_mem(u64 *pml4, const struct cached_lib_page *pages, int num_
 {
     if (pages)
         return elf__read_cached_pages(pages, num_pages, rel_vaddr, out_dst, len);
+    if (base_vaddr > ELF_USER_VADDR_MAX || rel_vaddr > ELF_USER_VADDR_MAX - base_vaddr)
+        return -err_fault;
     return elf__read_vmm_virt(pml4, base_vaddr + rel_vaddr, out_dst, len);
 }
 u64 elf__fetch_sym_count(u64 *pml4, const struct cached_lib_page *pages, int num_pages, u64 base, u64 dt_hash, u64 dt_gnu_hash)
@@ -200,12 +202,18 @@ u64 elf__fetch_sym_count(u64 *pml4, const struct cached_lib_page *pages, int num
             u32 bloom_size = gh[2];
             if (nbuckets > 0 && nbuckets <= ELF_SCAN_LIMIT && bloom_size <= ELF_SCAN_LIMIT)
             {
-                u64 buckets_rel = dt_gnu_hash + 16ULL + ((u64)bloom_size * 8ULL);
+                u64 bloom_bytes = 16ULL + ((u64)bloom_size * 8ULL);
+                if (dt_gnu_hash > ~0ULL - bloom_bytes)
+                    return 0;
+                u64 buckets_rel = dt_gnu_hash + bloom_bytes;
+                u64 buckets_bytes = (u64)nbuckets * 4ULL;
+                if (buckets_rel > ~0ULL - buckets_bytes)
+                    return 0;
                 u32 max_sym = 0;
-                u32 *buckets = (u32 *)malloc_kern((u64)nbuckets * 4ULL);
+                u32 *buckets = (u32 *)malloc_kern(buckets_bytes);
                 if (buckets)
                 {
-                    if (read_obj_mem(pml4, pages, num_pages, base, buckets_rel, buckets, (u64)nbuckets * 4ULL) == 0)
+                    if (read_obj_mem(pml4, pages, num_pages, base, buckets_rel, buckets, buckets_bytes) == 0)
                     {
                         for (u32 b = 0; b < nbuckets; b++)
                         {
@@ -231,14 +239,19 @@ u64 elf__fetch_sym_count(u64 *pml4, const struct cached_lib_page *pages, int num
                 }
                 if (max_sym >= symoffset)
                 {
-                    u64 chains_rel = buckets_rel + ((u64)nbuckets * 4ULL);
+                    u64 chains_rel = buckets_rel + buckets_bytes;
                     for (u32 steps = 0; steps < ELF_SCAN_LIMIT; steps++)
                     {
+                        u64 chain_off = (u64)(max_sym - symoffset) * 4ULL;
+                        if (chains_rel > ~0ULL - chain_off)
+                            break;
                         u32 cval = 0;
-                        if (read_obj_mem(pml4, pages, num_pages, base, chains_rel + ((u64)(max_sym - symoffset) * 4ULL), &cval, 4) != 0)
+                        if (read_obj_mem(pml4, pages, num_pages, base, chains_rel + chain_off, &cval, 4) != 0)
                             break;
                         if (cval & 1U)
                             return (u64)max_sym + 1ULL;
+                        if (max_sym == 0xFFFFFFFFU)
+                            break;
                         max_sym++;
                     }
                 }
@@ -489,6 +502,10 @@ static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, co
         return 0;
     }
     u64 syment = lib->dt_syment_ ? lib->dt_syment_ : sizeof(struct elf64_sym);
+    if (syment != sizeof(struct elf64_sym))
+        return 0;
+    if (lib->base_vaddr_ > ELF_USER_VADDR_MAX || lib->dt_symtab_ > ELF_USER_VADDR_MAX - lib->base_vaddr_ || lib->dt_strtab_ > ELF_USER_VADDR_MAX - lib->base_vaddr_)
+        return 0;
     u64 sym_vaddr = lib->base_vaddr_ + lib->dt_symtab_;
     u64 str_vaddr = lib->base_vaddr_ + lib->dt_strtab_;
     u64 limit = lib->sym_count_ ? lib->sym_count_ : ELF_SCAN_LIMIT;
@@ -501,7 +518,10 @@ static u64 elf_grp_sym_in_lib(u64 *pml4, const struct loaded_shared_lib *lib, co
     u64 result = 0;
     for (u64 i = 1; i < limit; i++)
     {
-        if (elf__read_vmm_virt(pml4, sym_vaddr + (i * syment), &sym, sizeof(struct elf64_sym)) != 0)
+        u64 sym_off = i * syment;
+        if (sym_off > ELF_USER_VADDR_MAX - sym_vaddr)
+            break;
+        if (elf__read_vmm_virt(pml4, sym_vaddr + sym_off, &sym, sizeof(struct elf64_sym)) != 0)
             break;
         if (lib->sym_count_ == 0 && sym.st_name_ == 0 &&
             sym.st_value_ == 0 && sym.st_shndx_ == 0)
