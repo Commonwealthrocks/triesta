@@ -1,5 +1,5 @@
 // crt0.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <stdlib.h>
 #include <triesta_types.h>
 #include <unistd.h>
@@ -108,7 +108,7 @@ __attribute__((no_stack_protector)) int __libc_start_main(u64 *sp)
     {
         u64 sp_argc = sp[0];
         u64 *p = sp + 1;
-        if (sp_argc > 0 && sp_argc < 8192)
+        if (sp_argc > 0 && sp_argc < 65536)
         {
             argc = (int)sp_argc;
             argv = (char **)p;
