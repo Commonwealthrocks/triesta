@@ -1,5 +1,5 @@
 // heredoc.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -331,11 +331,11 @@ char *ctrl__rewrite_heredocs(const char *src, int **out_hd_ids, int *out_hd_cnt)
         }
         while (p < line_end && (src[p] == ' ' || src[p] == '\t'))
             p++;
-        char delim[128];
+        char delim[512];
         int dlen = 0;
         bool is_quoted_delim = false;
         char dq = 0;
-        while (p < line_end && dlen < 127)
+        while (p < line_end && dlen < 511)
         {
             char c = src[p];
             if (!dq && (c == ' ' || c == '\t' || c == ';' || c == '|' || c == '&' || c == '>' || c == '<'))
