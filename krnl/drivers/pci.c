@@ -19,6 +19,7 @@
 #include "arch/acpi.h"
 #include "arch/apic.h"
 #include "arch/ioapic.h"
+#include "arch/uacpi_bridge.h"
 #include "mm/vmm.h"
 #define PCI_MAX_CACHED_DEVS 64
 #define PCI_CAP_MSI 0x05U
@@ -377,20 +378,31 @@ bool pci__setup_irq(u8 bus, u8 slot, u8 func, void (*fn)(void *), void *ctx, u8 
     }
     u8 irq_line = pci__fetch_cfg8(bus, slot, func, 0x3C);
     u8 irq_pin = pci__fetch_cfg8(bus, slot, func, 0x3D);
-    if (irq_pin != 0 && irq_line < 16 && is_ioapic_ready())
+    if (irq_pin >= 1 && irq_pin <= 4 && is_ioapic_ready())
     {
-        u32 gsi = acpi__map_isa_irq(irq_line);
-        u8 gsi_vec = irq__alloc_gsi_vector(gsi);
-        if (gsi_vec != 0 && irq__register(gsi_vec, fn, ctx))
+        u32 gsi = 0;
+        bool is_level = true;
+        bool is_low = true;
+        bool has_route = uacpi_bridge__route_pci_irq(bus, slot, (u8)(irq_pin - 1U), &gsi, &is_level, &is_low);
+        if (!has_route && irq_line < 16)
         {
-            u16 cmd = pci__fetch_cfg16(bus, slot, func, 0x04);
-            pci__write_cfg16(bus, slot, func, 0x04, (u16)(cmd & ~(1U << 10)));
-            ioapic__route_irq_ex(gsi, gsi_vec, bsp_apic, true, true);
-            if (out_vec)
-                *out_vec = gsi_vec;
-            if (out_is_msi)
-                *out_is_msi = false;
-            return true;
+            gsi = acpi__map_isa_irq(irq_line);
+            has_route = true;
+        }
+        if (has_route)
+        {
+            u8 gsi_vec = irq__alloc_gsi_vector(gsi);
+            if (gsi_vec != 0 && irq__register(gsi_vec, fn, ctx))
+            {
+                u16 cmd = pci__fetch_cfg16(bus, slot, func, 0x04);
+                pci__write_cfg16(bus, slot, func, 0x04, (u16)(cmd & ~(1U << 10)));
+                ioapic__route_irq_ex(gsi, gsi_vec, bsp_apic, is_level, is_low);
+                if (out_vec)
+                    *out_vec = gsi_vec;
+                if (out_is_msi)
+                    *out_is_msi = false;
+                return true;
+            }
         }
     }
     return false;
@@ -506,17 +518,22 @@ static void pci__scan_bus(u8 bus, bool bus_todo[256], bool bus_done[256])
         }
     }
 }
+void pci__init_ecam(void)
+{
+    for (int i = 0; i < 256; i++)
+        ecam_bus_va__[i] = 0;
+    has_ecam_cfg__ = pci__bus_has_mcfg(0, 0);
+    if (has_ecam_cfg__)
+        serial__puts("kernel: PCIe ECAM enabled via ACPI MCFG\n");
+}
 void pci__init(void)
 {
     blk__init();
     netdev__init();
     ata__probe_all();
     pci_dev_cnt__ = 0;
-    for (int i = 0; i < 256; i++)
-        ecam_bus_va__[i] = 0;
-    has_ecam_cfg__ = pci__bus_has_mcfg(0, 0);
-    if (has_ecam_cfg__)
-        serial__puts("kernel: PCIe ECAM enabled via ACPI MCFG\n");
+    if (!has_ecam_cfg__)
+        pci__init_ecam();
     term__print("pci: scanning PCI bus...\n");
     bool bus_todo[256];
     bool bus_done[256];
