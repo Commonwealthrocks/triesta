@@ -1,5 +1,5 @@
 // sys_time.c
-// last updated: 13/12/2026
+// last updated: 20/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -19,6 +19,16 @@ struct kernel_timespec
 {
     i64 tv_sec_;
     i64 tv_nsec_;
+};
+struct kernel_timeval
+{
+    i64 tv_sec_;
+    i64 tv_usec_;
+};
+struct kernel_itimerval
+{
+    struct kernel_timeval it_interval_;
+    struct kernel_timeval it_value_;
 };
 struct rtc_raw_time
 {
@@ -218,6 +228,120 @@ u64 sys_sleep_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     u32 ms = (arg1 > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)arg1;
     task__sleep(ms);
+    return 0;
+}
+static bool itimer_tv_to_ns(const struct kernel_timeval *tv, u64 *out_ns)
+{
+    if (tv->tv_sec_ < 0 || tv->tv_usec_ < 0 || tv->tv_usec_ >= 1000000LL)
+        return false;
+    u64 max_sec = ((~0ULL) - 999999000ULL) / 1000000000ULL;
+    u64 sec = ((u64)tv->tv_sec_ > max_sec) ? max_sec : (u64)tv->tv_sec_;
+    *out_ns = (sec * 1000000000ULL) + ((u64)tv->tv_usec_ * 1000ULL);
+    return true;
+}
+static void itimer_ns_to_tv(u64 ns, struct kernel_timeval *out)
+{
+    if (ns == 0)
+    {
+        out->tv_sec_ = 0;
+        out->tv_usec_ = 0;
+        return;
+    }
+    u64 usec = (ns + 999ULL) / 1000ULL;
+    out->tv_sec_ = (i64)(usec / 1000000ULL);
+    out->tv_usec_ = (i64)(usec % 1000000ULL);
+}
+u64 sys_setitimer_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    int which = (int)arg1;
+    const void *user_new = (const void *)arg2;
+    void *user_old = (void *)arg3;
+    if (which != 0 && which != 1 && which != 2)
+        return (u64)-err_inval;
+    if (!cur_task || !cur_task->vm_)
+        return (u64)-err_inval;
+    struct kernel_itimerval knew;
+    u64 val_ns = 0;
+    u64 iv_ns = 0;
+    bool has_new = (user_new != 0);
+    if (has_new)
+    {
+        if (uaccess__from_user(&knew, user_new, sizeof(knew)) != 0)
+            return (u64)-err_fault;
+        if (!itimer_tv_to_ns(&knew.it_value_, &val_ns) ||
+            !itimer_tv_to_ns(&knew.it_interval_, &iv_ns))
+            return (u64)-err_inval;
+    }
+    struct kernel_itimerval kold;
+    memset(&kold, 0, sizeof(kold));
+    u64 armed_due = 0;
+    if (which == 0)
+    {
+        struct task_vm *vm = cur_task->vm_;
+        u64 now_ns = tsc__fetch_ns();
+        irq_flags_t sf;
+        spin_lock_irqsave(&vm->sig_lock__, &sf);
+        u64 old_due = vm->itimer_real_due_ns_;
+        u64 old_iv = vm->itimer_real_interval_ns_;
+        u64 rem_ns = (old_due > now_ns) ? (old_due - now_ns) : 0ULL;
+        itimer_ns_to_tv(rem_ns, &kold.it_value_);
+        itimer_ns_to_tv(old_iv, &kold.it_interval_);
+        if (has_new)
+        {
+            if (val_ns == 0)
+            {
+                vm->itimer_real_due_ns_ = 0;
+                vm->itimer_real_interval_ns_ = 0;
+            }
+            else
+            {
+                u64 due = (val_ns >= (~0ULL - 1ULL - now_ns)) ? (~0ULL - 1ULL) : (now_ns + val_ns);
+                if (due == 0)
+                    due = 1ULL;
+                vm->itimer_real_due_ns_ = due;
+                vm->itimer_real_interval_ns_ = iv_ns;
+                armed_due = due;
+            }
+        }
+        spin_unlock_irqrestore(&vm->sig_lock__, sf);
+        if (armed_due != 0)
+            sched__arm_itimer_ns(armed_due);
+    }
+    if (user_old)
+    {
+        if (uaccess__to_user(user_old, &kold, sizeof(kold)) != 0)
+            return (u64)-err_fault;
+    }
+    return 0;
+}
+u64 sys_getitimer_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg3;
+    int which = (int)arg1;
+    void *user_curr = (void *)arg2;
+    if (which != 0 && which != 1 && which != 2)
+        return (u64)-err_inval;
+    if (!user_curr)
+        return (u64)-err_fault;
+    if (!cur_task || !cur_task->vm_)
+        return (u64)-err_inval;
+    struct kernel_itimerval kcurr;
+    memset(&kcurr, 0, sizeof(kcurr));
+    if (which == 0)
+    {
+        struct task_vm *vm = cur_task->vm_;
+        u64 now_ns = tsc__fetch_ns();
+        irq_flags_t sf;
+        spin_lock_irqsave(&vm->sig_lock__, &sf);
+        u64 due = vm->itimer_real_due_ns_;
+        u64 iv = vm->itimer_real_interval_ns_;
+        spin_unlock_irqrestore(&vm->sig_lock__, sf);
+        u64 rem_ns = (due > now_ns) ? (due - now_ns) : 0ULL;
+        itimer_ns_to_tv(rem_ns, &kcurr.it_value_);
+        itimer_ns_to_tv(iv, &kcurr.it_interval_);
+    }
+    if (uaccess__to_user(user_curr, &kcurr, sizeof(kcurr)) != 0)
+        return (u64)-err_fault;
     return 0;
 }
 struct tz_parse_ctx
