@@ -18,7 +18,37 @@
 #include "version.h"
 #include "exec/elf.h"
 #include "net/net.h"
+#include "crypto/random.h"
+#include "posix/fcntl.h"
 extern void idt__init(void);
+static void kernel__refresh_entropy_seed(void)
+{
+    const char *seed_path = "/System/Configuration/random.seed";
+    u8 seed[64];
+    int rfd = vfs__open(seed_path, O_RDONLY);
+    if (rfd >= 0)
+    {
+        int n = vfs__read(rfd, seed, (int)sizeof(seed));
+        vfs__close(rfd);
+        if (n > 0)
+        {
+            csprng__add_entropy(seed, (u32)n);
+            serial__puts("kernel: mixed persistent entropy seed\n");
+        }
+    }
+    csprng__reseed_now();
+    csprng__fetch_bytes(seed, sizeof(seed));
+    int wfd = vfs__open(seed_path, O_WRONLY | O_CREAT | O_TRUNC);
+    if (wfd >= 0)
+    {
+        vfs__write(wfd, seed, (int)sizeof(seed));
+        vfs__close(wfd);
+        vfs__chmod(seed_path, 0600U);
+    }
+    volatile u8 *vs = seed;
+    for (usize i = 0; i < sizeof(seed); i++)
+        vs[i] = 0;
+}
 smp_spinlock_t serial_lock__ = 0;
 __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(void)
 {
@@ -126,6 +156,7 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
     serial__puts("kernel: initializing terminal n' network...\n");
     if (fs_ok == 0)
     {
+        kernel__refresh_entropy_seed();
         if (font__init(0))
             term__init();
         else
