@@ -1,5 +1,5 @@
 // task.c
-// last updated: 20/11/2026
+// last updated: 21/11/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -601,6 +601,7 @@ int task__send_sig(struct task *task, int signum)
     void (*h)(int) = task->sig_handlers_[signum];
     if (task->pid_ == 1 && h == 0)
     {
+        __atomic_add_fetch(&task->wake_seq_, 1U, __ATOMIC_RELEASE);
         if (task->state_ == _task_blocked ||
             task->state_ == _task_sleeping ||
             task->state_ == _task_waiting)
