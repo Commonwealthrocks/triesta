@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 20/11/2026
+// last updated: 24/11/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -27,6 +27,11 @@ static void kthreadd_main(void)
 void sched__finish(u64 *reg_stack)
 {
     struct per_cpu *my_cpu = smp__fetch_cur_cpu();
+    if (my_cpu && my_cpu->prev_leaving_)
+    {
+        __atomic_store_n(&my_cpu->prev_leaving_->on_cpu_, 0, __ATOMIC_RELEASE);
+        my_cpu->prev_leaving_ = 0;
+    }
     if (my_cpu && my_cpu->has_pend_qlock__)
     {
         irq_flags_t f = my_cpu->pend_qlock_flags__;
@@ -275,9 +280,10 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         serial__put_hex((u64)next);
         serial__puts("\n");
     }
-    my_cpu->run_task_ = next;
     if (prev_task)
     {
+        __atomic_store_n(&prev_task->on_cpu_, 1, __ATOMIC_RELEASE);
+        my_cpu->prev_leaving_ = prev_task;
         fpu__save(prev_task->fpu_state_);
         u32 lo, hi;
         __asm__ __volatile__("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000100U));
@@ -285,6 +291,8 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         __asm__ __volatile__("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000102U));
         prev_task->user_gs_base_ = ((u64)hi << 32) | lo;
     }
+    __atomic_store_n(&next->on_cpu_, 1, __ATOMIC_RELEASE);
+    my_cpu->run_task_ = next;
     fpu__restore(next->fpu_state_);
     {
         u32 lo = (u32)(next->user_fs_base_ & 0xFFFFFFFFU);
@@ -349,9 +357,12 @@ void sched__init(void)
     if (bsp_cpu)
     {
         bsp_cpu->idle_task_ = &main_task__;
+        bsp_cpu->kern_stack_ = main_task__.kernel_stack_;
         if (!bsp_cpu->run_task_)
             bsp_cpu->run_task_ = &main_task__;
     }
+    cur_kern_stack__ = main_task__.kernel_stack_;
+    tss__set_rsp0(main_task__.kernel_stack_);
     cur_task = &main_task__;
     irq_flags_t gflags;
     spin_lock_irqsave(&global_task_lock__, &gflags);
@@ -441,7 +452,10 @@ void task__block(void)
     while (cur_task->state_ == _task_blocked)
         __asm__ __volatile__("sti\n\thlt\n\tcli");
     if (cur_task->state_ == _task_dead)
+    {
+        irq_restore(flags);
         task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
+    }
     irq_restore(flags);
 }
 void task__sleep(u32 ms)
