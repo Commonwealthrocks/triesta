@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 18/11/2026
+// last updated: 25/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -252,7 +252,7 @@ u64 sys_sigreturn_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 *frame = cur_task->syscall_frame_;
     u64 user_sp = frame[15];
     if (user_sp < 0x400000000ULL ||
-        user_sp + sizeof(struct sig_ucontext) > 0x8000000000ULL)
+        user_sp > (0x8000000000ULL - sizeof(struct sig_ucontext)))
         return (u64)-err_fault;
     struct sig_ucontext uctx;
     if (uaccess__from_user(&uctx, (const void *)user_sp, sizeof(uctx)) != 0)
