@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -14,6 +14,123 @@ char *vfs__fetch_cur_cwd(void)
         return cur_task->cwd_;
     return cur_cwd__;
 }
+static void split_parent_virt(const char *safe_accum, char *out_parent, int cap)
+{
+    const char *virt = safe_accum;
+    if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
+    {
+        usize rlen = strlen(cur_task->root_dir_);
+        if (vfs__strncasecmp(safe_accum, cur_task->root_dir_, rlen) == 0 &&
+            (safe_accum[rlen] == '/' || safe_accum[rlen] == '\0'))
+            virt = safe_accum[rlen] ? (safe_accum + rlen) : "/";
+    }
+    strncpy(out_parent, virt, (usize)(cap - 1));
+    out_parent[cap - 1] = '\0';
+    int len = (int)strlen(out_parent);
+    while (len > 1 && out_parent[len - 1] == '/')
+        out_parent[--len] = '\0';
+    while (len > 0 && out_parent[len - 1] != '/')
+        len--;
+    if (len > 1)
+        out_parent[len - 1] = '\0';
+    else
+    {
+        out_parent[0] = '/';
+        out_parent[1] = '\0';
+    }
+}
+int vfs__resolve_canon(const char *path, bool follow_last, char *out_safe, int safe_cap)
+{
+    if (!path || !out_safe || safe_cap < 4)
+        return -err_inval;
+    char cur_safe[256];
+    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), cur_safe, 256);
+    for (int depth = 0; depth < 8; depth++)
+    {
+        char accum[256];
+        accum[0] = '/';
+        accum[1] = '\0';
+        int alen = 1;
+        const char *p = cur_safe;
+        while (*p == '/')
+            p++;
+        bool restarted = false;
+        while (*p)
+        {
+            char token[256];
+            int tlen = 0;
+            while (*p && *p != '/' && tlen < 255)
+                token[tlen++] = *p++;
+            token[tlen] = '\0';
+            while (*p == '/')
+                p++;
+            bool is_last = (*p == '\0');
+            if (alen > 1 && alen < 254)
+                accum[alen++] = '/';
+            for (int i = 0; i < tlen && alen < 255; i++)
+                accum[alen++] = token[i];
+            accum[alen] = '\0';
+            if (!is_last || follow_last)
+            {
+                const char *rel_p = 0;
+                struct vfs_mount *m = vfs__resolve_mount(accum, &rel_p);
+                if (m && m->ops_ && m->ops_->lstat_ && m->ops_->readlink_)
+                {
+                    struct stat st;
+                    memset(&st, 0, sizeof(st));
+                    if (m->ops_->lstat_(m, rel_p, &st) == 0 && (st.mode_ & 0170000U) == 0120000U)
+                    {
+                        char target[256];
+                        int rl = m->ops_->readlink_(m, rel_p, target, (int)sizeof(target) - 1);
+                        if (rl < 0)
+                            break;
+                        if (rl >= (int)sizeof(target))
+                            rl = (int)sizeof(target) - 1;
+                        target[rl] = '\0';
+                        char next_virt[256];
+                        if (target[0] == '/')
+                        {
+                            strncpy(next_virt, target, 255);
+                            next_virt[255] = '\0';
+                        }
+                        else
+                        {
+                            char parent_virt[256];
+                            split_parent_virt(accum, parent_virt, 256);
+                            usize pl = strlen(parent_virt);
+                            usize tl = strlen(target);
+                            if (pl + tl + 2 >= sizeof(next_virt))
+                                return -err_nametoolong;
+                            strcpy(next_virt, parent_virt);
+                            if (pl > 1 || parent_virt[0] != '/')
+                                strcat(next_virt, "/");
+                            strcat(next_virt, target);
+                        }
+                        if (!is_last)
+                        {
+                            usize nl = strlen(next_virt);
+                            usize rl_rem = strlen(p);
+                            if (nl + 1 + rl_rem >= sizeof(next_virt))
+                                return -err_nametoolong;
+                            strcat(next_virt, "/");
+                            strcat(next_virt, p);
+                        }
+                        vfs__norm_task_path(next_virt, "/", cur_safe, 256);
+                        restarted = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!restarted)
+        {
+            strncpy(out_safe, cur_safe, (usize)(safe_cap - 1));
+            out_safe[safe_cap - 1] = '\0';
+            return 0;
+        }
+    }
+    return -err_loop;
+}
 int vfs__open(const char *path, int flags)
 {
     if (!path)
@@ -21,7 +138,10 @@ int vfs__open(const char *path, int flags)
     if ((flags & 3) == 3)
         return -err_inval;
     char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
+    bool follow_last = !(flags & O_NOFOLLOW) && ((flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL));
+    int cres = vfs__resolve_canon(path, follow_last, safe_path, 256);
+    if (cres != 0)
+        return cres;
     if (!is_vfs_path_valid(safe_path))
         return -err_inval;
     if (vfs__check_dac_read(safe_path) != 0)
@@ -37,12 +157,18 @@ int vfs__open(const char *path, int flags)
         return -err_noent;
     if (!m->ops_ || !m->ops_->open_node_)
         return -err_nosys;
+    if (!vfs__mount_try_ref(m))
+        return -err_noent;
     struct vfs_node *node = 0;
     int res = m->ops_->open_node_(m, rel_path, flags, &node);
     if (res < 0 || !node)
+    {
+        vfs__mount_dec_ref(m);
         return (res < 0) ? res : -err_noent;
+    }
     if (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND))
         elf__exec_cache_inval_path(safe_path);
+    node->mount_ = m;
     node->refcount_ = 1;
     node->flags_ = (u32)flags;
     strncpy(node->vfs_path_, safe_path, sizeof(node->vfs_path_) - 1);
@@ -56,6 +182,7 @@ int vfs__open(const char *path, int flags)
     {
         if (node->close_)
             node->close_(node);
+        vfs__mount_dec_ref(m);
         mfree_kern(node);
         return fd;
     }
@@ -191,7 +318,9 @@ int vfs__ftruncate(int fd, u64 length)
 int vfs__readdir(const char *path, struct vfs_dirent *out_entries, int max_entries)
 {
     char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
+    int cres = vfs__resolve_canon(path, true, safe_path, 256);
+    if (cres != 0)
+        return cres;
     if (vfs__check_dac_read(safe_path) != 0)
         return -err_acces;
     const char *rel_path = 0;
@@ -275,7 +404,9 @@ int vfs__mkdir_mode(const char *path, u32 mode)
     if (!is_vfs_path_valid(path))
         return -err_inval;
     char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
+    int cres = vfs__resolve_canon(path, false, safe_path, 256);
+    if (cres != 0)
+        return cres;
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
@@ -297,7 +428,7 @@ int vfs__rmdir(const char *path)
     if (!path)
         return -err_inval;
     struct stat st;
-    int sres = vfs__stat(path, &st);
+    int sres = vfs__lstat(path, &st);
     if (sres != 0)
         return sres;
     if (!st.is_dir_)
@@ -307,7 +438,9 @@ int vfs__rmdir(const char *path)
 int vfs__unlink(const char *path)
 {
     char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
+    int cres = vfs__resolve_canon(path, false, safe_path, 256);
+    if (cres != 0)
+        return cres;
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
@@ -327,8 +460,12 @@ int vfs__rename(const char *old_path, const char *new_path)
         return -err_inval;
     char safe_old[256];
     char safe_new[256];
-    vfs__norm_task_path(old_path, vfs__fetch_cur_cwd(), safe_old, 256);
-    vfs__norm_task_path(new_path, vfs__fetch_cur_cwd(), safe_new, 256);
+    int c1 = vfs__resolve_canon(old_path, false, safe_old, 256);
+    if (c1 != 0)
+        return c1;
+    int c2 = vfs__resolve_canon(new_path, false, safe_new, 256);
+    if (c2 != 0)
+        return c2;
     const char *rel_old = 0;
     const char *rel_new = 0;
     struct vfs_mount *m1 = vfs__resolve_mount(safe_old, &rel_old);
@@ -349,13 +486,11 @@ int vfs__rename(const char *old_path, const char *new_path)
     }
     return res;
 }
-int vfs__stat(const char *path, struct stat *out_st)
+int vfs__stat_abs(const char *safe_path, struct stat *out_st)
 {
-    if (!out_st)
+    if (!safe_path || !out_st)
         return -err_inval;
     memset(out_st, 0, sizeof(struct stat));
-    char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
@@ -367,13 +502,26 @@ int vfs__stat(const char *path, struct stat *out_st)
         out_st->st_dev_ = (u32)(m->drive_ + 1);
     return res;
 }
+int vfs__stat(const char *path, struct stat *out_st)
+{
+    if (!out_st)
+        return -err_inval;
+    memset(out_st, 0, sizeof(struct stat));
+    char safe_path[256];
+    int cres = vfs__resolve_canon(path, true, safe_path, 256);
+    if (cres != 0)
+        return cres;
+    return vfs__stat_abs(safe_path, out_st);
+}
 int vfs__lstat(const char *path, struct stat *out_st)
 {
     if (!out_st)
         return -err_inval;
     memset(out_st, 0, sizeof(struct stat));
     char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
+    int cres = vfs__resolve_canon(path, false, safe_path, 256);
+    if (cres != 0)
+        return cres;
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
@@ -391,8 +539,12 @@ int vfs__link(const char *old_path, const char *new_path)
         return -err_inval;
     char safe_old[256];
     char safe_new[256];
-    vfs__norm_task_path(old_path, vfs__fetch_cur_cwd(), safe_old, 256);
-    vfs__norm_task_path(new_path, vfs__fetch_cur_cwd(), safe_new, 256);
+    int c1 = vfs__resolve_canon(old_path, false, safe_old, 256);
+    if (c1 != 0)
+        return c1;
+    int c2 = vfs__resolve_canon(new_path, false, safe_new, 256);
+    if (c2 != 0)
+        return c2;
     const char *rel_old = 0;
     const char *rel_new = 0;
     struct vfs_mount *m1 = vfs__resolve_mount(safe_old, &rel_old);
@@ -412,7 +564,9 @@ int vfs__symlink(const char *target, const char *link_path)
     if (!target || !link_path || !is_vfs_path_valid(link_path))
         return -err_inval;
     char safe_link[256];
-    vfs__norm_task_path(link_path, vfs__fetch_cur_cwd(), safe_link, 256);
+    int cres = vfs__resolve_canon(link_path, false, safe_link, 256);
+    if (cres != 0)
+        return cres;
     const char *rel_link = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_link, &rel_link);
     if (!m)
@@ -473,19 +627,27 @@ void vfs__sync(void)
 {
     bcache__flush();
 }
-int vfs__chmod(const char *path, u32 mode)
+static int vfs__chmod_abs(const char *safe_path, u32 mode)
 {
-    if (!path)
-        return -err_inval;
-    char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
         return -err_noent;
     if (!m->ops_ || !m->ops_->chmod_)
         return -err_rofs;
+    if (vfs__check_dac_write(safe_path) != 0)
+        return -err_acces;
     return m->ops_->chmod_(m, rel_path, mode);
+}
+int vfs__chmod(const char *path, u32 mode)
+{
+    if (!path)
+        return -err_inval;
+    char safe_path[256];
+    int cres = vfs__resolve_canon(path, true, safe_path, 256);
+    if (cres != 0)
+        return cres;
+    return vfs__chmod_abs(safe_path, mode);
 }
 int vfs__fchmod(int fd, u32 mode)
 {
@@ -509,25 +671,33 @@ int vfs__fchmod(int fd, u32 mode)
         vfs__rel_node(node);
         return -err_rofs;
     }
-    int res = vfs__chmod(node->vfs_path_, mode);
+    int res = vfs__chmod_abs(node->vfs_path_, mode);
     if (res == 0)
         node->mode_ = (node->mode_ & ~07777U) | (mode & 07777U);
     vfs__rel_node(node);
     return res;
 }
-int vfs__chown(const char *path, u32 uid, u32 gid)
+static int vfs__chown_abs(const char *safe_path, u32 uid, u32 gid)
 {
-    if (!path)
-        return -err_inval;
-    char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
         return -err_noent;
     if (!m->ops_ || !m->ops_->chown_)
         return -err_rofs;
+    if (vfs__check_dac_write(safe_path) != 0)
+        return -err_acces;
     return m->ops_->chown_(m, rel_path, uid, gid);
+}
+int vfs__chown(const char *path, u32 uid, u32 gid)
+{
+    if (!path)
+        return -err_inval;
+    char safe_path[256];
+    int cres = vfs__resolve_canon(path, true, safe_path, 256);
+    if (cres != 0)
+        return cres;
+    return vfs__chown_abs(safe_path, uid, gid);
 }
 int vfs__fchown(int fd, u32 uid, u32 gid)
 {
@@ -551,7 +721,7 @@ int vfs__fchown(int fd, u32 uid, u32 gid)
         vfs__rel_node(node);
         return -err_rofs;
     }
-    int res = vfs__chown(node->vfs_path_, uid, gid);
+    int res = vfs__chown_abs(node->vfs_path_, uid, gid);
     if (res == 0)
     {
         node->uid_ = uid;
@@ -566,7 +736,9 @@ int vfs__getflags(const char *path, u32 *out_flags)
         return -err_inval;
     *out_flags = 0;
     char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
+    int cres = vfs__resolve_canon(path, true, safe_path, 256);
+    if (cres != 0)
+        return cres;
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
@@ -574,7 +746,7 @@ int vfs__getflags(const char *path, u32 *out_flags)
     if (!m->ops_ || !m->ops_->get_flags_)
     {
         struct stat st;
-        return vfs__stat(safe_path, &st);
+        return vfs__stat_abs(safe_path, &st);
     }
     return m->ops_->get_flags_(m, rel_path, out_flags);
 }
@@ -583,7 +755,11 @@ int vfs__setflags(const char *path, u32 flags)
     if (!path)
         return -err_inval;
     char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
+    int cres = vfs__resolve_canon(path, true, safe_path, 256);
+    if (cres != 0)
+        return cres;
+    if (vfs__check_dac_write(safe_path) != 0)
+        return -err_acces;
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
@@ -597,7 +773,11 @@ int vfs__utime(const char *path, u32 atime, u32 mtime)
     if (!path)
         return -err_inval;
     char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
+    int cres = vfs__resolve_canon(path, true, safe_path, 256);
+    if (cres != 0)
+        return cres;
+    if (vfs__check_dac_write(safe_path) != 0)
+        return -err_acces;
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
