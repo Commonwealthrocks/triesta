@@ -1,5 +1,5 @@
 // tin_net.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "dlib/string.h"
@@ -48,7 +48,7 @@ static void tin_sock__destroy(struct tin_kobj *obj)
         if (s->mode_ == _tin_sock_tcp_listen || s->mode_ == _tin_sock_tcp_stream)
             tcp__sock_close(s->net_idx_, s->net_gen_);
         else if (s->mode_ == _tin_sock_udp)
-            udp__sock_close(s->net_idx_);
+            udp__sock_close(s->net_idx_, s->net_gen_);
         s->net_idx_ = -1;
         s->net_gen_ = 0;
     }
@@ -60,7 +60,7 @@ static bool tin_sock__is_ready(struct tin_kobj *obj, u64 *out_next_tick)
     if (!s || s->net_idx_ < 0)
         return true;
     net__poll();
-    int st = (s->mode_ == _tin_sock_udp) ? udp__sock_poll_state(s->net_idx_) : tcp__sock_poll_state(s->net_idx_, s->net_gen_);
+    int st = (s->mode_ == _tin_sock_udp) ? udp__sock_poll_state(s->net_idx_, s->net_gen_) : tcp__sock_poll_state(s->net_idx_, s->net_gen_);
     if ((st & (POLLIN_BIT | POLLERR_BIT | POLLHUP_BIT)) != 0)
         return true;
     if (out_next_tick)
@@ -371,17 +371,18 @@ u64 sys_tin__net_udp_open(u64 arg1, u64 arg2, u64 arg3)
     struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
         return (u64)-err_nomem;
-    int idx = udp__sock_bind(-1, port);
+    u32 ugen = 0;
+    int idx = udp__sock_bind(-1, 0, port, &ugen);
     if (idx < 0)
         return (u64)idx;
-    struct tin_sock_obj *s = alloc_sock_obj(_tin_sock_udp, idx, 0);
+    struct tin_sock_obj *s = alloc_sock_obj(_tin_sock_udp, idx, ugen);
     if (!s)
     {
-        udp__sock_close(idx);
+        udp__sock_close(idx, ugen);
         return (u64)-err_nomem;
     }
     s->local_ip_ = lip ? lip : net__fetch_ip();
-    s->local_port_ = udp__sock_fetch_port(idx);
+    s->local_port_ = udp__sock_fetch_port(idx, ugen);
     tin_rights rights = TIN_RIGHT_READ | TIN_RIGHT_WRITE | TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER | TIN_RIGHT_WAIT;
     tin_handle out_h = TIN_HANDLE_INVALID;
     rc = hnd__alloc(tbl, &s->base_, rights, req.flags_, &out_h);
@@ -475,7 +476,7 @@ u64 sys_tin__net_udp_recvfrom(u64 arg1, u64 arg2, u64 arg3)
     for (;;)
     {
         net__poll();
-        rr = udp__sock_recv_nb(s->net_idx_, kbuf, (u16)want, &sip, &sport, false);
+        rr = udp__sock_recv_nb(s->net_idx_, s->net_gen_, kbuf, (u16)want, &sip, &sport, false);
         if (rr >= 0 || rr != -err_again)
             break;
         if (nb)
