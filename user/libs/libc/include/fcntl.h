@@ -1,5 +1,5 @@
 // fcntl.h
-// last updated: 17/11/2026
+// last updated: 20/11/2026
 #pragma once
 #include <sys/types.h>
 #define O_RDONLY 0x0000
@@ -12,6 +12,7 @@
 #define O_TRUNC 0x0200
 #define O_APPEND 0x0400
 #define O_NONBLOCK 0x0800
+#define O_NOFOLLOW 0x20000
 #define O_CLOEXEC 0x80000
 #define F_DUPFD 0
 #define F_GETFD 1
