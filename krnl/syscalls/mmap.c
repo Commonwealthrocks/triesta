@@ -1,5 +1,5 @@
 // mmap.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -876,7 +876,6 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                     vfs__rel_node(file_node);
                 return (u64)tin_rc;
             }
-            page_cache__reap_unused();
             has_pre_unmapped = true;
             spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
             if (vma__ins_file_locked(cur_task->vm_, vaddr, vaddr + aligned_len, (u32)kargs.prot_, vma_flags, is_lazy_file ? file_node : 0, is_lazy_file ? (u64)kargs.offset_ : 0ULL, is_lazy_file ? kargs.length_ : 0ULL, &dropped) != 0)
@@ -947,10 +946,7 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
     if (is_mmio_map)
         vmm_flags |= PAGE_MMIO | PAGE_PCD;
     if ((kargs.flags_ & MAP_FIXED) && !has_pre_unmapped)
-    {
         vmm__unmap_range((u64 *)cur_task->cr3_, vaddr, num_pages);
-        page_cache__reap_unused();
-    }
     bool is_cached_shared = (is_file_backed && (kargs.flags_ & MAP_SHARED) && !is_mmio_map && file_node && file_node->inode_ != 0 && (kargs.offset_ & 0xFFFLL) == 0);
     for (u64 i = 0; i < num_pages; i++)
     {
@@ -980,7 +976,6 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             if (!map_phys)
             {
                 vmm__unmap_range((u64 *)cur_task->cr3_, vaddr, i);
-                page_cache__reap_unused();
                 if (cur_task->vm_)
                 {
                     struct vm_area *err_drop = 0;
@@ -1042,8 +1037,6 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
             if (!is_mmio_map)
                 pmm__mfree_page((void *)map_phys);
             vmm__unmap_range((u64 *)cur_task->cr3_, vaddr, i);
-            if (is_cached_shared)
-                page_cache__reap_unused();
             if (cur_task->vm_)
             {
                 struct vm_area *err_drop = 0;
@@ -1064,8 +1057,6 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
         if (!reg)
         {
             vmm__unmap_range((u64 *)cur_task->cr3_, vaddr, num_pages);
-            if (is_cached_shared)
-                page_cache__reap_unused();
             struct vm_area *err_drop = 0;
             spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
             vma__rm_range_locked(cur_task->vm_, vaddr, vaddr + aligned_len, &err_drop);
@@ -1131,11 +1122,9 @@ u64 sys_munmap_handler(u64 arg1, u64 arg2, u64 arg3)
         spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vm_flags);
         int mrc = tin_mem__on_munmap(cur_task->vm_, addr, aligned_len);
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
-        page_cache__reap_unused();
         return (u64)mrc;
     }
     vmm__unmap_range((u64 *)cur_task->cr3_, addr, num_pages);
-    page_cache__reap_unused();
     return 0;
 }
 u64 sys_msync_handler(u64 arg1, u64 arg2, u64 arg3)
