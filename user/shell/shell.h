@@ -3,8 +3,9 @@
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include "../cmds/cmd_common.h"
-#define HISTORY_MAX 32
+#define HISTORY_MAX 256
 extern char shell_history__[HISTORY_MAX][1024];
 extern int shell_history_cnt__;
 extern int shell_last_exit__;
@@ -16,6 +17,12 @@ bool is_glob_match(const char *pat, const char *str);
 bool is_entry_glob_match(const char *pat, const char *name);
 void shell__expand_globs(const char *input, char *out_buf, int max_out);
 void hist__add(const char *line);
+void hist__load(void);
+void hist__save(void);
+void hist__clear(void);
+void hist__set_persist(bool enabled);
+bool hist__extract_arg(const char *line, int which, char *out, int cap);
+int hist__expand_line(const char *in, char *out, int cap, bool *out_did_expand);
 const char *hist__fetch(int idx);
 void ac__reset(void);
 void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_reverse, const char *cwd_buf);
@@ -33,9 +40,7 @@ int shell__exec_cmd(char *input);
 // backslash escapes metacharacters so DOS-style paths still work
 static inline bool is_shell_escape_char(char c)
 {
-    return c == '"' || c == '\'' || c == '\\' ||
-           c == '|' || c == '&' || c == ';' || c == '<' || c == '>' ||
-           c == '(' || c == ')' || c == '$' || c == '*' || c == '?';
+    return c == '"' || c == '\'' || c == '\\' || c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '(' || c == ')' || c == '$' || c == '*' || c == '?';
 }
 static inline const char *shell__win_err_msg(int err, bool is_path)
 {
@@ -43,8 +48,7 @@ static inline const char *shell__win_err_msg(int err, bool is_path)
     switch (e)
     {
     case ENOENT:
-        return is_path ? "The system cannot find the path specified."
-                       : "The system cannot find the file specified.";
+        return is_path ? "The system cannot find the path specified." : "The system cannot find the file specified.";
     case ENOTDIR:
         return "The directory name is invalid.";
     case EACCES:
