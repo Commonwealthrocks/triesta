@@ -1,0 +1,7 @@
+NAME
+    dd - convert and copy a file
+
+SYNOPSIS
+    dd [if=FILE] [of=FILE] [bs=BYTES] [ibs=BYTES] [obs=BYTES]
+       [count=N] [skip=N] [seek=N] [conv=notrunc,sync,fsync]
+       [status=none|noxfer]
