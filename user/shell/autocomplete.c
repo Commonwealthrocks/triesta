@@ -1,6 +1,7 @@
 // autocomplete.c
-// last updated: 12/12/2026
+// last updated: 16/12/2026
 #include "shell.h"
+#include <sys/stat.h>
 #define AC_MAX_MATCHES 1024
 static int last_tab_pos__ = -1;
 static int tab_match_idx__ = -1;
@@ -65,8 +66,13 @@ static void ac__sort_matches(void)
     {
         struct tin_dirent key = tab_matches__[i];
         int j = i - 1;
-        while (j >= 0 && ac__strcasecmp(tab_matches__[j].name, key.name) > 0)
+        while (j >= 0)
         {
+            int cmp = ac__strcasecmp(tab_matches__[j].name, key.name);
+            if (cmp == 0)
+                cmp = strcmp(tab_matches__[j].name, key.name);
+            if (cmp <= 0)
+                break;
             tab_matches__[j + 1] = tab_matches__[j];
             j--;
         }
@@ -79,7 +85,7 @@ static void ac__add_match(const char *name, bool is_dir, u32 size)
         return;
     for (int i = 0; i < tab_match_cnt__; i++)
     {
-        if (ac__strcasecmp(tab_matches__[i].name, name) == 0 &&
+        if (strcmp(tab_matches__[i].name, name) == 0 &&
             (tab_matches__[i].is_dir != 0) == is_dir)
             return;
     }
@@ -88,6 +94,151 @@ static void ac__add_match(const char *name, bool is_dir, u32 size)
     snprintf(e->name, sizeof(e->name), "%s", name);
     e->is_dir = is_dir ? 1 : 0;
     e->size = size;
+}
+static bool is_ac_dir_path(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+static bool is_ac_append_comp(char *cur, usize cap, const char *comp)
+{
+    usize clen = strlen(cur);
+    usize nlen = strlen(comp);
+    bool is_need_sep = (clen > 0 && cur[clen - 1] != '/' && cur[clen - 1] != ':');
+    if (clen + (is_need_sep ? 1U : 0U) + nlen >= cap)
+        return false;
+    if (is_need_sep)
+        cur[clen++] = '/';
+    memcpy(cur + clen, comp, nlen + 1U);
+    return true;
+}
+int shell__resolve_ci_dir(const char *path, char *out_buf, usize out_cap)
+{
+    if (!path || !path[0] || !out_buf || out_cap < 4U)
+        return -1;
+    char cur[256];
+    cur[0] = '\0';
+    const char *p = path;
+    usize dlen = 0;
+    if (is_ac_drive_prefix(p, &dlen) && dlen < sizeof(cur) - 2U)
+    {
+        for (usize i = 0; i < dlen; i++)
+        {
+            char c = p[i];
+            if (c >= 'a' && c <= 'z')
+                c = (char)(c - 32);
+            cur[i] = c;
+        }
+        cur[dlen] = '\0';
+        p += dlen;
+        if (*p == '\0')
+        {
+            if (dlen + 2U > out_cap)
+                return -1;
+            snprintf(out_buf, out_cap, "%s/", cur);
+            return 0;
+        }
+        if (is_shell_path_sep(*p))
+        {
+            cur[dlen] = '/';
+            cur[dlen + 1U] = '\0';
+            while (is_shell_path_sep(*p))
+                p++;
+        }
+    }
+    else if (is_shell_path_sep(*p))
+    {
+        cur[0] = '/';
+        cur[1] = '\0';
+        while (is_shell_path_sep(*p))
+            p++;
+    }
+    struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * AC_MAX_MATCHES);
+    if (!entries)
+        return -1;
+    while (*p)
+    {
+        char comp[256];
+        usize clen = 0;
+        while (*p && !is_shell_path_sep(*p) && clen < sizeof(comp) - 1U)
+            comp[clen++] = *p++;
+        if (*p && !is_shell_path_sep(*p))
+        {
+            free(entries);
+            return -1;
+        }
+        comp[clen] = '\0';
+        while (is_shell_path_sep(*p))
+            p++;
+        if (clen == 0)
+            continue;
+        if (strcmp(comp, ".") == 0 || strcmp(comp, "..") == 0)
+        {
+            if (!is_ac_append_comp(cur, sizeof(cur), comp))
+            {
+                free(entries);
+                return -1;
+            }
+            continue;
+        }
+        char cand[256];
+        snprintf(cand, sizeof(cand), "%s", cur);
+        if (!is_ac_append_comp(cand, sizeof(cand), comp))
+        {
+            free(entries);
+            return -1;
+        }
+        if (is_ac_dir_path(cand))
+        {
+            snprintf(cur, sizeof(cur), "%s", cand);
+            continue;
+        }
+        const char *scan_dir = cur[0] ? cur : ".";
+        int cnt = triesta_readdir(scan_dir, entries, AC_MAX_MATCHES);
+        if (cnt <= 0)
+        {
+            free(entries);
+            return -1;
+        }
+        int hits = 0;
+        char matched[256];
+        matched[0] = '\0';
+        for (int i = 0; i < cnt; i++)
+        {
+            if (ac__strcasecmp(entries[i].name, comp) != 0)
+                continue;
+            bool is_dir = (entries[i].is_dir != 0);
+            if (!is_dir)
+            {
+                char probe[256];
+                snprintf(probe, sizeof(probe), "%s", cur);
+                if (is_ac_append_comp(probe, sizeof(probe), entries[i].name) && is_ac_dir_path(probe))
+                    is_dir = true;
+            }
+            if (!is_dir)
+                continue;
+            hits++;
+            if (hits == 1)
+                snprintf(matched, sizeof(matched), "%s", entries[i].name);
+            else
+                break;
+        }
+        if (hits > 1)
+        {
+            free(entries);
+            return 1;
+        }
+        if (hits == 0 || !is_ac_append_comp(cur, sizeof(cur), matched))
+        {
+            free(entries);
+            return -1;
+        }
+    }
+    free(entries);
+    if (!cur[0] || strlen(cur) >= out_cap)
+        return -1;
+    snprintf(out_buf, out_cap, "%s", cur);
+    return 0;
 }
 static void ac__apply_match(char *buf, int *out_len, int *out_cursor, int max_len, int idx, bool force_quote, const char *cwd_buf)
 {
@@ -356,6 +507,22 @@ void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_r
     }
     struct tin_dirent *all_entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * AC_MAX_MATCHES);
     int count = all_entries ? triesta_readdir(dir_to_search, all_entries, AC_MAX_MATCHES) : 0;
+    if (all_entries && count <= 0 && strcmp(dir_to_search, ".") != 0)
+    {
+        char canon_dir[256];
+        if (shell__resolve_ci_dir(dir_to_search, canon_dir, sizeof(canon_dir)) == 0)
+        {
+            count = triesta_readdir(canon_dir, all_entries, AC_MAX_MATCHES);
+            if (count > 0)
+            {
+                usize clen = strlen(canon_dir);
+                if (clen > 0 && canon_dir[clen - 1] == '/')
+                    snprintf(tab_path_prefix__, sizeof(tab_path_prefix__), "%s", canon_dir);
+                else
+                    snprintf(tab_path_prefix__, sizeof(tab_path_prefix__), "%s/", canon_dir);
+            }
+        }
+    }
     tab_match_cnt__ = 0;
     if (count > 0)
     {
