@@ -1,5 +1,5 @@
 // tin_mem.c
-// last updated: 25/11/2026
+// last updated: 09/12/2026
 #include "tin/tin_obj.h"
 #include "arch/smp.h"
 #include "arch/tsc.h"
@@ -348,17 +348,7 @@ int tin_mem__on_munmap(struct task_vm *vm, u64 addr, u64 len)
 }
 static int vm__alloc_va_locked(struct task_vm *vm, u64 aligned_len, u64 *out_va)
 {
-    u64 cur_mmap = vm->mmap_end_;
-    if (cur_mmap < TIN_MMAP_MIN_ADDR)
-        cur_mmap = TIN_MMAP_MIN_ADDR;
-    u64 va = (cur_mmap + 4095ULL) & ~4095ULL;
-    if (va > TIN_MMAP_MAX_ADDR - aligned_len)
-        return -err_nomem;
-    vm->mmap_end_ = va + aligned_len;
-    if (cur_task)
-        cur_task->mmap_end_ = vm->mmap_end_;
-    *out_va = va;
-    return 0;
+    return mmap__alloc_va_locked(vm, aligned_len, 0U, VMA_FLAG_TIN, out_va);
 }
 u64 sys_tin__mem_map(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -474,6 +464,7 @@ u64 sys_tin__mem_map(u64 arg1, u64 arg2, u64 arg3)
             {
                 for (u64 j = 0; j < i; j++)
                     vmm__unmap_page((u64 *)vm->cr3_, vaddr + j * 4096ULL);
+                mmap__remove_vma_locked(vm, vaddr, aligned_len);
                 spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
                 mfree_kern(reg);
                 return (u64)-err_nomem;
@@ -491,6 +482,7 @@ u64 sys_tin__mem_map(u64 arg1, u64 arg2, u64 arg3)
             pmm__mfree_page((void *)paddr);
             for (u64 j = 0; j < i; j++)
                 vmm__unmap_page((u64 *)vm->cr3_, vaddr + j * 4096ULL);
+            mmap__remove_vma_locked(vm, vaddr, aligned_len);
             if (shm && writable)
                 shm__adj_write_cnt(shm, -1);
             spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
@@ -516,6 +508,7 @@ u64 sys_tin__mem_map(u64 arg1, u64 arg2, u64 arg3)
     {
         spin_lock_irqsave(&vm->vm_lock__, &vm_flags);
         tin_mem__on_munmap(vm, vaddr, aligned_len);
+        mmap__remove_vma_locked(vm, vaddr, aligned_len);
         spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
         for (u64 i = 0; i < num_pages; i++)
             vmm__unmap_page((u64 *)vm->cr3_, vaddr + i * 4096ULL);
@@ -540,6 +533,8 @@ u64 sys_tin__mem_unmap(u64 arg1, u64 arg2, u64 arg3)
     irq_flags_t vm_flags;
     spin_lock_irqsave(&vm->vm_lock__, &vm_flags);
     int um_res = tin_mem__on_munmap(vm, addr, aligned_len);
+    if (um_res == 0)
+        mmap__remove_vma_locked(vm, addr, aligned_len);
     spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
     if (um_res != 0)
         return (u64)um_res;
@@ -572,9 +567,10 @@ u64 sys_tin__mem_protect(u64 arg1, u64 arg2, u64 arg3)
     struct tin_vm_region *reg = find_covering_region(vm, start, end);
     if (!reg)
     {
-        bool ok = is_user_mem_ok((u64 *)vm->cr3_, start, aligned_len, false);
+        u64 cr3 = vm->cr3_;
         spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
-        return ok ? (u64)-err_perm : (u64)-err_nomem;
+        bool is_ok = is_user_mem_ok((u64 *)cr3, start, aligned_len, false);
+        return is_ok ? (u64)-err_perm : (u64)-err_nomem;
     }
     int rc = check_region_protect(reg, prot);
     if (rc != 0)
@@ -815,6 +811,7 @@ u64 sys_tin__sys_info(u64 arg1, u64 arg2, u64 arg3)
         if (!vmm__map_page((u64 *)vm->cr3_, va, (u64)sysinfo_page__, PAGE_USER | PAGE_SHARED | PAGE_NX))
         {
             pmm__mfree_page(sysinfo_page__);
+            mmap__remove_vma_locked(vm, va, PAGE_SIZE);
             spin_unlock_irqrestore(&vm->vm_lock__, vm_flags);
             mfree_kern(reg);
             return (u64)-err_nomem;
