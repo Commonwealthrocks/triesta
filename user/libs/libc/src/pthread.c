@@ -1,5 +1,5 @@
 // pthread.c
-// last updated: 25/11/2026
+// last updated: 27/11/2026
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -335,6 +335,20 @@ int pthread_rwlock_rdlock(pthread_rwlock_t *rwlock)
             return 0;
     }
 }
+int pthread_rwlock_tryrdlock(pthread_rwlock_t *rwlock)
+{
+    if (!rwlock)
+        return EINVAL;
+    if (__atomic_load_n(&rwlock->writer, __ATOMIC_ACQUIRE) > 0)
+        return EBUSY;
+    int c = __atomic_load_n(&rwlock->readers, __ATOMIC_ACQUIRE);
+    while (c >= 0)
+    {
+        if (__atomic_compare_exchange_n(&rwlock->readers, &c, c + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            return 0;
+    }
+    return EBUSY;
+}
 int pthread_rwlock_wrlock(pthread_rwlock_t *rwlock)
 {
     if (!rwlock)
@@ -350,6 +364,65 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *rwlock)
         }
         futex_wait_raw(&rwlock->readers, expected, 0);
     }
+}
+int pthread_rwlock_trywrlock(pthread_rwlock_t *rwlock)
+{
+    if (!rwlock)
+        return EINVAL;
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&rwlock->readers, &expected, -1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        return 0;
+    return EBUSY;
+}
+int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clock_id)
+{
+    if (!attr)
+        return EINVAL;
+    if (clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC)
+        return EINVAL;
+    return 0;
+}
+int pthread_attr_init(pthread_attr_t *attr)
+{
+    if (!attr)
+        return EINVAL;
+    attr->detachstate = PTHREAD_CREATE_JOINABLE;
+    attr->stacksize = PTHREAD_DEFAULT_STACK;
+    return 0;
+}
+int pthread_attr_destroy(pthread_attr_t *attr)
+{
+    if (!attr)
+        return EINVAL;
+    return 0;
+}
+int pthread_attr_setdetachstate(pthread_attr_t *attr, int detachstate)
+{
+    if (!attr || (detachstate != PTHREAD_CREATE_JOINABLE && detachstate != PTHREAD_CREATE_DETACHED))
+        return EINVAL;
+    attr->detachstate = detachstate;
+    return 0;
+}
+int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *detachstate)
+{
+    if (!attr || !detachstate)
+        return EINVAL;
+    *detachstate = attr->detachstate;
+    return 0;
+}
+int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stacksize)
+{
+    if (!attr || stacksize < PTHREAD_STACK_MIN)
+        return EINVAL;
+    attr->stacksize = stacksize;
+    return 0;
+}
+int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *stacksize)
+{
+    if (!attr || !stacksize)
+        return EINVAL;
+    *stacksize = attr->stacksize;
+    return 0;
 }
 int pthread_rwlock_unlock(pthread_rwlock_t *rwlock)
 {
@@ -545,6 +618,97 @@ int pthread_detach(pthread_t thread)
     tcb->reap_next_ = reap_head__;
     reap_head__ = tcb;
     pthread_mutex_unlock(&reap_lock__);
+    return 0;
+}
+int pthread_cancel(pthread_t thread)
+{
+    (void)thread;
+    return ENOSYS;
+}
+#define MAX_ATFORK_HANDLERS 16
+struct pthread_atfork_entry
+{
+    void (*prepare_)(void);
+    void (*parent_)(void);
+    void (*child_)(void);
+};
+static struct pthread_atfork_entry atfork_list__[MAX_ATFORK_HANDLERS];
+static int atfork_cnt__ = 0;
+static pthread_mutex_t atfork_lock__ = PTHREAD_MUTEX_INITIALIZER;
+int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(void))
+{
+    pthread_mutex_lock(&atfork_lock__);
+    if (atfork_cnt__ >= MAX_ATFORK_HANDLERS)
+    {
+        pthread_mutex_unlock(&atfork_lock__);
+        return ENOMEM;
+    }
+    atfork_list__[atfork_cnt__].prepare_ = prepare;
+    atfork_list__[atfork_cnt__].parent_ = parent;
+    atfork_list__[atfork_cnt__].child_ = child;
+    atfork_cnt__++;
+    pthread_mutex_unlock(&atfork_lock__);
+    return 0;
+}
+void __pthread_atfork_prepare(void)
+{
+    pthread_mutex_lock(&atfork_lock__);
+    for (int i = atfork_cnt__ - 1; i >= 0; i--)
+    {
+        if (atfork_list__[i].prepare_)
+            atfork_list__[i].prepare_();
+    }
+}
+void __pthread_atfork_parent(void)
+{
+    for (int i = 0; i < atfork_cnt__; i++)
+    {
+        if (atfork_list__[i].parent_)
+            atfork_list__[i].parent_();
+    }
+    pthread_mutex_unlock(&atfork_lock__);
+}
+void __pthread_atfork_child(void)
+{
+    for (int i = 0; i < atfork_cnt__; i++)
+    {
+        if (atfork_list__[i].child_)
+            atfork_list__[i].child_();
+    }
+    atfork_lock__ = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+}
+int sched_get_priority_min(int policy)
+{
+    if (policy == SCHED_OTHER)
+        return 0;
+    if (policy == SCHED_FIFO || policy == SCHED_RR)
+        return 1;
+    errno = EINVAL;
+    return -1;
+}
+int sched_get_priority_max(int policy)
+{
+    if (policy == SCHED_OTHER)
+        return 0;
+    if (policy == SCHED_FIFO || policy == SCHED_RR)
+        return 99;
+    errno = EINVAL;
+    return -1;
+}
+int pthread_getschedparam(pthread_t thread, int *policy, struct sched_param *param)
+{
+    if (!thread || !policy || !param)
+        return EINVAL;
+    *policy = SCHED_OTHER;
+    param->sched_priority = 0;
+    return 0;
+}
+int pthread_setschedparam(pthread_t thread, int policy, const struct sched_param *param)
+{
+    if (!thread || !param)
+        return EINVAL;
+    if (policy != SCHED_OTHER && policy != SCHED_FIFO && policy != SCHED_RR)
+        return EINVAL;
     return 0;
 }
 void pthread_exit(void *retval)
