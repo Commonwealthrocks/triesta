@@ -1,5 +1,5 @@
 // sys_misc.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -31,9 +31,10 @@ u64 sys_print_handler(u64 arg1, u64 arg2, u64 arg3)
     term__print(kbuf);
     return 0;
 }
-u64 sys_getrandom_handler(u64 buf_ptr, u64 len, u64 arg3)
+u64 sys_getrandom_handler(u64 buf_ptr, u64 len, u64 flags)
 {
-    (void)arg3;
+    if (flags & ~0x7ULL)
+        return (u64)-err_inval;
     if (len > 16ULL * 1024ULL * 1024ULL)
         return (u64)-err_inval;
     u8 *user_buf = (u8 *)buf_ptr;
@@ -41,7 +42,7 @@ u64 sys_getrandom_handler(u64 buf_ptr, u64 len, u64 arg3)
         return (u64)-err_fault;
     if (len == 0)
         return 0;
-    u8 kbuf[256];
+    u8 kbuf[1024];
     u64 total = 0;
     while (total < len)
     {
