@@ -39,7 +39,7 @@ int telnet__server_run(int port)
         int client_sock = accept(listen_sock, (struct sockaddr *)&client_addr, &client_len);
         if (client_sock < 0)
         {
-            sleep(100);
+            usleep(100000);
             continue;
         }
         fcntl(client_sock, F_SETFD, FD_CLOEXEC);
@@ -47,7 +47,7 @@ int telnet__server_run(int port)
         if (worker_pid < 0)
         {
             close(client_sock);
-            sleep(50);
+            usleep(50000);
             continue;
         }
         if (worker_pid > 0)
