@@ -1,5 +1,5 @@
 // kill.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -11,13 +11,33 @@
 static void print_help(void)
 {
     static const char *const usage[] = {
-        "kill [-s sig | -sig] <pid | -pgid> ..."};
+        "kill [-s sig | -sig] <pid | -pgid> ...",
+        "kill -l [sig]"};
     static const struct cmd_opt_doc opts[] = {
         {"-<sig>, -s <sig>", "signal number or name (e.g. -9, -TERM, -INT, -STOP, -CONT)"},
+        {"-l [sig]", "list signal names or translate a signal number/name"},
         {"-f, -9", "force kill with SIGKILL (9)"},
         {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"kill", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
+}
+struct sig_entry
+{
+    const char *name_;
+    int num_;
+};
+static const struct sig_entry sig_table__[] = {
+    {"HUP", 1}, {"INT", 2}, {"QUIT", 3}, {"ILL", 4}, {"TRAP", 5}, {"ABRT", 6}, {"BUS", 7}, {"FPE", 8}, {"KILL", 9}, {"USR1", 10}, {"SEGV", 11}, {"USR2", 12}, {"PIPE", 13}, {"ALRM", 14}, {"TERM", 15}, {"CHLD", 17}, {"CONT", 18}, {"STOP", 19}, {"TSTP", 20}, {"TTIN", 21}, {"TTOU", 22}, {"URG", 23}, {"XCPU", 24}, {"XFSZ", 25}, {"VTALRM", 26}, {"PROF", 27}, {"WINCH", 28}, {"IO", 29}, {"SYS", 31}};
+static const char *sig_num_to_name(int num)
+{
+    if (num > 128 && num < 160)
+        num -= 128;
+    for (usize i = 0; i < sizeof(sig_table__) / sizeof(sig_table__[0]); i++)
+    {
+        if (sig_table__[i].num_ == num)
+            return sig_table__[i].name_;
+    }
+    return NULL;
 }
 static int parse_sig_spec(const char *s)
 {
@@ -28,16 +48,10 @@ static int parse_sig_spec(const char *s)
         (p[1] == 'I' || p[1] == 'i') &&
         (p[2] == 'G' || p[2] == 'g'))
         p += 3;
-    static const struct
+    for (usize i = 0; i < sizeof(sig_table__) / sizeof(sig_table__[0]); i++)
     {
-        const char *name_;
-        int num_;
-    } sigs[] = {
-        {"HUP", 1}, {"INT", 2}, {"QUIT", 3}, {"ILL", 4}, {"TRAP", 5}, {"ABRT", 6}, {"BUS", 7}, {"FPE", 8}, {"KILL", 9}, {"USR1", 10}, {"SEGV", 11}, {"USR2", 12}, {"PIPE", 13}, {"ALRM", 14}, {"TERM", 15}, {"CHLD", 17}, {"CONT", 18}, {"STOP", 19}, {"TSTP", 20}, {"TTIN", 21}, {"TTOU", 22}, {"WINCH", 28}};
-    for (usize i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++)
-    {
-        if (cmd__ascii_eq_ci(p, sigs[i].name_))
-            return sigs[i].num_;
+        if (cmd__ascii_eq_ci(p, sig_table__[i].name_))
+            return sig_table__[i].num_;
     }
     if (s[0] >= '0' && s[0] <= '9')
     {
@@ -47,6 +61,47 @@ static int parse_sig_spec(const char *s)
             return (int)n;
     }
     return -1;
+}
+static int list_signals(int argc, char **argv, int start_idx)
+{
+    if (start_idx >= argc)
+    {
+        for (usize i = 0; i < sizeof(sig_table__) / sizeof(sig_table__[0]); i++)
+            printf("%2d) SIG%-6s%s", sig_table__[i].num_, sig_table__[i].name_, ((i + 1) % 5 == 0) ? "\n" : " ");
+        if ((sizeof(sig_table__) / sizeof(sig_table__[0])) % 5 != 0)
+            putchar('\n');
+        return 0;
+    }
+    int rc = 0;
+    for (int i = start_idx; i < argc; i++)
+    {
+        const char *a = argv[i];
+        if (a[0] >= '0' && a[0] <= '9')
+        {
+            char *end = NULL;
+            long n = strtol(a, &end, 10);
+            const char *nm = (end && *end == '\0') ? sig_num_to_name((int)n) : NULL;
+            if (nm)
+                printf("%s\n", nm);
+            else
+            {
+                cmd__err("kill", "invalid signal specification '%s'", a);
+                rc = 1;
+            }
+        }
+        else
+        {
+            int num = parse_sig_spec(a);
+            if (num > 0)
+                printf("%d\n", num);
+            else
+            {
+                cmd__err("kill", "invalid signal specification '%s'", a);
+                rc = 1;
+            }
+        }
+    }
+    return rc;
 }
 static bool is_pid_token(const char *s, int *out_pid)
 {
@@ -67,6 +122,8 @@ int main(int argc, char **argv)
         cmd__usage_err("kill", "missing PID operand");
         return 1;
     }
+    if (strcmp(argv[1], "-l") == 0 || strcmp(argv[1], "-L") == 0)
+        return list_signals(argc, argv, 2);
     int sig = SIGTERM;
     bool has_sig = false;
     bool is_end_opts = false;
