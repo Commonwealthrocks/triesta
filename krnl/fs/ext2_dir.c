@@ -1,14 +1,30 @@
 // ext2_dir.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "custody.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
+static bool is_ext2_in_group(u16 gid, const struct task *task)
+{
+    if ((u16)task->egid_ == gid)
+        return true;
+    int ng = task->ngroups_;
+    if (ng > 16)
+        ng = 16;
+    for (int i = 0; i < ng; i++)
+    {
+        if (task->groups_[i] == (u32)gid)
+            return true;
+    }
+    return false;
+}
 int ext2__check_perm(const struct ext2_inode *inode, int flags, struct task *task)
 {
     if (!task || !task->is_ring3_ || task->euid_ == 0)
         return 0;
+    if ((flags & 3) == 3)
+        return -err_inval;
     u16 mode = inode->i_mode_;
     u16 req = 0;
     if ((flags & 3) == O_RDONLY || (flags & 3) == O_RDWR)
@@ -17,7 +33,7 @@ int ext2__check_perm(const struct ext2_inode *inode, int flags, struct task *tas
         req |= 02;
     if ((u16)task->euid_ == inode->i_uid_)
         return (((mode >> 6) & req) == req) ? 0 : -err_acces;
-    if ((u16)task->gid_ == inode->i_gid_)
+    if (is_ext2_in_group(inode->i_gid_, task))
         return (((mode >> 3) & req) == req) ? 0 : -err_acces;
     return ((mode & req) == req) ? 0 : -err_acces;
 }
@@ -44,10 +60,10 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
             return -err_io;
         }
         u32 in_block_off = 0;
-        while (in_block_off < fs->blk_sz_ && (off + in_block_off) < dir_sz)
+        while (in_block_off + 8 <= fs->blk_sz_ && (off + in_block_off) < dir_sz)
         {
             struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block_off);
-            if (entry->rec_len_ == 0)
+            if (entry->rec_len_ < 8 || in_block_off + entry->rec_len_ > fs->blk_sz_)
                 break;
             if (entry->inode_ != 0 && entry->name_len_ == target_len)
             {
@@ -89,15 +105,21 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
 }
 int ext2__resolve_path(struct ext2_fs_info *fs, const char *path, u32 *out_ino, struct ext2_inode *out_inode)
 {
-    if (path && custody__grp(path, out_ino, out_inode) == 0)
+    if (path)
     {
-        if (out_ino && out_inode)
+        int cres = custody__grp(fs, path, out_ino, out_inode);
+        if (cres == 0)
         {
-            struct ext2_incore_inode *ic = ext2__find_incore__(fs, *out_ino);
-            if (ic)
-                *out_inode = ic->inode_;
+            if (out_ino && out_inode)
+            {
+                struct ext2_incore_inode *ic = ext2__find_incore__(fs, *out_ino);
+                if (ic)
+                    *out_inode = ic->inode_;
+            }
+            return 0;
         }
-        return 0;
+        if (cres > 0)
+            return -err_noent;
     }
     u32 curr_ino = EXT2_ROOT_INO;
     struct ext2_inode curr_inode;
@@ -131,7 +153,10 @@ int ext2__resolve_path(struct ext2_fs_info *fs, const char *path, u32 *out_ino, 
         u32 next_ino = 0;
         u8 type = 0;
         if (ext2__grp_dir(fs, &curr_inode, token, &next_ino, &type) != 0)
+        {
+            custody__insert_neg(fs, path);
             return -err_noent;
+        }
         if (ext2__read_inode(fs, next_ino, &curr_inode) != 0)
             return -err_io;
         curr_ino = next_ino;
@@ -144,7 +169,7 @@ int ext2__resolve_path(struct ext2_fs_info *fs, const char *path, u32 *out_ino, 
     if (out_inode)
         *out_inode = curr_inode;
     if (path)
-        custody__insert(path, curr_ino, &curr_inode);
+        custody__insert(fs, path, curr_ino, &curr_inode);
     return 0;
 }
 int ext2__dir_add_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode *dir_inode, const char *name, u32 target_ino, u8 file_type)
@@ -166,10 +191,10 @@ int ext2__dir_add_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode 
         if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
             continue;
         u32 in_block = 0;
-        while (in_block < fs->blk_sz_)
+        while (in_block + 8 <= fs->blk_sz_)
         {
             struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
-            if (entry->rec_len_ == 0)
+            if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
                 break;
             u16 actual_len = (entry->inode_ == 0) ? 0 : (u16)((8 + entry->name_len_ + 3) & ~3U);
             if (entry->inode_ == 0 && entry->rec_len_ >= needed_len)
@@ -239,33 +264,61 @@ int ext2__dir_rm_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode *
         return -err_nomem;
     u32 dir_sz = dir_inode->i_size_;
     u32 num_blocks = (dir_sz + fs->blk_sz_ - 1) / fs->blk_sz_;
-    for (u32 b = 0; b < num_blocks; b++)
+    for (int pass = 0; pass < 2; pass++)
     {
-        u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
-        if (phys_blk == 0)
-            continue;
-        if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
-            continue;
-        u32 in_block = 0;
-        struct ext2_dir_entry_2 *prev = 0;
-        while (in_block < fs->blk_sz_)
+        for (u32 b = 0; b < num_blocks; b++)
         {
-            struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
-            if (entry->rec_len_ == 0)
-                break;
-            if (entry->inode_ != 0 && entry->name_len_ == target_len &&
-                strncmp(entry->name_, name, target_len) == 0)
+            u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
+            if (phys_blk == 0)
+                continue;
+            if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
+                continue;
+            u32 in_block = 0;
+            struct ext2_dir_entry_2 *prev = 0;
+            while (in_block + 8 <= fs->blk_sz_)
             {
-                if (prev)
-                    prev->rec_len_ += entry->rec_len_;
-                else
-                    entry->inode_ = 0;
-                ext2__write_blk(fs, phys_blk, block_buf);
-                mfree_kern(block_buf);
-                return 0;
+                struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
+                if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
+                    break;
+                bool is_match = false;
+                if (entry->inode_ != 0 && entry->name_len_ == target_len)
+                {
+                    if (pass == 0)
+                    {
+                        is_match = (strncmp(entry->name_, name, target_len) == 0);
+                    }
+                    else
+                    {
+                        is_match = true;
+                        for (usize k = 0; k < target_len; k++)
+                        {
+                            char c1 = entry->name_[k];
+                            char c2 = name[k];
+                            if (c1 >= 'A' && c1 <= 'Z')
+                                c1 += 32;
+                            if (c2 >= 'A' && c2 <= 'Z')
+                                c2 += 32;
+                            if (c1 != c2)
+                            {
+                                is_match = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (is_match)
+                {
+                    if (prev)
+                        prev->rec_len_ += entry->rec_len_;
+                    else
+                        entry->inode_ = 0;
+                    ext2__write_blk(fs, phys_blk, block_buf);
+                    mfree_kern(block_buf);
+                    return 0;
+                }
+                prev = entry;
+                in_block += entry->rec_len_;
             }
-            prev = entry;
-            in_block += entry->rec_len_;
         }
     }
     mfree_kern(block_buf);
@@ -320,10 +373,10 @@ bool is_ext2_dir_empty(struct ext2_fs_info *fs, struct ext2_inode *dir_inode)
         if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
             continue;
         u32 in_block = 0;
-        while (in_block < fs->blk_sz_)
+        while (in_block + 8 <= fs->blk_sz_)
         {
             struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
-            if (entry->rec_len_ == 0)
+            if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
                 break;
             if (entry->inode_ != 0)
             {
