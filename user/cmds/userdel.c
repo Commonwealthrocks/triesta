@@ -1,5 +1,5 @@
 // userdel.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <ini.h>
 #include <stdio.h>
@@ -39,40 +39,23 @@ static int rm_recursive(const char *path)
     }
     if (st.is_dir)
     {
-        struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
-        if (!entries)
+        int count = 0;
+        int rd_err = 0;
+        struct tin_dirent *entries = cmd__alloc_readdir("userdel", path, 1024, &count, &rd_err);
+        if (!entries || rd_err)
         {
-            cmd__err_errno_line("userdel", ENOMEM, "cannot read directory '%s'", path);
+            free(entries);
             return -1;
         }
         int err = 0;
-        for (;;)
+        for (int i = 0; i < count; i++)
         {
-            int count = triesta_readdir(path, entries, 1024);
-            if (count < 0)
-            {
-                cmd__err_errno_line("userdel", errno, "cannot read directory '%s'", path);
+            if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
+                continue;
+            char subpath[PATH_MAX];
+            cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
+            if (rm_recursive(subpath) != 0)
                 err = -1;
-                break;
-            }
-            if (count == 0)
-                break;
-            int attempted = 0;
-            int had_err = 0;
-            for (int i = 0; i < count; i++)
-            {
-                if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
-                    continue;
-                attempted++;
-                char subpath[512];
-                cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
-                if (rm_recursive(subpath) != 0)
-                    had_err = 1;
-            }
-            if (had_err)
-                err = -1;
-            if (count < 1024 || attempted == 0 || had_err)
-                break;
         }
         free(entries);
         if (err != 0)
