@@ -1,0 +1,229 @@
+// tin_abi.h
+// last updated: 20/11/2026
+#pragma once
+#include "types.h"
+#include "tin/tin_handle.h"
+#define TIN_ABI_NAME_MAX 64
+#define TIN_ABI_PATH_MAX 256
+#define TIN_ABI_MAX_MSG 65536U
+#define TIN_ABI_MAX_MSG_HND 16U
+#define TIN_ABI_MAX_QUEUE 64U
+#define TIN_ABI_MAX_WAIT 64U
+#define TIN_ABI_MAX_SLOTS 32U
+#define TIN_ABI_MAX_BLOB (256U * 1024U)
+#define TIN_ABI_MAX_ARGC 4096U
+#define TIN_ABI_FLAG_NONBLOCK (1U << 0)
+#define TIN_ABI_OPEN_READ (1U << 0)
+#define TIN_ABI_OPEN_WRITE (1U << 1)
+#define TIN_ABI_OPEN_CREAT (1U << 2)
+#define TIN_ABI_OPEN_EXCL (1U << 3)
+#define TIN_ABI_OPEN_TRUNC (1U << 4)
+#define TIN_ABI_OPEN_APPEND (1U << 5)
+#define TIN_ABI_OPEN_NOFOLLOW (1U << 6)
+#define TIN_ABI_OPEN_STAT_ONLY (1U << 7)
+#define TIN_ABI_OPEN_DIR (1U << 8)
+#define TIN_ABI_OPEN_ALL ((1U << 9) - 1U)
+#define TIN_ABI_EVENT_AUTO (1U << 0)
+#define TIN_ABI_WAIT_FOREVER (~0ULL)
+#define TIN_ABI_CON_CANON (1U << 0)
+#define TIN_ABI_CON_ECHO (1U << 1)
+#define TIN_ABI_CON_SIG (1U << 2)
+#define TIN_ABI_CON_OPOST (1U << 3)
+#define TIN_ABI_CON_ALL ((1U << 4) - 1U)
+struct tin_io_req
+{
+    usize size_;
+    tin_handle h_;
+    u64 off_;
+    void *buf_;
+    usize len_;
+    usize *out_n_;
+};
+struct tin_fs_open_req
+{
+    usize size_;
+    tin_handle dir_;
+    const char *path_;
+    usize path_len_;
+    u32 flags_;
+    tin_rights rights_;
+    u32 mode_;
+    tin_handle *out_h_;
+};
+struct tin_fs_stat_data
+{
+    usize size_;
+    u64 st_size_;
+    u32 mode_;
+    u32 uid_;
+    u32 gid_;
+    u32 mtime_;
+    u32 dev_;
+    u32 ino_;
+    u32 is_dir_;
+    u32 is_symlink_;
+};
+struct tin_fs_statvfs_data
+{
+    usize size_;
+    u64 bsize_;
+    u64 blocks_;
+    u64 bfree_;
+    u64 inodes_;
+    u64 ifree_;
+};
+struct tin_fs_dirent_data
+{
+    char name_[TIN_ABI_NAME_MAX];
+    u32 size_;
+    u32 is_dir_;
+};
+struct tin_fs_readdir_req
+{
+    usize size_;
+    tin_handle dir_;
+    struct tin_fs_dirent_data *entries_;
+    usize cap_;
+    u64 *cookie_;
+    usize *out_n_;
+};
+struct tin_fs_path_req
+{
+    usize size_;
+    tin_handle dir_;
+    const char *path_;
+    usize path_len_;
+    u32 mode_;
+    u32 flags_;
+};
+struct tin_fs_two_path_req
+{
+    usize size_;
+    tin_handle old_dir_;
+    const char *old_path_;
+    usize old_len_;
+    tin_handle new_dir_;
+    const char *new_path_;
+    usize new_len_;
+    u32 flags_;
+};
+struct tin_fs_readlink_req
+{
+    usize size_;
+    tin_handle dir_;
+    const char *path_;
+    usize path_len_;
+    char *out_buf_;
+    usize cap_;
+    usize *out_len_;
+};
+struct tin_fs_meta_req
+{
+    usize size_;
+    tin_handle dir_;
+    const char *path_;
+    usize path_len_;
+    u32 mode_;
+    u32 uid_;
+    u32 gid_;
+    u32 flags_;
+};
+struct tin_mount_req
+{
+    usize size_;
+    const char *dev_;
+    usize dev_len_;
+    const char *target_;
+    usize target_len_;
+    const char *fstype_;
+    usize fstype_len_;
+    u32 flags_;
+};
+struct tin_con_mode_data
+{
+    usize size_;
+    u32 flags_;
+};
+struct tin_con_size_data
+{
+    usize size_;
+    u16 rows_;
+    u16 cols_;
+};
+struct tin_wait_req
+{
+    usize size_;
+    const tin_handle *hs_;
+    usize count_;
+    u64 timeout_ns_;
+    usize *out_idx_;
+};
+struct tin_timer_set_req
+{
+    usize size_;
+    tin_handle h_;
+    u64 delay_ns_;
+    u32 is_periodic_;
+};
+struct tin_chan_msg_req
+{
+    usize size_;
+    tin_handle h_;
+    void *msg_;
+    usize msg_cap_;
+    usize *out_msg_len_;
+    tin_handle *hs_;
+    usize nh_cap_;
+    usize *out_nh_;
+    u32 flags_;
+};
+struct tin_spawn_inherit_data
+{
+    tin_handle src_;
+    u32 dst_slot_;
+    tin_rights rights_;
+};
+struct tin_spawn_opts_data
+{
+    usize size_;
+    u32 flags_;
+    u32 profile_;
+    u32 argc_;
+    u32 env_count_;
+    const char *argv_blob_;
+    usize argv_blob_len_;
+    const char *env_blob_;
+    usize env_blob_len_;
+    const struct tin_spawn_inherit_data *inherit_;
+    u32 inherit_count_;
+};
+struct tin_startinfo_data
+{
+    usize size_;
+    u32 argc_;
+    u32 env_count_;
+    const char *argv_blob_;
+    usize argv_blob_len_;
+    const char *env_blob_;
+    usize env_blob_len_;
+    tin_handle slots_[TIN_ABI_MAX_SLOTS];
+};
+struct tin_proc_info_data
+{
+    i32 pid_;
+    i32 ppid_;
+    u32 uid_;
+    u32 state_;
+    char name_[TIN_ABI_NAME_MAX];
+};
+struct tin_thread_req
+{
+    usize size_;
+    void (*fn_)(void *);
+    void *arg_;
+    u64 stack_top_;
+    u64 tls_base_;
+    tin_handle *out_h_;
+};
+
+// end
