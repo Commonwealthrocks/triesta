@@ -1,5 +1,6 @@
 // kernel.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
+#include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "fs/fat32.h"
 #include "mm/pmm.h"
@@ -66,16 +67,25 @@ __attribute__((section(".text.entry"))) void kernel_main(void)
     if (vfs__mount("/", 1, &ext2_fs_ops__) == 0)
     {
         fs_ok = 0;
-        serial__puts("kernel: mounted ext2 on /\n");
-    }
-    else if (vfs__mount("/", 1, &fat32_fs_ops__) == 0)
-    {
-        fs_ok = 0;
-        serial__puts("kernel: mounted fat32 on /\n");
+        serial__puts("kernel: mounted ext2 on / (drive 1)\n");
     }
     else
     {
-        serial__puts("kernel: failed to mount /\n");
+        for (int d = 4; d < BLKDEV_MAX && fs_ok != 0; d++)
+        {
+            if (blk__fetch_dev(d) && vfs__mount("/", d, &ext2_fs_ops__) == 0)
+            {
+                fs_ok = 0;
+                serial__puts("kernel: mounted ext2 on / (blkdev)\n");
+            }
+        }
+        if (fs_ok != 0 && vfs__mount("/", 1, &fat32_fs_ops__) == 0)
+        {
+            fs_ok = 0;
+            serial__puts("kernel: mounted fat32 on /\n");
+        }
+        if (fs_ok != 0)
+            serial__puts("kernel: failed to mount /\n");
     }
     vfs__mount("/System/Process", 0, &proc_fs_ops__);
     vfs__mount("/proc", 0, &proc_fs_ops__);
