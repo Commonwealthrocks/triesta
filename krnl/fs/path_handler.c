@@ -1,5 +1,5 @@
 // path_handler.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
@@ -322,7 +322,7 @@ static void path__apply_posix_aliases(char *path, int out_sz)
             {"/usr/include", 12, "/System/POSIX/Include", 21},
             {"/usr/lib", 8, "/System/POSIX/Lib", 17},
             {"/usr/bin", 8, "/System/Commands", 16},
-            {"/dev/shm", 8, "/System/IPC", 11},
+            {"/dev/shm", 8, "/tmp/.shm", 9},
             {"/usr", 4, "/System/POSIX", 13},
             {"/bin", 4, "/System/Commands", 16},
             {"/lib", 4, "/System/Libraries", 17},
