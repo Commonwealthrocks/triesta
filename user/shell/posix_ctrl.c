@@ -273,6 +273,18 @@ static int ctrl__scan_kw(const char *s, int pos, const char *const *targets, int
             i++;
             continue;
         }
+        if (c == '(' && !is_at_cmd)
+        {
+            int la = i + 1;
+            while (s[la] == ' ' || s[la] == '\t')
+                la++;
+            if (s[la] == ')')
+            {
+                i = la + 1;
+                is_at_cmd = true;
+                continue;
+            }
+        }
         if (c == ')' && top_blk == 5)
         {
             if (is_paren_scan && blk_top == 1 && brace == 0)
@@ -909,14 +921,19 @@ int shell__exec_posix_block(const char *src)
         return 0;
     char *pre = ctrl__preprocess(src);
     if (!pre)
+    {
+        fprintf(stderr, "sh: out of memory preparing script\n");
         return 1;
-    char (*hd_paths)[64] = NULL;
+    }
+    int saved_func_cnt = shell__func_count();
+    int *hd_ids = NULL;
     int hd_cnt = 0;
-    char *clean = ctrl__rewrite_heredocs(pre, &hd_paths, &hd_cnt);
+    char *clean = ctrl__rewrite_heredocs(pre, &hd_ids, &hd_cnt);
     free(pre);
     if (!clean)
     {
-        shell__heredoc_cleanup(hd_paths, hd_cnt);
+        fprintf(stderr, "sh: failed preparing heredocs\n");
+        shell__heredoc_cleanup(hd_ids, hd_cnt, false);
         return 1;
     }
     int rc = 0;
@@ -1024,6 +1041,18 @@ int shell__exec_posix_block(const char *src)
                 is_at_cmd = true;
                 i++;
                 continue;
+            }
+            if (c == '(' && !is_at_cmd)
+            {
+                int la = i + 1;
+                while (clean[la] == ' ' || clean[la] == '\t')
+                    la++;
+                if (clean[la] == ')')
+                {
+                    i = la + 1;
+                    is_at_cmd = true;
+                    continue;
+                }
             }
             if (c == ')' && top_blk == 5)
             {
@@ -1215,7 +1244,7 @@ int shell__exec_posix_block(const char *src)
             break;
     }
     free(clean);
-    shell__heredoc_cleanup(hd_paths, hd_cnt);
+    shell__heredoc_cleanup(hd_ids, hd_cnt, shell__func_count() > saved_func_cnt);
     return has_shell_exit__ ? shell_exit_code__ : rc;
 }
 
