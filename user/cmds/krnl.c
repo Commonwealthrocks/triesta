@@ -40,6 +40,55 @@ static const char *resolve_cmd_alias(const char *cmd_name)
     }
     return cmd_name;
 }
+static void scrub_env_allowlist(void)
+{
+    if (!environ)
+        return;
+    char *kept[8] = {0};
+    int nkept = 0;
+    static const char *const allow[] = {"TERM=", "PWD=", "LANG=", "TZ="};
+    for (int i = 0; environ[i] && nkept < 7; i++)
+    {
+        for (usize j = 0; j < sizeof(allow) / sizeof(allow[0]); j++)
+        {
+            usize alen = strlen(allow[j]);
+            if (strncmp(environ[i], allow[j], alen) == 0)
+            {
+                kept[nkept++] = strdup(environ[i]);
+                break;
+            }
+        }
+    }
+    for (int i = 0; environ[i];)
+    {
+        char *eq = strchr(environ[i], '=');
+        if (!eq)
+        {
+            i++;
+            continue;
+        }
+        usize klen = (usize)(eq - environ[i]);
+        char key[128];
+        if (klen >= sizeof(key))
+            klen = sizeof(key) - 1;
+        memcpy(key, environ[i], klen);
+        key[klen] = '\0';
+        unsetenv(key);
+    }
+    for (int i = 0; i < nkept; i++)
+    {
+        if (kept[i])
+        {
+            char *eq = strchr(kept[i], '=');
+            if (eq)
+            {
+                *eq = '\0';
+                setenv(kept[i], eq + 1, 1);
+            }
+            free(kept[i]);
+        }
+    }
+}
 int main(int argc, char **argv)
 {
     int ruid = getuid();
@@ -89,15 +138,20 @@ int main(int argc, char **argv)
         char stored_hash[160] = {0};
         if (ini_get_string(USERS_CONF, cur_user, "password", stored_hash, sizeof(stored_hash), "") != 0 || stored_hash[0] == '\0')
         {
+            explicit_bzero(stored_hash, sizeof(stored_hash));
             cmd__err("krnl", "no password record found for %s", cur_user);
             return 1;
         }
         printf("krnl: password for %s: ", cur_user);
         char entered[128] = {0};
         if (cmd__read_password(entered, sizeof(entered)) != 0)
+        {
+            explicit_bzero(stored_hash, sizeof(stored_hash));
             return 130;
+        }
         int auth_res = argon2id_verify_encoded(entered, stored_hash);
         explicit_bzero(entered, sizeof(entered));
+        explicit_bzero(stored_hash, sizeof(stored_hash));
         if (auth_res != 0)
         {
             cmd__err("krnl", "1 incorrect password attempt");
@@ -109,25 +163,16 @@ int main(int argc, char **argv)
         cmd__err("krnl", "failed to elevate UID to 0");
         return 1;
     }
+    scrub_env_allowlist();
     setenv("PATH", "/System/Commands", 1);
     setenv("USER", "root", 1);
     setenv("HOME", "/Users/root", 1);
-    bool has_shell_ops = false;
-    for (int i = 1; i < argc; i++)
-    {
-        if (strchr(argv[i], '>') || strchr(argv[i], '<') || strchr(argv[i], '|') || strchr(argv[i], ';') || strstr(argv[i], "&&") || strstr(argv[i], "||"))
-        {
-            has_shell_ops = true;
-            break;
-        }
-    }
-    if (has_shell_ops || strcmp(argv[1], "-c") == 0 || strcmp(argv[1], "/c") == 0)
+    if (strcmp(argv[1], "-c") == 0 || strcmp(argv[1], "/c") == 0)
     {
         char shell_line[512] = {0};
-        int s_idx = (strcmp(argv[1], "-c") == 0 || strcmp(argv[1], "/c") == 0) ? 2 : 1;
-        for (int i = s_idx; i < argc; i++)
+        for (int i = 2; i < argc; i++)
         {
-            if (i > s_idx)
+            if (i > 2)
                 strncat(shell_line, " ", sizeof(shell_line) - strlen(shell_line) - 1);
             strncat(shell_line, argv[i], sizeof(shell_line) - strlen(shell_line) - 1);
         }
@@ -153,6 +198,7 @@ int main(int argc, char **argv)
     if (strchr(cmd_name, '/') || strchr(cmd_name, '\\') || (cmd_name[0] && cmd_name[1] == ':'))
     {
         strncpy(cmd_path, cmd_name, sizeof(cmd_path) - 1);
+        cmd_path[sizeof(cmd_path) - 1] = '\0';
     }
     else
     {
