@@ -1,34 +1,26 @@
 // dirent.c
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#define DIR_MAX_ENTRIES 256
+extern bool __fd_fetch_path(int fd, char *out_buf, size_t out_sz);
+#define DIR_MAX_ENTRIES 1024
 struct __dirstream
 {
     struct tin_dirent raw_[DIR_MAX_ENTRIES];
     struct dirent cur_;
     int count_;
     int pos_;
+    int fd_;
+    bool own_fd_;
 };
-DIR *opendir(const char *name)
+static DIR *open_dir_stream(const char *name, int fd, bool own_fd)
 {
-    if (!name || name[0] == '\0')
-    {
-        errno = ENOENT;
-        return NULL;
-    }
-    struct stat st;
-    if (stat(name, &st) != 0)
-        return NULL;
-    if (!st.is_dir)
-    {
-        errno = ENOTDIR;
-        return NULL;
-    }
     struct __dirstream *d = malloc(sizeof(struct __dirstream));
     if (!d)
     {
@@ -45,7 +37,62 @@ DIR *opendir(const char *name)
     }
     d->count_ = n;
     d->pos_ = 0;
+    d->fd_ = fd;
+    d->own_fd_ = own_fd;
     return d;
+}
+DIR *opendir(const char *name)
+{
+    if (!name || name[0] == '\0')
+    {
+        errno = ENOENT;
+        return NULL;
+    }
+    struct stat st;
+    if (stat(name, &st) != 0)
+        return NULL;
+    if (!st.is_dir)
+    {
+        errno = ENOTDIR;
+        return NULL;
+    }
+    int fd = open(name, O_RDONLY | O_CLOEXEC);
+    DIR *d = open_dir_stream(name, fd, fd >= 0);
+    if (!d && fd >= 0)
+        close(fd);
+    return d;
+}
+DIR *fdopendir(int fd)
+{
+    struct stat st;
+    if (fstat(fd, &st) != 0)
+        return NULL;
+    if (!st.is_dir)
+    {
+        errno = ENOTDIR;
+        return NULL;
+    }
+    char path[512];
+    if (!__fd_fetch_path(fd, path, sizeof(path)))
+    {
+        errno = ENOSYS;
+        return NULL;
+    }
+    return open_dir_stream(path, fd, true);
+}
+int dirfd(DIR *dirp)
+{
+    if (!dirp)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    if (dirp->fd_ < 0)
+    {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return dirp->fd_;
 }
 struct dirent *readdir(DIR *dirp)
 {
@@ -75,6 +122,8 @@ int closedir(DIR *dirp)
         errno = EBADF;
         return -1;
     }
+    if (dirp->own_fd_ && dirp->fd_ >= 0)
+        close(dirp->fd_);
     free(dirp);
     return 0;
 }
@@ -82,6 +131,64 @@ void rewinddir(DIR *dirp)
 {
     if (dirp)
         dirp->pos_ = 0;
+}
+int alphasort(const struct dirent **a, const struct dirent **b)
+{
+    return strcmp((*a)->d_name, (*b)->d_name);
+}
+int scandir(const char *dirp, struct dirent ***namelist, int (*filter)(const struct dirent *), int (*compar)(const struct dirent **, const struct dirent **))
+{
+    DIR *d = opendir(dirp);
+    if (!d)
+        return -1;
+    size_t cap = 16;
+    size_t count = 0;
+    struct dirent **list = (struct dirent **)malloc(cap * sizeof(struct dirent *));
+    if (!list)
+    {
+        closedir(d);
+        errno = ENOMEM;
+        return -1;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL)
+    {
+        if (filter && !filter(ent))
+            continue;
+        if (count == cap)
+        {
+            size_t new_cap = cap * 2;
+            struct dirent **grown = (struct dirent **)realloc(list, new_cap * sizeof(struct dirent *));
+            if (!grown)
+            {
+                for (size_t i = 0; i < count; i++)
+                    free(list[i]);
+                free(list);
+                closedir(d);
+                errno = ENOMEM;
+                return -1;
+            }
+            list = grown;
+            cap = new_cap;
+        }
+        struct dirent *copy = (struct dirent *)malloc(sizeof(struct dirent));
+        if (!copy)
+        {
+            for (size_t i = 0; i < count; i++)
+                free(list[i]);
+            free(list);
+            closedir(d);
+            errno = ENOMEM;
+            return -1;
+        }
+        memcpy(copy, ent, sizeof(struct dirent));
+        list[count++] = copy;
+    }
+    closedir(d);
+    if (compar && count > 1)
+        qsort(list, count, sizeof(struct dirent *), (int (*)(const void *, const void *))compar);
+    *namelist = list;
+    return (int)count;
 }
 
 // end
