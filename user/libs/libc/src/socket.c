@@ -535,27 +535,27 @@ const char *gai_strerror(int errcode)
     switch (errcode)
     {
     case 0:
-        return "success";
+        return "Success";
     case EAI_BADFLAGS:
-        return "bad value for ai_flags";
+        return "Bad value for ai_flags";
     case EAI_NONAME:
-        return "name or service not known";
+        return "Name or service not known";
     case EAI_AGAIN:
-        return "temporary failure in name resolution";
+        return "Temporary failure in name resolution";
     case EAI_FAIL:
-        return "non-recoverable failure in name resolution";
+        return "Non-recoverable failure in name resolution";
     case EAI_FAMILY:
         return "ai_family not supported";
     case EAI_SOCKTYPE:
         return "ai_socktype not supported";
     case EAI_SERVICE:
-        return "servname not supported";
+        return "Servname not supported";
     case EAI_MEMORY:
-        return "memory allocation failure";
+        return "Memory allocation failure";
     case EAI_SYSTEM:
-        return "system error";
+        return "System error";
     default:
-        return "unknown error";
+        return "Unknown error";
     }
 }
 void freeaddrinfo(struct addrinfo *res)
