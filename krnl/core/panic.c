@@ -1,5 +1,5 @@
 // panic.c
-// last updated: 28/11/2026
+// last updated: 30/11/2026
 #include "core/panic.h"
 #include "core/serial.h"
 #include "core/io.h"
@@ -239,6 +239,16 @@ void panic__regs(struct exc_regs *regs, const char *reason)
     serial__puts("  CR4: ");
     panic__print_hex(cr4, 16);
     serial__puts("\n");
+    if (regs && (regs->cs_ & 3) == 0 && regs->rsp_ >= 0x100000ULL && (regs->rsp_ & 7ULL) == 0)
+    {
+        const u64 *st = (const u64 *)regs->rsp_;
+        serial__puts("  STK[0..4]: ");
+        for (int si = 0; si < 5; si++)
+        {
+            panic__print_hex(st[si], 16);
+            serial__puts(si < 4 ? " " : "\n");
+        }
+    }
     u32 bg_color = 0x000000AA;
     u32 fg_color = 0x00FFFFFF;
     int y = 30;
