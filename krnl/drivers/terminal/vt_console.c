@@ -1,5 +1,5 @@
 // vt_console.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/video.h"
@@ -23,6 +23,19 @@
 #define TERM_ROWS (CLIENT_H / LINE_HEIGHT)
 #define TERM_MAX_X (CLIENT_X + (TERM_COLS - 1) * TERM_CELL_W)
 #define INPUT_BUF_SIZE 256
+#define VT_SB_LINES 256
+#define VT_SB_COLS 160
+struct vt_sb_cell
+{
+    char ch_;
+    u8 pad_[3];
+    u32 fg_;
+    u32 bg_;
+};
+static struct vt_sb_cell *vt_sb_buf__ = 0;
+static int vt_sb_head__ = 0;
+static int vt_sb_hist__ = 0;
+static int vt_sb_view__ = 0;
 static smp_spinlock_t term_lock__ = SMP_SPINLOCK_INIT;
 static u32 cur_fg__ = COL_WHITE;
 static u32 cur_bg__ = COL_BLACK;
@@ -50,9 +63,97 @@ static bool alt_wrap_pend__ = false;
 static char input_buf__[INPUT_BUF_SIZE];
 static int input_pos__ = 0;
 static int prompt_end_x__ = CLIENT_X;
+// locked: caller holds term_lock__ ->
+static int vt__sb_vis_rows__(void)
+{
+    int r = TERM_ROWS;
+    if (r < 1)
+        r = 1;
+    if (r > VT_SB_LINES - 1)
+        r = VT_SB_LINES - 1;
+    return r;
+}
+// locked: caller holds term_lock__ ->
+static int vt__sb_vis_cols__(void)
+{
+    int c = TERM_COLS;
+    if (c < 1)
+        c = 1;
+    if (c > VT_SB_COLS)
+        c = VT_SB_COLS;
+    return c;
+}
+// locked: caller holds term_lock__ ->
+static void vt__sb_clear_row__(int slot, u32 bg)
+{
+    if (!vt_sb_buf__ || slot < 0 || slot >= VT_SB_LINES)
+        return;
+    struct vt_sb_cell *row = vt_sb_buf__ + (usize)slot * VT_SB_COLS;
+    for (int col = 0; col < VT_SB_COLS; col++)
+    {
+        row[col].ch_ = ' ';
+        row[col].fg_ = COL_WHITE;
+        row[col].bg_ = bg;
+    }
+}
+// locked: caller holds term_lock__ ->
+static void vt__sb_ensure__(void)
+{
+    if (vt_sb_buf__ || !is_video_active())
+        return;
+    usize sz = (usize)VT_SB_LINES * (usize)VT_SB_COLS * sizeof(struct vt_sb_cell);
+    struct vt_sb_cell *buf = (struct vt_sb_cell *)malloc_kern(sz);
+    if (!buf)
+        return;
+    vt_sb_buf__ = buf;
+    vt_sb_head__ = 0;
+    vt_sb_hist__ = 0;
+    vt_sb_view__ = 0;
+    for (int i = 0; i < VT_SB_LINES; i++)
+        vt__sb_clear_row__(i, COL_BLACK);
+}
+// locked: caller holds term_lock__ ->
+static void vt__sb_redraw__(void)
+{
+    if (!vt_sb_buf__ || !is_video_active())
+        return;
+    int rows = vt__sb_vis_rows__();
+    int cols = vt__sb_vis_cols__();
+    int top_slot = (vt_sb_head__ + VT_SB_LINES - vt_sb_view__) % VT_SB_LINES;
+    fill_rect(0, 0, SCREEN_W, SCREEN_H, COL_BLACK);
+    for (int r = 0; r < rows; r++)
+    {
+        int slot = (top_slot + r) % VT_SB_LINES;
+        struct vt_sb_cell *line = vt_sb_buf__ + (usize)slot * VT_SB_COLS;
+        int y = CLIENT_Y + r * LINE_HEIGHT;
+        for (int col = 0; col < cols; col++)
+            font__draw_cell(CLIENT_X + col * TERM_CELL_W, y, line[col].ch_, line[col].fg_, line[col].bg_);
+    }
+}
+// locked: caller holds term_lock__ ->
+static void vt__sb_snap_live__(void)
+{
+    if (vt_sb_view__ <= 0)
+        return;
+    vt_sb_view__ = 0;
+    vt__sb_redraw__();
+}
 static void vt__scroll_one_line(void)
 {
     u32 eff_bg = is_rev_video__ ? cur_fg__ : cur_bg__;
+    if (!is_alt_screen__)
+    {
+        vt__sb_ensure__();
+        if (vt_sb_buf__)
+        {
+            int rows = vt__sb_vis_rows__();
+            int max_hist = VT_SB_LINES - rows;
+            vt_sb_head__ = (vt_sb_head__ + 1) % VT_SB_LINES;
+            vt__sb_clear_row__((vt_sb_head__ + rows - 1) % VT_SB_LINES, eff_bg);
+            if (vt_sb_hist__ < max_hist)
+                vt_sb_hist__++;
+        }
+    }
     video__scroll_up(LINE_HEIGHT, eff_bg);
 }
 static void vt__check_scroll(void)
@@ -79,6 +180,13 @@ static void vt__draw_cursor(bool show)
 static void vt__clear__(void)
 {
     u32 eff_bg = is_rev_video__ ? cur_fg__ : cur_bg__;
+    if (!is_alt_screen__ && vt_sb_buf__)
+    {
+        int rows = vt__sb_vis_rows__();
+        for (int r = 0; r < rows; r++)
+            vt__sb_clear_row__((vt_sb_head__ + r) % VT_SB_LINES, eff_bg);
+        vt_sb_view__ = 0;
+    }
     fill_rect(0, 0, SCREEN_W, SCREEN_H, eff_bg);
     cursor_x__ = CLIENT_X;
     cursor_y__ = CLIENT_Y;
@@ -243,8 +351,26 @@ static void vt__emit_char__(char c, bool do_onlcr)
         cursor_y__ += LINE_HEIGHT;
         vt__check_scroll();
     }
+    if (!is_alt_screen__)
+    {
+        vt__sb_snap_live__();
+        vt__sb_ensure__();
+    }
     u32 eff_fg = is_rev_video__ ? cur_bg__ : cur_fg__;
     u32 eff_bg = is_rev_video__ ? cur_fg__ : cur_bg__;
+    if (!is_alt_screen__ && vt_sb_buf__)
+    {
+        int col = (cursor_x__ - CLIENT_X) / TERM_CELL_W;
+        int row = (cursor_y__ - CLIENT_Y) / LINE_HEIGHT;
+        if (row >= 0 && row < vt__sb_vis_rows__() && col >= 0 && col < vt__sb_vis_cols__())
+        {
+            int slot = (vt_sb_head__ + row) % VT_SB_LINES;
+            struct vt_sb_cell *cell = &vt_sb_buf__[(usize)slot * VT_SB_COLS + (usize)col];
+            cell->ch_ = c;
+            cell->fg_ = eff_fg;
+            cell->bg_ = eff_bg;
+        }
+    }
     font__draw_cell(cursor_x__, cursor_y__, c, eff_fg, eff_bg);
     if (cursor_x__ >= TERM_MAX_X)
     {
@@ -730,6 +856,32 @@ void term__print(const char *str)
     spin_unlock_irqrestore(&term_lock__, tflags);
     if (send_cpr)
         kbd__inject(cpr_reply);
+}
+void term__scroll_view(int delta_lines)
+{
+    if (!is_video_active() || is_serial_console() || delta_lines == 0)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&term_lock__, &flags);
+    if (is_alt_screen__ || !vt_sb_buf__ || vt_sb_hist__ <= 0)
+    {
+        spin_unlock_irqrestore(&term_lock__, flags);
+        return;
+    }
+    int next_view = vt_sb_view__ + delta_lines;
+    if (next_view < 0)
+        next_view = 0;
+    if (next_view > vt_sb_hist__)
+        next_view = vt_sb_hist__;
+    if (next_view != vt_sb_view__)
+    {
+        vt_sb_view__ = next_view;
+        vt__sb_redraw__();
+        if (vt_sb_view__ == 0)
+            vt__draw_cursor(true);
+        video__flush();
+    }
+    spin_unlock_irqrestore(&term_lock__, flags);
 }
 static void vt__print_prompt(void)
 {
