@@ -1,5 +1,5 @@
 // procfs_sys.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "procfs_internal.h"
 #include "arch/cpu.h"
 #include "dlib/string.h"
@@ -235,6 +235,8 @@ char *proc__gen_current(u32 *out_len)
             strcat(buf, "RUNNING\n");
         else if (cur_task->state_ == _task_sleeping)
             strcat(buf, "SLEEPING\n");
+        else if (cur_task->state_ == _task_waiting)
+            strcat(buf, "WAITING\n");
         else if (cur_task->state_ == _task_blocked)
             strcat(buf, "BLOCKED\n");
         else
@@ -318,6 +320,8 @@ char *proc__gen_tasks(u32 *out_len)
                     proc__append(buf, &pos, cap, "RUNNING   ");
                 else if (t->state_ == _task_sleeping)
                     proc__append(buf, &pos, cap, "SLEEPING  ");
+                else if (t->state_ == _task_waiting)
+                    proc__append(buf, &pos, cap, "WAITING   ");
                 else if (t->state_ == _task_blocked)
                     proc__append(buf, &pos, cap, "BLOCKED   ");
                 else
