@@ -1,5 +1,5 @@
 // main.c
-// last updated: 02/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
@@ -116,6 +116,15 @@ int main(int argc, char **argv)
             }
             break;
         }
+        if ((strcmp(a, "-o") == 0 || strcmp(a, "+o") == 0) && i + 1 < argc)
+        {
+            if (!shell__set_opt_by_name(argv[++i], a[0] == '-'))
+            {
+                fprintf(stderr, "sh: invalid option name: %s\n", argv[i]);
+                return 2;
+            }
+            continue;
+        }
         if (a[0] == '-' && a[1] != '\0' && a[1] != '-')
         {
             bool has_c = false;
@@ -123,6 +132,26 @@ int main(int argc, char **argv)
             {
                 if (a[k] == 'e')
                     shell_errexit__ = true;
+                else if (a[k] == 'u')
+                    is_shell_nounset__ = true;
+                else if (a[k] == 'x')
+                    is_shell_xtrace__ = true;
+                else if (a[k] == 'f')
+                    is_shell_noglob__ = true;
+                else if (a[k] == 'o')
+                {
+                    const char *opt = NULL;
+                    if (a[k + 1] != '\0')
+                        opt = a + k + 1;
+                    else if (i + 1 < argc)
+                        opt = argv[++i];
+                    if (opt && !shell__set_opt_by_name(opt, true))
+                    {
+                        fprintf(stderr, "sh: invalid option name: %s\n", opt);
+                        return 2;
+                    }
+                    break;
+                }
                 else if (a[k] == 'c')
                     has_c = true;
                 else if (a[k] == 's')
@@ -239,6 +268,7 @@ int main(int argc, char **argv)
         setpgid(0, 0);
         tcsetpgrp(0, getpid());
     }
+    is_shell_interactive__ = true;
     shell__restore_termios();
     shell__probe_winsize();
     printf("TriestaOS user space shell\n");
