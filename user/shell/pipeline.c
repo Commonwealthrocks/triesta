@@ -1,8 +1,49 @@
 // pipeline.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
+static char *pipe__find_pipe_unquoted(char *str)
+{
+    char *start = str;
+    char quote = 0;
+    int paren_depth = 0;
+    while (*str)
+    {
+        if (*str == '\\' &&
+            ((quote == 0 && is_shell_escape_char(str[1])) ||
+             (quote == '"' && (str[1] == '"' || str[1] == '\\'))))
+        {
+            str += 2;
+            continue;
+        }
+        if (*str == '"' || *str == '\'')
+        {
+            if (quote == 0)
+                quote = *str;
+            else if (quote == *str)
+                quote = 0;
+        }
+        else if (!quote)
+        {
+            if (*str == '(')
+                paren_depth++;
+            else if (*str == ')' && paren_depth > 0)
+                paren_depth--;
+            else if (paren_depth == 0 && *str == '|')
+            {
+                if (str > start && str[-1] == '>')
+                {
+                    str++;
+                    continue;
+                }
+                return str;
+            }
+        }
+        str++;
+    }
+    return NULL;
+}
 static char *pipe__find_str_unquoted(char *str, const char *sub)
 {
     char quote = 0;
@@ -87,7 +128,7 @@ static char *pipe__find_chain_op(char *str, int *out_op)
                 }
                 if (*str == '&')
                 {
-                    if ((str > start && str[-1] == '>') || str[1] == '>')
+                    if ((str > start && (str[-1] == '>' || str[-1] == '<')) || str[1] == '>')
                     {
                         str++;
                         continue;
@@ -147,7 +188,7 @@ static void pipe__report_open_err(const char *file, const char *mode, int err)
 }
 static int pipe__save_fd(int target_fd)
 {
-    return fcntl(target_fd, F_DUPFD_CLOEXEC, 10);
+    return fcntl(target_fd, F_DUPFD_CLOEXEC, 32);
 }
 static void pipe__restore_fd(int saved_fd, int target_fd)
 {
@@ -156,10 +197,461 @@ static void pipe__restore_fd(int saved_fd, int target_fd)
         dup2(saved_fd, target_fd);
         close(saved_fd);
     }
-    else
+    else if (target_fd <= 2)
     {
         dup2(-1, target_fd);
     }
+    else
+    {
+        close(target_fd);
+    }
+}
+enum pipe_redir_kind
+{
+    REDIR_OUT_TRUNC = 0,
+    REDIR_OUT_APPEND = 1,
+    REDIR_IN = 2,
+    REDIR_RDWR = 3,
+    REDIR_OUT_ERR_TRUNC = 4,
+    REDIR_OUT_ERR_APPEND = 5,
+    REDIR_DUP = 6,
+    REDIR_CLOSE = 7
+};
+struct pipe_redir
+{
+    char *start_;
+    char *end_;
+    int target_fd_;
+    int dup_fd_;
+    enum pipe_redir_kind kind_;
+    char filename_[256];
+};
+static char *pipe__scan_redir_word(char *scan, char *out_fn, usize cap)
+{
+    while (*scan == ' ' || *scan == '\t')
+        scan++;
+    char raw[256];
+    usize fn = 0;
+    char q = 0;
+    bool has_unquoted_or_dq = false;
+    while (*scan)
+    {
+        if (q == 0)
+        {
+            if (*scan == '"' || *scan == '\'')
+            {
+                q = *scan++;
+                if (q == '"')
+                    has_unquoted_or_dq = true;
+                continue;
+            }
+            if (*scan == '\\' && is_shell_escape_char(scan[1]))
+            {
+                scan++;
+                if (fn + 1 < sizeof(raw))
+                    raw[fn++] = *scan;
+                scan++;
+                continue;
+            }
+            if (*scan == ' ' || *scan == '\t' || *scan == '<' || *scan == '>')
+                break;
+            has_unquoted_or_dq = true;
+        }
+        else if (q == '"' && *scan == '\\' && (scan[1] == '"' || scan[1] == '\\' || scan[1] == '$' || scan[1] == '`'))
+        {
+            scan++;
+            if (fn + 1 < sizeof(raw))
+                raw[fn++] = *scan;
+            scan++;
+            continue;
+        }
+        else if (*scan == q)
+        {
+            q = 0;
+            scan++;
+            continue;
+        }
+        if (fn + 1 < sizeof(raw))
+            raw[fn++] = *scan;
+        scan++;
+    }
+    raw[fn] = '\0';
+    if (has_unquoted_or_dq && strchr(raw, '$') != NULL)
+        shell__expand_vars(raw, out_fn, (int)cap);
+    else
+        snprintf(out_fn, cap, "%s", raw);
+    return scan;
+}
+static bool pipe__find_next_redir(char *input, struct pipe_redir *out)
+{
+    char *p = input;
+    char quote = 0;
+    int paren_depth = 0;
+    while (*p)
+    {
+        if (*p == '\\' &&
+            ((quote == 0 && is_shell_escape_char(p[1])) ||
+             (quote == '"' && (p[1] == '"' || p[1] == '\\'))))
+        {
+            p += 2;
+            continue;
+        }
+        if (*p == '"' || *p == '\'')
+        {
+            if (quote == 0)
+                quote = *p;
+            else if (quote == *p)
+                quote = 0;
+            p++;
+            continue;
+        }
+        if (quote != 0)
+        {
+            p++;
+            continue;
+        }
+        if (*p == '(')
+        {
+            paren_depth++;
+            p++;
+            continue;
+        }
+        if (*p == ')' && paren_depth > 0)
+        {
+            paren_depth--;
+            p++;
+            continue;
+        }
+        if (paren_depth > 0)
+        {
+            p++;
+            continue;
+        }
+        if (*p == '&' && p[1] == '>')
+        {
+            memset(out, 0, sizeof(*out));
+            out->start_ = p;
+            if (p[2] == '>')
+            {
+                out->kind_ = REDIR_OUT_ERR_APPEND;
+                out->end_ = pipe__scan_redir_word(p + 3, out->filename_, sizeof(out->filename_));
+            }
+            else
+            {
+                out->kind_ = REDIR_OUT_ERR_TRUNC;
+                out->end_ = pipe__scan_redir_word(p + 2, out->filename_, sizeof(out->filename_));
+            }
+            return true;
+        }
+        if (*p == '>' || *p == '<')
+        {
+            memset(out, 0, sizeof(*out));
+            char *rstart = p;
+            int tfd = (*p == '<') ? 0 : 1;
+            if (p > input && p[-1] >= '0' && p[-1] <= '9')
+            {
+                char *ns = p - 1;
+                while (ns > input && ns[-1] >= '0' && ns[-1] <= '9')
+                    ns--;
+                if (ns == input || ns[-1] == ' ' || ns[-1] == '\t' || ns[-1] == ';' || ns[-1] == '(' || ns[-1] == ')')
+                {
+                    int parsed = 0;
+                    for (char *d = ns; d < p; d++)
+                        parsed = parsed * 10 + (*d - '0');
+                    if (parsed >= 0 && parsed < 64)
+                    {
+                        tfd = parsed;
+                        rstart = ns;
+                    }
+                }
+            }
+            out->start_ = rstart;
+            out->target_fd_ = tfd;
+            if (p[1] == '&')
+            {
+                char *q = p + 2;
+                while (*q == ' ' || *q == '\t')
+                    q++;
+                if (*q == '-')
+                {
+                    out->kind_ = REDIR_CLOSE;
+                    out->end_ = q + 1;
+                    return true;
+                }
+                if (*q >= '0' && *q <= '9')
+                {
+                    int dfd = 0;
+                    while (*q >= '0' && *q <= '9')
+                    {
+                        dfd = dfd * 10 + (*q - '0');
+                        q++;
+                    }
+                    out->kind_ = REDIR_DUP;
+                    out->dup_fd_ = dfd;
+                    out->end_ = q;
+                    return true;
+                }
+                if (*p == '>')
+                {
+                    out->kind_ = REDIR_OUT_ERR_TRUNC;
+                    out->end_ = pipe__scan_redir_word(p + 2, out->filename_, sizeof(out->filename_));
+                    return true;
+                }
+            }
+            if (*p == '>' && p[1] == '>')
+            {
+                out->kind_ = REDIR_OUT_APPEND;
+                out->end_ = pipe__scan_redir_word(p + 2, out->filename_, sizeof(out->filename_));
+            }
+            else if (*p == '>' && p[1] == '|')
+            {
+                out->kind_ = REDIR_OUT_TRUNC;
+                out->end_ = pipe__scan_redir_word(p + 2, out->filename_, sizeof(out->filename_));
+            }
+            else if (*p == '<' && p[1] == '>')
+            {
+                out->kind_ = REDIR_RDWR;
+                out->end_ = pipe__scan_redir_word(p + 2, out->filename_, sizeof(out->filename_));
+            }
+            else if (*p == '>')
+            {
+                out->kind_ = REDIR_OUT_TRUNC;
+                out->end_ = pipe__scan_redir_word(p + 1, out->filename_, sizeof(out->filename_));
+            }
+            else
+            {
+                out->kind_ = REDIR_IN;
+                out->end_ = pipe__scan_redir_word(p + 1, out->filename_, sizeof(out->filename_));
+            }
+            return true;
+        }
+        p++;
+    }
+    return false;
+}
+static int pipe__apply_redir(const struct pipe_redir *r, int *out_saved1, int *out_saved2)
+{
+    if (out_saved1)
+        *out_saved1 = -1;
+    if (out_saved2)
+        *out_saved2 = -1;
+    if (r->kind_ == REDIR_CLOSE)
+    {
+        if (out_saved1)
+            *out_saved1 = pipe__save_fd(r->target_fd_);
+        close(r->target_fd_);
+        return 0;
+    }
+    if (r->kind_ == REDIR_DUP)
+    {
+        if (out_saved1)
+            *out_saved1 = pipe__save_fd(r->target_fd_);
+        if (dup2(r->dup_fd_, r->target_fd_) < 0)
+        {
+            fprintf(stderr, "shell: %d: bad file descriptor\n", r->dup_fd_);
+            return -err_badf;
+        }
+        return 0;
+    }
+    if (r->filename_[0] == '\0')
+    {
+        fprintf(stderr, "The syntax of the command is incorrect.\n\n");
+        return -err_inval;
+    }
+    int flags = O_RDONLY;
+    const char *desc = "reading";
+    if (r->kind_ == REDIR_OUT_TRUNC)
+    {
+        flags = O_WRONLY | O_CREAT | O_TRUNC;
+        desc = "writing";
+    }
+    else if (r->kind_ == REDIR_OUT_APPEND)
+    {
+        flags = O_WRONLY | O_CREAT | O_APPEND;
+        desc = "append writing";
+    }
+    else if (r->kind_ == REDIR_RDWR)
+    {
+        flags = O_RDWR | O_CREAT;
+        desc = "read/write";
+    }
+    else if (r->kind_ == REDIR_OUT_ERR_TRUNC)
+    {
+        flags = O_WRONLY | O_CREAT | O_TRUNC;
+        desc = "writing (stdout+stderr)";
+    }
+    else if (r->kind_ == REDIR_OUT_ERR_APPEND)
+    {
+        flags = O_WRONLY | O_CREAT | O_APPEND;
+        desc = "append writing (stdout+stderr)";
+    }
+    int fd = (r->kind_ == REDIR_IN) ? open(r->filename_, flags) : open(r->filename_, flags, 0644);
+    if (fd < 0)
+    {
+        pipe__report_open_err(r->filename_, desc, fd);
+        return -err_noent;
+    }
+    if (r->kind_ == REDIR_OUT_ERR_TRUNC || r->kind_ == REDIR_OUT_ERR_APPEND)
+    {
+        if (out_saved1)
+            *out_saved1 = pipe__save_fd(1);
+        if (out_saved2)
+            *out_saved2 = pipe__save_fd(2);
+        dup2(fd, 1);
+        dup2(fd, 2);
+        if (fd != 1 && fd != 2)
+            close(fd);
+        return 0;
+    }
+    if (out_saved1)
+        *out_saved1 = pipe__save_fd(r->target_fd_);
+    if (fd != r->target_fd_)
+    {
+        dup2(fd, r->target_fd_);
+        close(fd);
+    }
+    return 0;
+}
+int shell__apply_tail_redirs(char *tail_str, int saved_fds[16], int target_fds[16], int *out_cnt, char **out_rest)
+{
+    *out_cnt = 0;
+    char *p = tail_str;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    // find end of redirections before any chain op (; && ||)
+    char *limit = p;
+    char q = 0;
+    while (*limit)
+    {
+        if (*limit == '\\' && q != '\'' && limit[1])
+        {
+            limit += 2;
+            continue;
+        }
+        if (*limit == '\'' || *limit == '"')
+        {
+            if (q == 0)
+                q = *limit;
+            else if (q == *limit)
+                q = 0;
+        }
+        else if (q == 0)
+        {
+            if (*limit == ';' || (limit[0] == '&' && limit[1] == '&') || (limit[0] == '|' && limit[1] == '|'))
+                break;
+        }
+        limit++;
+    }
+    char saved_ch = *limit;
+    *limit = '\0';
+    struct pipe_redir r;
+    while (*out_cnt < 14 && pipe__find_next_redir(p, &r))
+    {
+        for (char *clr = r.start_; clr < r.end_; clr++)
+            *clr = ' ';
+        int s1 = -1;
+        int s2 = -1;
+        int rc = pipe__apply_redir(&r, &s1, &s2);
+        if (rc < 0)
+        {
+            *limit = saved_ch;
+            if (s1 >= 0)
+                close(s1);
+            if (s2 >= 0)
+                close(s2);
+            shell__restore_tail_redirs(saved_fds, target_fds, *out_cnt);
+            *out_cnt = 0;
+            *out_rest = limit;
+            return rc;
+        }
+        if (r.kind_ == REDIR_OUT_ERR_TRUNC || r.kind_ == REDIR_OUT_ERR_APPEND)
+        {
+            saved_fds[*out_cnt] = s1;
+            target_fds[*out_cnt] = 1;
+            (*out_cnt)++;
+            saved_fds[*out_cnt] = s2;
+            target_fds[*out_cnt] = 2;
+            (*out_cnt)++;
+        }
+        else
+        {
+            saved_fds[*out_cnt] = s1;
+            target_fds[*out_cnt] = r.target_fd_;
+            (*out_cnt)++;
+        }
+    }
+    *limit = saved_ch;
+    *out_rest = limit;
+    return 0;
+}
+void shell__restore_tail_redirs(const int saved_fds[16], const int target_fds[16], int cnt)
+{
+    for (int i = cnt - 1; i >= 0; i--)
+        pipe__restore_fd(saved_fds[i], target_fds[i]);
+}
+static int pipe__exec_builtin(char *rest)
+{
+    struct pipe_redir r;
+    while (pipe__find_next_redir(rest, &r))
+    {
+        for (char *clr = r.start_; clr < r.end_; clr++)
+            *clr = ' ';
+        int rc = pipe__apply_redir(&r, NULL, NULL);
+        if (rc < 0)
+            return 1;
+    }
+    while (*rest == ' ' || *rest == '\t')
+        rest++;
+    if (*rest == '\0')
+        return 0;
+    char *cmd_exp = (char *)malloc(SHELL_LINE_MAX);
+    char *var_exp = (char *)malloc(SHELL_LINE_MAX);
+    char *glob_exp = (char *)malloc(SHELL_LINE_MAX);
+    char *arg_buf = (char *)malloc(SHELL_LINE_MAX);
+    char **argv = (char **)malloc(512 * sizeof(char *));
+    if (!cmd_exp || !var_exp || !glob_exp || !arg_buf || !argv)
+    {
+        free(cmd_exp);
+        free(var_exp);
+        free(glob_exp);
+        free(arg_buf);
+        free(argv);
+        return 1;
+    }
+    shell__expand_cmdsub(rest, cmd_exp, SHELL_LINE_MAX);
+    shell__expand_vars(cmd_exp, var_exp, SHELL_LINE_MAX);
+    shell__expand_globs(var_exp, glob_exp, SHELL_LINE_MAX);
+    int argc = shell__split_argv(glob_exp, arg_buf, SHELL_LINE_MAX, argv, 512);
+    if (argc <= 0)
+    {
+        free(cmd_exp);
+        free(var_exp);
+        free(glob_exp);
+        free(arg_buf);
+        free(argv);
+        return 0;
+    }
+    char exec_path[256];
+    if (!shell__resolve_exec_path(argv[0], exec_path, sizeof(exec_path)))
+    {
+        fprintf(stderr, "sh: exec: %s: not found\n", argv[0]);
+        free(cmd_exp);
+        free(var_exp);
+        free(glob_exp);
+        free(arg_buf);
+        free(argv);
+        return 127;
+    }
+    extern char **environ;
+    execve(exec_path, argv, environ);
+    int saved_err = errno;
+    fprintf(stderr, "sh: exec: %s: %s\n", argv[0], strerror(saved_err));
+    free(cmd_exp);
+    free(var_exp);
+    free(glob_exp);
+    free(arg_buf);
+    free(argv);
+    return (saved_err == EACCES || saved_err == ENOEXEC) ? 126 : 127;
 }
 static void pipe__strip_comment(char *s)
 {
@@ -255,7 +747,7 @@ int shell__exec_cmd(char *input)
         }
         return ret;
     }
-    char *pipe_ptr = pipe__find_str_unquoted(input, "|");
+    char *pipe_ptr = pipe__find_pipe_unquoted(input);
     if (pipe_ptr)
     {
         *pipe_ptr = '\0';
@@ -291,127 +783,36 @@ int shell__exec_cmd(char *input)
         }
         return 1;
     }
-    struct redir_op
+    if (strcmp(input, "exec") == 0)
+        return 0;
+    if (has_prefix(input, "exec ") || has_prefix(input, "exec\t"))
+        return pipe__exec_builtin(input + 4);
+    struct pipe_redir r;
+    if (pipe__find_next_redir(input, &r))
     {
-        const char *tok_;
-        int len_;
-        int kind_;
-        int flags_;
-        const char *mode_desc_;
-    };
-    static const struct redir_op ops__[] =
-        {
-            {"2>&1", 4, 4, 0, ""},
-            {"1>&2", 4, 5, 0, ""},
-            {"&>>", 3, 2, O_WRONLY | O_CREAT | O_APPEND,
-             "append writing (stdout+stderr)"},
-            {"&>", 2, 2, O_WRONLY | O_CREAT | O_TRUNC,
-             "writing (stdout+stderr)"},
-            {"2>>", 3, 1, O_WRONLY | O_CREAT | O_APPEND,
-             "append writing (stderr)"},
-            {"2>", 2, 1, O_WRONLY | O_CREAT | O_TRUNC,
-             "writing (stderr)"},
-            {">>", 2, 0, O_WRONLY | O_CREAT | O_APPEND, "append writing"},
-            {">", 1, 0, O_WRONLY | O_CREAT | O_TRUNC, "writing"},
-            {"<", 1, 3, O_RDONLY, "reading"}};
-    char *best_ptr = NULL;
-    const struct redir_op *best_op = NULL;
-    for (int oi = 0; oi < (int)(sizeof(ops__) / sizeof(ops__[0])); oi++)
-    {
-        char *p = pipe__find_str_unquoted(input, ops__[oi].tok_);
-        if (p && (!best_ptr || p < best_ptr))
-        {
-            best_ptr = p;
-            best_op = &ops__[oi];
-        }
-    }
-    if (best_ptr && best_op)
-    {
-        if (best_op->kind_ == 4 || best_op->kind_ == 5)
-        {
-            int src_fd = (best_op->kind_ == 4) ? 1 : 2;
-            int dst_fd = (best_op->kind_ == 4) ? 2 : 1;
-            for (int k = 0; k < best_op->len_; k++)
-                best_ptr[k] = ' ';
-            int saved = pipe__save_fd(dst_fd);
-            dup2(src_fd, dst_fd);
-            int err = shell__exec_cmd(input);
-            pipe__restore_fd(saved, dst_fd);
-            return err;
-        }
-        char *scan = best_ptr + best_op->len_;
-        while (*scan == ' ' || *scan == '\t')
-            scan++;
-        char filename[256];
-        int fn = 0;
-        char q = 0;
-        while (*scan)
-        {
-            if (q == 0)
-            {
-                if (*scan == '"' || *scan == '\'')
-                {
-                    q = *scan++;
-                    continue;
-                }
-                if (*scan == '\\' && is_shell_escape_char(scan[1]))
-                {
-                    scan++;
-                    if (fn < (int)sizeof(filename) - 1)
-                        filename[fn++] = *scan;
-                    scan++;
-                    continue;
-                }
-                if (*scan == ' ' || *scan == '\t' || *scan == '<' ||
-                    *scan == '>')
-                    break;
-            }
-            else if (*scan == q)
-            {
-                q = 0;
-                scan++;
-                continue;
-            }
-            if (fn < (int)sizeof(filename) - 1)
-                filename[fn++] = *scan;
-            scan++;
-        }
-        filename[fn] = '\0';
-        for (char *clr = best_ptr; clr < scan; clr++)
+        for (char *clr = r.start_; clr < r.end_; clr++)
             *clr = ' ';
-        if (fn == 0)
+        int saved1 = -1;
+        int saved2 = -1;
+        int arc = pipe__apply_redir(&r, &saved1, &saved2);
+        if (arc < 0)
         {
-            fprintf(stderr, "The syntax of the command is incorrect.\n\n");
-            return -err_inval;
+            if (saved1 >= 0)
+                close(saved1);
+            if (saved2 >= 0)
+                close(saved2);
+            return arc;
         }
-        int fd = (best_op->kind_ == 3)
-                     ? open(filename, best_op->flags_)
-                     : open(filename, best_op->flags_, 0644);
-        if (fd < 0)
-        {
-            pipe__report_open_err(filename, best_op->mode_desc_, fd);
-            return -err_noent;
-        }
-        if (best_op->kind_ == 2)
-        {
-            int saved_out = pipe__save_fd(1);
-            int saved_err = pipe__save_fd(2);
-            dup2(fd, 1);
-            dup2(fd, 2);
-            if (fd > 2)
-                close(fd);
-            int err = shell__exec_cmd(input);
-            pipe__restore_fd(saved_out, 1);
-            pipe__restore_fd(saved_err, 2);
-            return err;
-        }
-        int target_fd = (best_op->kind_ == 3) ? 0 : ((best_op->kind_ == 1) ? 2 : 1);
-        int saved = pipe__save_fd(target_fd);
-        dup2(fd, target_fd);
-        if (fd > 2)
-            close(fd);
         int err = shell__exec_cmd(input);
-        pipe__restore_fd(saved, target_fd);
+        if (r.kind_ == REDIR_OUT_ERR_TRUNC || r.kind_ == REDIR_OUT_ERR_APPEND)
+        {
+            pipe__restore_fd(saved1, 1);
+            pipe__restore_fd(saved2, 2);
+        }
+        else
+        {
+            pipe__restore_fd(saved1, r.target_fd_);
+        }
         return err;
     }
     int len = (int)strlen(input);
