@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -1884,7 +1884,7 @@ int vfs__setflags(const char *path, u32 flags)
     vfs__path_free(safe_path);
     return res;
 }
-int vfs__utime(const char *path, u32 atime, u32 mtime)
+int vfs__utime_ex(const char *path, u32 atime, u32 mtime, bool is_follow)
 {
     if (!path)
         return -err_inval;
@@ -1892,7 +1892,7 @@ int vfs__utime(const char *path, u32 atime, u32 mtime)
     char *safe_path = vfs__path_alloc();
     if (!safe_path)
         return -err_nomem;
-    int cres = vfs__resolve_canon_ex(path, true, safe_path, VFS_PATH_MAX, &is_need_dir);
+    int cres = vfs__resolve_canon_ex(path, is_follow, safe_path, VFS_PATH_MAX, &is_need_dir);
     if (cres != 0)
     {
         vfs__path_free(safe_path);
@@ -1901,7 +1901,7 @@ int vfs__utime(const char *path, u32 atime, u32 mtime)
     if (is_need_dir)
     {
         struct stat st;
-        int sr = vfs__stat_abs(safe_path, &st);
+        int sr = is_follow ? vfs__stat_abs(safe_path, &st) : vfs__lstat_abs(safe_path, &st);
         if (sr != 0)
         {
             vfs__path_free(safe_path);
@@ -1932,10 +1932,14 @@ int vfs__utime(const char *path, u32 atime, u32 mtime)
         vfs__path_free(safe_path);
         return -err_rofs;
     }
-    int res = m->ops_->utime_(m, rel_path, atime, mtime);
+    int res = m->ops_->utime_(m, rel_path, atime, mtime, is_follow);
     vfs__mount_dec_ref(m);
     vfs__path_free(safe_path);
     return res;
+}
+int vfs__utime(const char *path, u32 atime, u32 mtime)
+{
+    return vfs__utime_ex(path, atime, mtime, true);
 }
 
 // end
