@@ -1,5 +1,5 @@
 // vfs_mount.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -158,13 +158,19 @@ int vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int s
     if (cur_task && cur_task->is_ring3_ &&
         cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
     {
-        char joined[256];
+        char *joined = vfs__path_alloc();
+        if (!joined)
+        {
+            out_path[0] = '\0';
+            return -err_nomem;
+        }
         int rlen = (int)strlen(cur_task->root_dir_);
         while (rlen > 1 && cur_task->root_dir_[rlen - 1] == '/')
             rlen--;
-        int max_out = (sz < 256) ? sz : 256;
+        int max_out = (sz < VFS_PATH_MAX) ? sz : VFS_PATH_MAX;
         if (rlen >= max_out)
         {
+            vfs__path_free(joined);
             out_path[0] = '\0';
             return -err_nametoolong;
         }
@@ -181,6 +187,7 @@ int vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int s
             {
                 if (i >= max_out - 1)
                 {
+                    vfs__path_free(joined);
                     out_path[0] = '\0';
                     return -err_nametoolong;
                 }
@@ -191,6 +198,7 @@ int vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int s
             {
                 if (i >= max_out - 1)
                 {
+                    vfs__path_free(joined);
                     out_path[0] = '\0';
                     return -err_nametoolong;
                 }
@@ -200,6 +208,7 @@ int vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int s
         }
         strncpy(out_path, joined, (usize)(sz - 1));
         out_path[sz - 1] = '\0';
+        vfs__path_free(joined);
     }
     return 0;
 }
@@ -657,7 +666,7 @@ int vfs__mount_blkdev_ex(const char *dev_name, const char *mount_point, const ch
             }
         }
         usize mlen = strlen(safe_mp);
-        if (mlen == 0 || mlen >= 63)
+        if (mlen == 0 || mlen >= (usize)(VFS_MOUNT_PATH_MAX - 1))
             return -err_nametoolong;
         if (strcmp(safe_mp, "/") == 0 || vfs__fetch_mount_by_path(safe_mp) != 0)
         {
