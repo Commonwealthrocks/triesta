@@ -1,5 +1,5 @@
 // task.h
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -222,6 +222,7 @@ void rm_task_unlinked(struct task *t);
 void rm_task(struct task *t);
 int task__kill(struct task *task);
 int task__kill_pid(int pid);
+int task__oom_kill_largest(void);
 int task__send_sig(struct task *task, int signum);
 int task__send_sig_async(struct task *task, int signum);
 int task__send_sig_pid(int pid, int signum);
