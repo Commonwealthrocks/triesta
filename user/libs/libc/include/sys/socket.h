@@ -1,5 +1,5 @@
 // socket.h
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <stdint.h>
 #include <sys/types.h>
@@ -38,6 +38,7 @@
 #define SHUT_RD 0
 #define SHUT_WR 1
 #define SHUT_RDWR 2
+#define SOMAXCONN 128
 #define SOL_SOCKET 1
 #define SO_DEBUG 1
 #define SO_REUSEADDR 2
