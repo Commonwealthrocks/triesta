@@ -1,8 +1,40 @@
 // sock_unix.c
-// last updated: 25/11/2026
+// last updated: 12/12/2026
 #include "sock_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
+#include "security/sandbox.h"
+static smp_spinlock_t unix_reg_lock__ = SMP_SPINLOCK_INIT;
+static struct unix_listener *unix_listeners__ = 0;
+static void unix__rel_listener(struct unix_listener *ul)
+{
+    if (!ul)
+        return;
+    if (__sync_sub_and_fetch(&ul->refcount_, 1) <= 0)
+        mfree_kern(ul);
+}
+static int unix__norm_sun_path(const char *sun_path, usize path_len, char *out_safe, int out_cap)
+{
+    if (!sun_path || path_len == 0 || !out_safe || out_cap < 4)
+        return -err_inval;
+    char raw[112];
+    usize n = path_len;
+    if (n > 108)
+        n = 108;
+    usize len = 0;
+    while (len < n && sun_path[len] != '\0')
+    {
+        raw[len] = sun_path[len];
+        len++;
+    }
+    raw[len] = '\0';
+    if (len == 0)
+        return -err_inval;
+    vfs__norm_task_path(raw, vfs__fetch_cur_cwd(), out_safe, out_cap);
+    if (out_safe[0] == '\0')
+        return -err_inval;
+    return 0;
+}
 // locked: caller must hold pair->lock__ ->
 int unix__buf_used__(const struct unix_buf *b)
 {
@@ -27,13 +59,15 @@ void sock__rel_fd_batch(struct vfs_node **nodes, int count)
             vfs__rel_node(nodes[i]);
     }
 }
-int unix__read(struct krnl_socket *ks, u8 *out_buf, int count, bool is_nonblock, bool is_peek, struct vfs_node **out_nodes, int max_nodes, int *out_count)
+int unix__read(struct krnl_socket *ks, u8 *out_buf, int count, bool is_nonblock, bool is_peek, struct vfs_node **out_nodes, int max_nodes, int *out_count, bool *out_ctrunc)
 {
     struct unix_pair *pair = ks->unix_pair_;
     if (!pair)
-        return -err_badf;
+        return -err_notconn;
     if (out_count)
         *out_count = 0;
+    if (out_ctrunc)
+        *out_ctrunc = false;
     int side = ks->unix_side_;
     int other = 1 - side;
     struct vfs_node *discard[UNIX_MAX_PASS_FDS];
@@ -52,9 +86,36 @@ int unix__read(struct krnl_socket *ks, u8 *out_buf, int count, bool is_nonblock,
         }
         if (rb->head_ != rb->tail_)
         {
+            int limit = count;
+            bool should_pop_fds = false;
+            if (rb->fd_head_ != rb->fd_tail_)
+            {
+                struct unix_fd_msg *m0 = &rb->fd_msgs_[rb->fd_head_];
+                if (rb->rd_seq_ < m0->byte_pos_)
+                {
+                    u64 before = m0->byte_pos_ - rb->rd_seq_;
+                    if (before < (u64)limit)
+                        limit = (int)before;
+                }
+                else
+                {
+                    should_pop_fds = true;
+                    int nxt = (rb->fd_head_ + 1) % UNIX_MAX_FD_MSGS;
+                    if (nxt != rb->fd_tail_)
+                    {
+                        struct unix_fd_msg *m1 = &rb->fd_msgs_[nxt];
+                        if (m1->byte_pos_ > rb->rd_seq_)
+                        {
+                            u64 span = m1->byte_pos_ - rb->rd_seq_;
+                            if (span < (u64)limit)
+                                limit = (int)span;
+                        }
+                    }
+                }
+            }
             int copied = 0;
             int pos = rb->head_;
-            while (pos != rb->tail_ && copied < count)
+            while (pos != rb->tail_ && copied < limit)
             {
                 out_buf[copied++] = rb->data_[pos];
                 pos = (pos + 1) % UNIX_SOCK_BUF_SIZE;
@@ -62,7 +123,8 @@ int unix__read(struct krnl_socket *ks, u8 *out_buf, int count, bool is_nonblock,
             if (!is_peek)
             {
                 rb->head_ = pos;
-                if (rb->fd_head_ != rb->fd_tail_)
+                rb->rd_seq_ += (u64)copied;
+                if (should_pop_fds && rb->fd_head_ != rb->fd_tail_)
                 {
                     struct unix_fd_msg *m = &rb->fd_msgs_[rb->fd_head_];
                     int keep = 0;
@@ -70,11 +132,17 @@ int unix__read(struct krnl_socket *ks, u8 *out_buf, int count, bool is_nonblock,
                     {
                         if (out_nodes && keep < max_nodes)
                             out_nodes[keep++] = m->nodes_[i];
-                        else if (discard_cnt < UNIX_MAX_PASS_FDS)
-                            discard[discard_cnt++] = m->nodes_[i];
+                        else
+                        {
+                            if (out_ctrunc)
+                                *out_ctrunc = true;
+                            if (discard_cnt < UNIX_MAX_PASS_FDS)
+                                discard[discard_cnt++] = m->nodes_[i];
+                        }
                         m->nodes_[i] = 0;
                     }
                     m->count_ = 0;
+                    m->byte_pos_ = 0;
                     rb->fd_head_ = (rb->fd_head_ + 1) % UNIX_MAX_FD_MSGS;
                     if (out_count)
                         *out_count = keep;
@@ -107,7 +175,7 @@ int unix__write(struct krnl_socket *ks, const u8 *buf, int count, bool is_nonblo
 {
     struct unix_pair *pair = ks->unix_pair_;
     if (!pair)
-        return -err_badf;
+        return -err_notconn;
     if (count == 0 && num_fds == 0)
         return 0;
     if (num_fds > 0 && count == 0)
@@ -141,16 +209,19 @@ int unix__write(struct krnl_socket *ks, const u8 *buf, int count, bool is_nonblo
         bool is_fd_ok = (num_fds == 0) || has_fd_queue_space(peer_rx);
         if (free_sp > 0 && is_fd_ok)
         {
+            u64 attach_pos = peer_rx->wr_seq_;
             int n = count < free_sp ? count : free_sp;
             for (int i = 0; i < n; i++)
             {
                 peer_rx->data_[peer_rx->tail_] = buf[i];
                 peer_rx->tail_ = (peer_rx->tail_ + 1) % UNIX_SOCK_BUF_SIZE;
             }
+            peer_rx->wr_seq_ += (u64)n;
             if (num_fds > 0)
             {
                 struct unix_fd_msg *m = &peer_rx->fd_msgs_[peer_rx->fd_tail_];
                 m->count_ = num_fds;
+                m->byte_pos_ = attach_pos;
                 for (int i = 0; i < num_fds; i++)
                 {
                     __sync_add_and_fetch(&pass_nodes[i]->refcount_, 1);
@@ -175,14 +246,13 @@ int unix__write(struct krnl_socket *ks, const u8 *buf, int count, bool is_nonblo
         wq__sleep_unlock(&pair->wq_, &pair->lock__, &flags);
     }
 }
-void unix__close(struct krnl_socket *ks)
+static void unix__drop_pair_side(struct unix_pair *pair, int side)
 {
-    struct unix_pair *pair = ks->unix_pair_;
     if (!pair)
         return;
     irq_flags_t flags;
     spin_lock_irqsave(&pair->lock__, &flags);
-    pair->open_mask_ &= ~(1 << ks->unix_side_);
+    pair->open_mask_ &= ~(1 << side);
     wq__wake_all(&pair->wq_);
     bool should_free_pair = (pair->open_mask_ == 0);
     spin_unlock_irqrestore(&pair->lock__, flags);
@@ -201,8 +271,267 @@ void unix__close(struct krnl_socket *ks)
         mfree_kern(pair);
     }
 }
+void unix__close(struct krnl_socket *ks)
+{
+    if (ks->unix_listener_)
+    {
+        struct unix_listener *ul = ks->unix_listener_;
+        ks->unix_listener_ = 0;
+        irq_flags_t rflags;
+        spin_lock_irqsave(&unix_reg_lock__, &rflags);
+        struct unix_listener **pp = &unix_listeners__;
+        while (*pp)
+        {
+            if (*pp == ul)
+            {
+                *pp = ul->next_;
+                ul->next_ = 0;
+                break;
+            }
+            pp = &(*pp)->next_;
+        }
+        spin_unlock_irqrestore(&unix_reg_lock__, rflags);
+        struct unix_pair *orphans[UNIX_BACKLOG_MAX];
+        int n_orphans = 0;
+        irq_flags_t lflags;
+        spin_lock_irqsave(&ul->lock__, &lflags);
+        ul->is_closed_ = true;
+        while (ul->q_cnt_ > 0 && n_orphans < UNIX_BACKLOG_MAX)
+        {
+            orphans[n_orphans++] = ul->queue_[ul->q_head_];
+            ul->queue_[ul->q_head_] = 0;
+            ul->q_head_ = (ul->q_head_ + 1) % UNIX_BACKLOG_MAX;
+            ul->q_cnt_--;
+        }
+        wq__wake_all(&ul->accept_wq_);
+        spin_unlock_irqrestore(&ul->lock__, lflags);
+        for (int i = 0; i < n_orphans; i++)
+            unix__drop_pair_side(orphans[i], 0);
+        unix__rel_listener(ul);
+    }
+    if (ks->unix_pair_)
+    {
+        struct unix_pair *pair = ks->unix_pair_;
+        ks->unix_pair_ = 0;
+        unix__drop_pair_side(pair, ks->unix_side_);
+    }
+}
+int unix__bind(struct krnl_socket *ks, const char *sun_path, usize path_len)
+{
+    if (!ks || ks->is_bound_ || ks->unix_pair_ || ks->unix_listener_)
+        return -err_inval;
+    char safe_path[256];
+    int nrc = unix__norm_sun_path(sun_path, path_len, safe_path, sizeof(safe_path));
+    if (nrc < 0)
+        return nrc;
+    int uerr = -err_acces;
+    if (cur_task && !is_unveil_canon_ok(cur_task, safe_path, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
+        return uerr;
+    struct stat st;
+    if (vfs__stat(safe_path, &st) == 0)
+        return -err_addrinuse;
+    struct vfs_node *marker = vfs__open_node_detached(safe_path, O_CREAT | O_EXCL | O_RDWR);
+    if (!marker)
+        return -err_acces;
+    vfs__rel_node(marker);
+    struct unix_listener *ul = (struct unix_listener *)malloc_kern(sizeof(struct unix_listener));
+    if (!ul)
+    {
+        vfs__unlink(safe_path);
+        return -err_nomem;
+    }
+    memset(ul, 0, sizeof(*ul));
+    ul->lock__ = SMP_SPINLOCK_INIT;
+    strncpy(ul->path_, safe_path, sizeof(ul->path_) - 1);
+    ul->path_[sizeof(ul->path_) - 1] = '\0';
+    ul->refcount_ = 1;
+    ul->backlog_ = 8;
+    if (cur_task)
+    {
+        ul->cred_.pid_ = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
+        ul->cred_.uid_ = (u32)cur_task->euid_;
+        ul->cred_.gid_ = (u32)cur_task->egid_;
+    }
+    wq__init(&ul->accept_wq_);
+    irq_flags_t rflags;
+    spin_lock_irqsave(&unix_reg_lock__, &rflags);
+    ul->next_ = unix_listeners__;
+    unix_listeners__ = ul;
+    spin_unlock_irqrestore(&unix_reg_lock__, rflags);
+    ks->unix_listener_ = ul;
+    ks->is_bound_ = true;
+    return 0;
+}
+int unix__listen(struct krnl_socket *ks, int backlog)
+{
+    if (!ks || !ks->unix_listener_)
+        return -err_inval;
+    if (backlog < 1)
+        backlog = 1;
+    if (backlog > UNIX_BACKLOG_MAX)
+        backlog = UNIX_BACKLOG_MAX;
+    struct unix_listener *ul = ks->unix_listener_;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ul->lock__, &flags);
+    ul->backlog_ = backlog;
+    ul->is_listening_ = true;
+    spin_unlock_irqrestore(&ul->lock__, flags);
+    return 0;
+}
+int unix__connect(struct krnl_socket *ks, const char *sun_path, usize path_len, bool is_nonblock)
+{
+    (void)is_nonblock;
+    if (!ks || ks->unix_listener_)
+        return -err_inval;
+    if (ks->unix_pair_)
+        return -err_isconn;
+    char safe_path[256];
+    int nrc = unix__norm_sun_path(sun_path, path_len, safe_path, sizeof(safe_path));
+    if (nrc < 0)
+        return nrc;
+    int uerr = -err_acces;
+    if (cur_task && !is_unveil_canon_ok(cur_task, safe_path, true, UNVEIL_READ | UNVEIL_WRITE, &uerr))
+        return uerr;
+    struct stat st;
+    if (vfs__stat(safe_path, &st) != 0)
+        return -err_noent;
+    struct unix_listener *ul = 0;
+    irq_flags_t rflags;
+    spin_lock_irqsave(&unix_reg_lock__, &rflags);
+    for (struct unix_listener *cur = unix_listeners__; cur; cur = cur->next_)
+    {
+        if (strcmp(cur->path_, safe_path) == 0)
+        {
+            __sync_add_and_fetch(&cur->refcount_, 1);
+            ul = cur;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&unix_reg_lock__, rflags);
+    if (!ul)
+        return -err_connrefused;
+    struct unix_pair *pair = (struct unix_pair *)malloc_kern(sizeof(struct unix_pair));
+    if (!pair)
+    {
+        unix__rel_listener(ul);
+        return -err_nomem;
+    }
+    memset(pair, 0, sizeof(*pair));
+    wq__init(&pair->wq_);
+    pair->open_mask_ = 0x3;
+    pair->cred_[0] = ul->cred_;
+    if (cur_task)
+    {
+        pair->cred_[1].pid_ = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
+        pair->cred_[1].uid_ = (u32)cur_task->euid_;
+        pair->cred_[1].gid_ = (u32)cur_task->egid_;
+    }
+    irq_flags_t lflags;
+    spin_lock_irqsave(&ul->lock__, &lflags);
+    if (ul->is_closed_ || !ul->is_listening_)
+    {
+        spin_unlock_irqrestore(&ul->lock__, lflags);
+        mfree_kern(pair);
+        unix__rel_listener(ul);
+        return -err_connrefused;
+    }
+    if (ul->q_cnt_ >= ul->backlog_ || ul->q_cnt_ >= UNIX_BACKLOG_MAX)
+    {
+        spin_unlock_irqrestore(&ul->lock__, lflags);
+        mfree_kern(pair);
+        unix__rel_listener(ul);
+        return -err_again;
+    }
+    ul->queue_[ul->q_tail_] = pair;
+    ul->q_tail_ = (ul->q_tail_ + 1) % UNIX_BACKLOG_MAX;
+    ul->q_cnt_++;
+    wq__wake_all(&ul->accept_wq_);
+    spin_unlock_irqrestore(&ul->lock__, lflags);
+    ks->unix_pair_ = pair;
+    ks->unix_side_ = 1;
+    ks->is_connected_ = true;
+    strncpy(ks->unix_peer_path_, safe_path, sizeof(ks->unix_peer_path_) - 1);
+    ks->unix_peer_path_[sizeof(ks->unix_peer_path_) - 1] = '\0';
+    unix__rel_listener(ul);
+    return 0;
+}
+int unix__accept(struct krnl_socket *ks, bool is_nonblock, struct krnl_socket **out_client)
+{
+    if (!ks || !ks->unix_listener_ || !out_client)
+        return -err_inval;
+    struct unix_listener *ul = ks->unix_listener_;
+    struct unix_pair *pair = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&ul->lock__, &flags);
+    if (!ul->is_listening_)
+    {
+        spin_unlock_irqrestore(&ul->lock__, flags);
+        return -err_inval;
+    }
+    while (ul->q_cnt_ == 0)
+    {
+        if (ul->is_closed_)
+        {
+            spin_unlock_irqrestore(&ul->lock__, flags);
+            return -err_inval;
+        }
+        if (is_nonblock)
+        {
+            spin_unlock_irqrestore(&ul->lock__, flags);
+            return -err_again;
+        }
+        if (has_sock_signal())
+        {
+            spin_unlock_irqrestore(&ul->lock__, flags);
+            return -err_intr;
+        }
+        wq__sleep_unlock(&ul->accept_wq_, &ul->lock__, &flags);
+    }
+    pair = ul->queue_[ul->q_head_];
+    ul->queue_[ul->q_head_] = 0;
+    ul->q_head_ = (ul->q_head_ + 1) % UNIX_BACKLOG_MAX;
+    ul->q_cnt_--;
+    spin_unlock_irqrestore(&ul->lock__, flags);
+    if (cur_task)
+    {
+        irq_flags_t pf;
+        spin_lock_irqsave(&pair->lock__, &pf);
+        pair->cred_[0].pid_ = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
+        pair->cred_[0].uid_ = (u32)cur_task->euid_;
+        pair->cred_[0].gid_ = (u32)cur_task->egid_;
+        spin_unlock_irqrestore(&pair->lock__, pf);
+    }
+    struct krnl_socket *cks = (struct krnl_socket *)malloc_kern(sizeof(struct krnl_socket));
+    if (!cks)
+    {
+        unix__drop_pair_side(pair, 0);
+        return -err_nomem;
+    }
+    memset(cks, 0, sizeof(*cks));
+    cks->domain_ = KRNL_AF_UNIX;
+    cks->type_ = KRNL_SOCK_STREAM;
+    cks->net_idx_ = -1;
+    cks->unix_pair_ = pair;
+    cks->unix_side_ = 0;
+    cks->is_connected_ = true;
+    *out_client = cks;
+    return 0;
+}
 int unix__poll_events(struct krnl_socket *ks, i16 requested_events)
 {
+    if (ks->unix_listener_)
+    {
+        struct unix_listener *ul = ks->unix_listener_;
+        int rev = 0;
+        irq_flags_t flags;
+        spin_lock_irqsave(&ul->lock__, &flags);
+        if (ul->q_cnt_ > 0 && (requested_events & POLLIN_BIT))
+            rev |= POLLIN_BIT;
+        if (ul->is_closed_)
+            rev |= POLLHUP_BIT;
+        spin_unlock_irqrestore(&ul->lock__, flags);
+        return rev;
+    }
     struct unix_pair *pair = ks->unix_pair_;
     if (!pair)
         return 0;
