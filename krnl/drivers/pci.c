@@ -1,5 +1,5 @@
 // pci.c
-// last updated: 24/11/2026
+// last updated: 26/11/2026
 #include "pci.h"
 #include "ahci.h"
 #include "ata.h"
@@ -15,6 +15,18 @@
 #include "arch/acpi.h"
 #include "arch/apic.h"
 #include "arch/ioapic.h"
+#define PCI_MAX_CACHED_DEVS 64
+static struct pci_dev_info pci_devs__[PCI_MAX_CACHED_DEVS];
+static int pci_dev_cnt__ = 0;
+int pci__fetch_devs(struct pci_dev_info *out, int max_devs)
+{
+    if (!out || max_devs <= 0)
+        return 0;
+    int count = (pci_dev_cnt__ < max_devs) ? pci_dev_cnt__ : max_devs;
+    for (int i = 0; i < count; i++)
+        out[i] = pci_devs__[i];
+    return count;
+}
 u32 pci__fetch_cfg32(u8 bus, u8 slot, u8 func, u8 off)
 {
     u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (off & 0xFCU) | 0x80000000U;
@@ -181,6 +193,7 @@ void pci__init(void)
     blk__init();
     netdev__init();
     ata__probe_all();
+    pci_dev_cnt__ = 0;
     term__print("pci: scanning PCI bus...\n");
     for (u16 bus = 0; bus < 256; bus++)
     {
@@ -201,8 +214,10 @@ void pci__init(void)
                 u8 base_class = (u8)((class_rev >> 24) & 0xFF);
                 u8 sub_class = (u8)((class_rev >> 16) & 0xFF);
                 u8 prog_if = (u8)((class_rev >> 8) & 0xFF);
+                const char *drv_name = "none";
                 if (base_class == 0x01 && sub_class == 0x01 && (prog_if & 0x80))
                 {
+                    drv_name = "ata-bmide";
                     u32 bar4 = pci__fetch_cfg32((u8)bus, slot, func, 0x20);
                     u16 bm_base = (u16)(bar4 & 0xFFFCU);
                     if ((bar4 & 0x1U) && bm_base != 0)
@@ -214,33 +229,52 @@ void pci__init(void)
                 }
                 else if (base_class == 0x01 && sub_class == 0x06 && prog_if == 0x01)
                 {
+                    drv_name = "ahci";
                     term__print("pci: AHCI SATA controller initialized\n");
                     ahci__init_dev((u8)bus, slot, func);
                 }
                 else if (base_class == 0x01 && sub_class == 0x08 && prog_if == 0x02)
                 {
+                    drv_name = "nvme";
                     term__print("pci: NVMe SSD controller initialized\n");
                     nvme__init_dev((u8)bus, slot, func);
                 }
                 else if (base_class == 0x0C && sub_class == 0x03 && prog_if == 0x30)
                 {
+                    drv_name = "xhci";
                     term__print("pci: xHCI USB controller initialized\n");
                     xhci__init_dev((u8)bus, slot, func);
                 }
                 if (is_intel_e1000_dev(vendor, device))
                 {
+                    drv_name = "e1000";
                     term__print("pci: Intel PRO / 1000 (e1000) initialized\n");
                     e1000__init_dev((u8)bus, slot, func);
                 }
                 else if (is_realtek_r8169_dev(vendor, device))
                 {
+                    drv_name = "r8169";
                     term__print("pci: Realtek RTL8168/8169 GbE initialized\n");
                     r8169__init_dev((u8)bus, slot, func);
                 }
                 else if (vendor == 0x1AF4U && (device == 0x1000U || device == 0x1041U))
                 {
+                    drv_name = "virtio-net";
                     term__print("pci: VirtIO-net controller initialized\n");
                     vnet__init_dev((u8)bus, slot, func);
+                }
+                if (pci_dev_cnt__ < PCI_MAX_CACHED_DEVS)
+                {
+                    struct pci_dev_info *ent = &pci_devs__[pci_dev_cnt__++];
+                    ent->bus_ = (u8)bus;
+                    ent->slot_ = slot;
+                    ent->func_ = func;
+                    ent->vendor_ = vendor;
+                    ent->device_ = device;
+                    ent->base_class_ = base_class;
+                    ent->sub_class_ = sub_class;
+                    ent->prog_if_ = prog_if;
+                    ent->driver_ = drv_name;
                 }
             }
         }
