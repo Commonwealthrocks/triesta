@@ -1,6 +1,7 @@
 // ata.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "ata.h"
+#include "blkdev.h"
 #include "core/io.h"
 #include "core/lock.h"
 #include "arch/smp.h"
@@ -267,6 +268,106 @@ void ata__flush_cache(int drive)
         inb(base + 7);
     ata__wait_bsy(base);
     spin_unlock_irqrestore(&ata_lock__, flags);
+}
+static int ata__blk_read(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig)
+{
+    int drive = (int)(u64)ctx;
+    u32 done = 0;
+    while (done < cnt)
+    {
+        u32 chunk = cnt - done;
+        if (chunk > 128U)
+            chunk = 128U;
+        int rc = is_contig
+            ? ata__read_sects_contig(drive, (u32)(lba + done), (u8)chunk, buf + (usize)done * 512U)
+            : ata__read_sects(drive, (u32)(lba + done), (u8)chunk, buf + (usize)done * 512U);
+        if (rc != 0)
+            return rc;
+        done += chunk;
+    }
+    return 0;
+}
+static int ata__blk_write(void *ctx, u64 lba, u32 cnt, const u8 *buf)
+{
+    int drive = (int)(u64)ctx;
+    u32 done = 0;
+    while (done < cnt)
+    {
+        u32 chunk = cnt - done;
+        if (chunk > 128U)
+            chunk = 128U;
+        int rc = ata__write_sects(drive, (u32)(lba + done), (u8)chunk, buf + (usize)done * 512U);
+        if (rc != 0)
+            return rc;
+        done += chunk;
+    }
+    return 0;
+}
+static void ata__blk_flush(void *ctx)
+{
+    ata__flush_cache((int)(u64)ctx);
+}
+static bool ata__identify_drive(int drive, u64 *out_sects)
+{
+    u16 base = ata__base_port(drive);
+    if (inb(base + 7) == 0xFFU)
+        return false;
+    u8 drive_sel = ((drive & 1) == 0) ? 0xA0 : 0xB0;
+    outb(base + 6, drive_sel);
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    outb(base + 2, 0);
+    outb(base + 3, 0);
+    outb(base + 4, 0);
+    outb(base + 5, 0);
+    outb(base + 7, 0xEC);
+    u8 st = inb(base + 7);
+    if (st == 0 || st == 0xFFU)
+        return false;
+    for (u32 spin = 0; spin < 100000U; spin++)
+    {
+        st = inb(base + 7);
+        if (!(st & 0x80U))
+            break;
+        __asm__ __volatile__("pause");
+    }
+    if (st & 0x80U)
+        return false;
+    if (inb(base + 4) != 0 || inb(base + 5) != 0)
+        return false;
+    for (u32 spin = 0; spin < 100000U; spin++)
+    {
+        st = inb(base + 7);
+        if (st & 0x01U)
+            return false;
+        if (st & 0x08U)
+            break;
+        __asm__ __volatile__("pause");
+    }
+    if (!(st & 0x08U))
+        return false;
+    u16 id[256];
+    u16 *dst = id;
+    unsigned long words = 256;
+    __asm__ __volatile__("cld; rep insw" : "+D"(dst), "+c"(words) : "d"(base) : "memory");
+    u64 lba48 = ((u64)id[103] << 48) | ((u64)id[102] << 32) | ((u64)id[101] << 16) | (u64)id[100];
+    u64 lba28 = ((u64)id[61] << 16) | (u64)id[60];
+    *out_sects = lba48 ? lba48 : lba28;
+    return *out_sects > 0;
+}
+void ata__probe_all(void)
+{
+    static const char *const names[4] = {"ata0", "ata1", "ata2", "ata3"};
+    for (int d = 0; d < 4; d++)
+    {
+        u64 sects = 0;
+        irq_flags_t flags;
+        spin_lock_irqsave(&ata_lock__, &flags);
+        bool ok = ata__identify_drive(d, &sects);
+        spin_unlock_irqrestore(&ata_lock__, flags);
+        if (ok)
+            blk__register(d, names[d], "ata-ide", sects, 512, ata__blk_read, ata__blk_write, ata__blk_flush, (void *)(u64)d);
+    }
 }
 
 // end
