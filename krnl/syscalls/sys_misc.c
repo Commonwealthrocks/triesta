@@ -1,5 +1,5 @@
 // sys_misc.c
-// last updated: 02/12/2026
+// last updated: 06/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -220,27 +220,93 @@ u64 sys_uname_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_fault;
     return 0;
 }
+static bool is_mnt_opt_eq(const char *a, const char *b)
+{
+    while (*a && *b)
+    {
+        char ca = *a++;
+        char cb = *b++;
+        if (ca >= 'A' && ca <= 'Z')
+            ca += 32;
+        if (cb >= 'A' && cb <= 'Z')
+            cb += 32;
+        if (ca != cb)
+            return false;
+    }
+    return *a == '\0' && *b == '\0';
+}
+static int parse_mount_spec(const char *spec, char *out_fstype, usize fs_cap, u32 *out_flags)
+{
+    if (!out_fstype || fs_cap < 2 || !out_flags)
+        return -err_inval;
+    out_fstype[0] = '\0';
+    *out_flags = 0;
+    if (!spec || !spec[0])
+        return 0;
+    const char *p = spec;
+    usize fl = 0;
+    while (*p && *p != ',' && fl + 1 < fs_cap)
+        out_fstype[fl++] = *p++;
+    out_fstype[fl] = '\0';
+    while (*p == ',')
+    {
+        p++;
+        char tok[32];
+        usize tl = 0;
+        while (*p && *p != ',' && tl + 1 < sizeof(tok))
+            tok[tl++] = *p++;
+        tok[tl] = '\0';
+        if (!tok[0])
+            continue;
+        if (is_mnt_opt_eq(tok, "ro"))
+            *out_flags |= MNT_RDONLY;
+        else if (is_mnt_opt_eq(tok, "rw"))
+            *out_flags &= ~MNT_RDONLY;
+        else if (is_mnt_opt_eq(tok, "nosuid"))
+            *out_flags |= MNT_NOSUID;
+        else if (is_mnt_opt_eq(tok, "suid"))
+            *out_flags &= ~MNT_NOSUID;
+        else if (is_mnt_opt_eq(tok, "noexec"))
+            *out_flags |= MNT_NOEXEC;
+        else if (is_mnt_opt_eq(tok, "exec"))
+            *out_flags &= ~MNT_NOEXEC;
+        else if (is_mnt_opt_eq(tok, "nodev"))
+            *out_flags |= MNT_NODEV;
+        else if (is_mnt_opt_eq(tok, "dev"))
+            *out_flags &= ~MNT_NODEV;
+        else if (is_mnt_opt_eq(tok, "remount"))
+            *out_flags |= MNT_REMOUNT;
+        else
+            return -err_inval;
+    }
+    return 0;
+}
 u64 sys_mount_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
         return (u64)-err_perm;
     char dev[64];
     char target[256];
-    char fstype[32];
+    char spec[128];
     isize dlen = uaccess__str_from_user(dev, (const char *)arg1, sizeof(dev));
     if (dlen < 0)
         return (u64)dlen;
     isize tlen = uaccess__str_from_user(target, (const char *)arg2, sizeof(target));
     if (tlen < 0)
         return (u64)tlen;
-    fstype[0] = '\0';
+    spec[0] = '\0';
     if (arg3 != 0)
     {
-        isize flen = uaccess__str_from_user(fstype, (const char *)arg3, sizeof(fstype));
+        isize flen = uaccess__str_from_user(spec, (const char *)arg3, sizeof(spec));
         if (flen < 0)
             return (u64)flen;
     }
-    return (u64)vfs__mount_blkdev(dev, target, fstype);
+    char fstype[32];
+    u32 mnt_flags = 0;
+    int prc = parse_mount_spec(spec, fstype, sizeof(fstype), &mnt_flags);
+    if (prc != 0)
+        return (u64)prc;
+    return (u64)vfs__mount_blkdev_ex(dev, target, fstype, mnt_flags);
 }
 u64 sys_umount_handler(u64 arg1, u64 arg2, u64 arg3)
 {
