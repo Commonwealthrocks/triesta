@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -143,15 +143,19 @@ void exception_handler(struct exc_regs *regs)
         if (cur_task && !is_oom_killed)
         {
             void (**handlers)(int) = task__sig_handlers(cur_task);
-            if (sig != 11)
+            bool is_blocked = ((cur_task->blocked_signals_ & (1U << sig)) != 0);
+            if (!is_blocked)
             {
-                if (handlers[sig] != 0 && handlers[sig] != (void (*)(int))1 && sig__deliver_frame(cur_task, (u64 *)regs, 2, sig, handlers[sig]) != 0)
-                    return;
-            }
-            else if (handlers[11] != 0 && handlers[11] != (void (*)(int))1 && regs->rip_ >= 0x400000000ULL && regs->rsp_ >= 0x400000000ULL && regs->rsp_ < 0x8000000000ULL)
-            {
-                if (sig__deliver_frame(cur_task, (u64 *)regs, 2, 11, handlers[11]) != 0)
-                    return;
+                if (sig != 11)
+                {
+                    if (handlers[sig] != 0 && handlers[sig] != (void (*)(int))1 && sig__deliver_frame(cur_task, (u64 *)regs, 2, sig, handlers[sig]) != 0)
+                        return;
+                }
+                else if (handlers[11] != 0 && handlers[11] != (void (*)(int))1 && regs->rip_ >= 0x400000000ULL && regs->rsp_ >= 0x400000000ULL && regs->rsp_ < 0x8000000000ULL)
+                {
+                    if (sig__deliver_frame(cur_task, (u64 *)regs, 2, 11, handlers[11]) != 0)
+                        return;
+                }
             }
         }
         extern void term__print(const char *str);
