@@ -1,6 +1,7 @@
 // signal.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
+#include <sys/types.h>
 #define _SIGNAL_H 1
 #define SIGHUP 1
 #define SIGINT 2
@@ -50,11 +51,18 @@ typedef int sig_atomic_t;
 #define SA_RESTART 0x10000000
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
+#define SI_USER 0
+#define SI_QUEUE (-1)
+#define SI_TIMER (-2)
+#define SI_KERNEL 0x80
 typedef struct
 {
     int si_signo;
     int si_errno;
     int si_code;
+    pid_t si_pid;
+    uid_t si_uid;
+    int si_status;
     void *si_addr;
 } siginfo_t;
 #define FPE_INTDIV 1
