@@ -1,5 +1,5 @@
 // task.h
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -18,6 +18,7 @@ struct hnd_table;
 struct tin_proc_obj;
 struct tin_thread_obj;
 struct tin_vm_region;
+struct mmap_shared_region;
 struct task_vm
 {
     int refcount_;
@@ -30,6 +31,7 @@ struct task_vm
     u8 fd_flags_[256];
     struct hnd_table *handles_;
     struct tin_vm_region *tin_regions_;
+    struct mmap_shared_region *mmap_shared_;
     u64 tin_sysinfo_va_;
 };
 struct task
@@ -107,6 +109,12 @@ struct task
     volatile u32 wake_seq_;
     volatile i32 on_cpu_;
     volatile u64 uaccess_recover_rip_;
+    bool is_stopped_;
+    int stop_sig_;
+    bool stop_reported_;
+    bool is_auto_reap_;
+    u64 last_syscall_num_;
+    bool syscall_restartable_;
     struct task *next_;
     struct task *global_next_;
 };
@@ -141,6 +149,7 @@ int task__alloc_pid(void);
 void task__enq(struct task *t);
 void task__block(void);
 void task__sleep(u32 ms);
+void sched__arm_sleep_tick(u64 wake_tick);
 void task__yield(void);
 void task__unblock_all(void);
 void task__unlink_locked(struct task *t);
