@@ -1,5 +1,5 @@
 // pipe.c
-// last updated: 04/12/2026
+// last updated: 12/12/2026
 #include "pipe.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -74,16 +74,20 @@ static int pipe__read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
         }
     }
     int want = (sz > (u32)PIPE_BUF_SIZE) ? PIPE_BUF_SIZE : (int)sz;
-    int read_bytes = 0;
-    while (read_bytes < want && p->cnt_ > 0)
-    {
-        out_buf[read_bytes++] = p->data_[p->tail_];
-        p->tail_ = (p->tail_ + 1) % PIPE_BUF_SIZE;
-        p->cnt_--;
-    }
-    wq__wake_all(&p->write_wait_);
+    int take = (p->cnt_ < want) ? p->cnt_ : want;
+    int first = PIPE_BUF_SIZE - p->tail_;
+    if (first > take)
+        first = take;
+    memcpy(out_buf, p->data_ + p->tail_, (usize)first);
+    int second = take - first;
+    if (second > 0)
+        memcpy(out_buf + first, p->data_, (usize)second);
+    p->tail_ = (p->tail_ + take) & (PIPE_BUF_SIZE - 1);
+    p->cnt_ -= take;
+    if (p->write_wait_.head_)
+        wq__wake_all(&p->write_wait_);
     pipe_put_locked(p, flags);
-    return read_bytes;
+    return take;
 }
 static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
 {
@@ -129,7 +133,8 @@ static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
                 pipe_put_locked(p, flags);
                 return written > 0 ? written : -err_perm;
             }
-            wq__wake_all(&p->read_wait_);
+            if (p->read_wait_.head_)
+                wq__wake_all(&p->read_wait_);
             wq__sleep_unlock(&p->write_wait_, &p->lock__, &flags);
             if (cur_task && cur_task->state_ == _task_dead)
             {
@@ -142,13 +147,21 @@ static int pipe__write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
                 return written > 0 ? written : -err_intr;
             }
         }
-        while (written < total && p->cnt_ < PIPE_BUF_SIZE)
-        {
-            p->data_[p->head_] = buf[written++];
-            p->head_ = (p->head_ + 1) % PIPE_BUF_SIZE;
-            p->cnt_++;
-        }
-        wq__wake_all(&p->read_wait_);
+        int space = PIPE_BUF_SIZE - p->cnt_;
+        int rem = total - written;
+        int put = (rem < space) ? rem : space;
+        int first = PIPE_BUF_SIZE - p->head_;
+        if (first > put)
+            first = put;
+        memcpy(p->data_ + p->head_, buf + written, (usize)first);
+        int second = put - first;
+        if (second > 0)
+            memcpy(p->data_, buf + written + first, (usize)second);
+        p->head_ = (p->head_ + put) & (PIPE_BUF_SIZE - 1);
+        p->cnt_ += put;
+        written += put;
+        if (p->read_wait_.head_)
+            wq__wake_all(&p->read_wait_);
     }
     pipe_put_locked(p, flags);
     return written;
