@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -40,7 +40,8 @@ struct vfs_node *vfs__open_node_detached(const char *path, int flags)
     if (!path)
         return 0;
     char safe_path[256];
-    vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
+    if (vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256) < 0)
+        return 0;
     if (!is_vfs_path_valid(safe_path))
         return 0;
     if (vfs__check_dac_read(safe_path) != 0)
@@ -155,10 +156,10 @@ void vfs__clone_fds(struct vfs_node **dst_fds, u8 *dst_flags, struct vfs_node *c
     }
     spin_unlock_irqrestore(&fd_lock__, flags);
 }
-void vfs__close(int fd)
+int vfs__close(int fd)
 {
     if (fd < 0 || fd >= MAX_FD)
-        return;
+        return -err_badf;
     irq_flags_t flags;
     spin_lock_irqsave(&fd_lock__, &flags);
     struct vfs_node **fds = vfs__fetch_cur_fds();
@@ -166,10 +167,14 @@ void vfs__close(int fd)
     struct vfs_node *node = fds[fd];
     if (!node)
     {
-        if (fd <= 2 && fd_flags)
+        if (fd <= 2 && fd_flags && !(fd_flags[fd] & FD_STD_CLOSED))
+        {
             fd_flags[fd] = FD_STD_CLOSED;
+            spin_unlock_irqrestore(&fd_lock__, flags);
+            return 0;
+        }
         spin_unlock_irqrestore(&fd_lock__, flags);
-        return;
+        return -err_badf;
     }
     fds[fd] = 0;
     fd_flags[fd] = (fd <= 2) ? (u8)FD_STD_CLOSED : 0;
@@ -177,6 +182,7 @@ void vfs__close(int fd)
     if (cur_task)
         flock__on_fd_close(node, cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_);
     vfs__rel_node(node);
+    return 0;
 }
 int vfs__dup2(int oldfd, int newfd)
 {
@@ -386,7 +392,7 @@ int vfs__ioctl(int fd, u64 req, void *arg)
     if (fd < 0 || fd >= MAX_FD)
         return -err_badf;
     struct vfs_node **fds = vfs__fetch_cur_fds();
-    if ((fd == 0 || fd == 1 || fd == 2) && (!fds || !fds[fd]))
+    if ((fd == 0 || fd == 1 || fd == 2) && !is_vfs_redirected(fd))
     {
         if (req == 0x5413 && arg)
             return console__fetch_winsize((struct winsize *)arg);
@@ -408,11 +414,13 @@ int vfs__ioctl(int fd, u64 req, void *arg)
         if (req == 0x5410 && arg)
         {
             int pgid = *(const int *)arg;
-            if (pgid <= 0)
+            if (pgid <= 1)
                 return -err_inval;
             int bg_rc = console__check_bg_tcset();
             if (bg_rc < 0)
                 return bg_rc;
+            if (!is_task_pgrp_settable(cur_task, pgid))
+                return -err_perm;
             console__set_fg_pgrp(pgid);
             return 0;
         }
