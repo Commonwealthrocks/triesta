@@ -69,18 +69,20 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
         term__init();
         has_early_term = true;
     }
-    extern int apic__init(void);
-    apic__init();
     extern void cpu__init_features(void);
     cpu__init_features();
     extern int acpi__init(void);
     acpi__init();
+    extern void hpet__init(void);
+    hpet__init();
+    extern void tsc__init(void);
+    tsc__init();
+    extern int apic__init(void);
+    apic__init();
     extern void ioapic__init(void);
     ioapic__init();
     extern void smp__init(void);
     smp__init();
-    extern void tsc__init(void);
-    tsc__init();
     extern void csprng__init(void);
     csprng__init();
     {
