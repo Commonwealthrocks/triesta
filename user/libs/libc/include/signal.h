@@ -1,5 +1,5 @@
 // signal.h
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #pragma once
 #define _SIGNAL_H 1
 #define SIGHUP 1
@@ -91,6 +91,7 @@ extern "C"
     int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact);
     int sigprocmask(int how, const sigset_t *set, sigset_t *oldset);
     int sigpending(sigset_t *set);
+    int sigsuspend(const sigset_t *mask);
     int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset);
 #ifdef __cplusplus
 }
