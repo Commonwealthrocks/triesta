@@ -9,6 +9,7 @@ bool shell_errexit__ = false;
 int shell_loop_ctrl__ = 0;
 bool shell_func_returning__ = false;
 int shell_func_retcode__ = 0;
+int shell_lineno__ = 1;
 const char *shell_arg0__ = "shell";
 char **shell_pos_argv__ = NULL;
 int shell_pos_argc__ = 0;
@@ -346,9 +347,14 @@ static char *ctrl__dup_slice(const char *s, int start, int end)
 static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int ntargets, int *out_which)
 {
     char q = 0;
+    bool is_in_bt = false;
     int paren = 0;
-    int depth = 0;
     int brace = 0;
+    u8 blk_stack[64];
+    int blk_top = 0;
+    bool is_case_scan = (ntargets == 1 && strcmp(targets[0], "esac") == 0);
+    if (is_case_scan)
+        blk_stack[blk_top++] = 3;
     bool at_cmd_start = true;
     for (int i = pos; s[i]; i++)
     {
@@ -364,6 +370,14 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
             i++;
             continue;
         }
+        if (q != '\'' && c == '`')
+        {
+            is_in_bt = !is_in_bt;
+            at_cmd_start = false;
+            continue;
+        }
+        if (is_in_bt)
+            continue;
         if (c == '\'' || c == '"')
         {
             if (q == 0)
@@ -382,6 +396,37 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
             at_cmd_start = true;
             continue;
         }
+        u8 top_blk = (blk_top > 0) ? blk_stack[blk_top - 1] : 0;
+        if (top_blk == 3 && paren == 0)
+        {
+            if (c == ')')
+            {
+                blk_stack[blk_top - 1] = 4;
+                at_cmd_start = true;
+                continue;
+            }
+            if (c == '(' || c == '|' || c == ' ' || c == '\t' || c == '\n' || c == '\r')
+            {
+                if (c == '\n' || c == '(')
+                    at_cmd_start = true;
+                continue;
+            }
+            if (at_cmd_start && is_kw_at(s, i, "esac") && s[i + 4] != ')')
+            {
+                if (is_case_scan && blk_top == 1 && brace == 0)
+                {
+                    if (out_which)
+                        *out_which = 0;
+                    return i;
+                }
+                blk_top--;
+                i += 3;
+                at_cmd_start = false;
+                continue;
+            }
+            at_cmd_start = false;
+            continue;
+        }
         if (c == '(')
         {
             paren++;
@@ -392,6 +437,8 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
         {
             if (paren > 0)
                 paren--;
+            if (paren == 0)
+                at_cmd_start = true;
             continue;
         }
         if (paren > 0)
@@ -404,7 +451,7 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
         }
         if (c == '}' && at_cmd_start && is_kw_delim(s[i + 1]))
         {
-            if (depth == 0 && brace == 0)
+            if (blk_top == 0 && brace == 0)
             {
                 for (int t = 0; t < ntargets; t++)
                 {
@@ -420,6 +467,13 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
                 brace--;
             continue;
         }
+        if (c == ';' && s[i + 1] == ';' && top_blk == 4)
+        {
+            blk_stack[blk_top - 1] = 3;
+            i++;
+            at_cmd_start = true;
+            continue;
+        }
         if (c == ';' || c == '\n' || c == '|' || c == '&')
         {
             at_cmd_start = true;
@@ -427,9 +481,22 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
         }
         if (c == ' ' || c == '\t' || c == '\r')
             continue;
+        if (top_blk == 2 && is_kw_at(s, i, "in"))
+        {
+            blk_stack[blk_top - 1] = 3;
+            i += 1;
+            at_cmd_start = true;
+            continue;
+        }
         if (at_cmd_start)
         {
-            if (depth == 0 && brace == 0)
+            if (is_case_scan && blk_top == 1 && brace == 0 && is_kw_at(s, i, "esac") && s[i + 4] != ')')
+            {
+                if (out_which)
+                    *out_which = 0;
+                return i;
+            }
+            if (blk_top == 0 && brace == 0)
             {
                 for (int t = 0; t < ntargets; t++)
                 {
@@ -441,22 +508,56 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
                     }
                 }
             }
-            if (is_kw_at(s, i, "if") || is_kw_at(s, i, "for") || is_kw_at(s, i, "while") || is_kw_at(s, i, "until") || is_kw_at(s, i, "case"))
+            if (c == '!' && is_kw_delim(s[i + 1]))
             {
-                depth++;
-                while (s[i + 1] && !is_kw_delim(s[i + 1]))
-                    i++;
-                at_cmd_start = false;
+                at_cmd_start = true;
                 continue;
+            }
+            if (is_kw_at(s, i, "if") || is_kw_at(s, i, "while") || is_kw_at(s, i, "until"))
+            {
+                int klen = is_kw_at(s, i, "if") ? 2 : 5;
+                if (s[i + klen] != ')')
+                {
+                    if (blk_top < 64)
+                        blk_stack[blk_top++] = 1;
+                    i += klen - 1;
+                    at_cmd_start = true;
+                    continue;
+                }
+            }
+            if (is_kw_at(s, i, "for"))
+            {
+                if (s[i + 3] != ')')
+                {
+                    if (blk_top < 64)
+                        blk_stack[blk_top++] = 1;
+                    i += 2;
+                    at_cmd_start = false;
+                    continue;
+                }
+            }
+            if (is_kw_at(s, i, "case"))
+            {
+                if (s[i + 4] != ')')
+                {
+                    if (blk_top < 64)
+                        blk_stack[blk_top++] = 2;
+                    i += 3;
+                    at_cmd_start = false;
+                    continue;
+                }
             }
             if (is_kw_at(s, i, "fi") || is_kw_at(s, i, "done") || is_kw_at(s, i, "esac"))
             {
-                if (depth > 0)
-                    depth--;
-                while (s[i + 1] && !is_kw_delim(s[i + 1]))
-                    i++;
-                at_cmd_start = false;
-                continue;
+                int klen = is_kw_at(s, i, "fi") ? 2 : 4;
+                if (s[i + klen] != ')')
+                {
+                    if (blk_top > 0)
+                        blk_top--;
+                    i += klen - 1;
+                    at_cmd_start = false;
+                    continue;
+                }
             }
             if (is_kw_at(s, i, "then") || is_kw_at(s, i, "else") || is_kw_at(s, i, "elif") || is_kw_at(s, i, "do"))
             {
@@ -528,6 +629,74 @@ static int ctrl__exec_if(const char *s)
         return 0;
     }
 }
+static bool ctrl__is_ifs_ws(char c, const char *ifs)
+{
+    return (c == ' ' || c == '\t' || c == '\n') && (strchr(ifs, c) != NULL);
+}
+int shell__split_ifs(const char *input, char *out_buf, usize cap, char **out_argv, int max_args)
+{
+    const char *ifs = getenv("IFS");
+    if (!ifs)
+        ifs = " \t\n";
+    int argc = 0;
+    usize spos = 0;
+    const char *p = input ? input : "";
+    while (*p && argc < max_args - 1)
+    {
+        while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || ctrl__is_ifs_ws(*p, ifs)))
+            p++;
+        if (!*p)
+            break;
+        out_argv[argc++] = out_buf + spos;
+        char q = 0;
+        while (*p)
+        {
+            if (q == 0)
+            {
+                if (*p == ' ' || *p == '\t' || *p == '\n' || (ifs[0] && strchr(ifs, *p) != NULL))
+                    break;
+                if (*p == '"' || *p == '\'')
+                {
+                    q = *p++;
+                    continue;
+                }
+                if (*p == '\\' && is_shell_escape_char(p[1]))
+                {
+                    p++;
+                    if (spos + 1 < cap)
+                        out_buf[spos++] = *p;
+                    p++;
+                    continue;
+                }
+            }
+            else if (q == '"' && *p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$' || p[1] == '`'))
+            {
+                p++;
+                if (spos + 1 < cap)
+                    out_buf[spos++] = *p;
+                p++;
+                continue;
+            }
+            else if (*p == q)
+            {
+                q = 0;
+                p++;
+                continue;
+            }
+            if (spos + 1 < cap)
+                out_buf[spos++] = *p;
+            p++;
+        }
+        if (spos < cap)
+            out_buf[spos++] = '\0';
+        else
+            out_buf[cap - 1] = '\0';
+        if (*p && ifs[0] && strchr(ifs, *p) != NULL && *p != ' ' && *p != '\t' && *p != '\n')
+            p++;
+    }
+    out_argv[argc] = NULL;
+    return argc;
+}
 static int ctrl__exec_for(const char *s)
 {
     int pos = 3;
@@ -575,12 +744,26 @@ static int ctrl__exec_for(const char *s)
     int nitems = 0;
     if (hdr[0] == '\0')
     {
+        usize spos = 0;
         for (int i = 0; i < shell_pos_argc__ && nitems < 511; i++)
-            items[nitems++] = shell_pos_argv__[i];
+        {
+            const char *src_a = shell_pos_argv__[i] ? shell_pos_argv__[i] : "";
+            usize al = strlen(src_a);
+            if (spos + al + 1 >= SHELL_LINE_MAX)
+                break;
+            memcpy(arg_store + spos, src_a, al + 1);
+            items[nitems++] = arg_store + spos;
+            spos += al + 1;
+        }
     }
     else
     {
         char *p = hdr;
+        while (*p == ' ' || *p == '\t' || *p == '\n')
+            p++;
+        int hlen = (int)strlen(p);
+        while (hlen > 0 && (p[hlen - 1] == ' ' || p[hlen - 1] == '\t' || p[hlen - 1] == '\n' || p[hlen - 1] == ';'))
+            p[--hlen] = '\0';
         if (strncmp(p, "in", 2) == 0 && (p[2] == '\0' || p[2] == ' ' || p[2] == '\t' || p[2] == '\n'))
         {
             p += 2;
@@ -589,7 +772,7 @@ static int ctrl__exec_for(const char *s)
             shell__expand_cmdsub(p, items_buf, SHELL_LINE_MAX);
             shell__expand_vars(items_buf, items_exp, SHELL_LINE_MAX);
             shell__expand_globs(items_exp, items_glob, SHELL_LINE_MAX);
-            nitems = shell__split_argv(items_glob, arg_store, SHELL_LINE_MAX, items, 512);
+            nitems = shell__split_ifs(items_glob, arg_store, SHELL_LINE_MAX, items, 512);
         }
     }
     int rc = 0;
@@ -675,13 +858,26 @@ static int ctrl__exec_case(const char *s)
         pos++;
     int word_start = pos;
     char wq = 0;
+    bool is_wbt = false;
+    int wparen = 0;
     while (s[pos])
     {
-        if (wq == 0 && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n'))
+        if (wq == 0 && !is_wbt && wparen == 0 && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n'))
             break;
         if (s[pos] == '\\' && s[pos + 1] && wq != '\'')
         {
             pos += 2;
+            continue;
+        }
+        if (wq != '\'' && s[pos] == '`')
+        {
+            is_wbt = !is_wbt;
+            pos++;
+            continue;
+        }
+        if (is_wbt)
+        {
+            pos++;
             continue;
         }
         if (s[pos] == '\'' || s[pos] == '"')
@@ -690,6 +886,15 @@ static int ctrl__exec_case(const char *s)
                 wq = s[pos];
             else if (wq == s[pos])
                 wq = 0;
+        }
+        else if (wq != '\'')
+        {
+            if (s[pos] == '$' && s[pos + 1] == '(')
+                wparen++;
+            else if (s[pos] == '(' && wparen > 0)
+                wparen++;
+            else if (s[pos] == ')' && wparen > 0)
+                wparen--;
         }
         pos++;
     }
@@ -704,36 +909,56 @@ static int ctrl__exec_case(const char *s)
     if (esac_pos < 0)
         return 2;
     char *word_raw = ctrl__dup_slice(s, word_start, word_end);
-    char word_cmd[1024];
-    char word_exp[1024];
-    char word_store[1024];
-    char *wargv[4];
-    shell__expand_cmdsub(word_raw ? word_raw : "", word_cmd, (int)sizeof(word_cmd));
-    shell__expand_vars(word_cmd, word_exp, (int)sizeof(word_exp));
-    int wargc = shell__split_argv(word_exp, word_store, sizeof(word_store), wargv, 4);
-    const char *word = (wargc > 0) ? wargv[0] : "";
+    char word[1024];
+    shell__expand_word(word_raw ? word_raw : "", word, (int)sizeof(word));
     free(word_raw);
     int cur = in_pos + 2;
     while (cur < esac_pos)
     {
         while (cur < esac_pos && (s[cur] == ' ' || s[cur] == '\t' || s[cur] == '\n' || s[cur] == '\r' || s[cur] == ';'))
             cur++;
+        if (cur < esac_pos && s[cur] == '#')
+        {
+            while (cur < esac_pos && s[cur] != '\n')
+                cur++;
+            continue;
+        }
         if (cur >= esac_pos)
             break;
         if (s[cur] == '(')
             cur++;
         int pat_start = cur;
         char q = 0;
+        bool is_pat_br = false;
         while (cur < esac_pos)
         {
-            if (q == 0 && s[cur] == ')')
+            if (q == 0 && !is_pat_br && s[cur] == ')')
                 break;
             if (s[cur] == '\\' && cur + 1 < esac_pos && q != '\'')
             {
                 cur += 2;
                 continue;
             }
-            if (s[cur] == '\'' || s[cur] == '"')
+            if (q == 0)
+            {
+                if (!is_pat_br && s[cur] == '[')
+                {
+                    is_pat_br = true;
+                    cur++;
+                    if (cur < esac_pos && (s[cur] == '!' || s[cur] == '^'))
+                        cur++;
+                    if (cur < esac_pos && s[cur] == ']')
+                        cur++;
+                    continue;
+                }
+                if (is_pat_br && s[cur] == ']')
+                {
+                    is_pat_br = false;
+                    cur++;
+                    continue;
+                }
+            }
+            if (!is_pat_br && (s[cur] == '\'' || s[cur] == '"'))
             {
                 if (q == 0)
                     q = s[cur];
@@ -749,13 +974,28 @@ static int ctrl__exec_case(const char *s)
         int body_start = cur;
         int depth = 0;
         q = 0;
+        bool is_body_bt = false;
+        bool is_body_cmd = true;
         while (cur < esac_pos)
         {
-            if (q == 0 && depth == 0 && s[cur] == ';' && s[cur + 1] == ';')
+            if (q == 0 && !is_body_bt && depth == 0 && s[cur] == ';' && s[cur + 1] == ';')
                 break;
             if (s[cur] == '\\' && cur + 1 < esac_pos && q != '\'')
             {
                 cur += 2;
+                is_body_cmd = false;
+                continue;
+            }
+            if (q != '\'' && s[cur] == '`')
+            {
+                is_body_bt = !is_body_bt;
+                cur++;
+                is_body_cmd = false;
+                continue;
+            }
+            if (is_body_bt)
+            {
+                cur++;
                 continue;
             }
             if (s[cur] == '\'' || s[cur] == '"')
@@ -764,13 +1004,54 @@ static int ctrl__exec_case(const char *s)
                     q = s[cur];
                 else if (q == s[cur])
                     q = 0;
+                is_body_cmd = false;
             }
             else if (q == 0)
             {
-                if (is_kw_at(s, cur, "case"))
-                    depth++;
-                else if (is_kw_at(s, cur, "esac") && depth > 0)
-                    depth--;
+                if (s[cur] == '#' &&
+                    (cur == body_start || s[cur - 1] == ' ' || s[cur - 1] == '\t' || s[cur - 1] == '\n' ||
+                     s[cur - 1] == ';'))
+                {
+                    while (cur < esac_pos && s[cur] != '\n')
+                        cur++;
+                    is_body_cmd = true;
+                    continue;
+                }
+                if (s[cur] == ';' || s[cur] == '\n' || s[cur] == '|' || s[cur] == '&' || s[cur] == '{' ||
+                    s[cur] == '(' || s[cur] == ')')
+                {
+                    is_body_cmd = true;
+                }
+                else if (s[cur] != ' ' && s[cur] != '\t' && s[cur] != '\r')
+                {
+                    if (is_body_cmd)
+                    {
+                        if (is_kw_at(s, cur, "case") && s[cur + 4] != ')')
+                        {
+                            depth++;
+                            cur += 4;
+                            is_body_cmd = false;
+                            continue;
+                        }
+                        if (is_kw_at(s, cur, "esac") && s[cur + 4] != ')' && depth > 0)
+                        {
+                            depth--;
+                            cur += 4;
+                            is_body_cmd = false;
+                            continue;
+                        }
+                        if (is_kw_at(s, cur, "then") || is_kw_at(s, cur, "else") || is_kw_at(s, cur, "elif") ||
+                            is_kw_at(s, cur, "do") || is_kw_at(s, cur, "if") || is_kw_at(s, cur, "while") ||
+                            is_kw_at(s, cur, "until"))
+                        {
+                            while (cur < esac_pos && !is_kw_delim(s[cur]))
+                                cur++;
+                            is_body_cmd = true;
+                            continue;
+                        }
+                    }
+                    is_body_cmd = false;
+                }
             }
             cur++;
         }
@@ -784,7 +1065,46 @@ static int ctrl__exec_case(const char *s)
             char *p = pats;
             while (*p)
             {
-                char *bar = strchr(p, '|');
+                char *bar = NULL;
+                char pq = 0;
+                bool is_pbr = false;
+                for (char *sc = p; *sc; sc++)
+                {
+                    if (*sc == '\\' && sc[1] && pq != '\'')
+                    {
+                        sc++;
+                        continue;
+                    }
+                    if (pq == 0)
+                    {
+                        if (!is_pbr && *sc == '[')
+                        {
+                            is_pbr = true;
+                            if (sc[1] == '!' || sc[1] == '^')
+                                sc++;
+                            if (sc[1] == ']')
+                                sc++;
+                            continue;
+                        }
+                        if (is_pbr && *sc == ']')
+                        {
+                            is_pbr = false;
+                            continue;
+                        }
+                        if (!is_pbr && *sc == '|')
+                        {
+                            bar = sc;
+                            break;
+                        }
+                    }
+                    if (!is_pbr && (*sc == '\'' || *sc == '"'))
+                    {
+                        if (pq == 0)
+                            pq = *sc;
+                        else if (pq == *sc)
+                            pq = 0;
+                    }
+                }
                 if (bar)
                     *bar = '\0';
                 char pexp[512];
@@ -814,7 +1134,7 @@ static int ctrl__exec_case(const char *s)
     }
     return 0;
 }
-#define SHELL_MAX_FUNCS 64
+#define SHELL_MAX_FUNCS 512
 struct shell_func_ent
 {
     char name_[64];
@@ -826,13 +1146,51 @@ static bool is_ident_char(char c, bool first)
 {
     return first ? (isalpha((unsigned char)c) || c == '_') : (isalnum((unsigned char)c) || c == '_');
 }
+static bool ctrl__is_func_hdr_prefix(const char *s, int len)
+{
+    int i = 0;
+    bool has_kw = false;
+    while (i < len && (s[i] == ' ' || s[i] == '\t'))
+        i++;
+    if (i + 8 < len && strncmp(s + i, "function", 8) == 0 && (s[i + 8] == ' ' || s[i + 8] == '\t'))
+    {
+        has_kw = true;
+        i += 8;
+        while (i < len && (s[i] == ' ' || s[i] == '\t'))
+            i++;
+    }
+    if (i >= len || !is_ident_char(s[i], true))
+        return false;
+    while (i < len && is_ident_char(s[i], false))
+        i++;
+    while (i < len && (s[i] == ' ' || s[i] == '\t'))
+        i++;
+    if (i < len && s[i] == '(')
+    {
+        i++;
+        while (i < len && (s[i] == ' ' || s[i] == '\t'))
+            i++;
+        if (i >= len || s[i] != ')')
+            return false;
+        i++;
+    }
+    else if (!has_kw)
+    {
+        return false;
+    }
+    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n'))
+        i++;
+    return i == len;
+}
 static bool ctrl__parse_func_def(const char *s, char *out_name, usize name_cap, int *out_body_start, int *out_body_end)
 {
     int i = 0;
+    bool has_func_kw = false;
     while (s[i] == ' ' || s[i] == '\t')
         i++;
     if (strncmp(s + i, "function", 8) == 0 && (s[i + 8] == ' ' || s[i + 8] == '\t'))
     {
+        has_func_kw = true;
         i += 8;
         while (s[i] == ' ' || s[i] == '\t')
             i++;
@@ -856,30 +1214,63 @@ static bool ctrl__parse_func_def(const char *s, char *out_name, usize name_cap, 
             return false;
         i++;
     }
-    else if (strncmp(s, "function", 8) != 0)
+    else if (!has_func_kw)
     {
         return false;
     }
-    while (s[i] == ' ' || s[i] == '\t' || s[i] == '\n')
-        i++;
+    for (;;)
+    {
+        while (s[i] == ' ' || s[i] == '\t' || s[i] == '\n')
+            i++;
+        if (s[i] == '#')
+        {
+            while (s[i] && s[i] != '\n')
+                i++;
+            continue;
+        }
+        break;
+    }
     if (s[i] != '{')
         return false;
     int brace_open = i;
     i++;
     int depth = 1;
     char q = 0;
+    bool is_in_bt = false;
     while (s[i] && depth > 0)
     {
         char c = s[i++];
         if (q)
         {
-            if (c == '\\' && s[i])
+            if (q == '"' && c == '\\' && s[i])
                 i++;
             else if (c == q)
                 q = 0;
         }
+        else if (is_in_bt)
+        {
+            if (c == '\\' && s[i])
+                i++;
+            else if (c == '`')
+                is_in_bt = false;
+        }
+        else if (c == '\\' && s[i])
+        {
+            i++;
+        }
         else if (c == '\'' || c == '"')
+        {
             q = c;
+        }
+        else if (c == '`')
+        {
+            is_in_bt = true;
+        }
+        else if (c == '#' && (i - 1 == brace_open + 1 || s[i - 2] == ' ' || s[i - 2] == '\t' || s[i - 2] == '\n' || s[i - 2] == ';'))
+        {
+            while (s[i] && s[i] != '\n')
+                i++;
+        }
         else if (c == '{')
             depth++;
         else if (c == '}')
@@ -930,19 +1321,16 @@ bool shell__try_call_func(const char *cmd, int argc, char **argv, int *out_rc)
     {
         if (strcmp(shell_funcs__[i].name_, cmd) == 0)
         {
-            char **saved_argv = shell_pos_argv__;
-            int saved_argc = shell_pos_argc__;
+            struct shell_pos_frame pos_frame;
+            shell__push_pos_args(&pos_frame, (argc > 1) ? (argc - 1) : 0, (argc > 1) ? &argv[1] : NULL);
             bool saved_ret = shell_func_returning__;
             int saved_code = shell_func_retcode__;
-            shell_pos_argv__ = (argc > 1) ? &argv[1] : NULL;
-            shell_pos_argc__ = (argc > 1) ? (argc - 1) : 0;
             shell_func_returning__ = false;
             shell_func_retcode__ = 0;
             int rc = shell__exec_posix_block(shell_funcs__[i].body_ ? shell_funcs__[i].body_ : "");
             if (shell_func_returning__)
                 rc = shell_func_retcode__;
-            shell_pos_argv__ = saved_argv;
-            shell_pos_argc__ = saved_argc;
+            shell__pop_pos_args(&pos_frame);
             shell_func_returning__ = saved_ret;
             shell_func_retcode__ = saved_code;
             *out_rc = rc;
@@ -951,9 +1339,11 @@ bool shell__try_call_func(const char *cmd, int argc, char **argv, int *out_rc)
     }
     return false;
 }
-static char *ctrl__rewrite_heredocs(const char *src, char hd_paths[][64], int *out_hd_cnt, int max_hd)
+static char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *out_hd_cnt)
 {
+    *out_hd_paths = NULL;
     *out_hd_cnt = 0;
+    int hd_cap = 0;
     usize len = strlen(src);
     usize cap = len + 1024;
     char *out = (char *)malloc(cap);
@@ -971,15 +1361,25 @@ static char *ctrl__rewrite_heredocs(const char *src, char hd_paths[][64], int *o
             i++;
         usize hd_pos = (usize)-1;
         char q = 0;
+        bool is_in_bt = false;
+        int paren = 0;
         for (usize k = line_start; k + 1 < line_end; k++)
         {
             char c = src[k];
             if (q)
             {
-                if (c == '\\' && k + 1 < line_end)
+                if (q == '"' && c == '\\' && k + 1 < line_end)
                     k++;
                 else if (c == q)
                     q = 0;
+                continue;
+            }
+            if (is_in_bt)
+            {
+                if (c == '\\' && k + 1 < line_end)
+                    k++;
+                else if (c == '`')
+                    is_in_bt = false;
                 continue;
             }
             if (c == '\'' || c == '"')
@@ -987,11 +1387,28 @@ static char *ctrl__rewrite_heredocs(const char *src, char hd_paths[][64], int *o
                 q = c;
                 continue;
             }
+            if (c == '`')
+            {
+                is_in_bt = true;
+                continue;
+            }
             if (c == '\\' && k + 1 < line_end)
             {
                 k++;
                 continue;
             }
+            if (c == '(')
+            {
+                paren++;
+                continue;
+            }
+            if (c == ')' && paren > 0)
+            {
+                paren--;
+                continue;
+            }
+            if (paren > 0)
+                continue;
             if (c == '#')
                 break;
             if (c == '<' && src[k + 1] == '<' && (k + 2 >= line_end || src[k + 2] != '<'))
@@ -1000,7 +1417,7 @@ static char *ctrl__rewrite_heredocs(const char *src, char hd_paths[][64], int *o
                 break;
             }
         }
-        if (hd_pos == (usize)-1 || *out_hd_cnt >= max_hd)
+        if (hd_pos == (usize)-1)
         {
             usize chunk = line_end - line_start + (line_end < len ? 1U : 0U);
             if (o + chunk + 1 >= cap)
@@ -1054,8 +1471,26 @@ static char *ctrl__rewrite_heredocs(const char *src, char hd_paths[][64], int *o
             delim[dlen++] = c;
         }
         delim[dlen] = '\0';
+        if (dlen == 0)
+        {
+            usize chunk = line_end - line_start + (line_end < len ? 1U : 0U);
+            if (o + chunk + 1 >= cap)
+            {
+                cap = (o + chunk + 1024) * 2;
+                char *nb = (char *)realloc(out, cap);
+                if (!nb)
+                    break;
+                out = nb;
+            }
+            memcpy(out + o, src + line_start, line_end - line_start);
+            o += line_end - line_start;
+            if (line_end < len)
+                out[o++] = '\n';
+            continue;
+        }
+        // shhd* = literal; shhx* = expand at runtime in pipe__apply_redir
         char tmp_path[64];
-        snprintf(tmp_path, sizeof(tmp_path), "/tmp/shhdXXXXXX");
+        snprintf(tmp_path, sizeof(tmp_path), quoted_delim ? "/tmp/shhdXXXXXX" : "/tmp/shhxXXXXXX");
         int hfd = mkstemp(tmp_path);
         if (hfd >= 0)
         {
@@ -1071,37 +1506,29 @@ static char *ctrl__rewrite_heredocs(const char *src, char hd_paths[][64], int *o
                 if (strip_tabs)
                     while (chk_s < ble && src[chk_s] == '\t')
                         chk_s++;
-                if ((int)(ble - chk_s) == dlen && dlen > 0 && strncmp(src + chk_s, delim, (usize)dlen) == 0)
+                if ((int)(ble - chk_s) == dlen && strncmp(src + chk_s, delim, (usize)dlen) == 0)
                     break;
                 usize raw_len = ble - chk_s;
-                char *raw_line = (char *)malloc(raw_len + 1);
-                if (raw_line)
-                {
-                    memcpy(raw_line, src + chk_s, raw_len);
-                    raw_line[raw_len] = '\0';
-                    if (!quoted_delim && strchr(raw_line, '$'))
-                    {
-                        char *exp_line = (char *)malloc(SHELL_LINE_MAX);
-                        if (exp_line)
-                        {
-                            shell__expand_vars(raw_line, exp_line, SHELL_LINE_MAX);
-                            write(hfd, exp_line, strlen(exp_line));
-                            free(exp_line);
-                        }
-                        else
-                            write(hfd, raw_line, raw_len);
-                    }
-                    else
-                    {
-                        write(hfd, raw_line, raw_len);
-                    }
-                    write(hfd, "\n", 1);
-                    free(raw_line);
-                }
+                if (raw_len > 0)
+                    write(hfd, src + chk_s, raw_len);
+                write(hfd, "\n", 1);
             }
             close(hfd);
-            snprintf(hd_paths[*out_hd_cnt], 64, "%s", tmp_path);
-            (*out_hd_cnt)++;
+            if (*out_hd_cnt >= hd_cap)
+            {
+                int ncap = (hd_cap == 0) ? 32 : (hd_cap * 2);
+                char (*np)[64] = (char (*)[64])realloc(*out_hd_paths, (usize)ncap * 64U);
+                if (np)
+                {
+                    *out_hd_paths = np;
+                    hd_cap = ncap;
+                }
+            }
+            if (*out_hd_paths && *out_hd_cnt < hd_cap)
+            {
+                snprintf((*out_hd_paths)[*out_hd_cnt], 64, "%s", tmp_path);
+                (*out_hd_cnt)++;
+            }
         }
         char rep[96];
         int rlen = snprintf(rep, sizeof(rep), " < %s ", tmp_path);
@@ -1225,6 +1652,50 @@ static int ctrl__exec_compound_tail(char *input, int cend)
     }
     return rc;
 }
+static bool ctrl__has_top_level_newline(const char *s)
+{
+    char q = 0;
+    bool is_in_bt = false;
+    int paren = 0;
+    for (int i = 0; s[i]; i++)
+    {
+        char c = s[i];
+        if (q == 0 && c == '\\' && s[i + 1])
+        {
+            i++;
+            continue;
+        }
+        if (q == '"' && c == '\\' && (s[i + 1] == '"' || s[i + 1] == '\\' || s[i + 1] == '$' || s[i + 1] == '`'))
+        {
+            i++;
+            continue;
+        }
+        if (q != '\'' && c == '`')
+        {
+            is_in_bt = !is_in_bt;
+            continue;
+        }
+        if (is_in_bt)
+            continue;
+        if (c == '\'' || c == '"')
+        {
+            if (q == 0)
+                q = c;
+            else if (q == c)
+                q = 0;
+            continue;
+        }
+        if (q != 0)
+            continue;
+        if (c == '(')
+            paren++;
+        else if (c == ')' && paren > 0)
+            paren--;
+        else if (c == '\n' && paren == 0)
+            return true;
+    }
+    return false;
+}
 bool shell__try_posix_ctrl(char *input, int *out_rc)
 {
     while (*input == ' ' || *input == '\t' || *input == '\n' || *input == '\r')
@@ -1234,7 +1705,7 @@ bool shell__try_posix_ctrl(char *input, int *out_rc)
         *out_rc = 0;
         return true;
     }
-    if (strchr(input, '\n') != NULL)
+    if (ctrl__has_top_level_newline(input))
     {
         *out_rc = shell__exec_posix_block(input);
         return true;
@@ -1298,6 +1769,18 @@ static char *ctrl__preprocess(const char *src)
             out[o++] = src[++i];
             continue;
         }
+        if (q == 0 && c == '#' && (i == 0 || src[i - 1] == ' ' || src[i - 1] == '\t' || src[i - 1] == '\n' || src[i - 1] == ';'))
+        {
+            while (i < len && src[i] != '\n')
+            {
+                if (src[i] != '\r')
+                    out[o++] = src[i];
+                i++;
+            }
+            if (i < len)
+                out[o++] = src[i];
+            continue;
+        }
         if (c == '\'' || c == '"')
         {
             if (q == 0)
@@ -1317,14 +1800,15 @@ int shell__exec_posix_block(const char *src)
     char *pre = ctrl__preprocess(src);
     if (!pre)
         return 1;
-    char hd_paths[16][64];
+    char (*hd_paths)[64] = NULL;
     int hd_cnt = 0;
-    char *clean = ctrl__rewrite_heredocs(pre, hd_paths, &hd_cnt, 16);
+    char *clean = ctrl__rewrite_heredocs(pre, &hd_paths, &hd_cnt);
     free(pre);
     if (!clean)
     {
         for (int h = 0; h < hd_cnt; h++)
             unlink(hd_paths[h]);
+        free(hd_paths);
         return 1;
     }
     int rc = 0;
@@ -1333,7 +1817,11 @@ int shell__exec_posix_block(const char *src)
     while (i < len)
     {
         while (i < len && (clean[i] == ' ' || clean[i] == '\t' || clean[i] == '\n' || clean[i] == ';'))
+        {
+            if (clean[i] == '\n')
+                shell_lineno__++;
             i++;
+        }
         if (i >= len)
             break;
         if (clean[i] == '#')
@@ -1349,9 +1837,12 @@ int shell__exec_posix_block(const char *src)
             continue;
         }
         int stmt_start = i;
+        int stmt_lineno = shell_lineno__;
         char q = 0;
+        bool is_in_bt = false;
         int paren = 0;
-        int depth = 0;
+        u8 blk_stack[64];
+        int blk_top = 0;
         int brace = 0;
         bool at_cmd = true;
         while (i < len)
@@ -1366,6 +1857,18 @@ int shell__exec_posix_block(const char *src)
             if (q == '"' && c == '\\' && i + 1 < len && (clean[i + 1] == '"' || clean[i + 1] == '\\' || clean[i + 1] == '$' || clean[i + 1] == '`'))
             {
                 i += 2;
+                continue;
+            }
+            if (q != '\'' && c == '`')
+            {
+                is_in_bt = !is_in_bt;
+                at_cmd = false;
+                i++;
+                continue;
+            }
+            if (is_in_bt)
+            {
+                i++;
                 continue;
             }
             if (c == '\'' || c == '"')
@@ -1385,7 +1888,7 @@ int shell__exec_posix_block(const char *src)
             }
             if (c == '#' && (i == stmt_start || clean[i - 1] == ' ' || clean[i - 1] == '\t' || clean[i - 1] == '\n' || clean[i - 1] == ';'))
             {
-                if (depth == 0 && brace == 0 && paren == 0)
+                if (blk_top == 0 && brace == 0 && paren == 0)
                 {
                     int comment_pos = i;
                     while (i < len && clean[i] != '\n')
@@ -1396,6 +1899,34 @@ int shell__exec_posix_block(const char *src)
                 while (i < len && clean[i] != '\n')
                     i++;
                 at_cmd = true;
+                continue;
+            }
+            u8 top_blk = (blk_top > 0) ? blk_stack[blk_top - 1] : 0;
+            if (top_blk == 3 && paren == 0)
+            {
+                if (c == ')')
+                {
+                    blk_stack[blk_top - 1] = 4;
+                    at_cmd = true;
+                    i++;
+                    continue;
+                }
+                if (c == '(' || c == '|' || c == ' ' || c == '\t' || c == '\n' || c == '\r')
+                {
+                    if (c == '\n' || c == '(')
+                        at_cmd = true;
+                    i++;
+                    continue;
+                }
+                if (at_cmd && is_kw_at(clean, i, "esac") && clean[i + 4] != ')')
+                {
+                    blk_top--;
+                    i += 4;
+                    at_cmd = false;
+                    continue;
+                }
+                at_cmd = false;
+                i++;
                 continue;
             }
             if (c == '(')
@@ -1409,6 +1940,8 @@ int shell__exec_posix_block(const char *src)
             {
                 if (paren > 0)
                     paren--;
+                if (paren == 0)
+                    at_cmd = true;
                 i++;
                 continue;
             }
@@ -1432,8 +1965,49 @@ int shell__exec_posix_block(const char *src)
                 i++;
                 continue;
             }
-            if (c == '\n' && depth == 0 && brace == 0)
+            if (c == ';' && i + 1 < len && clean[i + 1] == ';' && top_blk == 4)
             {
+                blk_stack[blk_top - 1] = 3;
+                i += 2;
+                at_cmd = true;
+                continue;
+            }
+            if (c == '\n' && blk_top == 0 && brace == 0)
+            {
+                // continue line after trailing |, ||, or &&
+                int prev = i - 1;
+                while (prev >= stmt_start && (clean[prev] == ' ' || clean[prev] == '\t'))
+                    prev--;
+                if (prev >= stmt_start &&
+                    (clean[prev] == '|' || (clean[prev] == '&' && prev > stmt_start && clean[prev - 1] == '&')))
+                {
+                    at_cmd = true;
+                    i++;
+                    continue;
+                }
+                // keep multiline function headers attached to opening brace
+                if (ctrl__is_func_hdr_prefix(clean + stmt_start, i - stmt_start))
+                {
+                    int la = i + 1;
+                    for (;;)
+                    {
+                        while (la < len && (clean[la] == ' ' || clean[la] == '\t' || clean[la] == '\n'))
+                            la++;
+                        if (la < len && clean[la] == '#')
+                        {
+                            while (la < len && clean[la] != '\n')
+                                la++;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (la < len && clean[la] == '{' && is_kw_delim(clean[la + 1]))
+                    {
+                        at_cmd = true;
+                        i++;
+                        continue;
+                    }
+                }
                 break;
             }
             if (c == ';' || c == '\n' || c == '|' || c == '&')
@@ -1447,24 +2021,66 @@ int shell__exec_posix_block(const char *src)
                 i++;
                 continue;
             }
+            if (top_blk == 2 && is_kw_at(clean, i, "in"))
+            {
+                blk_stack[blk_top - 1] = 3;
+                i += 2;
+                at_cmd = true;
+                continue;
+            }
             if (at_cmd)
             {
-                if (is_kw_at(clean, i, "if") || is_kw_at(clean, i, "for") || is_kw_at(clean, i, "while") || is_kw_at(clean, i, "until") || is_kw_at(clean, i, "case"))
+                if (c == '!' && is_kw_delim(clean[i + 1]))
                 {
-                    depth++;
-                    while (i < len && !is_kw_delim(clean[i]))
-                        i++;
-                    at_cmd = false;
+                    i++;
+                    at_cmd = true;
                     continue;
+                }
+                if (is_kw_at(clean, i, "if") || is_kw_at(clean, i, "while") || is_kw_at(clean, i, "until"))
+                {
+                    int klen = is_kw_at(clean, i, "if") ? 2 : 5;
+                    if (clean[i + klen] != ')')
+                    {
+                        if (blk_top < 64)
+                            blk_stack[blk_top++] = 1;
+                        i += klen;
+                        at_cmd = true;
+                        continue;
+                    }
+                }
+                if (is_kw_at(clean, i, "for"))
+                {
+                    if (clean[i + 3] != ')')
+                    {
+                        if (blk_top < 64)
+                            blk_stack[blk_top++] = 1;
+                        i += 3;
+                        at_cmd = false;
+                        continue;
+                    }
+                }
+                if (is_kw_at(clean, i, "case"))
+                {
+                    if (clean[i + 4] != ')')
+                    {
+                        if (blk_top < 64)
+                            blk_stack[blk_top++] = 2;
+                        i += 4;
+                        at_cmd = false;
+                        continue;
+                    }
                 }
                 if (is_kw_at(clean, i, "fi") || is_kw_at(clean, i, "done") || is_kw_at(clean, i, "esac"))
                 {
-                    if (depth > 0)
-                        depth--;
-                    while (i < len && !is_kw_delim(clean[i]))
-                        i++;
-                    at_cmd = false;
-                    continue;
+                    int klen = is_kw_at(clean, i, "fi") ? 2 : 4;
+                    if (clean[i + klen] != ')')
+                    {
+                        if (blk_top > 0)
+                            blk_top--;
+                        i += klen;
+                        at_cmd = false;
+                        continue;
+                    }
                 }
                 if (is_kw_at(clean, i, "then") || is_kw_at(clean, i, "else") || is_kw_at(clean, i, "elif") || is_kw_at(clean, i, "do"))
                 {
@@ -1478,8 +2094,18 @@ int shell__exec_posix_block(const char *src)
             i++;
         }
         char *stmt = ctrl__dup_slice(clean, stmt_start, i);
+        int extra_nls = 0;
+        for (int k = stmt_start; k < i; k++)
+        {
+            if (clean[k] == '\n')
+                extra_nls++;
+        }
         if (i < len && clean[i] == '\n')
+        {
+            extra_nls++;
             i++;
+        }
+        shell_lineno__ = stmt_lineno;
         if (stmt && stmt[0])
         {
             char fn_name[64];
@@ -1498,11 +2124,12 @@ int shell__exec_posix_block(const char *src)
                 if (cend >= 0)
                     rc = ctrl__exec_compound_tail(stmt, cend);
                 else
-                    rc = shell__exec_cmd(stmt);
+                    rc = shell__exec_cmd_single(stmt);
             }
             shell_last_exit__ = shell__normalize_exit(rc);
             rc = shell_last_exit__;
         }
+        shell_lineno__ = stmt_lineno + extra_nls;
         free(stmt);
         shell__poll_signal_traps();
         if (has_shell_exit__ || shell_loop_ctrl__ != 0 || shell_func_returning__)
@@ -1513,6 +2140,7 @@ int shell__exec_posix_block(const char *src)
     free(clean);
     for (int h = 0; h < hd_cnt; h++)
         unlink(hd_paths[h]);
+    free(hd_paths);
     return has_shell_exit__ ? shell_exit_code__ : rc;
 }
 
