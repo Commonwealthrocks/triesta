@@ -1,5 +1,5 @@
 // useradd.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -71,7 +71,16 @@ int main(int argc, char **argv)
             return 0;
         }
         if ((strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "/u") == 0) && i + 1 < argc)
-            custom_uid = atoi(argv[++i]);
+        {
+            char *endp = NULL;
+            long v = strtol(argv[++i], &endp, 10);
+            if (!endp || *endp != '\0' || v < 0 || v > 65534)
+            {
+                cmd__err("useradd", "invalid UID '%s'", argv[i]);
+                return 1;
+            }
+            custom_uid = (int)v;
+        }
         else if ((strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "/r") == 0) && i + 1 < argc)
             role = argv[++i];
         else if (argv[i][0] != '-' && argv[i][0] != '/')
@@ -148,7 +157,9 @@ int main(int argc, char **argv)
     }
     char uid_str[32];
     snprintf(uid_str, sizeof(uid_str), "%d", uid);
-    if (ini_set_string(USERS_CONF, username, "uid", uid_str) != 0 || ini_set_string(USERS_CONF, username, "role", role) != 0 || ini_set_string(USERS_CONF, username, "password", pass_encoded) != 0)
+    int wrc = (ini_set_string(USERS_CONF, username, "uid", uid_str) != 0 || ini_set_string(USERS_CONF, username, "role", role) != 0 || ini_set_string(USERS_CONF, username, "password", pass_encoded) != 0) ? -1 : 0;
+    explicit_bzero(pass_encoded, sizeof(pass_encoded));
+    if (wrc != 0)
     {
         cmd__err("useradd", "failed to write record to %s", USERS_CONF);
         return 1;
