@@ -1,5 +1,5 @@
 // wc.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -71,42 +71,68 @@ static void count_stream(int fd, const char *label, bool show_l, bool show_w, bo
 int main(int argc, char **argv)
 {
     bool show_l = false, show_w = false, show_c = false;
-    int files_start = 0;
+    const char *files[256];
+    int nfiles = 0;
+    bool end_opts = false;
     for (int i = 1; i < argc; i++)
     {
         char *arg = argv[i];
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/help") == 0)
+        if (!end_opts && strcmp(arg, "--") == 0)
+        {
+            end_opts = true;
+            continue;
+        }
+        if (!end_opts && (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/help") == 0))
         {
             print_help();
             return 0;
         }
-        if (strcmp(arg, "-l") == 0 || strcmp(arg, "/l") == 0 || strcmp(arg, "/lines") == 0)
+        if (!end_opts && (strcmp(arg, "/l") == 0 || strcmp(arg, "/lines") == 0 || strcmp(arg, "--lines") == 0))
             show_l = true;
-        else if (strcmp(arg, "-w") == 0 || strcmp(arg, "/w") == 0 || strcmp(arg, "/words") == 0)
+        else if (!end_opts && (strcmp(arg, "/w") == 0 || strcmp(arg, "/words") == 0 || strcmp(arg, "--words") == 0))
             show_w = true;
-        else if (strcmp(arg, "-c") == 0 || strcmp(arg, "/c") == 0 || strcmp(arg, "/bytes") == 0 || strcmp(arg, "-m") == 0 || strcmp(arg, "/m") == 0 || strcmp(arg, "/chars") == 0)
+        else if (!end_opts && (strcmp(arg, "/c") == 0 || strcmp(arg, "/bytes") == 0 || strcmp(arg, "--bytes") == 0 || strcmp(arg, "/m") == 0 || strcmp(arg, "/chars") == 0 || strcmp(arg, "--chars") == 0))
             show_c = true;
-        else if (strcmp(arg, "-lwc") == 0 || strcmp(arg, "-clw") == 0 || strcmp(arg, "/lwc") == 0)
+        else if (!end_opts && strcmp(arg, "/lwc") == 0)
             show_l = show_w = show_c = true;
-        else
+        else if (!end_opts && arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
         {
-            files_start = i;
-            break;
+            bool ok = true;
+            for (int k = 1; arg[k]; k++)
+            {
+                if (arg[k] == 'l')
+                    show_l = true;
+                else if (arg[k] == 'w')
+                    show_w = true;
+                else if (arg[k] == 'c' || arg[k] == 'm')
+                    show_c = true;
+                else
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok && nfiles < 256)
+                files[nfiles++] = arg;
+        }
+        else if (nfiles < 256)
+        {
+            files[nfiles++] = arg;
         }
     }
     if (!show_l && !show_w && !show_c)
         show_l = show_w = show_c = true;
     i64 tot_l = 0, tot_w = 0, tot_c = 0;
     int file_count = 0;
-    if (files_start == 0)
+    if (nfiles == 0)
     {
         count_stream(0, "", show_l, show_w, show_c, &tot_l, &tot_w, &tot_c);
         return 0;
     }
     bool had_err = false;
-    for (int i = files_start; i < argc; i++)
+    for (int i = 0; i < nfiles; i++)
     {
-        const char *path = argv[i];
+        const char *path = files[i];
         if (strcmp(path, "-") == 0)
         {
             count_stream(0, "-", show_l, show_w, show_c, &tot_l, &tot_w, &tot_c);
