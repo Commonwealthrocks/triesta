@@ -28,7 +28,7 @@ int shell__exec_script(const char *path)
         if (len + 1024 >= cap)
         {
             usize ncap = cap * 2;
-            if (ncap > 1024 * 1024)
+            if (ncap > 16 * 1024 * 1024)
                 break;
             char *nb = (char *)realloc(buf, ncap);
             if (!nb)
@@ -299,6 +299,112 @@ static bool exec__parse_env_prefix(char **io_input, char *out_name, usize name_c
     *io_input = s;
     return true;
 }
+bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
+{
+    if (!cmd || !cmd[0] || !out_path || cap < 4)
+        return false;
+    bool has_sep = false;
+    for (int k = 0; cmd[k]; k++)
+    {
+        if (cmd[k] == '/' || cmd[k] == '\\')
+        {
+            has_sep = true;
+            break;
+        }
+    }
+    struct stat st;
+    if (has_sep)
+    {
+        if (stat(cmd, &st) == 0 && !st.is_dir && !S_ISDIR(st.st_mode))
+        {
+            snprintf(out_path, cap, "%s", cmd);
+            return true;
+        }
+        char try_elf[256];
+        snprintf(try_elf, sizeof(try_elf), "%s.elf", cmd);
+        if (stat(try_elf, &st) == 0 && !st.is_dir && !S_ISDIR(st.st_mode))
+        {
+            snprintf(out_path, cap, "%s", try_elf);
+            return true;
+        }
+        return false;
+    }
+    const char *path_env = getenv("PATH");
+    if (!path_env || path_env[0] == '\0')
+        path_env = "/usr/bin;/bin;\\System\\Commands;C:\\System\\Commands";
+    char path_buf[512];
+    strncpy(path_buf, path_env, sizeof(path_buf) - 1);
+    path_buf[sizeof(path_buf) - 1] = '\0';
+    char *dir = path_buf;
+    while (*dir)
+    {
+        while (*dir == ' ' || *dir == ';' || *dir == ':')
+            dir++;
+        if (*dir == '\0')
+            break;
+        char *next = dir;
+        while (*next && *next != ';' && *next != ':')
+            next++;
+        char save = *next;
+        *next = '\0';
+        usize dlen = strlen(dir);
+        while (dlen > 1 && (dir[dlen - 1] == '/' || dir[dlen - 1] == '\\'))
+            dlen--;
+        char sep = (strchr(dir, '/') != NULL) ? '/' : '\\';
+        char dir_clean[128];
+        if (dlen >= sizeof(dir_clean))
+            dlen = sizeof(dir_clean) - 1;
+        memcpy(dir_clean, dir, dlen);
+        dir_clean[dlen] = '\0';
+        const char *fmt_sep =
+            (dlen == 1 && (dir_clean[0] == '/' || dir_clean[0] == '\\')) ? "" : (sep == '/' ? "/" : "\\");
+        const char *exts[3] = {".elf", "", ".exe"};
+        for (int ei = 0; ei < 3; ei++)
+        {
+            char cand[256];
+            snprintf(cand, sizeof(cand), "%s%s%s%s", dir_clean, fmt_sep, cmd, exts[ei]);
+            if (stat(cand, &st) == 0 && !st.is_dir && !S_ISDIR(st.st_mode))
+            {
+                snprintf(out_path, cap, "%s", cand);
+                return true;
+            }
+        }
+        if (save == '\0')
+            break;
+        dir = next + 1;
+    }
+    return false;
+}
+int shell__exec_external(char *input, bool is_bg)
+{
+    while (*input == ' ' || *input == '\t')
+        input++;
+    if (!*input)
+        return 0;
+    char cmd[256];
+    int i = 0;
+    if (input[0] == '"' || input[0] == '\'')
+    {
+        char q = input[0];
+        int j = 1;
+        while (input[j] && input[j] != q && i < 255)
+            cmd[i++] = input[j++];
+    }
+    else
+    {
+        while (input[i] && input[i] != ' ' && input[i] != '\t' && i < 255)
+        {
+            cmd[i] = input[i];
+            i++;
+        }
+    }
+    cmd[i] = '\0';
+    char exec_path[256];
+    if (shell__resolve_exec_path(cmd, exec_path, sizeof(exec_path)))
+        return exec__run_binary(exec_path, input, is_bg);
+    exec__print_unrecognized(cmd);
+    return 127;
+}
 int shell__exec_one(char *input)
 {
     return shell__exec_one_ex(input, false);
@@ -530,6 +636,11 @@ int shell__exec_one_ex(char *input, bool is_bg)
             policy_touched = true;
             if (!ok)
                 policy_err = true;
+        }
+        else if (shell__is_readonly(ename))
+        {
+            fprintf(stderr, "sh: %s: is read only\n", ename);
+            policy_err = true;
         }
         else
             setenv(ename, eval, 1);
