@@ -9,7 +9,7 @@ DESCRIPTION
     If no argument is given, waits for all active background jobs in the current shell.
 
 OPTIONS
-    -h, /?, --help  Show help information
+    -h, --help      Show help information
 
 EXAMPLES
     wait %1
