@@ -314,6 +314,22 @@ void syscall__init(void)
     syscall__reg(SYS_TIN_PROC_SELF, sys_tin__proc_self);
     syscall__reg(SYS_TIN_PROC_LIST, sys_tin__proc_list);
     syscall__reg(SYS_TIN_THREAD_CREATE, sys_tin__thread_create);
+    syscall__reg(SYS_TIN_SANDBOX_APPLY, sys_tin__sandbox_apply);
+    syscall__reg(SYS_TIN_RAND_FILL, sys_tin__rand_fill);
+    syscall__reg(SYS_TIN_BLK_ENUM, sys_tin__blk_enum);
+    syscall__reg(SYS_TIN_BLK_OPEN, sys_tin__blk_open);
+    syscall__reg(SYS_TIN_BLK_SUBVIEW, sys_tin__blk_subview);
+    syscall__reg(SYS_TIN_BLK_INFO, sys_tin__blk_info);
+    syscall__reg(SYS_TIN_BLK_READ, sys_tin__blk_read);
+    syscall__reg(SYS_TIN_BLK_WRITE, sys_tin__blk_write);
+    syscall__reg(SYS_TIN_BLK_FLUSH, sys_tin__blk_flush);
+    syscall__reg(SYS_TIN_BLK_RESCAN, sys_tin__blk_rescan);
+    syscall__reg(SYS_TIN_NET_TCP_LISTEN, sys_tin__net_tcp_listen);
+    syscall__reg(SYS_TIN_NET_TCP_ACCEPT, sys_tin__net_tcp_accept);
+    syscall__reg(SYS_TIN_NET_TCP_CONNECT, sys_tin__net_tcp_connect);
+    syscall__reg(SYS_TIN_NET_UDP_OPEN, sys_tin__net_udp_open);
+    syscall__reg(SYS_TIN_NET_UDP_SENDTO, sys_tin__net_udp_sendto);
+    syscall__reg(SYS_TIN_NET_UDP_RECVFROM, sys_tin__net_udp_recvfrom);
     syscall__init_core();
 }
 u64 sys_getppid_handler(u64 arg1, u64 arg2, u64 arg3)
