@@ -1,5 +1,5 @@
 // elf_security.c
-// last updated: 29/11/2026
+// last updated: 01/12/2026
 #include "elf_internal.h"
 #include "core/serial.h"
 #include "crypto/random.h"
@@ -547,6 +547,19 @@ static bool oz_refresh_policy(bool *out_enabled, bool *out_allow_unpriv, bool *o
     spin_unlock_irqrestore(&posix_cache_lock__, flags);
     return loaded;
 }
+void posix__fetch_policy_summary(bool *out_enabled, bool *out_allow_unpriv, bool *out_req_hash)
+{
+    bool en = true;
+    bool allow = false;
+    bool req = true;
+    oz_refresh_policy(&en, &allow, &req);
+    if (out_enabled)
+        *out_enabled = en;
+    if (out_allow_unpriv)
+        *out_allow_unpriv = allow;
+    if (out_req_hash)
+        *out_req_hash = req;
+}
 static bool oz_hash_eq(const u8 a[32], const u8 b[32])
 {
     u8 diff = 0;
@@ -747,6 +760,33 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
             }
         }
         spin_unlock_irqrestore(&posix_cache_lock__, flags);
+        if (!found_rule && is_elf_case_prefix(safe_exec_path, "/system/commands/"))
+        {
+            usize slen = strlen(safe_exec_path);
+            if (slen > 0 && slen + 5 < sizeof(safe_exec_path) &&
+                !(slen >= 4 && is_elf_case_eq(safe_exec_path + slen - 4, ".elf")))
+            {
+                char elf_alias[256];
+                memcpy(elf_alias, safe_exec_path, slen);
+                memcpy(elf_alias + slen, ".elf", 5);
+                struct stat elf_st;
+                if (bst.st_ino_ != 0 && vfs__stat(elf_alias, &elf_st) == 0 && elf_st.st_ino_ == bst.st_ino_)
+                {
+                    spin_lock_irqsave(&posix_cache_lock__, &flags);
+                    for (int i = 0; i < oz_active__.rule_cnt_; i++)
+                    {
+                        if (!oz_active__.rules_[i].is_prefix_ &&
+                            is_elf_case_eq(elf_alias, oz_active__.rules_[i].path_))
+                        {
+                            match = oz_active__.rules_[i];
+                            found_rule = true;
+                            break;
+                        }
+                    }
+                    spin_unlock_irqrestore(&posix_cache_lock__, flags);
+                }
+            }
+        }
         if (found_rule)
         {
             bool hash_ok = true;
