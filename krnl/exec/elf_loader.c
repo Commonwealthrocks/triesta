@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -18,8 +18,7 @@ static void parse_triesta_notes(struct vfs_node *node, const struct elf64_phdr *
         return;
     for (u16 i = 0; i < phnum; i++)
     {
-        if (phdrs[i].p_type_ != PT_NOTE || phdrs[i].p_filesz_ == 0 ||
-            phdrs[i].p_filesz_ > 4096ULL || phdrs[i].p_offset_ > 0x7FFFFFFFULL)
+        if (phdrs[i].p_type_ != PT_NOTE || phdrs[i].p_filesz_ == 0 || phdrs[i].p_filesz_ > 4096ULL || phdrs[i].p_offset_ > 0x7FFFFFFFULL)
             continue;
         usize sz = (usize)phdrs[i].p_filesz_;
         u8 *nbuf = (u8 *)malloc_kern(sz);
@@ -497,7 +496,14 @@ static int load_elf_image_ex(const char *safe_path, struct vfs_node *node_opt, i
         int tmp_euid = cur_task ? cur_task->euid_ : 0;
         int tmp_suid = cur_task ? cur_task->suid_ : 0;
         bool dyn_secure = false;
-        elf__check_setuid_stat(safe_path, &st, has_stat, cur_task, &tmp_euid, &tmp_suid, &dyn_secure);
+        bool is_path_verified = has_stat;
+        if (is_path_verified && node_opt)
+        {
+            struct stat path_st;
+            if (vfs__lstat(safe_path, &path_st) != 0 || path_st.st_dev_ != st.st_dev_ || path_st.st_ino_ != st.st_ino_)
+                is_path_verified = false;
+        }
+        elf__check_setuid_stat(safe_path, &st, is_path_verified, cur_task, &tmp_euid, &tmp_suid, &dyn_secure);
         int dres = elf__load_dyn_deps(new_pml4, node, safe_path, pie_bias, envc, envp, dyn_secure, &header, phdrs, out_initfini);
         if (dres != 0)
         {
