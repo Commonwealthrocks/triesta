@@ -83,12 +83,13 @@ static int fat32__init_fs__(struct fat32_fs_info *fs, int drive)
         fs->bpb_.root_cluster_ < 2U)
         return -err_inval;
     fs->fat_start_lba_ = fs->bpb_.reserved_sectors_;
-    if (fs->bpb_.total_sectors_32_ <= fs->fat_start_lba_ + (fs->bpb_.num_fats_ * fs->bpb_.sectors_per_fat_32_))
+    u64 fat_sectors = (u64)fs->bpb_.num_fats_ * (u64)fs->bpb_.sectors_per_fat_32_;
+    if ((u64)fs->fat_start_lba_ + fat_sectors >= (u64)fs->bpb_.total_sectors_32_)
         return -err_inval;
-    fs->data_start_lba_ = fs->fat_start_lba_ + (fs->bpb_.num_fats_ * fs->bpb_.sectors_per_fat_32_);
+    fs->data_start_lba_ = (u32)((u64)fs->fat_start_lba_ + fat_sectors);
     fs->root_cluster_ = fs->bpb_.root_cluster_;
     fs->total_clusters_ = (fs->bpb_.total_sectors_32_ - fs->data_start_lba_) / fs->bpb_.sectors_per_cluster_;
-    if (fs->total_clusters_ == 0)
+    if (fs->total_clusters_ == 0 || (u64)fs->root_cluster_ >= (u64)fs->total_clusters_ + 2ULL)
         return -err_inval;
     fs->free_clusters_ = fat32__count_free_clusters__(fs);
     return 0;
@@ -309,28 +310,26 @@ static bool is_fat32_resolve_path_ex__(struct fat32_fs_info *fs, const char *pat
         if (!is_fat32_grp_dir_ex__(fs, current_cluster, token, &current_cluster, &file_size, &file_attr, &file_ino))
             return false;
     }
-    int empty_idx = -1;
-    for (int i = 0; i < 16; i++)
+    usize path_len = strlen(path);
+    if (path_len < sizeof(fs->path_cache_[0].path_))
     {
-        if (fs->path_cache_[i].path_[0] == '\0')
+        int empty_idx = -1;
+        for (int i = 0; i < 16; i++)
         {
-            empty_idx = i;
-            break;
+            if (fs->path_cache_[i].path_[0] == '\0')
+            {
+                empty_idx = i;
+                break;
+            }
         }
+        if (empty_idx == -1)
+            empty_idx = 0;
+        memcpy(fs->path_cache_[empty_idx].path_, path, path_len + 1);
+        fs->path_cache_[empty_idx].cluster_ = current_cluster;
+        fs->path_cache_[empty_idx].ino_ = file_ino;
+        fs->path_cache_[empty_idx].size_ = file_size;
+        fs->path_cache_[empty_idx].is_dir_ = (file_attr & FAT_ATTR_DIRECTORY) != 0;
     }
-    if (empty_idx == -1)
-        empty_idx = 0;
-    int path_len = 0;
-    while (path[path_len] && path_len < 127)
-    {
-        fs->path_cache_[empty_idx].path_[path_len] = path[path_len];
-        path_len++;
-    }
-    fs->path_cache_[empty_idx].path_[path_len] = '\0';
-    fs->path_cache_[empty_idx].cluster_ = current_cluster;
-    fs->path_cache_[empty_idx].ino_ = file_ino;
-    fs->path_cache_[empty_idx].size_ = file_size;
-    fs->path_cache_[empty_idx].is_dir_ = (file_attr & FAT_ATTR_DIRECTORY) != 0;
     if (out_cluster)
         *out_cluster = current_cluster;
     if (out_size)
