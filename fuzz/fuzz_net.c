@@ -1,5 +1,5 @@
 // fuzz_net.c
-// last updated: 28/11/2026
+// last updated: 16/12/2026
 #include "fuzz_common.h"
 #include "net/arp.h"
 #include "net/dhcp.h"
@@ -23,7 +23,7 @@ static void fz_net_init(void)
     net__set_dns(IP4(10, 0, 2, 3));
     udp__init();
     tcp__init();
-    listen_sock__ = tcp__sock_listen(8080);
+    listen_sock__ = tcp__sock_listen(8080, 0);
     udp__sys_bind(5353);
 }
 static void fz_patch_cksums(u8 *pkt, size_t len)
