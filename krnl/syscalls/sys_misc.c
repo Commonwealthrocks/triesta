@@ -1,5 +1,5 @@
 // sys_misc.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -97,6 +97,8 @@ u64 sys_sysinfo_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         if (strcmp(root->ops_->name_, "ext2") == 0)
             kinfo[3] = 2;
+        else if (strcmp(root->ops_->name_, "ext4") == 0)
+            kinfo[3] = 4;
         else if (strcmp(root->ops_->name_, "fat32") == 0)
             kinfo[3] = 1;
     }
