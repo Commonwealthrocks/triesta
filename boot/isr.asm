@@ -1,5 +1,5 @@
 ;; isr.asm
-;; last updated: 25/11/2026
+;; last updated: 28/11/2026
 [bits 64]
 section .text
 global isr32
@@ -370,6 +370,7 @@ global user_rsp_scratch
 extern syscall__dispatch
 extern cur_kern_stack__
 extern syscall__check_sigs
+extern syscall__take_sigret
 section .data
 align 8
 user_rsp_scratch: dq 0
@@ -416,6 +417,13 @@ syscall_entry:
     mov rcx, rbx
     call syscall__check_sigs
     mov rsp, rbx
+    sub rsp, 64
+    mov rdi, rbx
+    mov rcx, rbx
+    call syscall__take_sigret
+    test eax, eax
+    jnz .sigret_iretq
+    mov rsp, rbx
     pop r15
     pop r14
     pop r13
@@ -451,5 +459,25 @@ syscall_entry:
     pop rsp
     swapgs
     o64 sysret
+.sigret_iretq:
+    cli
+    lea rsp, [rbx - 32]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    swapgs
+    iretq
 
 ;; end
