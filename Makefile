@@ -1,5 +1,5 @@
 ## Makefile
-## last updated: 19/11/2026
+## last updated: 20/11/2026
 .PHONY: all kernel user pkgs images uefi tests sysroot \
 	run run-only run-uefi boot qemu qemu-accel qemu-noaccel run-vga debug \
 	clean clean-os clean-pkgs rebuild rebuild-os rebuild-pkgs help
@@ -70,6 +70,7 @@ TELNETD_SRCS = $(wildcard user/services/telnetd/*.c)
 TELNETD_OBJS = $(patsubst user/services/telnetd/%.c,$(OBJ_DIR)/services/telnetd/%.o,$(TELNETD_SRCS))
 TEST_SRCS = $(wildcard user/tests/*.c)
 TEST_ELFS = $(patsubst user/tests/%.c,$(OBJ_DIR)/tests/%.elf,$(TEST_SRCS))
+LIBDLTEST_SO = $(OBJ_DIR)/tests/libdltest.so
 include mk/pkgs.mk
 BASE_FS_FILES = \
 	$(wildcard base_fs/system/configuration/*) \
@@ -105,7 +106,7 @@ pkgs: $(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(NANO_ELF) $(CURL_ELF) $(OPENSSH_ELFS) $(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) \
 	$(GNU_BINUTILS_STAMP) $(GCC_STAMP)
 images: rootfs.ext2 fat32.img
-tests: $(TEST_ELFS)
+tests: $(TEST_ELFS) $(LIBDLTEST_SO)
 $(OBJ_DIR)/boot.bin: $(BOOT_DIR)/boot.asm
 	@mkdir -p $(dir $@)
 	nasm -f bin $< -o $@
@@ -209,6 +210,12 @@ $(OBJ_DIR)/tests/%.o: user/tests/%.c
 $(OBJ_DIR)/tests/%.elf: $(OBJ_DIR)/tests/%.o $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) user/linker_dyn.ld
 	@mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $< --as-needed $(LIBCRYPTO_SO) $(CRYPTO_PKG_SO) --no-as-needed $(LIBC_SO) -o $@
+$(OBJ_DIR)/tests/libdltest.o: user/tests/dltest/libdltest.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
+$(LIBDLTEST_SO): $(OBJ_DIR)/tests/libdltest.o $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -shared -soname libdltest.so -o $@ $< $(LIBC_SO)
 rootfs.ext2: $(IMAGE_DEPS) mk/images.sh
 	sh mk/images.sh ext2
 fat32.img: $(IMAGE_DEPS) mk/images.sh
