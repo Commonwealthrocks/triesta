@@ -1,5 +1,5 @@
 // shm.c
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #include "shm.h"
 #include "pmm.h"
 #include "vmm.h"
@@ -95,13 +95,30 @@ void *shm__map(int shm_id)
     spin_unlock_irqrestore(&shm_lock__, flags);
     u64 vaddr = SHM_BASE_VADDR + (u64)(idx + 1) * SHM_SLOT_SIZE;
     u64 *pml4 = (u64 *)cur_task->cr3_;
+    irq_flags_t vflags = 0;
+    if (cur_task->vm_)
+        spin_lock_irqsave(&cur_task->vm_->vm_lock__, &vflags);
     u64 *first_pte = vmm__fetch_pte(pml4, vaddr);
     if (first_pte && (*first_pte & PAGE_PRESENT))
     {
         bool is_same = ((*first_pte & PTE_ADDR_MASK) == (u64)phys);
+        if (cur_task->vm_)
+            spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vflags);
         for (int i = 0; i < pages; i++)
             pmm__mfree_page((void *)((u64)phys + (u64)i * 4096));
         return is_same ? (void *)vaddr : 0;
+    }
+    for (int i = 1; i < pages; i++)
+    {
+        u64 *p = vmm__fetch_pte(pml4, vaddr + (u64)i * 4096);
+        if (p && (*p & PAGE_PRESENT))
+        {
+            if (cur_task->vm_)
+                spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vflags);
+            for (int k = 0; k < pages; k++)
+                pmm__mfree_page((void *)((u64)phys + (u64)k * 4096));
+            return 0;
+        }
     }
     int mapped = 0;
     bool has_failed = false;
@@ -111,14 +128,16 @@ void *shm__map(int shm_id)
         if (!vmm__map_page(pml4, vaddr + (u64)i * 4096, paddr, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX | PAGE_SHARED))
         {
             has_failed = true;
-            for (int k = i; k < pages; k++)
-                pmm__mfree_page((void *)((u64)phys + (u64)k * 4096));
             break;
         }
         mapped++;
     }
+    if (cur_task->vm_)
+        spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vflags);
     if (has_failed)
     {
+        for (int k = mapped; k < pages; k++)
+            pmm__mfree_page((void *)((u64)phys + (u64)k * 4096));
         vmm__unmap_range(pml4, vaddr, (u64)mapped);
         return 0;
     }
