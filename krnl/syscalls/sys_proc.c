@@ -7,6 +7,7 @@
 #include "core/lock.h"
 #include "core/task.h"
 #include "core/futex.h"
+#include "tin/tin_handle.h"
 #include "core/wait.h"
 #include "drivers/loop.h"
 #include "mm/pmm.h"
@@ -342,6 +343,8 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
         if (child_vm->fds_[i])
             __sync_add_and_fetch(&child_vm->fds_[i]->refcount_, 1);
     }
+    if (cur_task->vm_ && cur_task->vm_->handles_)
+        child_vm->handles_ = hnd__table_clone(cur_task->vm_->handles_);
     child->cr3_ = (u64)mk_pml4_cow((u64 *)cur_task->cr3_);
     if (cur_task->vm_)
         spin_unlock_irqrestore(&cur_task->vm_->vm_lock__, vm_flags);
