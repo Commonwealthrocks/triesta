@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 12/12/2026
+// last updated: 15/12/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -62,29 +62,40 @@ void exception_handler(struct exc_regs *regs)
     {
         u64 cr2;
         __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
+        bool should_sti = ((regs->cs_ & 3) == 3) || ((regs->rflags_ & 0x200ULL) != 0);
+        if (should_sti)
+            __asm__ __volatile__("sti" ::: "memory");
+        bool is_handled = false;
         if ((regs->err_code_ & 2) && cr2 >= 0x400000000ULL && cr2 < 0x8000000000ULL)
         {
             if (vmm__handle_cow((u64 *)cur_task->cr3_, cr2))
-                return;
+                is_handled = true;
         }
-        u64 cur_heap = task__heap_end(cur_task);
-        bool is_stack = (cr2 >= (0x8000000000ULL - 0x800000ULL) && cr2 < 0x8000000000ULL);
-        bool is_heap = (cur_heap > 0x800000000ULL && cr2 >= 0x800000000ULL && cr2 < cur_heap);
-        if ((regs->err_code_ & 1) == 0 && cr2 >= 0x400000000ULL && cr2 < 0x8000000000ULL)
+        if (!is_handled)
         {
-            bool is_exec_fault = (regs->err_code_ & 16) != 0;
-            if ((is_stack || is_heap) && !is_exec_fault)
+            u64 cur_heap = task__heap_end(cur_task);
+            bool is_stack = (cr2 >= (0x8000000000ULL - 0x800000ULL) && cr2 < 0x8000000000ULL);
+            bool is_heap = (cur_heap > 0x800000000ULL && cr2 >= 0x800000000ULL && cr2 < cur_heap);
+            if ((regs->err_code_ & 1) == 0 && cr2 >= 0x400000000ULL && cr2 < 0x8000000000ULL)
             {
-                if (vmm__alloc_demand_page((u64 *)cur_task->cr3_, cr2))
-                    return;
-            }
-            else if (cur_task->vm_)
-            {
-                bool is_wr_fault = (regs->err_code_ & 2) != 0;
-                if (mmap__try_fault_vma(cur_task->vm_, (u64 *)cur_task->cr3_, cr2, is_wr_fault, is_exec_fault))
-                    return;
+                bool is_exec_fault = (regs->err_code_ & 16) != 0;
+                if ((is_stack || is_heap) && !is_exec_fault)
+                {
+                    if (vmm__alloc_demand_page((u64 *)cur_task->cr3_, cr2))
+                        is_handled = true;
+                }
+                else if (cur_task->vm_)
+                {
+                    bool is_wr_fault = (regs->err_code_ & 2) != 0;
+                    if (mmap__try_fault_vma(cur_task->vm_, (u64 *)cur_task->cr3_, cr2, is_wr_fault, is_exec_fault))
+                        is_handled = true;
+                }
             }
         }
+        if (should_sti)
+            __asm__ __volatile__("cli" ::: "memory");
+        if (is_handled)
+            return;
     }
     if (regs->exc_num_ == 14 && (regs->cs_ & 3) == 0 && cur_task && cur_task->uaccess_recover_rip_)
     {
