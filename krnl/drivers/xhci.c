@@ -644,6 +644,20 @@ static void xh_probe_port(struct xhci_ctrl *c, u8 port)
         }
     }
 }
+static void xhci__irq_fn(void *ctx)
+{
+    struct xhci_ctrl *c = (struct xhci_ctrl *)ctx;
+    if (!c || !c->op_ || !c->rt_)
+        return;
+    u32 sts = xh_r32(c->op_, 0x04U);
+    u32 iman = xh_r32(c->rt_, 0x20U);
+    if (!(sts & (1U << 3)) && !(iman & 1U))
+        return;
+    if (sts & (1U << 3))
+        xh_w32(c->op_, 0x04U, 1U << 3);
+    xh_w32(c->rt_, 0x20U, iman | 1U);
+    xhci__poll();
+}
 void xhci__init_dev(u8 bus, u8 slot, u8 func)
 {
     if (xhci_ctrl_cnt__ >= XHCI_MAX_CTRLS)
@@ -754,6 +768,14 @@ void xhci__init_dev(u8 bus, u8 slot, u8 func)
         xh_probe_port(c, p);
     spin_unlock_irqrestore(&c->lock_, flags);
     xhci_ctrl_cnt__++;
+    u8 vec = 0;
+    bool is_msi = false;
+    if (pci__setup_irq(bus, slot, func, xhci__irq_fn, c, &vec, &is_msi))
+    {
+        serial__puts(is_msi ? "xhci: enabled MSI IRQ vector " : "xhci: enabled IOAPIC IRQ vector ");
+        serial__put_dec(vec);
+        serial__puts("\n");
+    }
 }
 void xhci__poll(void)
 {
