@@ -1,5 +1,5 @@
 // virtio_net.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "virtio_net.h"
 #include "netdev.h"
 #include "pci.h"
@@ -147,14 +147,21 @@ static int vnet__send(void *ctx, const void *data, u16 len)
     c->txq_.avail_->idx_ = c->txq_.avail_idx_;
     outw(c->io_base_ + VIO_REG_Q_NOTIFY, 1);
     u16 target_used = (u16)(c->txq_.last_used_ + 1U);
+    bool completed = false;
     for (u32 spin = 0; spin < 1000000U; spin++)
     {
         if (c->txq_.used_->idx_ == target_used)
+        {
+            completed = true;
             break;
+        }
         __asm__ __volatile__("pause");
     }
-    c->txq_.last_used_ = c->txq_.used_->idx_;
+    if (completed)
+        c->txq_.last_used_ = c->txq_.used_->idx_;
     spin_unlock_irqrestore(&c->lock_, flags);
+    if (!completed)
+        return -err_timedout;
     csprng__add_entropy_u64((u64)len ^ ((u64)idx << 16));
     return 0;
 }
