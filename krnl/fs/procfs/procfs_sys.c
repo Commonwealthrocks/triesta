@@ -1,5 +1,5 @@
 // procfs_sys.c
-// last updated: 25/12/2026
+// last updated: 26/12/2026
 #include "procfs_internal.h"
 #include "arch/cpu.h"
 #include "dlib/string.h"
@@ -277,15 +277,12 @@ char *proc__gen_current(u32 *out_len)
 }
 char *proc__gen_tasks(u32 *out_len)
 {
-    const int cap = 4096;
-    char *buf = (char *)malloc_kern((usize)cap);
-    if (!buf)
+    struct proc_buf pb = {0, 0, 0};
+    if (proc__buf_ensure(&pb, 4096) != 0)
         return 0;
-    int pos = 0;
-    buf[0] = '\0';
-    proc__append(buf, &pos, cap, "PID   PPID  USER      STATE     RING  COMMAND\n");
-    proc__append(buf, &pos, cap, "----  ----  --------  --------  ----  ------------------\n");
-    proc__append(buf, &pos, cap, "0     0     root      RUNNING   R0    [swapper]\n");
+    proc__buf_append(&pb, "PID   PPID  USER      STATE     RING  COMMAND\n");
+    proc__buf_append(&pb, "----  ----  --------  --------  ----  ------------------\n");
+    proc__buf_append(&pb, "0     0     root      RUNNING   R0    [swapper]\n");
     extern smp_spinlock_t global_task_lock__;
     irq_flags_t flags;
     spin_lock_irqsave(&global_task_lock__, &flags);
@@ -298,37 +295,38 @@ char *proc__gen_tasks(u32 *out_len)
             {
                 char num[32];
                 proc__itoa((u64)t->pid_, num, 10);
-                proc__append(buf, &pos, cap, num);
+                proc__buf_append(&pb, num);
                 for (int k = (int)strlen(num); k < 6; k++)
-                    proc__append(buf, &pos, cap, " ");
+                    proc__buf_append(&pb, " ");
                 proc__itoa((u64)t->ppid_, num, 10);
-                proc__append(buf, &pos, cap, num);
+                proc__buf_append(&pb, num);
                 for (int k = (int)strlen(num); k < 6; k++)
-                    proc__append(buf, &pos, cap, " ");
+                    proc__buf_append(&pb, " ");
                 const char *uname = (t->username_[0] != '\0') ? t->username_ : (t->uid_ == 0 ? "root" : "user");
-                proc__append(buf, &pos, cap, uname);
+                proc__buf_append(&pb, uname);
                 for (int k = (int)strlen(uname); k < 10; k++)
-                    proc__append(buf, &pos, cap, " ");
+                    proc__buf_append(&pb, " ");
                 if (t->state_ == _task_running)
-                    proc__append(buf, &pos, cap, "RUNNING   ");
+                    proc__buf_append(&pb, "RUNNING   ");
                 else if (t->state_ == _task_sleeping)
-                    proc__append(buf, &pos, cap, "SLEEPING  ");
+                    proc__buf_append(&pb, "SLEEPING  ");
                 else if (t->state_ == _task_waiting)
-                    proc__append(buf, &pos, cap, "WAITING   ");
+                    proc__buf_append(&pb, "WAITING   ");
                 else if (t->state_ == _task_blocked)
-                    proc__append(buf, &pos, cap, "BLOCKED   ");
+                    proc__buf_append(&pb, "BLOCKED   ");
                 else
-                    proc__append(buf, &pos, cap, "DEAD      ");
-                proc__append(buf, &pos, cap, t->is_ring3_ ? "R3    " : "R0    ");
-                proc__append(buf, &pos, cap, t->cmdline_[0] ? t->cmdline_ : "[unknown]");
-                proc__append(buf, &pos, cap, "\n");
+                    proc__buf_append(&pb, "DEAD      ");
+                proc__buf_append(&pb, t->is_ring3_ ? "R3    " : "R0    ");
+                proc__buf_append(&pb, t->cmdline_[0] ? t->cmdline_ : "[unknown]");
+                proc__buf_append(&pb, "\n");
             }
             t = t->global_next_;
-        } while (t != task_queue__ && pos < cap - 128);
+        } while (t != task_queue__);
     }
     spin_unlock_irqrestore(&global_task_lock__, flags);
-    *out_len = (u32)pos;
-    return buf;
+    if (out_len)
+        *out_len = pb.len_;
+    return pb.data_;
 }
 char *proc__gen_version(u32 *out_len)
 {
