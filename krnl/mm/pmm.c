@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "pmm.h"
 #include "e820.h"
 #include "arch/smp.h"
@@ -102,7 +102,7 @@ void pmm__init(void)
         for (u64 p = start_page; p < end_page; p++)
             rm_pmm_bit__(p);
     }
-    u64 prot_end = 0x800000ULL;
+    u64 prot_end = (min_base > 0x800000ULL) ? min_base : 0x800000ULL;
     pmm_prot_pages__ = (prot_end / PAGE_SIZE) + 1;
     if (pmm_prot_pages__ > pmm_total_pages__)
         pmm_prot_pages__ = pmm_total_pages__;
@@ -452,6 +452,8 @@ u32 pmm__dec_ref(u64 paddr)
 }
 u32 pmm__fetch_ref(u64 paddr)
 {
+    if (!pmm_refcnt__)
+        return 0;
     u64 page = paddr / PAGE_SIZE;
     if (page < pmm_total_pages__)
         return __atomic_load_n(&pmm_refcnt__[page], __ATOMIC_ACQUIRE);
