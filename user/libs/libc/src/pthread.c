@@ -808,12 +808,13 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start_
     u64 pt_img = 0;
     usize pt_filesz = 0;
     usize pt_memsz = 0;
-    usize pt_align = 16;
+    usize pt_align = 1;
     __libc_pt_tls_info(&pt_img, &pt_filesz, &pt_memsz, &pt_align);
-    if (pt_align < 16)
+    if (pt_align == 0 || pt_align > 4096UL || (pt_align & (pt_align - 1UL)) != 0)
         pt_align = 16;
     usize aligned_tls = (pt_memsz + pt_align - 1UL) & ~(pt_align - 1UL);
-    usize tls_total = (aligned_tls + 64UL + sizeof(struct __triesta_tcb) + 4095UL) & ~4095UL;
+    usize tcb_align = (pt_align < 16) ? 16 : pt_align;
+    usize tls_total = (aligned_tls + tcb_align + 64UL + sizeof(struct __triesta_tcb) + 4095UL) & ~4095UL;
     usize total_len = PTHREAD_GUARD_SIZE + stack_sz + tls_total;
     void *map = mmap(NULL, total_len, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
     if (map == MAP_FAILED)
@@ -826,7 +827,8 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start_
     u8 *stack_low = (u8 *)map + PTHREAD_GUARD_SIZE;
     u8 *stack_top = stack_low + stack_sz;
     u8 *tls_region = stack_top;
-    u8 *fs_ptr = tls_region + aligned_tls;
+    uintptr_t fs_addr = ((uintptr_t)(tls_region + aligned_tls) + (tcb_align - 1UL)) & ~(uintptr_t)(tcb_align - 1UL);
+    u8 *fs_ptr = (u8 *)fs_addr;
     if (aligned_tls > 0 && pt_img && pt_filesz > 0)
         memcpy(fs_ptr - aligned_tls, (const void *)(uintptr_t)pt_img, pt_filesz);
     struct __triesta_tcb *tcb = (struct __triesta_tcb *)(fs_ptr + 64);
@@ -1127,6 +1129,7 @@ void pthread_exit(void *retval)
     struct __triesta_tcb *tcb = __libc_cur_tcb();
     run_cleanup_handlers(tcb);
     run_tls_destructors(tcb);
+    __libc_free_tls_dtv(tcb);
     tcb->retval_ = retval;
     if (!tcb->stack_map_base_)
         exit((int)(uintptr_t)retval);
