@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 03/12/2026
+// last updated: 04/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -38,6 +38,11 @@ bool shell__is_func_defined(const char *name);
 bool shell__is_builtin_name(const char *name);
 bool is_shell_posix_builtin_done(int argc, char **argv, int *out_rc);
 bool shell__is_readonly(const char *name);
+void shell__mark_readonly(const char *name);
+void shell__print_readonly(void);
+int shell__parse_trap_sig(const char *s);
+void shell__print_traps(void);
+void shell__set_trap(int sig, const char *action, bool is_clear);
 bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap);
 struct shell_pos_frame
 {
@@ -52,8 +57,24 @@ void shell__pop_pos_args(const struct shell_pos_frame *frame);
 void shell__run_exit_trap(void);
 void shell__poll_signal_traps(void);
 int shell__exec_external(char *input, bool is_bg);
+int shell__save_fd(int target_fd);
+void shell__restore_fd(int saved_fd, int target_fd);
 int shell__apply_tail_redirs(char *tail_str, int saved_fds[16], int target_fds[16], int *out_cnt, char **out_rest);
 void shell__restore_tail_redirs(const int saved_fds[16], const int target_fds[16], int cnt);
+bool is_shell_heredoc_expand_path(const char *path);
+char *ctrl__rewrite_heredocs(const char *src, char (**out_hd_paths)[64], int *out_hd_cnt);
+void shell__heredoc_cleanup(char (*hd_paths)[64], int hd_cnt);
+bool ctrl__is_kw_delim(char c);
+bool ctrl__is_kw_at(const char *s, int pos, const char *kw);
+char *ctrl__dup_slice(const char *s, int start, int end);
+int ctrl__find_kw(const char *s, int pos, const char *const *targets, int ntargets, int *out_which);
+int ctrl__exec_if(const char *s);
+int ctrl__exec_for(const char *s);
+int ctrl__exec_while(const char *s, bool is_until);
+int ctrl__exec_case(const char *s);
+bool ctrl__is_func_hdr_prefix(const char *s, int len);
+bool ctrl__parse_func_def(const char *s, char *out_name, usize name_cap, int *out_body_start, int *out_body_end);
+void ctrl__store_func(const char *name, const char *body, int len);
 extern const char *shell_arg0__;
 extern char **shell_pos_argv__;
 extern int shell_pos_argc__;
