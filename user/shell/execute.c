@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -12,7 +12,7 @@ int shell__exec_script(const char *path)
     if (fd < 0)
     {
         int saved_err = errno;
-        fprintf(stderr, "shell: '%s': %s\n\n", path, shell__win_err_msg(saved_err, false));
+        fprintf(stderr, "sh: %s: %s\n", path, strerror(saved_err));
         return 127;
     }
     usize cap = 4096;
@@ -123,7 +123,7 @@ static bool is_exec_drive_colon(const char *entry_start, const char *colon_pos)
     {
         char c = entry_start[0];
         bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-        return is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+        return is_alpha && colon_pos[1] == '/';
     }
     if (idx >= 3 && entry_start[0] == '_')
     {
@@ -132,7 +132,7 @@ static bool is_exec_drive_colon(const char *entry_start, const char *colon_pos)
             k++;
         char c = entry_start[idx - 1];
         bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-        return k == idx - 1 && is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+        return k == idx - 1 && is_alpha && colon_pos[1] == '/';
     }
     return false;
 }
@@ -191,7 +191,7 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
         }
         execve(path, argv, environ);
         int saved_err = errno;
-        fprintf(stderr, "shell: '%s': %s\n\n", path, shell__win_err_msg(saved_err, false));
+        fprintf(stderr, "sh: %s: %s\n", path, strerror(saved_err));
         _exit((saved_err == EACCES || saved_err == ENOEXEC) ? 126 : 127);
     }
     free(arg_buf);
@@ -314,13 +314,7 @@ static void exec__expand_aliases(char *buf, usize cap)
 }
 static void exec__print_unrecognized(const char *cmd)
 {
-    if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
-        fprintf(stderr, "sh: %s: command not found\n", cmd);
-    else
-    {
-        fprintf(stderr, "'%s' is not recognized as an internal or external command,\n", cmd);
-        fprintf(stderr, "operable program or batch file.\n\n");
-    }
+    fprintf(stderr, "sh: %s: command not found\n", cmd);
 }
 static int exec__parse_raw_env_prefix(char **io_input, char *out_name, usize name_cap, char *out_val, usize val_cap)
 {
@@ -410,7 +404,7 @@ bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
     bool has_sep = false;
     for (int k = 0; cmd[k]; k++)
     {
-        if (cmd[k] == '/' || cmd[k] == '\\')
+        if (cmd[k] == '/')
         {
             has_sep = true;
             break;
@@ -435,7 +429,7 @@ bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
     }
     const char *path_env = getenv("PATH");
     if (!path_env || path_env[0] == '\0')
-        path_env = "/usr/bin;/bin;\\System\\Commands;C:\\System\\Commands";
+        path_env = "/usr/bin:/bin:/System/Commands";
     char path_buf[512];
     strncpy(path_buf, path_env, sizeof(path_buf) - 1);
     path_buf[sizeof(path_buf) - 1] = '\0';
@@ -456,16 +450,14 @@ bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap)
         char save = *next;
         *next = '\0';
         usize dlen = strlen(dir);
-        while (dlen > 1 && (dir[dlen - 1] == '/' || dir[dlen - 1] == '\\'))
+        while (dlen > 1 && dir[dlen - 1] == '/')
             dlen--;
-        char sep = (strchr(dir, '/') != NULL) ? '/' : '\\';
         char dir_clean[128];
         if (dlen >= sizeof(dir_clean))
             dlen = sizeof(dir_clean) - 1;
         memcpy(dir_clean, dir, dlen);
         dir_clean[dlen] = '\0';
-        const char *fmt_sep =
-            (dlen == 1 && (dir_clean[0] == '/' || dir_clean[0] == '\\')) ? "" : (sep == '/' ? "/" : "\\");
+        const char *fmt_sep = (dlen == 1 && dir_clean[0] == '/') ? "" : "/";
         const char *exts[3] = {".elf", "", ".exe"};
         for (int ei = 0; ei < 3; ei++)
         {
@@ -584,15 +576,14 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
     bool has_sep = false;
     for (int k = 0; cmd[k]; k++)
     {
-        if (cmd[k] == '/' || cmd[k] == '\\')
+        if (cmd[k] == '/')
         {
             has_sep = true;
             break;
         }
     }
     int clen = (int)strlen(cmd);
-    if (has_sep && ((clen > 3 && strcmp(cmd + clen - 3, ".sh") == 0) ||
-                    (clen > 4 && strcmp(cmd + clen - 4, ".bat") == 0)))
+    if (has_sep && clen > 3 && strcmp(cmd + clen - 3, ".sh") == 0)
     {
         int fd_s = open(cmd, 0);
         if (fd_s >= 0)
@@ -639,7 +630,7 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
     }
     const char *path_env = getenv("PATH");
     if (!path_env || path_env[0] == '\0')
-        path_env = "/usr/bin;/bin;\\System\\Commands;C:\\System\\Commands";
+        path_env = "/usr/bin:/bin:/System/Commands";
     char path_buf[512];
     strncpy(path_buf, path_env, sizeof(path_buf) - 1);
     path_buf[sizeof(path_buf) - 1] = '\0';
@@ -660,16 +651,14 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
         char save = *next;
         *next = '\0';
         usize dlen = strlen(dir);
-        while (dlen > 1 && (dir[dlen - 1] == '/' || dir[dlen - 1] == '\\'))
+        while (dlen > 1 && dir[dlen - 1] == '/')
             dlen--;
-        char sep = (strchr(dir, '/') != NULL) ? '/' : '\\';
         char dir_clean[128];
         if (dlen >= sizeof(dir_clean))
             dlen = sizeof(dir_clean) - 1;
         memcpy(dir_clean, dir, dlen);
         dir_clean[dlen] = '\0';
-        const char *fmt_sep =
-            (dlen == 1 && (dir_clean[0] == '/' || dir_clean[0] == '\\')) ? "" : (sep == '/' ? "/" : "\\");
+        const char *fmt_sep = (dlen == 1 && dir_clean[0] == '/') ? "" : "/";
         char exec_path[256];
         const char *exts[3] = {"", ".elf", ".exe"};
         for (int ei = 0; ei < 3; ei++)
@@ -682,19 +671,6 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
         if (save == '\0')
             break;
         dir = next + 1;
-    }
-    struct stat cwd_st;
-    char local_elf[256];
-    snprintf(local_elf, sizeof(local_elf), "%s.elf", cmd);
-    const char *local_hint = NULL;
-    if (stat(cmd, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
-        local_hint = cmd;
-    else if (stat(local_elf, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
-        local_hint = local_elf;
-    if (local_hint && !shell_posix_mode__)
-    {
-        fprintf(stderr, "'%s' was not found in the system path; did you mean './%s'?\n\n", cmd, local_hint);
-        return 127;
     }
     exec__print_unrecognized(cmd);
     return 127;
@@ -804,7 +780,6 @@ int shell__exec_one_ex(char *input, bool is_bg)
     };
     struct saved_env saved[16];
     int nsaved = 0;
-    enum cmd_path_divisor saved_div = shell_path_div__;
     enum cmd_path_display saved_disp = shell_path_disp__;
     bool is_policy_touched = false;
     bool has_policy_err = false;
@@ -881,7 +856,6 @@ int shell__exec_one_ex(char *input, bool is_bg)
         }
         if (is_policy_touched)
         {
-            shell_path_div__ = saved_div;
             shell_path_disp__ = saved_disp;
             shell__sync_path_policy_env();
         }
@@ -900,7 +874,6 @@ int shell__exec_one_ex(char *input, bool is_bg)
             }
             if (is_policy_touched)
             {
-                shell_path_div__ = saved_div;
                 shell_path_disp__ = saved_disp;
                 shell__sync_path_policy_env();
             }
