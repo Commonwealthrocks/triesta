@@ -1,5 +1,5 @@
 // fat32.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -245,21 +245,30 @@ int fat32__read_file(const char *path, u8 *out_buf)
         return -err_noent;
     if (file_size == 0)
         return 0;
+    u32 cluster_size = (u32)bpb__.sectors_per_cluster_ * bpb__.bytes_per_sector_;
+    u8 *cluster_buf = cluster_size ? (u8 *)malloc_kern(cluster_size) : 0;
+    if (!cluster_buf)
+        return -err_nomem;
     u32 bytes_read = 0;
     while (current_cluster < 0x0FFFFFF8U && bytes_read < file_size)
     {
         u32 lba = fat32__cluster_to_lba(current_cluster);
-        ata__read_sects(cur_drive__, lba, bpb__.sectors_per_cluster_, out_buf + bytes_read);
-        bytes_read += (u32)(bpb__.sectors_per_cluster_ * bpb__.bytes_per_sector_);
+        ata__read_sects(cur_drive__, lba, bpb__.sectors_per_cluster_, cluster_buf);
+        u32 rem = file_size - bytes_read;
+        u32 to_copy = (rem < cluster_size) ? rem : cluster_size;
+        memcpy(out_buf + bytes_read, cluster_buf, to_copy);
+        bytes_read += to_copy;
         current_cluster = fat32__fetch_next_cluster(current_cluster);
     }
-    return (int)file_size;
+    mfree_kern(cluster_buf);
+    return (int)bytes_read;
 }
 int fat32__list_root(struct fat32_dir_entry **out_entries)
 {
     if (cur_drive__ == -1)
         return -err_nodev;
-    u8 *cluster_buf = (u8 *)malloc_kern(32768);
+    u32 cluster_size = (u32)bpb__.sectors_per_cluster_ * bpb__.bytes_per_sector_;
+    u8 *cluster_buf = cluster_size ? (u8 *)malloc_kern(cluster_size) : 0;
     if (!cluster_buf)
         return -err_nomem;
     u32 current_cluster = root_cluster__;
@@ -380,10 +389,13 @@ int fat32__list_dir(const char *path, struct fat32_dirent_info *out_entries, int
         if (dir_cluster == 0 || !is_dir)
             return -err_notdir;
     }
-    u8 *sector_buf = (u8 *)malloc_kern(512);
+    if (max_entries <= 0 || !out_entries)
+        return -err_inval;
+    u32 sec_sz = bpb__.bytes_per_sector_ ? bpb__.bytes_per_sector_ : 512U;
+    u8 *sector_buf = (u8 *)malloc_kern(sec_sz);
     if (!sector_buf)
         return -err_nomem;
-    char current_lfn[65] = {0};
+    char current_lfn[256] = {0};
     int entry_count = 0;
     u32 current_cluster = dir_cluster;
     while (current_cluster < 0x0FFFFFF8U && entry_count < max_entries)
@@ -399,15 +411,15 @@ int fat32__list_dir(const char *path, struct fat32_dirent_info *out_entries, int
                     goto done;
                 if ((u8)entry->name_[0] == 0xE5)
                 {
-                    for (int k = 0; k < 65; k++)
-                        current_lfn[k] = 0;
+                    current_lfn[0] = '\0';
                     continue;
                 }
                 if (entry->attr_ == FAT_ATTR_LFN)
                 {
                     struct fat32_lfn_entry *lfn = (struct fat32_lfn_entry *)entry;
-                    int idx = ((lfn->order_ & 0x1F) - 1) * 13;
-                    if (idx >= 0 && idx < 64)
+                    int order = lfn->order_ & 0x1F;
+                    int idx = (order - 1) * 13;
+                    if (order > 0 && idx >= 0 && (idx + 13) < (int)sizeof(current_lfn))
                     {
                         for (int j = 0; j < 5; j++)
                             current_lfn[idx + j] = (char)(lfn->name1_[j] & 0xFF);
@@ -415,19 +427,18 @@ int fat32__list_dir(const char *path, struct fat32_dirent_info *out_entries, int
                             current_lfn[idx + 5 + j] = (char)(lfn->name2_[j] & 0xFF);
                         for (int j = 0; j < 2; j++)
                             current_lfn[idx + 11 + j] = (char)(lfn->name3_[j] & 0xFF);
+                        current_lfn[sizeof(current_lfn) - 1] = '\0';
                     }
                     continue;
                 }
                 if (entry->attr_ & FAT_ATTR_VOLUME_ID)
                 {
-                    for (int k = 0; k < 65; k++)
-                        current_lfn[k] = 0;
+                    current_lfn[0] = '\0';
                     continue;
                 }
                 if (entry->name_[0] == '.' && (entry->name_[1] == ' ' || entry->name_[1] == '.'))
                 {
-                    for (int k = 0; k < 65; k++)
-                        current_lfn[k] = 0;
+                    current_lfn[0] = '\0';
                     continue;
                 }
                 char short_name[13];
@@ -443,8 +454,7 @@ int fat32__list_dir(const char *path, struct fat32_dirent_info *out_entries, int
                 out_entries[entry_count].size_ = entry->file_size_;
                 out_entries[entry_count].is_dir_ = (entry->attr_ & FAT_ATTR_DIRECTORY) != 0;
                 entry_count++;
-                for (k = 0; k < 65; k++)
-                    current_lfn[k] = 0;
+                current_lfn[0] = '\0';
                 if (entry_count >= max_entries)
                     goto done;
             }
