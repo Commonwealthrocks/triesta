@@ -1,5 +1,5 @@
 // autocomplete.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "shell.h"
 #define AC_MAX_MATCHES 1024
 static int last_tab_pos__ = -1;
@@ -137,7 +137,7 @@ static bool ac__detect_cmd_context(const char *buf, int token_start, const char 
 static void ac__scan_path_cmds(const char *match_prefix)
 {
     static const char *const shell_builtins__[] = {
-        "alias", "call", "cd", "chdir", "cls", "clear", "dirs", "echo", "env",
+        "alias", "bg", "call", "cd", "chdir", "cls", "clear", "dirs", "echo", "env",
         "exit", "export", "fg", "history", "jobs", "popd", "pushd", "quit",
         "reload", "set", "source", "unalias", "unset", "wait"};
     for (usize bi = 0; bi < sizeof(shell_builtins__) / sizeof(shell_builtins__[0]); bi++)
