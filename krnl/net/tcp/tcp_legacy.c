@@ -1,5 +1,5 @@
 // tcp_legacy.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 i64 tcp__sys_connect(u32 dest_ip, u16 dest_port)
@@ -27,6 +27,7 @@ i64 tcp__sys_connect(u32 dest_ip, u16 dest_port)
     struct tcp_socket *sock = &tcp_sockets__[sock_idx];
     memset(sock, 0, sizeof(struct tcp_socket));
     sock->is_in_use_ = true;
+    sock->gen_ = tcp_next_gen__++;
     sock->state_ = _tcp_syn_sent;
     sock->owner_uid_ = caller_uid;
     sock->local_ip_ = net__fetch_ip();
@@ -91,6 +92,7 @@ i64 tcp__sys_listen(u16 port)
     struct tcp_socket *sock = &tcp_sockets__[sock_idx];
     memset(sock, 0, sizeof(struct tcp_socket));
     sock->is_in_use_ = true;
+    sock->gen_ = tcp_next_gen__++;
     sock->state_ = _tcp_listen;
     sock->owner_uid_ = caller_uid;
     sock->local_ip_ = net__fetch_ip();
@@ -118,7 +120,9 @@ i64 tcp__sys_accept(i64 listen_sock, u32 *out_client_ip, u16 *out_client_port)
     }
     for (int i = 0; i < MAX_TCP_SOCKETS; i++)
     {
-        if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == listen_sock && tcp_sockets__[i].state_ == _tcp_established && !tcp_sockets__[i].is_accepted_)
+        if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].parent_listener_ == listen_sock &&
+            (tcp_sockets__[i].state_ == _tcp_established || tcp_sockets__[i].state_ == _tcp_close_wait) &&
+            !tcp_sockets__[i].is_accepted_)
         {
             tcp_sockets__[i].is_accepted_ = true;
             if (out_client_ip)
@@ -155,10 +159,11 @@ i64 tcp__sys_send(i64 sock_idx, const void *data, u16 len)
         return -err_perm;
     }
     const u8 *src = (const u8 *)data;
+    u32 gen = sock->gen_;
     int copied = 0;
     while (copied < len)
     {
-        if (!sock->is_in_use_ || sock->state_ != _tcp_established)
+        if (!sock->is_in_use_ || sock->gen_ != gen || !is_tcp_owner(sock) || sock->state_ != _tcp_established)
         {
             net__unlock(flags);
             return copied > 0 ? copied : -err_perm;
