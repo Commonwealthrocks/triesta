@@ -1,10 +1,13 @@
 // elf_loader.c
 // last updated: 24/11/2026
 #include "elf_internal.h"
+#include "arch/cpu.h"
 #include "crypto/random.h"
 #include "mm/heap.h"
 #include "drivers/terminal.h"
 #include "dlib/string.h"
+#include "tin/tin_handle.h"
+#include "tin/tin_obj.h"
 extern void cred__apply_euid_name(struct task *task, int new_euid, const char *explicit_name);
 extern void elf__refresh_posix_perm(struct task *t);
 static void parse_triesta_notes(int fd, const struct elf64_phdr *phdrs, u16 phnum, struct elf_init_fini_info *out_initfini)
@@ -297,7 +300,10 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, u64 **
             csprng__fetch_bytes(&rpage, sizeof(rpage));
             pie_bias = ELF_USER_VADDR_MIN + ((rpage & 0x3FFFULL) << 12);
             is_static_pie = true;
-            if (!is_elf_user_range_valid(pie_bias + header.e_entry_, 1))
+            u64 biased_entry = pie_bias + header.e_entry_;
+            if (biased_entry < pie_bias ||
+                !is_elf_user_range_valid(biased_entry, 1) ||
+                biased_entry >= (ELF_USER_STACK_TOP - 0x800000ULL))
             {
                 mfree_kern(phdrs);
                 vfs__close(fd);
@@ -323,7 +329,9 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, u64 **
                 file_size = mem_size;
             u64 seg_vaddr = pie_bias + phdr->p_vaddr_;
             u64 page_offset = seg_vaddr & 0xFFFULL;
-            if (!is_elf_user_range_valid(seg_vaddr, mem_size) ||
+            if (seg_vaddr < pie_bias ||
+                !is_elf_user_range_valid(seg_vaddr, mem_size) ||
+                seg_vaddr + mem_size > (ELF_USER_STACK_TOP - 0x800000ULL) ||
                 mem_size > (256ULL * 1024ULL * 1024ULL) ||
                 (page_offset + mem_size) < mem_size)
             {
@@ -947,17 +955,20 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     if (is_secure && envc > 0 && envp)
     {
         clean_envp = (char **)malloc_kern((u64)envc * sizeof(char *));
-        if (clean_envp)
+        if (!clean_envp)
         {
-            int ce = 0;
-            for (int i = 0; i < envc; i++)
-            {
-                if (!is_elf_unsafe_env(envp[i]))
-                    clean_envp[ce++] = envp[i];
-            }
-            eff_envp = clean_envp;
-            eff_envc = ce;
+            mfree_kern(initfini);
+            rm_pml4(new_pml4);
+            return -err_nomem;
         }
+        int ce = 0;
+        for (int i = 0; i < envc; i++)
+        {
+            if (!is_elf_unsafe_env(envp[i]))
+                clean_envp[ce++] = envp[i];
+        }
+        eff_envp = clean_envp;
+        eff_envc = ce;
     }
     u64 initial_rsp = build_initial_stack(
         new_pml4, stack_top, argc, argv, eff_envc, eff_envp, initfini,
@@ -982,18 +993,30 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     }
     cur_task->pending_signals_ = 0;
     cur_task->blocked_signals_ = 0;
+    cur_task->sig_depth_ = 0;
     u64 *old_pml4 = (u64 *)cur_task->cr3_;
     cur_task->entry_ = (void (*)(void))entry;
     cur_task->heap_end_ = 0x800000000ULL;
     cur_task->mmap_end_ = 0x1000000000ULL;
     if (cur_task->vm_)
     {
+        tin_mem__release_vm(cur_task->vm_);
+        if (cur_task->vm_->handles_)
+        {
+            hnd__table_destroy(cur_task->vm_->handles_);
+            cur_task->vm_->handles_ = 0;
+        }
+        cur_task->vm_->tin_sysinfo_va_ = 0;
         cur_task->vm_->cr3_ = (u64)new_pml4;
         cur_task->vm_->heap_end_ = 0x800000000ULL;
         cur_task->vm_->mmap_end_ = 0x1000000000ULL;
     }
     cur_task->user_fs_base_ = fs_base;
+    cur_task->user_gs_base_ = 0;
     elf_wrmsr(0xC0000100U, fs_base);
+    elf_wrmsr(0xC0000102U, 0);
+    fpu__init_task(cur_task->fpu_state_);
+    fpu__restore(cur_task->fpu_state_);
     const char *cmd = (flat_cmdline && flat_cmdline[0]) ? flat_cmdline : path;
     strncpy(cur_task->cmdline_, cmd, sizeof(cur_task->cmdline_) - 1);
     cur_task->cmdline_[sizeof(cur_task->cmdline_) - 1] = '\0';
@@ -1001,7 +1024,10 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     cur_task->cr3_ = (u64)new_pml4;
     vmm__set_pml4(new_pml4);
     if (old_pml4)
+    {
+        smp__tlb_shootdown((u64)old_pml4, 0);
         rm_pml4(old_pml4);
+    }
     u64 *kstack = (u64 *)cur_task->kernel_stack_;
     kstack[-1] = initial_rsp;
     kstack[-2] = 0x202ULL;
