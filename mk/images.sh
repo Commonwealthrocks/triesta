@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 20/12/2026
+## last updated: 21/12/2026
 set -eu
 mode="${1:?usage: images.sh <ext4|fat32|uefi>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -187,6 +187,11 @@ mk_rootfs() {
         if [ -d "$stg/System/Libraries/git/share" ]; then
             cp -alf "$stg/System/Libraries/git/share/"* "$stg/System/POSIX/Share/"
         fi
+    fi
+    nasm_pkg="$OBJ_DIR/pkgs/nasm/usr"
+    if [ -f "$nasm_pkg/bin/nasm" ]; then
+        cp "$nasm_pkg/bin/nasm" "$stg/System/Commands/nasm"
+        [ -f "$nasm_pkg/bin/ndisasm" ] && cp "$nasm_pkg/bin/ndisasm" "$stg/System/Commands/ndisasm"
     fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
