@@ -1,5 +1,5 @@
 // task.h
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -39,6 +39,7 @@ struct task
     int sgid_;
     int sid_;
     int pgid_;
+    int ctty_pty_id_;
     int ngroups_;
     u32 groups_[16];
     char root_dir_[256];
@@ -86,6 +87,13 @@ int task__kill_pid(int pid);
 int task__send_sig(struct task *task, int signum);
 int task__send_sig_pid(int pid, int signum);
 int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void (*handler)(int));
+void task__terminate_cur(int exit_code, int exit_signal);
+static inline bool is_sig_fatal_default(int sig)
+{
+    return (sig == 1 || sig == 2 || sig == 3 || sig == 4 ||
+            sig == 6 || sig == 7 || sig == 8 || sig == 9 ||
+            sig == 11 || sig == 13 || sig == 14 || sig == 15);
+}
 void sched__init(void);
 
 // end
