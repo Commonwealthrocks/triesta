@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 18/11/2026
+// last updated: 20/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -259,6 +259,7 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     strncpy(child->username_, cur_task->username_, 31);
     child->username_[31] = '\0';
     child->is_posix_allowed_ = cur_task->is_posix_allowed_;
+    child->is_posix_oz_ = cur_task->is_posix_oz_;
     child->umask_ = cur_task->umask_;
     memcpy(child->fpu_state_, cur_task->fpu_state_, sizeof(child->fpu_state_));
     child->user_fs_base_ = cur_task->user_fs_base_;
