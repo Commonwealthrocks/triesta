@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -211,7 +211,7 @@ u64 sys_signal_handler(u64 arg1, u64 arg2, u64 arg3)
     handlers[signum] = handler;
     restorers[signum] = restorer;
     action_masks[signum] = 0;
-    action_flags[signum] = 0;
+    action_flags[signum] = (handler != 0 && handler != (void (*)(int))1) ? SA_RESTART : 0;
     if (handler == (void (*)(int))1)
     {
         __atomic_and_fetch(&cur_task->pending_signals_, ~(1U << signum), __ATOMIC_RELEASE);
