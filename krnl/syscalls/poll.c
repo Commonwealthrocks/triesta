@@ -1,5 +1,5 @@
 // poll.c
-// last updated: 27/11/2026
+// last updated: 29/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -62,6 +62,14 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
                 ready_count++;
             continue;
         }
+        if (node && is_pipe_node(node))
+        {
+            fds[i].revents_ |= (i16)pipe__poll_events(node, fds[i].events_);
+            vfs__rel_node(node);
+            if (fds[i].revents_)
+                ready_count++;
+            continue;
+        }
         if (fds[i].events_ & POLLIN)
         {
             if (fd == 0 && !is_vfs_redirected(0))
@@ -71,9 +79,16 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
             }
             else if (node)
             {
-                if ((dev__is_tty(node) && has_kbd_char()) || has_pipe_data(node) || has_ipc_data(node) ||
-                    (node->read_ && node->size_ > 0 &&
-                     node->position_ < node->size_))
+                if (dev__is_tty(node))
+                {
+                    if (has_kbd_char())
+                        fds[i].revents_ |= POLLIN;
+                }
+                else if (has_ipc_data(node))
+                {
+                    fds[i].revents_ |= POLLIN;
+                }
+                else if (node->read_ && !can_ipc_write(node))
                 {
                     fds[i].revents_ |= POLLIN;
                 }
@@ -87,7 +102,7 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
             }
             else if (node)
             {
-                if (can_pipe_write(node) || can_ipc_write(node) || node->write_)
+                if (can_ipc_write(node) || node->write_)
                     fds[i].revents_ |= POLLOUT;
             }
         }
@@ -108,15 +123,13 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
     struct pollfd kfds[128];
     if (nfds > 0)
     {
-        if (!user_fds ||
-            uaccess__from_user(kfds, user_fds, sizeof(struct pollfd) * nfds) != 0)
+        if (!user_fds || uaccess__from_user(kfds, user_fds, sizeof(struct pollfd) * nfds) != 0)
             return (u64)-err_fault;
     }
     int ready = check_poll_fds(kfds, nfds);
     if (ready > 0 || timeout_ms == 0)
     {
-        if (nfds > 0 &&
-            uaccess__to_user(user_fds, kfds, sizeof(struct pollfd) * nfds) != 0)
+        if (nfds > 0 && uaccess__to_user(user_fds, kfds, sizeof(struct pollfd) * nfds) != 0)
             return (u64)-err_fault;
         return (u64)ready;
     }
@@ -130,8 +143,7 @@ u64 sys_poll_handler(u64 arg1, u64 arg2, u64 arg3)
         ready = check_poll_fds(kfds, nfds);
         if (ready > 0)
         {
-            if (nfds > 0 &&
-                uaccess__to_user(user_fds, kfds, sizeof(struct pollfd) * nfds) != 0)
+            if (nfds > 0 && uaccess__to_user(user_fds, kfds, sizeof(struct pollfd) * nfds) != 0)
                 return (u64)-err_fault;
             return (u64)ready;
         }
