@@ -1,5 +1,5 @@
 // smp.h
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #pragma once
 #include "types.h"
 #include "acpi.h"
@@ -29,6 +29,7 @@ struct per_cpu
     // locked: saved IRQ flags while queue_lock__ spans switch ->
     u64 pend_qlock_flags__;
     volatile i32 has_pend_qlock__;
+    struct task *prev_leaving_;
 };
 struct ap_mailbox
 {
