@@ -1,5 +1,5 @@
 // sound.c
-// last updated: 17/11/2026
+// last updated: 13/12/2026
 #include "sound.h"
 #include "core/io.h"
 #include "core/task.h"
@@ -48,12 +48,18 @@ void sound__stop(void)
 }
 static void sound__wait_ms(u32 ms)
 {
-    u64 ticks = (ms + 9) / 10;
+    if (ms > 5000U)
+        ms = 5000U;
+    u64 ticks = ((u64)ms + 9ULL) / 10ULL;
     if (ticks == 0)
         ticks = 1;
     u64 start = timer_ticks__;
     while ((timer_ticks__ - start) < ticks)
+    {
+        if (cur_task && task__pending_unblocked(cur_task))
+            break;
         task__yield();
+    }
 }
 void sound__beep(u32 freq_hz, u32 dur_ms)
 {
