@@ -1,0 +1,230 @@
+// ata.c
+// last updated: 17/11/2026
+#include "ata.h"
+#include "core/io.h"
+#include "core/lock.h"
+#include "arch/smp.h"
+#include "crypto/random.h"
+#include "mm/pmm.h"
+#include "dlib/string.h"
+#include "posix/errno.h"
+struct bmide_prdt_entry
+{
+    u32 phys_addr_;
+    u16 byte_cnt_;
+    u16 flags_;
+} __attribute__((packed));
+static smp_spinlock_t ata_lock__ = SMP_SPINLOCK_INIT;
+static u16 bmide_base__ = 0;
+static struct bmide_prdt_entry *bmide_prdt__ = 0;
+static u8 *bmide_bounce__ = 0;
+static inline u16 ata__base_port(int drive)
+{
+    return (drive >= 2) ? 0x170 : 0x1F0;
+}
+static inline u16 ata__ctrl_port(int drive)
+{
+    return (drive >= 2) ? 0x376 : 0x3F6;
+}
+static void ata__wait(u16 base)
+{
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    while ((inb(base + 7) & 0x80) == 0x80)
+        ;
+    while ((inb(base + 7) & 0x08) != 0x08)
+        ;
+}
+static void ata__wait_bsy(u16 base)
+{
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    while ((inb(base + 7) & 0x80) == 0x80)
+        ;
+}
+static void ata__wait_drq(u16 base)
+{
+    while ((inb(base + 7) & 0x08) != 0x08)
+        ;
+}
+void ata__init_bmide(u16 bm_base)
+{
+    if (!bm_base || bmide_base__)
+        return;
+    struct bmide_prdt_entry *prdt = (struct bmide_prdt_entry *)pmm__malloc_page();
+    u8 *bounce = (u8 *)pmm__malloc_pages(16);
+    if (!prdt || !bounce ||
+        (u64)prdt >= 0x100000000ULL ||
+        (u64)bounce + 65536ULL > 0x100000000ULL)
+    {
+        if (prdt)
+            pmm__mfree_page(prdt);
+        if (bounce)
+        {
+            for (int i = 0; i < 16; i++)
+                pmm__mfree_page(bounce + (i * 4096));
+        }
+        return;
+    }
+    memset(prdt, 0, 4096);
+    bmide_prdt__ = prdt;
+    bmide_bounce__ = bounce;
+    bmide_base__ = bm_base;
+}
+// locked: caller holds ata_lock__ ->
+static int ata__dma_rw__(int drive, u32 lba, u8 sec_cnt, void *buf, bool is_write)
+{
+    if (!bmide_base__ || !bmide_prdt__ || !bmide_bounce__ || sec_cnt < 2 || sec_cnt > 128)
+        return -err_inval;
+    u32 total_bytes = (u32)sec_cnt * 512U;
+    if (is_write)
+        memcpy(bmide_bounce__, buf, total_bytes);
+    u64 phys = (u64)bmide_bounce__;
+    u32 rem = total_bytes;
+    int prdt_idx = 0;
+    while (rem > 0)
+    {
+        if (prdt_idx >= 8)
+            return -err_inval;
+        u64 boundary_rem = 0x10000ULL - (phys & 0xFFFFULL);
+        u32 chunk = (rem < boundary_rem) ? rem : (u32)boundary_rem;
+        bmide_prdt__[prdt_idx].phys_addr_ = (u32)phys;
+        bmide_prdt__[prdt_idx].byte_cnt_ = (u16)(chunk & 0xFFFFU);
+        rem -= chunk;
+        phys += chunk;
+        bmide_prdt__[prdt_idx].flags_ = (rem == 0) ? 0x8000U : 0x0000U;
+        prdt_idx++;
+    }
+    u16 base = ata__base_port(drive);
+    u16 ctrl = ata__ctrl_port(drive);
+    u16 bm_port = (u16)(bmide_base__ + ((drive >= 2) ? 8U : 0U));
+    u8 dir_bit = is_write ? 0x00U : 0x08U;
+    outb(ctrl, 0x00);
+    outb(bm_port + 0, 0x00);
+    outb(bm_port + 2, 0x06);
+    outl(bm_port + 4, (u32)(u64)bmide_prdt__);
+    outb(bm_port + 0, dir_bit);
+    u8 drive_sel = ((drive & 1) == 0) ? 0xE0 : 0xF0;
+    outb(base + 6, (u8)(drive_sel | ((lba >> 24) & 0x0F)));
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    ata__wait_bsy(base);
+    outb(base + 2, sec_cnt);
+    outb(base + 3, (u8)(lba & 0xFF));
+    outb(base + 4, (u8)((lba >> 8) & 0xFF));
+    outb(base + 5, (u8)((lba >> 16) & 0xFF));
+    outb(base + 7, is_write ? 0xCA : 0xC8);
+    outb(bm_port + 0, (u8)(dir_bit | 0x01U));
+    bool ok = false;
+    for (u32 spin = 0; spin < 5000000U; spin++)
+    {
+        u8 bm_st = inb(bm_port + 2);
+        if (bm_st & 0x02U)
+        {
+            ok = false;
+            break;
+        }
+        if ((bm_st & 0x04U) || !(bm_st & 0x01U))
+        {
+            ata__wait_bsy(base);
+            u8 ata_st = inb(base + 7);
+            if (!(ata_st & 0x21U))
+                ok = true;
+            break;
+        }
+        __asm__ __volatile__("pause");
+    }
+    outb(bm_port + 0, 0x00);
+    outb(bm_port + 2, 0x06);
+    if (!ok)
+        return -err_io;
+    if (!is_write)
+        memcpy(buf, bmide_bounce__, total_bytes);
+    return 0;
+}
+int ata__read_sects(int drive, u32 lba, u8 sec_cnt, u8 *buf)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&ata_lock__, &flags);
+    if (sec_cnt >= 2 && sec_cnt <= 128 &&
+        ata__dma_rw__(drive, lba, sec_cnt, buf, false) == 0)
+    {
+        spin_unlock_irqrestore(&ata_lock__, flags);
+        csprng__add_entropy_u64(((u64)lba << 8) ^ (u64)sec_cnt);
+        return 0;
+    }
+    u16 base = ata__base_port(drive);
+    u8 drive_sel = ((drive & 1) == 0) ? 0xE0 : 0xF0;
+    outb(base + 6, (u8)(drive_sel | ((lba >> 24) & 0x0F)));
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    outb(base + 2, sec_cnt);
+    outb(base + 3, (u8)lba);
+    outb(base + 4, (u8)(lba >> 8));
+    outb(base + 5, (u8)(lba >> 16));
+    outb(base + 7, 0x20);
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    u16 *ptr = (u16 *)buf;
+    for (int i = 0; i < sec_cnt; i++)
+    {
+        ata__wait(base);
+        unsigned long words = 256;
+        __asm__ __volatile__("cld; rep insw" : "+D"(ptr), "+c"(words) : "d"(base) : "memory");
+    }
+    spin_unlock_irqrestore(&ata_lock__, flags);
+    return 0;
+}
+int ata__write_sects(int drive, u32 lba, u8 sec_cnt, const u8 *buf)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&ata_lock__, &flags);
+    if (sec_cnt >= 2 && sec_cnt <= 128 &&
+        ata__dma_rw__(drive, lba, sec_cnt, (void *)buf, true) == 0)
+    {
+        spin_unlock_irqrestore(&ata_lock__, flags);
+        return 0;
+    }
+    u16 base = ata__base_port(drive);
+    u8 drive_sel = ((drive & 1) == 0) ? 0xE0 : 0xF0;
+    outb(base + 6, (u8)(drive_sel | ((lba >> 24) & 0x0F)));
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    ata__wait_bsy(base);
+    outb(base + 2, sec_cnt);
+    outb(base + 3, (u8)(lba & 0xFF));
+    outb(base + 4, (u8)((lba >> 8) & 0xFF));
+    outb(base + 5, (u8)((lba >> 16) & 0xFF));
+    outb(base + 7, 0x30);
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    const u16 *ptr = (const u16 *)buf;
+    for (int i = 0; i < sec_cnt; i++)
+    {
+        ata__wait_bsy(base);
+        ata__wait_drq(base);
+        unsigned long words = 256;
+        __asm__ __volatile__("cld; rep outsw" : "+S"(ptr), "+c"(words) : "d"(base) : "memory");
+    }
+    ata__wait_bsy(base);
+    spin_unlock_irqrestore(&ata_lock__, flags);
+    return 0;
+}
+void ata__flush_cache(int drive)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&ata_lock__, &flags);
+    u16 base = ata__base_port(drive);
+    u8 drive_sel = ((drive & 1) == 0) ? 0xE0 : 0xF0;
+    outb(base + 6, drive_sel);
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    ata__wait_bsy(base);
+    outb(base + 7, 0xE7);
+    for (int i = 0; i < 4; i++)
+        inb(base + 7);
+    ata__wait_bsy(base);
+    spin_unlock_irqrestore(&ata_lock__, flags);
+}
+
+// end
