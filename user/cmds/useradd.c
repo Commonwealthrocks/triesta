@@ -1,5 +1,5 @@
 // useradd.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -70,7 +70,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if ((strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "/u") == 0) && i + 1 < argc)
+        if ((strcmp(argv[i], "-u") == 0 || cmd__match_slash_ci(argv[i], "u")) && i + 1 < argc)
         {
             char *endp = NULL;
             long v = strtol(argv[++i], &endp, 10);
@@ -81,9 +81,9 @@ int main(int argc, char **argv)
             }
             custom_uid = (int)v;
         }
-        else if ((strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "/r") == 0) && i + 1 < argc)
+        else if ((strcmp(argv[i], "-r") == 0 || cmd__match_slash_ci(argv[i], "r")) && i + 1 < argc)
             role = argv[++i];
-        else if (argv[i][0] != '-' && argv[i][0] != '/')
+        else if (!is_switch_or_flag(argv[i]))
             username = argv[i];
     }
     if (!username || username[0] == '\0')
