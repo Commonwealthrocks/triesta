@@ -31,6 +31,7 @@ bool is_blk_overlapping(int d1, int d2);
 int blk__read_sects(int drive, u64 lba, u8 cnt, u8 *buf, bool is_contig);
 int blk__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf);
 int blk__rescan(int raw_drive);
+void blk__unregister(int drive);
 void blk__flush(int drive);
 
 // end
