@@ -1,9 +1,12 @@
 #!/bin/sh
 ## images.sh
-## last updated: 02/12/2026
+## last updated: 04/12/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
+rootfs_img="${ROOTFS_IMG:-rootfs.ext2}"
+fat32_img="${FAT32_IMG:-fat32.img}"
+uefi_img="${UEFI_IMG:-uefi.img}"
 mk_ext2() {
     stg=$(mktemp -d /tmp/triesta_staging.XXXXXX)
     trap 'rm -rf "$stg"' EXIT
@@ -37,14 +40,13 @@ mk_ext2() {
     cp $OPENSSH_SERVER_ELFS "$stg/System/Server/"
     cp base_fs/system/server/ssh/* "$stg/System/Server/ssh/"
     cp "$SSH_HOST_ED25519" "$SSH_HOST_ED25519.pub" "$SSH_HOST_ECDSA" "$SSH_HOST_ECDSA.pub" "$stg/System/Server/ssh/"
-    cp $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS "$stg/System/Commands/"
-    for f in "$stg/System/Commands/"*.elf; do
+    for f in $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS; do
         [ -f "$f" ] || continue
-        base="${f%.elf}"
-        [ -e "$base" ] || ln -f "$f" "$base"
+        bn=$(basename "$f" .elf)
+        cp "$f" "$stg/System/Commands/$bn"
     done
-    if [ -f "$stg/System/Commands/test.elf" ]; then
-        ln -f "$stg/System/Commands/test.elf" "$stg/System/Commands/["
+    if [ -f "$stg/System/Commands/test" ]; then
+        ln -f "$stg/System/Commands/test" "$stg/System/Commands/["
     fi
     cp pkgs/nano/syntax/*.nanorc "$stg/System/Libraries/nano/nano/"
     cp -r user/libs/libc/include/* "$stg/System/Libraries/libc/include/"
@@ -109,11 +111,9 @@ mk_ext2() {
     cp -alf "$stg/System/Libraries/curl/include/curl/"* "$stg/System/POSIX/Include/curl/"
     cp -alf "$stg/System/Libraries/curl/lib/"* "$stg/System/POSIX/Lib/"
     if [ -f "$OBJ_DIR/pkgs/make/usr/bin/make" ]; then
-        cp "$OBJ_DIR/pkgs/make/usr/bin/make" "$stg/System/Commands/make.elf"
-        ln -f "$stg/System/Commands/make.elf" "$stg/System/Commands/make"
+        cp "$OBJ_DIR/pkgs/make/usr/bin/make" "$stg/System/Commands/make"
     elif [ -f "$HOME/triesta-toolchain/build/make/make" ]; then
-        cp "$HOME/triesta-toolchain/build/make/make" "$stg/System/Commands/make.elf"
-        ln -f "$stg/System/Commands/make.elf" "$stg/System/Commands/make"
+        cp "$HOME/triesta-toolchain/build/make/make" "$stg/System/Commands/make"
     fi
     xz_pkg="$OBJ_DIR/pkgs/xz/usr"
     if [ -d "$xz_pkg/bin" ]; then
@@ -210,7 +210,7 @@ mk_ext2() {
     chmod 644 "$stg/System/Configuration/"*.ini "$stg/System/Configuration/"*.conf \
               "$stg/System/Configuration/nanorc" "$stg/System/Configuration/certs.pem"
     chmod 755 "$stg/System/Configuration/"*.sh "$stg/System/Configuration/"*.bat
-    chmod 4755 "$stg/System/Commands/su.elf" "$stg/System/Commands/passwd.elf" "$stg/System/Commands/krnl.elf"
+    chmod 4755 "$stg/System/Commands/su" "$stg/System/Commands/passwd" "$stg/System/Commands/krnl"
     chmod 600 "$stg/System/Configuration/users.ini" \
               "$stg/System/Server/ssh/ssh_host_ed25519_key" "$stg/System/Server/ssh/ssh_host_ecdsa_key"
     chmod 644 "$stg/System/Server/ssh/sshd_config" "$stg/System/Server/ssh/ssh_config" "$stg/System/Server/ssh/"*.pub
@@ -218,8 +218,8 @@ mk_ext2() {
     stamp_posix_ini "$stg"
     chmod 644 "$stg/System/Configuration/posix.ini"
     chown 0:0 "$stg/System/Configuration/posix.ini"
-    rm -f rootfs.ext2
-    /usr/sbin/mke2fs -F -t ext2 -b 4096 -d "$stg" rootfs.ext2 768M
+    rm -f "$rootfs_img"
+    /usr/sbin/mke2fs -F -t ext2 -b 4096 -d "$stg" "$rootfs_img" 768M
 }
 stamp_posix_ini() {
     stg_root="$1"
@@ -314,9 +314,9 @@ with open(ini_path, 'w', encoding='utf-8', newline='\n') as f:
 PYEOF
 }
 mk_fat32() {
-    rm -f fat32.img
-    dd if=/dev/zero of=fat32.img bs=1M count=64 status=none
-    mformat -i fat32.img -F ::
+    rm -f "$fat32_img"
+    dd if=/dev/zero of="$fat32_img" bs=1M count=64 status=none
+    mformat -i "$fat32_img" -F ::
     for d in \
         System System/Commands System/Process System/Reserved System/Drivers \
         System/Server System/Server/ssh System/Server/ssh-empty System/IPC \
@@ -332,50 +332,54 @@ mk_fat32() {
         System/POSIX System/POSIX/Include System/POSIX/Include/curl System/POSIX/Lib \
         Users Users/Common Users/Common/Desktop Users/Guest Users/Guest/Desktop
     do
-        mmd -i fat32.img "::/$d"
+        mmd -i "$fat32_img" "::/$d"
     done
-    mcopy -i fat32.img "$obj_dir/asi.elf" "$obj_dir/init.elf" "$obj_dir/shell.elf" ::/System/
-    mcopy -i fat32.img "$obj_dir/telnetd.elf" $OPENSSH_SERVER_ELFS ::/System/Server/
-    mcopy -i fat32.img base_fs/system/server/ssh/sshd_config base_fs/system/server/ssh/ssh_config ::/System/Server/ssh/
-    mcopy -i fat32.img $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS ::/System/Commands/
-    mcopy -i fat32.img pkgs/nano/syntax/*.nanorc ::/System/Libraries/nano/nano/
-    mcopy -o -i fat32.img base_fs/system/tin32b/* ::/System/Libraries/tin32b/docs/
-    mcopy -o -i fat32.img user/libs/libtin32b/include/triesta/* ::/System/Libraries/tin32b/include/triesta/
-    mcopy -o -i fat32.img "$LIBTIN32B_A" "$obj_dir/tin_crt0.o" user/libs/libtin32b/tin.ld mk/tin_gcc.sh ::/System/Libraries/tin32b/lib/
-    mcopy -o -i fat32.img user/libs/libtin32b/src/* ::/System/Libraries/tin32b/src/
-    mcopy -o -i fat32.img user/libs/libtin32b/crt/* ::/System/Libraries/tin32b/src/crt/
-    mcopy -o -i fat32.img "$LIBTIN32B_A" "$obj_dir/tin_crt0.o" ::/System/Libraries/libc/lib/
-    mcopy -i fat32.img base_fs/system/configuration/* ::/System/Configuration/
-    mcopy -i fat32.img base_fs/system/help/*.txt ::/System/Help/
-    mcopy -i fat32.img "$LIBC_SO" ::/System/Libraries/libc/lib/libc.so
-    mcopy -i fat32.img "$LIBC_SO" "$LIBCRYPTO_SO" $CRYPTO_PKG_SO "$LIBZ_SO" "$LIBCURL_SO" ::/System/Libraries/
-    mcopy -i fat32.img "$LIBCRYPTO_A" "$LIBCRYPTO_SO" $CRYPTO_PKG_A $CRYPTO_PKG_SO ::/System/Libraries/cryptography/lib/
-    mcopy -s -i fat32.img user/libs/libcrypto/include/* pkgs/argon2id/include/argon2.h pkgs/blake2b/ref/blake2.h \
+    mcopy -i "$fat32_img" "$obj_dir/asi.elf" "$obj_dir/init.elf" "$obj_dir/shell.elf" ::/System/
+    mcopy -i "$fat32_img" "$obj_dir/telnetd.elf" $OPENSSH_SERVER_ELFS ::/System/Server/
+    mcopy -i "$fat32_img" base_fs/system/server/ssh/sshd_config base_fs/system/server/ssh/ssh_config ::/System/Server/ssh/
+    for f in $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS; do
+        [ -f "$f" ] || continue
+        bn=$(basename "$f" .elf)
+        mcopy -i "$fat32_img" "$f" "::/System/Commands/$bn"
+    done
+    mcopy -i "$fat32_img" pkgs/nano/syntax/*.nanorc ::/System/Libraries/nano/nano/
+    mcopy -o -i "$fat32_img" base_fs/system/tin32b/* ::/System/Libraries/tin32b/docs/
+    mcopy -o -i "$fat32_img" user/libs/libtin32b/include/triesta/* ::/System/Libraries/tin32b/include/triesta/
+    mcopy -o -i "$fat32_img" "$LIBTIN32B_A" "$obj_dir/tin_crt0.o" user/libs/libtin32b/tin.ld mk/tin_gcc.sh ::/System/Libraries/tin32b/lib/
+    mcopy -o -i "$fat32_img" user/libs/libtin32b/src/* ::/System/Libraries/tin32b/src/
+    mcopy -o -i "$fat32_img" user/libs/libtin32b/crt/* ::/System/Libraries/tin32b/src/crt/
+    mcopy -o -i "$fat32_img" "$LIBTIN32B_A" "$obj_dir/tin_crt0.o" ::/System/Libraries/libc/lib/
+    mcopy -i "$fat32_img" base_fs/system/configuration/* ::/System/Configuration/
+    mcopy -i "$fat32_img" base_fs/system/help/*.txt ::/System/Help/
+    mcopy -i "$fat32_img" "$LIBC_SO" ::/System/Libraries/libc/lib/libc.so
+    mcopy -i "$fat32_img" "$LIBC_SO" "$LIBCRYPTO_SO" $CRYPTO_PKG_SO "$LIBZ_SO" "$LIBCURL_SO" ::/System/Libraries/
+    mcopy -i "$fat32_img" "$LIBCRYPTO_A" "$LIBCRYPTO_SO" $CRYPTO_PKG_A $CRYPTO_PKG_SO ::/System/Libraries/cryptography/lib/
+    mcopy -s -i "$fat32_img" user/libs/libcrypto/include/* pkgs/argon2id/include/argon2.h pkgs/blake2b/ref/blake2.h \
        pkgs/mbedtls/triesta_mbedtls_config.h pkgs/mbedtls/include/mbedtls pkgs/mbedtls/include/psa ::/System/Libraries/cryptography/include/
-    mcopy -i fat32.img "$LIBZ_A" "$LIBZ_SO" ::/System/Libraries/zlib/lib/
-    mcopy -i fat32.img pkgs/zlib/zlib.h pkgs/zlib/zconf.h ::/System/Libraries/zlib/include/
-    mcopy -i fat32.img "$LIBNCURSES_A" "$LIBNCURSES_SO" ::/System/Libraries/ncurses/lib/
-    mcopy -i fat32.img "$LIBNCURSES_A" ::/System/Libraries/ncurses/lib/libncurses.a
-    mcopy -i fat32.img "$LIBNCURSES_SO" ::/System/Libraries/ncurses/lib/libncurses.so
-    mcopy -i fat32.img $NCURSES_PUB_HDRS ::/System/Libraries/ncurses/include/
-    mcopy -s -i fat32.img pkgs/ncurses/terminfo/* ::/System/Libraries/ncurses/terminfo/
-    mcopy -i fat32.img \
+    mcopy -i "$fat32_img" "$LIBZ_A" "$LIBZ_SO" ::/System/Libraries/zlib/lib/
+    mcopy -i "$fat32_img" pkgs/zlib/zlib.h pkgs/zlib/zconf.h ::/System/Libraries/zlib/include/
+    mcopy -i "$fat32_img" "$LIBNCURSES_A" "$LIBNCURSES_SO" ::/System/Libraries/ncurses/lib/
+    mcopy -i "$fat32_img" "$LIBNCURSES_A" ::/System/Libraries/ncurses/lib/libncurses.a
+    mcopy -i "$fat32_img" "$LIBNCURSES_SO" ::/System/Libraries/ncurses/lib/libncurses.so
+    mcopy -i "$fat32_img" $NCURSES_PUB_HDRS ::/System/Libraries/ncurses/include/
+    mcopy -s -i "$fat32_img" pkgs/ncurses/terminfo/* ::/System/Libraries/ncurses/terminfo/
+    mcopy -i "$fat32_img" \
        "$LIBC_A" "$LIBM_A" "$LIBPTHREAD_A" "$obj_dir/libc/crt0.o" "$obj_dir/libc/crti.o" "$obj_dir/libc/crtn.o" \
        "$LIBZ_A" "$LIBZ_SO" "$LIBCURL_A" "$LIBCURL_SO" \
        "$LIBNCURSES_A" "$LIBNCURSES_SO" "$LIBCRYPTO_A" "$LIBCRYPTO_SO" $CRYPTO_PKG_A $CRYPTO_PKG_SO ::/System/POSIX/Lib/
-    mcopy -i fat32.img "$LIBNCURSES_A" ::/System/POSIX/Lib/libncurses.a
-    mcopy -i fat32.img "$LIBNCURSES_A" ::/System/POSIX/Lib/libcurses.a
-    mcopy -i fat32.img "$LIBNCURSES_SO" ::/System/POSIX/Lib/libncurses.so
-    mcopy -s -i fat32.img \
+    mcopy -i "$fat32_img" "$LIBNCURSES_A" ::/System/POSIX/Lib/libncurses.a
+    mcopy -i "$fat32_img" "$LIBNCURSES_A" ::/System/POSIX/Lib/libcurses.a
+    mcopy -i "$fat32_img" "$LIBNCURSES_SO" ::/System/POSIX/Lib/libncurses.so
+    mcopy -s -i "$fat32_img" \
        pkgs/zlib/zlib.h pkgs/zlib/zconf.h $NCURSES_PUB_HDRS user/libs/libcrypto/include/* \
        pkgs/argon2id/include/argon2.h pkgs/blake2b/ref/blake2.h pkgs/mbedtls/triesta_mbedtls_config.h \
        pkgs/mbedtls/include/mbedtls pkgs/mbedtls/include/psa ::/System/POSIX/Include/
-    mcopy -i fat32.img $CURL_PUB_HDRS ::/System/POSIX/Include/curl/
+    mcopy -i "$fat32_img" $CURL_PUB_HDRS ::/System/POSIX/Include/curl/
 }
 mk_uefi() {
     [ -f "$obj_dir/BOOTX64.EFI" ] || { echo "missing $obj_dir/BOOTX64.EFI"; exit 1; }
     [ -f "$obj_dir/kernel.bin" ] || { echo "missing $obj_dir/kernel.bin"; exit 1; }
-    [ -f "rootfs.ext2" ] || mk_ext2
+    [ -f "$rootfs_img" ] || mk_ext2
     esp=$(mktemp /tmp/triesta_esp.XXXXXX.img)
     trap 'rm -f "$esp"' EXIT
     dd if=/dev/zero of="$esp" bs=1M count=40 status=none
@@ -384,7 +388,7 @@ mk_uefi() {
     mcopy -i "$esp" "$obj_dir/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
     mcopy -i "$esp" "$obj_dir/kernel.bin" ::/EFI/TRIESTA/kernel.bin
     mcopy -i "$esp" "$obj_dir/kernel.bin" ::/kernel.bin
-    python3 - "$esp" rootfs.ext2 uefi.img <<'PYEOF'
+    python3 - "$esp" "$rootfs_img" "$uefi_img" <<'PYEOF'
 import os
 import struct
 import sys
