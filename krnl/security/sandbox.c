@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -383,6 +383,15 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_SIGACTION:
     case SYS_SIGRETURN:
     case SYS_SIGNAL:
+    case SYS_SIGPENDING:
+    case SYS_FLOCK:
+    case SYS_EVENTFD:
+    case SYS_TIMERFD_CREATE:
+    case SYS_TIMERFD_SETTIME:
+    case SYS_TIMERFD_GETTIME:
+    case SYS_EPOLL_CREATE:
+    case SYS_EPOLL_CTL:
+    case SYS_EPOLL_WAIT:
     case SYS_PLEDGE:
     case SYS_UNVEIL:
     case SYS_UMASK:
@@ -479,11 +488,6 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_UDP_CLOSE:
     case SYS_NET_POLL:
     case SYS_NETINFO:
-    case SYS_SOCKET:
-    case SYS_BIND:
-    case SYS_LISTEN:
-    case SYS_ACCEPT:
-    case SYS_CONNECT:
     case SYS_TIN_NET_TCP_LISTEN:
     case SYS_TIN_NET_TCP_ACCEPT:
     case SYS_TIN_NET_TCP_CONNECT:
@@ -492,6 +496,11 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_TIN_NET_UDP_RECVFROM:
         req = PLEDGE_INET;
         break;
+    case SYS_SOCKET:
+    case SYS_BIND:
+    case SYS_LISTEN:
+    case SYS_ACCEPT:
+    case SYS_CONNECT:
     case SYS_SOCKETPAIR:
     case SYS_SENDTO:
     case SYS_RECVFROM:
@@ -520,6 +529,11 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_EXECVE:
     case SYS_TIN_PROC_SPAWN:
         req = PLEDGE_EXEC;
+        break;
+    case SYS_TGKILL:
+        if (task->pledge_flags_ & (PLEDGE_STDIO | PLEDGE_PROC))
+            return true;
+        req = PLEDGE_PROC;
         break;
     case SYS_FORK:
     case SYS_KILL:
