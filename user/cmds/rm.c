@@ -1,5 +1,5 @@
 // rm.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,7 +7,8 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
-static int rm_target(const char *path, bool is_recursive, bool is_force)
+#define RM_READDIR_BATCH 1024
+static int rm_target(const char *path, bool is_recursive, bool is_force, bool is_verbose)
 {
     if (path[0] == '.' && (path[1] == '\0' || (path[1] == '.' && path[2] == '\0')))
     {
@@ -24,65 +25,142 @@ static int rm_target(const char *path, bool is_recursive, bool is_force)
         }
         return 0;
     }
-    if (st.is_dir)
+    if (st.is_dir && !S_ISLNK(st.mode))
     {
         if (!is_recursive)
         {
             cmd__err_line("rm", "cannot remove '%s': is a directory (use -r or /s)", path);
             return 1;
         }
-        struct tin_dirent entries[64];
-        int count = triesta_readdir(path, entries, 64);
-        if (count >= 0)
+        struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * RM_READDIR_BATCH);
+        if (!entries)
         {
+            cmd__err_errno_line("rm", ENOMEM, "failed to allocate directory buffer for '%s'", path);
+            return 1;
+        }
+        int child_err = 0;
+        for (;;)
+        {
+            int count = triesta_readdir(path, entries, RM_READDIR_BATCH);
+            if (count <= 0)
+                break;
+            int attempted = 0;
+            int pass_err = 0;
             for (int i = 0; i < count; i++)
             {
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
                     continue;
-                char subpath[256];
+                attempted++;
+                char subpath[512];
                 cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
-                rm_target(subpath, is_recursive, is_force);
+                if (rm_target(subpath, is_recursive, is_force, is_verbose) != 0)
+                    pass_err = 1;
             }
+            if (pass_err)
+                child_err = 1;
+            if (count < RM_READDIR_BATCH || attempted == 0 || pass_err)
+                break;
         }
-        // in this OS filesystem, unlink removes files and directories
-        if (unlink(path) != 0 && !is_force)
+        free(entries);
+        if (unlink(path) != 0)
         {
-            cmd__err_errno_line("rm", errno, "failed to remove directory '%s'", path);
+            if (!is_force || child_err)
+            {
+                cmd__err_errno_line("rm", errno, "failed to remove directory '%s'", path);
+                return 1;
+            }
+            return 0;
+        }
+        if (is_verbose)
+            cmd__info_line("rm", "removed directory '%s'", path);
+        return child_err;
+    }
+    if (unlink(path) != 0)
+    {
+        if (!is_force)
+        {
+            cmd__err_errno_line("rm", errno, "failed to delete '%s'", path);
             return 1;
         }
         return 0;
     }
-    if (unlink(path) != 0 && !is_force)
-    {
-        cmd__err_errno_line("rm", errno, "failed to delete '%s'", path);
-        return 1;
-    }
+    if (is_verbose)
+        cmd__info_line("rm", "removed '%s'", path);
     return 0;
+}
+static bool is_rm_short_cluster(const char *arg, bool *is_rec, bool *is_frc, bool *is_verb)
+{
+    if (!arg || arg[0] != '-' || arg[1] == '\0' || arg[1] == '-')
+        return false;
+    bool r = *is_rec;
+    bool f = *is_frc;
+    bool v = *is_verb;
+    for (int j = 1; arg[j]; j++)
+    {
+        if (arg[j] == 'r' || arg[j] == 'R')
+            r = true;
+        else if (arg[j] == 'f')
+            f = true;
+        else if (arg[j] == 'v')
+            v = true;
+        else
+            return false;
+    }
+    *is_rec = r;
+    *is_frc = f;
+    *is_verb = v;
+    return true;
 }
 int main(int argc, char **argv)
 {
     bool is_recursive = false;
     bool is_force = false;
+    bool is_verbose = false;
+    bool end_opts = false;
+    const char *targets[256];
     int targets_cnt = 0;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "-R") == 0 || strcmp(argv[i], "/s") == 0 || strcmp(argv[i], "/S") == 0 || strcmp(argv[i], "/r") == 0 || strcmp(argv[i], "/R") == 0)
-            is_recursive = true;
-        else if (strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "/f") == 0 || strcmp(argv[i], "/F") == 0)
-            is_force = true;
-        else if (is_help_flag(argv[i]))
+        const char *a = argv[i];
+        if (!end_opts && strcmp(a, "--") == 0)
         {
-            static const char *const usage[] = {"rm [options] <file | dir> [targets...]"};
-            static const struct cmd_opt_doc opts[] = {
-                {"-r, -R, /s, /r", "remove directories and contents recursively"},
-                {"-f, /f, /F", "ignore nonexistent files and never prompt"},
-                {"-h, --help, /?, /h", "display this help and exit"}};
-            static const struct cmd_help_spec spec = {"rm", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
-            cmd__print_help(&spec);
-            return 0;
+            end_opts = true;
+            continue;
         }
-        else
-            targets_cnt++;
+        if (!end_opts)
+        {
+            if (is_help_flag(a))
+            {
+                static const char *const usage[] = {"rm [options] <file | dir> [targets...]"};
+                static const struct cmd_opt_doc opts[] = {
+                    {"-r, -R, --recursive, /s, /r", "remove directories and contents recursively"},
+                    {"-f, --force, /f, /F", "ignore nonexistent files and never prompt"},
+                    {"-v, --verbose", "explain what is being done"},
+                    {"-h, --help, /?, /h", "display this help and exit"}};
+                static const struct cmd_help_spec spec = {"rm", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+                cmd__print_help(&spec);
+                return 0;
+            }
+            if (strcmp(a, "--recursive") == 0 || strcmp(a, "/s") == 0 || strcmp(a, "/S") == 0 || strcmp(a, "/r") == 0 || strcmp(a, "/R") == 0)
+            {
+                is_recursive = true;
+                continue;
+            }
+            if (strcmp(a, "--force") == 0 || strcmp(a, "/f") == 0 || strcmp(a, "/F") == 0)
+            {
+                is_force = true;
+                continue;
+            }
+            if (strcmp(a, "--verbose") == 0)
+            {
+                is_verbose = true;
+                continue;
+            }
+            if (is_rm_short_cluster(a, &is_recursive, &is_force, &is_verbose))
+                continue;
+        }
+        if (targets_cnt < 256)
+            targets[targets_cnt++] = a;
     }
     if (targets_cnt == 0)
     {
@@ -90,35 +168,30 @@ int main(int argc, char **argv)
         return 1;
     }
     int ret = 0;
-    for (int i = 1; i < argc; i++)
+    for (int i = 0; i < targets_cnt; i++)
     {
-        if (argv[i][0] == '-' || argv[i][0] == '/')
-        {
-            if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "-R") == 0 || strcmp(argv[i], "/s") == 0 || strcmp(argv[i], "/S") == 0 || strcmp(argv[i], "/r") == 0 || strcmp(argv[i], "/R") == 0 || strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "/f") == 0 || strcmp(argv[i], "/F") == 0)
-                continue;
-        }
-        char arg_buf[256];
+        char arg_buf[512];
         int ai = 0;
-        const char *p = argv[i];
+        const char *p = targets[i];
         while (*p)
         {
             if (*p == ',')
             {
                 arg_buf[ai] = '\0';
-                if (ai > 0 && rm_target(arg_buf, is_recursive, is_force) != 0)
+                if (ai > 0 && rm_target(arg_buf, is_recursive, is_force, is_verbose) != 0)
                     ret = 1;
                 ai = 0;
                 p++;
             }
             else
             {
-                if (ai < 255)
+                if (ai < (int)sizeof(arg_buf) - 1)
                     arg_buf[ai++] = *p;
                 p++;
             }
         }
         arg_buf[ai] = '\0';
-        if (ai > 0 && rm_target(arg_buf, is_recursive, is_force) != 0)
+        if (ai > 0 && rm_target(arg_buf, is_recursive, is_force, is_verbose) != 0)
             ret = 1;
     }
     if (ret != 0)
