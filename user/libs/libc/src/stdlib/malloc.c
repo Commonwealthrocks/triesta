@@ -1,5 +1,7 @@
 // malloc.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
+#include <errno.h>
+#include <malloc.h>
 #include <sched.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -9,7 +11,7 @@
 #include <unistd.h>
 #define BLOCK_MAGIC 0x4D454D31U   // "MEM1" (sbrk heap block)
 #define MMAP_MAGIC 0x4D4D4150U    // "MMAP" (direct mmap allocation)
-#define ALIGNED_MAGIC 0x414C474EU // "ALGN" (aligned sub-allocation wrapper)
+#define ALIGNED_MAGIC 0x414C474EU // "ALGN" (aligned sub allocation wrapper)
 #define CHUNK_SIZE 65536UL
 #define MMAP_THRESHOLD (128UL * 1024UL)
 #define NUM_FREE_BINS 26
@@ -206,7 +208,7 @@ static struct blk_hdr *grp_free_blk__(usize size)
 static void *malloc__(usize size)
 {
     if (size == 0)
-        return 0;
+        size = 16UL;
     // 16-byte alignment for SysV SSE/AVX ABI
     if (size > (~(usize)0 - 4096UL - HEADER_SIZE))
         return 0;
@@ -282,7 +284,23 @@ void *malloc(unsigned long size)
     acquire_heap_lock();
     void *res = malloc__(size);
     release_heap_lock();
+    if (!res)
+        errno = ENOMEM;
     return res;
+}
+size_t malloc_usable_size(void *ptr)
+{
+    if (!ptr)
+        return 0;
+    acquire_heap_lock();
+    struct blk_hdr *block = (struct blk_hdr *)((char *)ptr - HEADER_SIZE);
+    size_t sz = 0;
+    if ((block->magic_ == BLOCK_MAGIC || block->magic_ == MMAP_MAGIC ||
+         block->magic_ == ALIGNED_MAGIC) &&
+        !block->is_free_)
+        sz = (size_t)block->size_;
+    release_heap_lock();
+    return sz;
 }
 void free(void *ptr)
 {
@@ -331,7 +349,10 @@ void *calloc(unsigned long nmemb, unsigned long size)
         return p;
     }
     if (size > (~0UL) / nmemb)
+    {
+        errno = ENOMEM;
         return 0;
+    }
     usize total = nmemb * size;
     void *ptr = malloc(total);
     if (ptr)
@@ -379,6 +400,8 @@ void *realloc(void *ptr, unsigned long size)
         mfree__(ptr);
     }
     release_heap_lock();
+    if (!new_ptr)
+        errno = ENOMEM;
     return new_ptr;
 }
 int posix_memalign(void **memptr, size_t alignment, size_t size)
