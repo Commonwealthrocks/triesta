@@ -1,5 +1,5 @@
 // tin_fs.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "tin/tin_obj.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -7,8 +7,6 @@
 #include "drivers/keyboard.h"
 #include "drivers/pty.h"
 #include "drivers/terminal.h"
-#include "fs/ext2.h"
-#include "fs/fat32.h"
 #include "fs/path_handler.h"
 #include "fs/pipe.h"
 #include "fs/vfs/vfs_internal.h"
@@ -1259,7 +1257,7 @@ u64 sys_tin__fs_truncate(u64 arg1, u64 arg2, u64 arg3)
         tin_kobj__unref(obj);
         return (u64)-err_inval;
     }
-    rc = v->node_->truncate_(v->node_, (u32)arg2);
+    rc = v->node_->truncate_(v->node_, arg2);
     tin_kobj__unref(obj);
     return (u64)rc;
 }
