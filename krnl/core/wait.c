@@ -1,5 +1,5 @@
 // wait.c
-// last updated: 24/11/2026
+// last updated: 05/12/2026
 #include "wait.h"
 #include "core/lock.h"
 void wq__init(struct wait_queue *wq)
@@ -14,11 +14,7 @@ static void wq__sleep_common(struct wait_queue *wq, smp_spinlock_t *ext_lock, ir
     if (!wq || !cur_task)
         return;
     if (cur_task->state_ == _task_dead)
-    {
-        if (ext_lock && ext_flags)
-            spin_unlock_irqrestore(ext_lock, *ext_flags);
-        task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
-    }
+        return;
     struct wait_queue_entry entry;
     entry.task_ = cur_task;
     entry.next_ = 0;
