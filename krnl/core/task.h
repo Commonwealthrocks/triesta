@@ -57,6 +57,8 @@ struct task_vm
     int sig_action_flags_[32];
     u32 shared_pending_signals_;
     int group_exit_sig_;
+    u64 itimer_real_due_ns_;
+    u64 itimer_real_interval_ns_;
 };
 struct task
 {
@@ -217,6 +219,8 @@ void task__enq(struct task *t);
 void task__block(void);
 void task__sleep(u32 ms);
 void sched__arm_sleep_tick(u64 wake_tick);
+void sched__arm_itimer_ns(u64 due_ns);
+int task__send_sig_group_locked_async(int tgid, int signum);
 void task__yield(void);
 void task__unblock_all(void);
 // locked: caller holds global_task_lock__ ->
