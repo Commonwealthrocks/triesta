@@ -93,23 +93,33 @@ mk_ext2() {
     if [ -f "$HOME/triesta-toolchain/build/make/make" ]; then
         cp "$HOME/triesta-toolchain/build/make/make" "$stg/System/Commands/make.elf"
     fi
-    if [ -d "$HOME/triesta-toolchain/target-pkg/usr" ]; then
-        mkdir -p "$stg/System/Libraries/gcc/include" "$stg/System/Libraries/gcc/lib" \
-                 "$stg/System/Libraries/gcc/libexec" "$stg/System/Libraries/gcc/target"
-        cp -a "$HOME/triesta-toolchain/target-pkg/usr/bin/"* "$stg/System/Commands/"
-        cp -a "$HOME/triesta-toolchain/target-pkg/usr/include/"* "$stg/System/Libraries/gcc/include/"
-        cp -a "$HOME/triesta-toolchain/target-pkg/usr/lib/"* "$stg/System/Libraries/gcc/lib/"
-        cp -a "$HOME/triesta-toolchain/target-pkg/usr/libexec/"* "$stg/System/Libraries/gcc/libexec/"
-        cp -a "$HOME/triesta-toolchain/target-pkg/usr/x86_64-pc-triesta" "$stg/System/Libraries/gcc/target/x86_64-pc-triesta"
-        for tool in ar as ld ld.bfd nm objcopy objdump ranlib readelf strip; do
-            if [ -f "$stg/System/Commands/$tool" ] && [ -f "$stg/System/Libraries/gcc/target/x86_64-pc-triesta/bin/$tool" ]; then
-                ln -f "$stg/System/Commands/$tool" "$stg/System/Libraries/gcc/target/x86_64-pc-triesta/bin/$tool"
-            fi
-        done
+    binutils_pkg="$OBJ_DIR/pkgs/gnu_binutils/usr"
+    gcc_pkg="$OBJ_DIR/pkgs/gcc/usr"
+    if [ -d "$binutils_pkg/bin" ]; then
+        mkdir -p "$stg/System/Libraries/gnu_binutils/target" "$stg/System/Libraries/gcc/target"
+        cp -a "$binutils_pkg/bin/"* "$stg/System/Commands/"
+        if [ -d "$binutils_pkg/x86_64-pc-triesta" ]; then
+            cp -a "$binutils_pkg/x86_64-pc-triesta" "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta"
+            for tool in ar as ld ld.bfd nm objcopy objdump ranlib readelf strip; do
+                if [ -f "$stg/System/Commands/$tool" ] && [ -f "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta/bin/$tool" ]; then
+                    ln -f "$stg/System/Commands/$tool" "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta/bin/$tool"
+                fi
+            done
+            cp -alf "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta" "$stg/System/Libraries/gcc/target/x86_64-pc-triesta"
+            cp -alf "$stg/System/Libraries/gnu_binutils/target/x86_64-pc-triesta" "$stg/System/POSIX/Target/"
+        fi
+    fi
+    if [ -d "$gcc_pkg/bin" ]; then
+        mkdir -p "$stg/System/Libraries/gcc/bin" "$stg/System/Libraries/gcc/include" \
+                 "$stg/System/Libraries/gcc/lib" "$stg/System/Libraries/gcc/libexec"
+        cp -a "$gcc_pkg/bin/"* "$stg/System/Libraries/gcc/bin/"
+        ln -f "$stg/System/Libraries/gcc/bin/"* "$stg/System/Commands/"
+        [ -d "$gcc_pkg/include" ] && cp -a "$gcc_pkg/include/"* "$stg/System/Libraries/gcc/include/"
+        [ -d "$gcc_pkg/lib" ] && cp -a "$gcc_pkg/lib/"* "$stg/System/Libraries/gcc/lib/"
+        [ -d "$gcc_pkg/libexec" ] && cp -a "$gcc_pkg/libexec/"* "$stg/System/Libraries/gcc/libexec/"
         cp -alf "$stg/System/Libraries/gcc/include/"* "$stg/System/POSIX/Include/"
         cp -alf "$stg/System/Libraries/gcc/lib/"* "$stg/System/POSIX/Lib/"
         cp -alf "$stg/System/Libraries/gcc/libexec" "$stg/System/POSIX/Libexec"
-        cp -alf "$stg/System/Libraries/gcc/target/x86_64-pc-triesta" "$stg/System/POSIX/Target/"
     fi
     chown -R 0:0 "$stg"
     chown -R 1000:1000 "$stg/Users/Common"
