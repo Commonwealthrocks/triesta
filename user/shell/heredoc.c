@@ -1,5 +1,5 @@
 // heredoc.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -302,7 +302,12 @@ char *ctrl__rewrite_heredocs(const char *src, int **out_hd_ids, int *out_hd_cnt)
                 continue;
             if (c == '#' && (k == line_start || src[k - 1] == ' ' || src[k - 1] == '\t' || src[k - 1] == ';'))
                 break;
-            if (c == '<' && k + 1 < line_end && src[k + 1] == '<' && (k + 2 >= line_end || src[k + 2] != '<'))
+            if (c == '<' && k + 2 < line_end && src[k + 1] == '<' && src[k + 2] == '<')
+            {
+                k += 2;
+                continue;
+            }
+            if (c == '<' && k + 1 < line_end && src[k + 1] == '<')
             {
                 hd_pos = k;
                 break;
