@@ -1,0 +1,169 @@
+// tree.c
+// last updated: 17/11/2026
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <triesta_types.h>
+#include <unistd.h>
+#include "cmd_common.h"
+#define MAX_DEPTH   32
+#define MAX_ENTRIES 64
+struct tree_opts
+{
+    bool is_show_all_;
+    bool is_dirs_only_;
+    bool is_show_size_;
+    bool is_full_path_;
+    int max_level_;
+};
+static int total_dirs__ = 0;
+static int total_files__ = 0;
+static u64 total_bytes__ = 0;
+static bool is_last_stack__[MAX_DEPTH];
+static bool has_suffix(const char *str, const char *suffix)
+{
+    usize slen = strlen(str);
+    usize xlen = strlen(suffix);
+    if (slen < xlen)
+        return false;
+    return strcmp(str + slen - xlen, suffix) == 0;
+}
+static void print_colored_name(const char *name, bool is_dir)
+{
+    if (is_dir)
+        printf("\033[1;34m%s\033[0m", name);
+    else if (has_suffix(name, ".elf") || has_suffix(name, ".exe") || has_suffix(name, ".bin"))
+        printf("\033[1;32m%s\033[0m", name);
+    else if (has_suffix(name, ".ini") || has_suffix(name, ".conf"))
+        printf("\033[1;33m%s\033[0m", name);
+    else if (has_suffix(name, ".c") || has_suffix(name, ".h") || has_suffix(name, ".asm"))
+        printf("\033[1;36m%s\033[0m", name);
+    else
+        printf("%s", name);
+}
+static void walk_tree(const char *dir_path, int depth, const struct tree_opts *opts)
+{
+    if (depth >= opts->max_level_ || depth >= MAX_DEPTH)
+        return;
+    struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * MAX_ENTRIES);
+    if (!entries)
+        return;
+    int raw_count = triesta_readdir(dir_path, entries, MAX_ENTRIES);
+    if (raw_count <= 0)
+    {
+        free(entries);
+        return;
+    }
+    int count = 0;
+    for (int i = 0; i < raw_count; i++)
+    {
+        const char *name = entries[i].name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+            continue;
+        if (!opts->is_show_all_ && (name[0] == '.' || strcmp(name, "lost+found") == 0))
+            continue;
+        if (opts->is_dirs_only_ && !entries[i].is_dir)
+            continue;
+        if (count != i)
+            entries[count] = entries[i];
+        count++;
+    }
+    for (int i = 0; i < count - 1; i++)
+    {
+        for (int j = 0; j < count - 1 - i; j++)
+        {
+            if (strcmp(entries[j].name, entries[j + 1].name) > 0)
+            {
+                struct tin_dirent tmp = entries[j];
+                entries[j] = entries[j + 1];
+                entries[j + 1] = tmp;
+            }
+        }
+    }
+    for (int i = 0; i < count; i++)
+    {
+        bool is_last = (i == count - 1);
+        is_last_stack__[depth] = is_last;
+        for (int d = 0; d < depth; d++)
+            printf("%s", is_last_stack__[d] ? "    " : "|   ");
+        printf("%s", is_last ? "\\-- " : "|-- ");
+        if (opts->is_show_size_ && !entries[i].is_dir)
+            printf("[%8u] ", entries[i].size);
+        char child_path[256];
+        cmd__join_path(child_path, sizeof(child_path), dir_path, entries[i].name);
+        if (opts->is_full_path_)
+            print_colored_name(child_path, entries[i].is_dir != 0);
+        else
+            print_colored_name(entries[i].name, entries[i].is_dir != 0);
+        printf("\n");
+        if (entries[i].is_dir)
+        {
+            total_dirs__++;
+            walk_tree(child_path, depth + 1, opts);
+        }
+        else
+        {
+            total_files__++;
+            total_bytes__ += entries[i].size;
+        }
+    }
+    free(entries);
+}
+static void print_usage(void)
+{
+    printf("usage: tree [path] [-a] [-d] [-f] [-s] [-L level]\n\n");
+    printf("Options:\n");
+    printf("  -a, /a      All files are listed (including hidden files)\n");
+    printf("  -d, /d      List directories only\n");
+    printf("  -f, /f      Print the full path prefix for each file\n");
+    printf("  -s, /s      Print the size in bytes of each file\n");
+    printf("  -L level    Max display depth of the directory tree\n");
+    printf("  -h, /?      Print this help message\n\n");
+}
+int main(int argc, char **argv)
+{
+    struct tree_opts opts = {false, false, false, false, MAX_DEPTH};
+    const char *target_path = NULL;
+    for (int i = 1; i < argc; i++)
+    {
+        if (strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "/a") == 0 || strcmp(argv[i], "/A") == 0)
+            opts.is_show_all_ = true;
+        else if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "/d") == 0 || strcmp(argv[i], "/D") == 0)
+            opts.is_dirs_only_ = true;
+        else if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "/s") == 0 || strcmp(argv[i], "/S") == 0)
+            opts.is_show_size_ = true;
+        else if (strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "/f") == 0 || strcmp(argv[i], "/F") == 0)
+            opts.is_full_path_ = true;
+        else if ((strcmp(argv[i], "-L") == 0 || strcmp(argv[i], "/L") == 0 || strcmp(argv[i], "/l") == 0) && i + 1 < argc)
+        {
+            opts.max_level_ = atoi(argv[++i]);
+            if (opts.max_level_ < 1)
+                opts.max_level_ = 1;
+        }
+        else if (is_help_flag(argv[i]))
+        {
+            print_usage();
+            return 0;
+        }
+        else if (argv[i][0] != '-')
+            target_path = argv[i];
+    }
+    char cwd_buf[256];
+    if (!target_path)
+    {
+        if (!getcwd(cwd_buf, sizeof(cwd_buf)))
+            strcpy(cwd_buf, ".");
+        target_path = cwd_buf;
+    }
+    printf("\033[1;34m%s\033[0m\n", target_path);
+    walk_tree(target_path, 0, &opts);
+    if (opts.is_dirs_only_)
+        printf("\n%d directories\n", total_dirs__);
+    else if (opts.is_show_size_)
+        printf("\n%d directories, %d files (%u byte(s) total)\n", total_dirs__, total_files__, (u32)total_bytes__);
+    else
+        printf("\n%d directories, %d files\n\n", total_dirs__, total_files__);
+    return 0;
+}
+
+// end
