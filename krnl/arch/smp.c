@@ -4,6 +4,7 @@
 #include "apic.h"
 #include "acpi.h"
 #include "cpu.h"
+#include "tsc.h"
 #include "trampoline_data.h"
 #include "core/serial.h"
 #include "core/io.h"
@@ -58,8 +59,8 @@ struct per_cpu *smp__fetch_cpu(int cpu_id)
 }
 static void io_delay_ms(int ms)
 {
-    for (int i = 0; i < ms * 1000; i++)
-        inb(0x80);
+    if (ms > 0)
+        tsc__delay_ms((u64)ms);
 }
 static void smp__setup_gdt(int cpu_id, u64 rsp0)
 {
