@@ -392,11 +392,11 @@ void task__reap_dead_threads(void)
                 bool auto_reap = curr->is_thread_ || curr->is_tin_proc_ || (pid1_is_tin && curr->ppid_ == 1 && curr->pid_ > 1);
                 if (auto_reap && curr->state_ == _task_dead)
                 {
-                    bool on_cpu = false;
-                    for (int c = 0; c < total_cpus; c++)
+                    bool on_cpu = (__atomic_load_n(&curr->on_cpu_, __ATOMIC_ACQUIRE) != 0);
+                    for (int c = 0; !on_cpu && c < total_cpus; c++)
                     {
                         struct per_cpu *cpu = smp__fetch_cpu(c);
-                        if (cpu && cpu->run_task_ == curr)
+                        if (cpu && (cpu->run_task_ == curr || cpu->prev_leaving_ == curr))
                         {
                             on_cpu = true;
                             break;
@@ -457,7 +457,7 @@ void rm_task_unlinked(struct task *t)
         struct per_cpu *cpu = smp__fetch_cpu(c);
         if (cpu)
         {
-            while (cpu->run_task_ == t)
+            while (cpu->run_task_ == t || cpu->prev_leaving_ == t || __atomic_load_n(&t->on_cpu_, __ATOMIC_ACQUIRE) != 0)
             {
                 smp__send_ipi(c, IPI_RESCHEDULE);
                 task__sleep(2);
@@ -471,11 +471,13 @@ void rm_task_unlinked(struct task *t)
     if (owner_cpu)
     {
         spin_lock_irqsave(&owner_cpu->queue_lock__, &flags);
+        bool unlinked = false;
         if (owner_cpu->run_queue_)
         {
-            if (t == t->next_)
+            if (t == t->next_ && owner_cpu->run_queue_ == t)
             {
                 owner_cpu->run_queue_ = 0;
+                unlinked = true;
             }
             else
             {
@@ -491,10 +493,11 @@ void rm_task_unlinked(struct task *t)
                     curr->next_ = t->next_;
                     if (owner_cpu->run_queue_ == t)
                         owner_cpu->run_queue_ = t->next_;
+                    unlinked = true;
                 }
             }
         }
-        if (owner_cpu->task_cnt_ > 0)
+        if (unlinked && owner_cpu->task_cnt_ > 0)
             owner_cpu->task_cnt_--;
         spin_unlock_irqrestore(&owner_cpu->queue_lock__, flags);
     }
@@ -573,15 +576,15 @@ void task__terminate_cur(int exit_code, int exit_signal)
     bool is_thread = cur_task->is_thread_;
     tin_proc__notify_exit(cur_task, exit_code);
     tin_thread__notify_exit(cur_task);
-    if (fg_task__ == cur_task)
-        fg_task__ = 0;
-    if (kbd_wait_task__ == cur_task)
-        kbd_wait_task__ = 0;
     loop__cleanup_task(cur_task->pid_);
     task_vm__release(cur_task);
     struct task *parent = 0;
     irq_flags_t pflags;
     spin_lock_irqsave(&global_task_lock__, &pflags);
+    if (fg_task__ == cur_task)
+        fg_task__ = 0;
+    if (kbd_wait_task__ == cur_task)
+        kbd_wait_task__ = 0;
     cur_task->exit_code_ = exit_code;
     cur_task->exit_signal_ = exit_signal;
     cur_task->state_ = _task_dead;
@@ -654,15 +657,15 @@ int task__kill(struct task *task)
 }
 int task__send_sig_pid(int pid, int signum)
 {
-    if (pid < 0)
+    if (pid < 0 || signum < 0 || signum >= 32)
         return -err_inval;
     if (pid == 0)
-        return task__send_sig(cur_task, signum);
+        return (signum == 0) ? 0 : task__send_sig(cur_task, signum);
     if (pid == 1)
     {
         if (signum == 9 || signum == 15 || signum == 2 || signum == 3)
             return -err_acces;
-        if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        if (signum != 0 && cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
             return -err_acces;
     }
     irq_flags_t flags;
@@ -691,6 +694,11 @@ int task__send_sig_pid(int pid, int signum)
     {
         spin_unlock_irqrestore(&global_task_lock__, flags);
         return -err_srch;
+    }
+    if (signum == 0)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        return 0;
     }
     if (target == cur_task)
     {
