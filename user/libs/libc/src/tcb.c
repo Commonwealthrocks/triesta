@@ -1,5 +1,5 @@
 // tcb.c
-// last updated: 28/11/2026
+// last updated: 27/12/2026
 #include "tcb.h"
 #include <elf.h>
 #include <stdint.h>
@@ -56,7 +56,7 @@ __attribute__((no_stack_protector)) void __libc_init_main_tcb(const void *phdrs,
                 tls_img_vaddr__ = ph[i].p_vaddr;
                 tls_filesz__ = ph[i].p_filesz;
                 tls_memsz__ = ph[i].p_memsz;
-                tls_align__ = ph[i].p_align ? ph[i].p_align : 16;
+                tls_align__ = ph[i].p_align ? ph[i].p_align : 1;
                 break;
             }
         }
