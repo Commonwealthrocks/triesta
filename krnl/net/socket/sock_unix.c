@@ -1,5 +1,5 @@
 // sock_unix.c
-// last updated: 19/11/2026
+// last updated: 25/11/2026
 #include "sock_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -117,7 +117,7 @@ int unix__write(struct krnl_socket *ks, const u8 *buf, int count, bool is_nonblo
         if (pass_nodes[i] && pass_nodes[i]->is_socket_ && pass_nodes[i]->ptr_)
         {
             struct krnl_socket *pks = (struct krnl_socket *)pass_nodes[i]->ptr_;
-            if (pks->domain_ == KRNL_AF_UNIX && pks->unix_pair_ == pair)
+            if (pks->domain_ == KRNL_AF_UNIX)
                 return -err_inval;
         }
     }
@@ -309,6 +309,7 @@ u64 sys_socketpair_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         vfs__close(sv[0]);
         unix__close(ks1);
+        mfree_kern(ks1);
         return (u64)r1;
     }
     if (uaccess__to_user(kargs.sv_, sv, sizeof(sv)) != 0)
