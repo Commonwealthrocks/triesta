@@ -16,8 +16,7 @@ void sock__raise_sigpipe(void)
 {
     if (!cur_task)
         return;
-    if (cur_task->sig_handlers_[13] != (void (*)(int))1)
-        cur_task->pending_signals_ |= (1U << 13);
+    task__send_sig(cur_task, 13);
 }
 int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u32 *out_src_ip, u16 *out_src_port)
 {
@@ -302,6 +301,13 @@ u64 sys_socket_handler(u64 arg1, u64 arg2, u64 arg3)
         memset(pair, 0, sizeof(struct unix_pair));
         wq__init(&pair->wq_);
         pair->open_mask_ = 1;
+        if (cur_task)
+        {
+            pair->cred_[0].pid_ = cur_task->pid_;
+            pair->cred_[0].uid_ = (u32)cur_task->euid_;
+            pair->cred_[0].gid_ = (u32)cur_task->egid_;
+            pair->cred_[1] = pair->cred_[0];
+        }
         ks->unix_pair_ = pair;
         ks->unix_side_ = 0;
     }
