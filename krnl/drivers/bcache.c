@@ -1,11 +1,12 @@
 // bcache.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "bcache.h"
 #include "blkdev.h"
 #include "dlib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "core/lock.h"
+#include "core/wait.h"
 #include "posix/errno.h"
 #define SECTOR_SIZE 512
 #define BLOCK_SECTORS 8
@@ -29,7 +30,7 @@ struct bcache_block
     struct bcache_block *dirty_prev_;
     struct bcache_block *dirty_next_;
 };
-static smp_spinlock_t bcache_lock__ = SMP_SPINLOCK_INIT;
+static struct kmutex bcache_lock__ = KMUTEX_INIT;
 static struct bcache_block *hash_tbl__[BCACHE_HASH_BUCKETS];
 static struct bcache_block *lru_head__ = 0;
 static struct bcache_block *lru_tail__ = 0;
@@ -217,7 +218,7 @@ static int bcache__flush_blk__(struct bcache_block *blk)
     return 0;
 }
 // locked: may drop bcache_lock__ around PMM / heap alloc and reacquire ->
-static struct bcache_block *bcache__fetch_blk__(int drive, u64 base_lba, irq_flags_t *flags, bool *out_alloc_fail)
+static struct bcache_block *bcache__fetch_blk__(int drive, u64 base_lba, bool *out_alloc_fail)
 {
     struct bcache_block *blk = bcache__grp_blk__(drive, base_lba);
     if (blk)
@@ -228,19 +229,19 @@ static struct bcache_block *bcache__fetch_blk__(int drive, u64 base_lba, irq_fla
     int cap = bcache__fetch_cap();
     if (blk_cnt__ < cap && !(*out_alloc_fail))
     {
-        spin_unlock_irqrestore(&bcache_lock__, *flags);
+        kmutex__unlock(&bcache_lock__);
         struct bcache_block *new_blk = (struct bcache_block *)malloc_kern(sizeof(struct bcache_block));
         u8 *new_data = new_blk ? (u8 *)pmm__malloc_page_raw_flags(PMM_NO_RECLAIM) : 0;
-        spin_lock_irqsave(&bcache_lock__, flags);
+        kmutex__lock(&bcache_lock__);
         if (new_blk && new_data)
         {
             struct bcache_block *race = bcache__grp_blk__(drive, base_lba);
             if (race)
             {
-                spin_unlock_irqrestore(&bcache_lock__, *flags);
+                kmutex__unlock(&bcache_lock__);
                 pmm__mfree_page(new_data);
                 mfree_kern(new_blk);
-                spin_lock_irqsave(&bcache_lock__, flags);
+                kmutex__lock(&bcache_lock__);
                 race = bcache__grp_blk__(drive, base_lba);
                 if (race)
                 {
@@ -324,8 +325,7 @@ void bcache__init(void)
     u8 *flush_buf = bcache_flush_buf__;
     if (!flush_buf)
         flush_buf = (u8 *)pmm__malloc_pages_raw_flags(BCACHE_FLUSH_RUN_BLOCKS, PMM_NO_RECLAIM);
-    irq_flags_t flags;
-    spin_lock_irqsave(&bcache_lock__, &flags);
+    kmutex__lock(&bcache_lock__);
     memset(hash_tbl__, 0, sizeof(hash_tbl__));
     lru_head__ = 0;
     lru_tail__ = 0;
@@ -339,7 +339,7 @@ void bcache__init(void)
     bcache_dma_busy__ = false;
     bcache_flush_buf__ = flush_buf;
     is_bcache_init__ = true;
-    spin_unlock_irqrestore(&bcache_lock__, flags);
+    kmutex__unlock(&bcache_lock__);
 }
 int bcache__shrink(int max_blocks)
 {
@@ -347,8 +347,7 @@ int bcache__shrink(int max_blocks)
         return 0;
     int freed = 0;
     struct bcache_block *reap_head = 0;
-    irq_flags_t flags;
-    spin_lock_irqsave(&bcache_lock__, &flags);
+    kmutex__lock(&bcache_lock__);
     struct bcache_block *cur = lru_tail__;
     while (freed < max_blocks && cur)
     {
@@ -364,7 +363,7 @@ int bcache__shrink(int max_blocks)
         reap_head = victim;
         freed++;
     }
-    spin_unlock_irqrestore(&bcache_lock__, flags);
+    kmutex__unlock(&bcache_lock__);
     while (reap_head)
     {
         struct bcache_block *victim = reap_head;
@@ -376,7 +375,7 @@ int bcache__shrink(int max_blocks)
     return freed;
 }
 // locked ->
-static int bcache__fill_run__(int drive, u64 start_base, int max_blocks, irq_flags_t *flags, bool *out_alloc_fail)
+static int bcache__fill_run__(int drive, u64 start_base, int max_blocks, bool *out_alloc_fail)
 {
     if (*out_alloc_fail || max_blocks < 2 || !bcache_dma_buf__ || bcache_dma_busy__)
         return 0;
@@ -404,7 +403,7 @@ static int bcache__fill_run__(int drive, u64 start_base, int max_blocks, irq_fla
     for (int i = 0; i < run; i++)
     {
         u64 target_base = start_base + (u64)(i * BLOCK_SECTORS);
-        struct bcache_block *blk = bcache__fetch_blk__(drive, target_base, flags, out_alloc_fail);
+        struct bcache_block *blk = bcache__fetch_blk__(drive, target_base, out_alloc_fail);
         if (!blk || *out_alloc_fail)
             break;
         if (bcache_write_gen__ != start_gen)
@@ -420,7 +419,7 @@ static int bcache__fill_run__(int drive, u64 start_base, int max_blocks, irq_fla
     return filled;
 }
 // locked ->
-static void bcache__readahead__(int drive, u64 start_lba, irq_flags_t *flags, bool *out_alloc_fail)
+static void bcache__readahead__(int drive, u64 start_lba, bool *out_alloc_fail)
 {
     if (*out_alloc_fail)
         return;
@@ -451,7 +450,7 @@ static void bcache__readahead__(int drive, u64 start_lba, irq_flags_t *flags, bo
             if (run_cap <= 0)
                 break;
         }
-        int filled = bcache__fill_run__(drive, target_base, run_cap, flags, out_alloc_fail);
+        int filled = bcache__fill_run__(drive, target_base, run_cap, out_alloc_fail);
         if (filled < 0)
             break;
         if (filled > 0)
@@ -459,7 +458,7 @@ static void bcache__readahead__(int drive, u64 start_lba, irq_flags_t *flags, bo
             i += filled;
             continue;
         }
-        struct bcache_block *blk = bcache__fetch_blk__(drive, target_base, flags, out_alloc_fail);
+        struct bcache_block *blk = bcache__fetch_blk__(drive, target_base, out_alloc_fail);
         if (!blk || *out_alloc_fail)
             break;
         if (blk->valid_mask_ == 0 && blk->dirty_mask_ == 0)
@@ -508,8 +507,7 @@ int bcache__read_sects(int drive, u64 lba, u8 cnt, u8 *buf)
     lba = phys_lba;
     if (!is_bcache_init__ || is_bypass)
         return blk__read_sects(drive, lba, cnt, buf, false);
-    irq_flags_t flags;
-    spin_lock_irqsave(&bcache_lock__, &flags);
+    kmutex__lock(&bcache_lock__);
     if (drive == last_drive__ && lba == last_next_lba__)
     {
         seq_hits__++;
@@ -537,8 +535,8 @@ int bcache__read_sects(int drive, u64 lba, u8 cnt, u8 *buf)
             if (demand_blks < 2 && seq_hits__ >= 1 && blk_cnt__ + BCACHE_READAHEAD_BLOCKS <= bcache__fetch_cap() && bcache__fetch_free_mem() >= 16ULL * 1024ULL * 1024ULL)
                 demand_blks = BCACHE_READAHEAD_BLOCKS;
             if (demand_blks >= 2)
-                bcache__fill_run__(drive, base, demand_blks, &flags, &alloc_fail);
-            blk = bcache__fetch_blk__(drive, base, &flags, &alloc_fail);
+                bcache__fill_run__(drive, base, demand_blks, &alloc_fail);
+            blk = bcache__fetch_blk__(drive, base, &alloc_fail);
         }
         else
         {
@@ -549,17 +547,17 @@ int bcache__read_sects(int drive, u64 lba, u8 cnt, u8 *buf)
             needed_mask |= (u8)(1U << (sec_off + k));
         if (!blk)
         {
-            spin_unlock_irqrestore(&bcache_lock__, flags);
+            kmutex__unlock(&bcache_lock__);
             int res = blk__read_sects(drive, cur_lba, (u8)chunk, buf + (done * SECTOR_SIZE), false);
             if (res != 0)
                 return -err_io;
             done += chunk;
-            spin_lock_irqsave(&bcache_lock__, &flags);
+            kmutex__lock(&bcache_lock__);
             continue;
         }
         if (bcache__populate_sects__(blk, needed_mask) != 0)
         {
-            spin_unlock_irqrestore(&bcache_lock__, flags);
+            kmutex__unlock(&bcache_lock__);
             return -err_io;
         }
         memcpy(buf + (done * SECTOR_SIZE), blk->data_ + (sec_off * SECTOR_SIZE), chunk * SECTOR_SIZE);
@@ -567,8 +565,8 @@ int bcache__read_sects(int drive, u64 lba, u8 cnt, u8 *buf)
     }
     last_next_lba__ = lba + cnt;
     if (seq_hits__ >= 1)
-        bcache__readahead__(drive, last_next_lba__, &flags, &alloc_fail);
-    spin_unlock_irqrestore(&bcache_lock__, flags);
+        bcache__readahead__(drive, last_next_lba__, &alloc_fail);
+    kmutex__unlock(&bcache_lock__);
     return 0;
 }
 int bcache__read_bytes(int drive, u64 lba, u32 byte_off, u32 len, u8 *buf)
@@ -606,8 +604,7 @@ int bcache__read_bytes(int drive, u64 lba, u32 byte_off, u32 len, u8 *buf)
         }
         return 0;
     }
-    irq_flags_t flags;
-    spin_lock_irqsave(&bcache_lock__, &flags);
+    kmutex__lock(&bcache_lock__);
     bcache_write_gen__++;
     bool alloc_fail = false;
     u32 done = 0;
@@ -624,10 +621,10 @@ int bcache__read_bytes(int drive, u64 lba, u32 byte_off, u32 len, u8 *buf)
         u8 needed_mask = 0;
         for (u32 k = first_sec; k <= last_sec; k++)
             needed_mask |= (u8)(1U << k);
-        struct bcache_block *blk = bcache__fetch_blk__(drive, base, &flags, &alloc_fail);
+        struct bcache_block *blk = bcache__fetch_blk__(drive, base, &alloc_fail);
         if (!blk)
         {
-            spin_unlock_irqrestore(&bcache_lock__, flags);
+            kmutex__unlock(&bcache_lock__);
             u8 sec_buf[SECTOR_SIZE];
             u32 sub_done = 0;
             u64 fb_lba = cur_lba;
@@ -648,12 +645,12 @@ int bcache__read_bytes(int drive, u64 lba, u32 byte_off, u32 len, u8 *buf)
             u32 next_off = blk_byte_off + take;
             cur_lba = base + (next_off / SECTOR_SIZE);
             sec_byte = next_off % SECTOR_SIZE;
-            spin_lock_irqsave(&bcache_lock__, &flags);
+            kmutex__lock(&bcache_lock__);
             continue;
         }
         if (bcache__populate_sects__(blk, needed_mask) != 0)
         {
-            spin_unlock_irqrestore(&bcache_lock__, flags);
+            kmutex__unlock(&bcache_lock__);
             return -err_io;
         }
         memcpy(buf + done, blk->data_ + blk_byte_off, take);
@@ -662,7 +659,7 @@ int bcache__read_bytes(int drive, u64 lba, u32 byte_off, u32 len, u8 *buf)
         cur_lba = base + (next_off / SECTOR_SIZE);
         sec_byte = next_off % SECTOR_SIZE;
     }
-    spin_unlock_irqrestore(&bcache_lock__, flags);
+    kmutex__unlock(&bcache_lock__);
     return 0;
 }
 int bcache__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
@@ -678,8 +675,7 @@ int bcache__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
     lba = phys_lba;
     if (!is_bcache_init__ || is_bypass)
         return blk__write_sects(drive, lba, cnt, buf);
-    irq_flags_t flags;
-    spin_lock_irqsave(&bcache_lock__, &flags);
+    kmutex__lock(&bcache_lock__);
     bcache_write_gen__++;
     bool alloc_fail = false;
     u32 done = 0;
@@ -691,15 +687,15 @@ int bcache__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
         u32 chunk = BLOCK_SECTORS - sec_off;
         if (chunk > (u32)(cnt - done))
             chunk = (u32)(cnt - done);
-        struct bcache_block *blk = bcache__fetch_blk__(drive, base, &flags, &alloc_fail);
+        struct bcache_block *blk = bcache__fetch_blk__(drive, base, &alloc_fail);
         if (!blk)
         {
-            spin_unlock_irqrestore(&bcache_lock__, flags);
+            kmutex__unlock(&bcache_lock__);
             int res = blk__write_sects(drive, cur_lba, (u8)chunk, buf + (done * SECTOR_SIZE));
             if (res != 0)
                 return -err_io;
             done += chunk;
-            spin_lock_irqsave(&bcache_lock__, &flags);
+            kmutex__lock(&bcache_lock__);
             continue;
         }
         memcpy(blk->data_ + (sec_off * SECTOR_SIZE), buf + (done * SECTOR_SIZE), chunk * SECTOR_SIZE);
@@ -712,7 +708,7 @@ int bcache__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
         bcache__dirty_add__(blk);
         done += chunk;
     }
-    spin_unlock_irqrestore(&bcache_lock__, flags);
+    kmutex__unlock(&bcache_lock__);
     return 0;
 }
 int bcache__write_bytes(int drive, u64 lba, u32 byte_off, u32 len, const u8 *buf)
@@ -755,8 +751,7 @@ int bcache__write_bytes(int drive, u64 lba, u32 byte_off, u32 len, const u8 *buf
         }
         return 0;
     }
-    irq_flags_t flags;
-    spin_lock_irqsave(&bcache_lock__, &flags);
+    kmutex__lock(&bcache_lock__);
     bcache_write_gen__++;
     bool is_alloc_fail = false;
     u32 done = 0;
@@ -781,10 +776,10 @@ int bcache__write_bytes(int drive, u64 lba, u32 byte_off, u32 len, const u8 *buf
             if (blk_byte_off > s_start || (blk_byte_off + take) < s_end)
                 need_pop_mask |= bit;
         }
-        struct bcache_block *blk = bcache__fetch_blk__(drive, base, &flags, &is_alloc_fail);
+        struct bcache_block *blk = bcache__fetch_blk__(drive, base, &is_alloc_fail);
         if (!blk)
         {
-            spin_unlock_irqrestore(&bcache_lock__, flags);
+            kmutex__unlock(&bcache_lock__);
             u8 sec_buf[SECTOR_SIZE];
             u32 sub_done = 0;
             u64 fb_lba = cur_lba;
@@ -810,12 +805,12 @@ int bcache__write_bytes(int drive, u64 lba, u32 byte_off, u32 len, const u8 *buf
             u32 next_off = blk_byte_off + take;
             cur_lba = base + (next_off / SECTOR_SIZE);
             sec_byte = next_off % SECTOR_SIZE;
-            spin_lock_irqsave(&bcache_lock__, &flags);
+            kmutex__lock(&bcache_lock__);
             continue;
         }
         if (need_pop_mask != 0 && bcache__populate_sects__(blk, need_pop_mask) != 0)
         {
-            spin_unlock_irqrestore(&bcache_lock__, flags);
+            kmutex__unlock(&bcache_lock__);
             return -err_io;
         }
         memcpy(blk->data_ + blk_byte_off, buf + done, take);
@@ -827,7 +822,7 @@ int bcache__write_bytes(int drive, u64 lba, u32 byte_off, u32 len, const u8 *buf
         cur_lba = base + (next_off / SECTOR_SIZE);
         sec_byte = next_off % SECTOR_SIZE;
     }
-    spin_unlock_irqrestore(&bcache_lock__, flags);
+    kmutex__unlock(&bcache_lock__);
     return 0;
 }
 // locked ->
@@ -943,8 +938,7 @@ void bcache__flush(void)
 {
     if (!is_bcache_init__)
         return;
-    irq_flags_t flags;
-    spin_lock_irqsave(&bcache_lock__, &flags);
+    kmutex__lock(&bcache_lock__);
     u64 drive_mask = 0;
     bcache__flush_dirty_locked__(-1, 0ULL, ~0ULL, &drive_mask);
     for (int d = 0; d < BLKDEV_MAX; d++)
@@ -952,7 +946,7 @@ void bcache__flush(void)
         if (drive_mask & (1ULL << d))
             blk__flush(d);
     }
-    spin_unlock_irqrestore(&bcache_lock__, flags);
+    kmutex__unlock(&bcache_lock__);
 }
 static void bcache__drive_range(int drive, int *out_phys, u64 *out_start, u64 *out_end)
 {
@@ -979,13 +973,12 @@ void bcache__flush_drive(int drive)
     u64 rstart = 0;
     u64 rend = ~0ULL;
     bcache__drive_range(drive, &phys_drv, &rstart, &rend);
-    irq_flags_t flags;
-    spin_lock_irqsave(&bcache_lock__, &flags);
+    kmutex__lock(&bcache_lock__);
     u64 drive_mask = 0;
     bcache__flush_dirty_locked__(phys_drv, rstart, rend, &drive_mask);
     if (phys_drv >= 0 && phys_drv < BLKDEV_MAX && (drive_mask & (1ULL << phys_drv)))
         blk__flush(phys_drv);
-    spin_unlock_irqrestore(&bcache_lock__, flags);
+    kmutex__unlock(&bcache_lock__);
 }
 void bcache__invalidate_drive(int drive)
 {
@@ -996,8 +989,7 @@ void bcache__invalidate_drive(int drive)
     u64 rend = ~0ULL;
     bcache__drive_range(drive, &phys_drv, &rstart, &rend);
     struct bcache_block *reap_head = 0;
-    irq_flags_t flags;
-    spin_lock_irqsave(&bcache_lock__, &flags);
+    kmutex__lock(&bcache_lock__);
     bcache_write_gen__++;
     if (last_drive__ == phys_drv)
     {
@@ -1022,7 +1014,7 @@ void bcache__invalidate_drive(int drive)
         }
         cur = nxt;
     }
-    spin_unlock_irqrestore(&bcache_lock__, flags);
+    kmutex__unlock(&bcache_lock__);
     while (reap_head)
     {
         struct bcache_block *victim = reap_head;
