@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -17,6 +17,8 @@ char *vfs__fetch_cur_cwd(void)
 int vfs__open(const char *path, int flags)
 {
     if (!path)
+        return -err_inval;
+    if ((flags & 3) == 3)
         return -err_inval;
     char safe_path[256];
     vfs__norm_task_path(path, vfs__fetch_cur_cwd(), safe_path, 256);
