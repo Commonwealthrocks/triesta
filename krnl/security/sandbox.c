@@ -243,6 +243,11 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_FUTEX:
     case SYS_GETTID:
     case SYS_SET_TLS:
+    case SYS_TIN_HANDLE_CLOSE:
+    case SYS_TIN_HANDLE_DUP:
+    case SYS_TIN_HANDLE_INFO:
+    case SYS_TIN_EVENT_CREATE:
+    case SYS_TIN_EVENT_SIGNAL:
         req = PLEDGE_STDIO;
         break;
     case SYS_OPEN:
