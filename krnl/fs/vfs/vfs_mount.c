@@ -1,5 +1,5 @@
 // vfs_mount.c
-// last updated: 06/12/2026
+// last updated: 09/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -10,6 +10,7 @@
 #include "fs/fat32.h"
 #include "drivers/blkdev.h"
 #include "drivers/bcache.h"
+#include "exec/elf.h"
 #include "mm/heap.h"
 extern struct task *task_queue__;
 extern smp_spinlock_t global_task_lock__;
@@ -538,8 +539,20 @@ int vfs__mount_blkdev_ex(const char *dev_name, const char *mount_point, const ch
         u32 clean_flags = mnt_flags & (MNT_NOSUID | MNT_NODEV | MNT_RDONLY | MNT_NOEXEC);
         int rem_drive = mount_table__[found].drive_;
         bool is_blk_rem = is_blk_fs_ops(mount_table__[found].ops_);
+        struct vfs_mount *rem_mnt = &mount_table__[found];
+        bool has_sync_ref = false;
         mount_table__[found].flags_ = clean_flags;
+        if (is_blk_rem && (clean_flags & MNT_RDONLY) && rem_mnt->ops_ && rem_mnt->ops_->sync_)
+        {
+            rem_mnt->active_refs_++;
+            has_sync_ref = true;
+        }
         spin_unlock_irqrestore(&vfs_mount_lock__, rf);
+        if (has_sync_ref)
+        {
+            rem_mnt->ops_->sync_(rem_mnt);
+            vfs__mount_dec_ref(rem_mnt);
+        }
         if (is_blk_rem && (clean_flags & MNT_RDONLY))
         {
             bcache__flush_drive(rem_drive);
@@ -768,6 +781,9 @@ int vfs__unmount(const char *mount_point)
     struct vfs_mount copy = mount_table__[found];
     memset(&mount_table__[found], 0, sizeof(struct vfs_mount));
     spin_unlock_irqrestore(&vfs_mount_lock__, f);
+    u32 unm_dev = copy.mount_id_ ? copy.mount_id_ : 1U;
+    elf__exec_cache_inval_dev(unm_dev);
+    elf__dyn_cache_inval_dev(unm_dev);
     if (is_blk_fs_ops(copy.ops_))
         bcache__flush_drive(copy.drive_);
     else
@@ -984,6 +1000,29 @@ bool is_vfs_blk_mounted(int drive)
     }
     spin_unlock_irqrestore(&vfs_mount_lock__, f);
     return is_hit;
+}
+void vfs__sync_fs_mounts(void)
+{
+    struct vfs_mount *snap[MAX_MOUNTS];
+    int n = 0;
+    irq_flags_t f;
+    spin_lock_irqsave(&vfs_mount_lock__, &f);
+    for (int i = 0; i < MAX_MOUNTS; i++)
+    {
+        if (!mount_table__[i].is_used_ || !mount_table__[i].ops_ || !mount_table__[i].ops_->sync_)
+            continue;
+        if (n < MAX_MOUNTS)
+        {
+            mount_table__[i].active_refs_++;
+            snap[n++] = &mount_table__[i];
+        }
+    }
+    spin_unlock_irqrestore(&vfs_mount_lock__, f);
+    for (int i = 0; i < n; i++)
+    {
+        snap[i]->ops_->sync_(snap[i]);
+        vfs__mount_dec_ref(snap[i]);
+    }
 }
 void vfs__flush_block_mounts(void)
 {
