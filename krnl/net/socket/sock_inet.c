@@ -1,5 +1,5 @@
 // sock_inet.c
-// last updated: 25/11/2026
+// last updated: 12/12/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -16,6 +16,29 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!ks || !node)
         return (u64)-err_notsock;
     u64 rc = (u64)-err_opnotsupp;
+    if (ks->domain_ == KRNL_AF_UNIX)
+    {
+        if (!arg2 || addrlen <= 2)
+        {
+            rc = (u64)-err_inval;
+            goto cleanup;
+        }
+        struct krnl_sockaddr_un sun;
+        memset(&sun, 0, sizeof(sun));
+        u32 copy_len = addrlen > sizeof(sun) ? (u32)sizeof(sun) : addrlen;
+        if (uaccess__from_user(&sun, (const void *)arg2, copy_len) != 0)
+        {
+            rc = (u64)-err_fault;
+            goto cleanup;
+        }
+        if (sun.sun_family_ != KRNL_AF_UNIX)
+        {
+            rc = (u64)-err_afnosupport;
+            goto cleanup;
+        }
+        rc = (u64)unix__bind(ks, sun.sun_path_, copy_len - 2U);
+        goto cleanup;
+    }
     if (ks->domain_ != KRNL_AF_INET)
     {
         rc = (u64)-err_afnosupport;
@@ -85,6 +108,11 @@ u64 sys_listen_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!ks || !node)
         return (u64)-err_notsock;
     u64 rc = 0;
+    if (ks->domain_ == KRNL_AF_UNIX)
+    {
+        rc = (u64)unix__listen(ks, (int)arg2);
+        goto cleanup;
+    }
     if (ks->domain_ != KRNL_AF_INET || ks->type_ != KRNL_SOCK_STREAM)
     {
         rc = (u64)-err_opnotsupp;
@@ -131,6 +159,37 @@ u64 sys_accept_handler(u64 arg1, u64 arg2, u64 arg3)
     struct krnl_socket *ks = sock__fetch_by_fd(fd, &lnode);
     if (!ks || !lnode)
         return (u64)-err_notsock;
+    if (ks->domain_ == KRNL_AF_UNIX)
+    {
+        bool is_nonblock = (lnode->flags_ & O_NONBLOCK) != 0;
+        struct krnl_socket *cks = 0;
+        int arc = unix__accept(ks, is_nonblock, &cks);
+        vfs__rel_node(lnode);
+        if (arc < 0)
+            return (u64)arc;
+        int new_fd = -1;
+        int frc = sock__alloc_fd(cks, 0, &new_fd);
+        if (frc < 0)
+        {
+            unix__close(cks);
+            mfree_kern(cks);
+            return (u64)frc;
+        }
+        if (user_addr && user_len)
+        {
+            u32 ulen = 0;
+            if (uaccess__from_user(&ulen, user_len, sizeof(u32)) == 0)
+            {
+                u16 fam = KRNL_AF_UNIX;
+                u32 to_copy = ulen < 2 ? ulen : 2;
+                if (to_copy > 0)
+                    uaccess__to_user(user_addr, &fam, to_copy);
+                u32 outl = 2;
+                uaccess__to_user(user_len, &outl, sizeof(u32));
+            }
+        }
+        return (u64)new_fd;
+    }
     if (ks->domain_ != KRNL_AF_INET || ks->type_ != KRNL_SOCK_STREAM || ks->net_idx_ < 0)
     {
         vfs__rel_node(lnode);
@@ -218,6 +277,29 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!ks || !node)
         return (u64)-err_notsock;
     u64 rc = 0;
+    if (ks->domain_ == KRNL_AF_UNIX)
+    {
+        if (!arg2 || addrlen <= 2)
+        {
+            rc = (u64)-err_inval;
+            goto cleanup;
+        }
+        struct krnl_sockaddr_un sun;
+        memset(&sun, 0, sizeof(sun));
+        u32 copy_len = addrlen > sizeof(sun) ? (u32)sizeof(sun) : addrlen;
+        if (uaccess__from_user(&sun, (const void *)arg2, copy_len) != 0)
+        {
+            rc = (u64)-err_fault;
+            goto cleanup;
+        }
+        if (sun.sun_family_ != KRNL_AF_UNIX)
+        {
+            rc = (u64)-err_afnosupport;
+            goto cleanup;
+        }
+        rc = (u64)unix__connect(ks, sun.sun_path_, copy_len - 2U, (node->flags_ & O_NONBLOCK) != 0);
+        goto cleanup;
+    }
     if (ks->domain_ != KRNL_AF_INET)
     {
         rc = (u64)-err_afnosupport;
