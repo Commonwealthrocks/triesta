@@ -1,9 +1,9 @@
 // arp.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "arp.h"
 #include "net.h"
 #include "posix/errno.h"
-#include "drivers/e1000.h"
+#include "drivers/netdev.h"
 #include "dlib/string.h"
 #define ARP_CACHE_SIZE 16
 struct arp_entry
@@ -104,7 +104,7 @@ void arp__recv(const void *payload, u16 len)
         reply.hw_len_ = 6;
         reply.proto_len_ = 4;
         reply.opcode_ = net__htons(2);
-        e1000__fetch_mac(reply.sender_mac_);
+        netdev__fetch_mac(reply.sender_mac_);
         reply.sender_ip_ = net__fetch_ip();
         memcpy(reply.target_mac_, hdr->sender_mac_, 6);
         reply.target_ip_ = hdr->sender_ip_;
@@ -127,7 +127,7 @@ int arp__resolve(u32 target_ip, u8 *out_mac)
     req.hw_len_ = 6;
     req.proto_len_ = 4;
     req.opcode_ = net__htons(1);
-    e1000__fetch_mac(req.sender_mac_);
+    netdev__fetch_mac(req.sender_mac_);
     req.sender_ip_ = net__fetch_ip();
     memset(req.target_mac_, 0, 6);
     req.target_ip_ = target_ip;
