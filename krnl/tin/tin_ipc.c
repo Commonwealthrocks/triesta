@@ -1,5 +1,5 @@
 // tin_ipc.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "core/wait.h"
@@ -688,14 +688,41 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_inval;
     if (!req.hs_ || !req.out_idx_)
         return (u64)-err_fault;
-    tin_handle hs[TIN_ABI_MAX_WAIT];
+    tin_handle hs_stack[64];
+    struct tin_kobj *objs_stack[64];
+    tin_handle *hs = hs_stack;
+    struct tin_kobj **objs = objs_stack;
+    if (req.count_ > 64)
+    {
+        hs = (tin_handle *)malloc_kern(req.count_ * sizeof(tin_handle));
+        objs = (struct tin_kobj **)malloc_kern(req.count_ * sizeof(struct tin_kobj *));
+        if (!hs || !objs)
+        {
+            if (hs && hs != hs_stack)
+                mfree_kern(hs);
+            if (objs && objs != objs_stack)
+                mfree_kern(objs);
+            return (u64)-err_nomem;
+        }
+    }
     if (uaccess__from_user(hs, req.hs_, req.count_ * sizeof(tin_handle)) != 0)
+    {
+        if (hs != hs_stack)
+            mfree_kern(hs);
+        if (objs != objs_stack)
+            mfree_kern(objs);
         return (u64)-err_fault;
+    }
     struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
+    {
+        if (hs != hs_stack)
+            mfree_kern(hs);
+        if (objs != objs_stack)
+            mfree_kern(objs);
         return (u64)-err_badf;
-    struct tin_kobj *objs[TIN_ABI_MAX_WAIT];
-    memset(objs, 0, sizeof(objs));
+    }
+    memset(objs, 0, req.count_ * sizeof(struct tin_kobj *));
     for (usize i = 0; i < req.count_; i++)
     {
         rc = hnd__get(tbl, hs[i], _tin_kind_none, TIN_RIGHT_WAIT, &objs[i], 0, 0);
@@ -703,12 +730,20 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
         {
             for (usize j = 0; j < i; j++)
                 tin_kobj__unref(objs[j]);
+            if (hs != hs_stack)
+                mfree_kern(hs);
+            if (objs != objs_stack)
+                mfree_kern(objs);
             return (u64)rc;
         }
         if (!objs[i]->ops_ || !objs[i]->ops_->is_ready_)
         {
             for (usize j = 0; j <= i; j++)
                 tin_kobj__unref(objs[j]);
+            if (hs != hs_stack)
+                mfree_kern(hs);
+            if (objs != objs_stack)
+                mfree_kern(objs);
             return (u64)-err_inval;
         }
     }
@@ -806,6 +841,10 @@ u64 sys_tin__wait(u64 arg1, u64 arg2, u64 arg3)
     }
     for (usize i = 0; i < req.count_; i++)
         tin_kobj__unref(objs[i]);
+    if (hs != hs_stack)
+        mfree_kern(hs);
+    if (objs != objs_stack)
+        mfree_kern(objs);
     return (u64)final_rc;
 }
 
