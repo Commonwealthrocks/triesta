@@ -1,5 +1,5 @@
 // passwd.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -13,8 +13,8 @@ static void print_help(void)
 {
     static const char *const usage[] = {"passwd [options] [username]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-d, /d", "delete or clear password (root only)"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-d", "delete or clear password (root only)"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"passwd", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -34,7 +34,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (strcmp(argv[i], "-d") == 0 || cmd__match_slash_ci(argv[i], "d"))
+        if (strcmp(argv[i], "-d") == 0)
             is_delete = true;
         else if (!is_switch_or_flag(argv[i]))
             target_user = argv[i];
