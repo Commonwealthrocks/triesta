@@ -1,5 +1,5 @@
 // sys_misc.c
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
@@ -27,13 +27,13 @@ int getrlimit(int resource, struct rlimit *rlim)
     }
     if (resource == RLIMIT_NOFILE)
     {
-        rlim->rlim_cur = 256;
-        rlim->rlim_max = 256;
+        rlim->rlim_cur = 1024;
+        rlim->rlim_max = 1024;
     }
     else if (resource == RLIMIT_STACK)
     {
-        rlim->rlim_cur = 8 * 1024 * 1024ULL;
-        rlim->rlim_max = 8 * 1024 * 1024ULL;
+        rlim->rlim_cur = 32 * 1024 * 1024ULL;
+        rlim->rlim_max = 32 * 1024 * 1024ULL;
     }
     else
     {
