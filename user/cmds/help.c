@@ -1,5 +1,5 @@
 // help.c
-// last updated: 23/12/2026
+// last updated: 25/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -121,11 +121,11 @@ static void print_overview(void)
     printf("  uname         print kernel and machine info arch          print machine architecture\n");
     printf("  nproc         print available CPU count     cpuinfo       display CPU features (lscpu)\n");
     printf("  free          display system memory usage   uptime        show how long system ran\n");
-    printf("  sysinfo       system hardware and memory    date          show system date and RTC time\n");
-    printf("  time          show time or benchmark cmd    sleep         delay for duration\n");
-    printf("  env           run with modified environment ipconfig      network interface config\n");
-    printf("  host          DNS hostname lookup           fetch         HTTP/HTTPS transfer\n");
-    printf("  shutdown      power off or reboot system\n\n");
+    printf("  sysinfo       system hardware and memory    console       inspect/configure fb console\n");
+    printf("  date          show system date and RTC time time          show time or benchmark cmd\n");
+    printf("  sleep         delay for duration            env           run with modified environment\n");
+    printf("  ipconfig      network interface config      host          DNS hostname lookup\n");
+    printf("  fetch         HTTP/HTTPS transfer           shutdown      power off or reboot system\n\n");
     printf("shell builtins and aliases:\n");
     printf("  cd / pwd      change or print working dir   pushd / popd  navigate directory stack\n");
     printf("  dirs          show directory stack          export / set  manage environment variables\n");
