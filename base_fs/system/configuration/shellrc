@@ -45,7 +45,7 @@ alias where=which
 alias tasklist=ps
 alias man=help
 
-alis sudo=krnl
+alias sudo=krnl
 alias doas=krnl
 
 ## common navigation shortcuts
