@@ -1,5 +1,5 @@
 // custody.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "fs/custody.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -116,6 +116,8 @@ static void custody__put_common(const void *fs, const char *path, u32 ino, const
     irq_flags_t flags;
     spin_lock_irqsave(&custody_lock__, &flags);
     int target_idx = -1;
+    int free_idx = -1;
+    int lru_idx = -1;
     u32 oldest = 0xFFFFFFFFU;
     for (int w = 0; w < CUSTODY_WAYS; w++)
     {
@@ -129,17 +131,18 @@ static void custody__put_common(const void *fs, const char *path, u32 ino, const
         }
         if (!custody_table__[idx].is_valid_)
         {
-            target_idx = idx;
-            break;
+            if (free_idx < 0)
+                free_idx = idx;
+            continue;
         }
         if (custody_table__[idx].last_acc_ < oldest)
         {
             oldest = custody_table__[idx].last_acc_;
-            target_idx = idx;
+            lru_idx = idx;
         }
     }
     if (target_idx < 0)
-        target_idx = base;
+        target_idx = (free_idx >= 0) ? free_idx : ((lru_idx >= 0) ? lru_idx : base);
     custody_table__[target_idx].is_valid_ = true;
     custody_table__[target_idx].is_negative_ = is_neg;
     custody_table__[target_idx].fs_ = fs;
