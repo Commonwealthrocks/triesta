@@ -1,5 +1,5 @@
 // version.h
-// last updated: 17/11/2026
+// last updated: 01/12/2026
 #pragma once
 #define _OS_NAME "TriestaOS"
 #define _TVER_STR "0.2.0"
@@ -10,5 +10,6 @@
 #define TRIESTA_BUILD_STRING "#1 SMP " __DATE__ " " __TIME__
 void kernel__init_os_info(void);
 const char *kernel__fetch_hostname(void);
+void kernel__set_hostname(const char *name);
 
 // end
