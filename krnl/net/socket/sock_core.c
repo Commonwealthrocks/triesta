@@ -1,5 +1,5 @@
 // sock_core.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "sock_internal.h"
 #include "fs/devfs.h"
 #include "net/tcp.h"
@@ -68,32 +68,37 @@ int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u
         irq_flags_t kflags;
         spin_lock_irqsave(&ks->lock__, &kflags);
         int net_idx = ks->net_idx_;
+        u32 net_gen = ks->net_gen_;
         spin_unlock_irqrestore(&ks->lock__, kflags);
         if (net_idx < 0)
         {
-            int b = udp__sock_bind(-1, 0);
+            u32 new_gen = 0;
+            int b = udp__sock_bind(-1, 0, 0, &new_gen);
             if (b < 0)
                 return b;
             spin_lock_irqsave(&ks->lock__, &kflags);
             if (ks->net_idx_ < 0)
             {
                 ks->net_idx_ = b;
+                ks->net_gen_ = new_gen;
                 ks->is_bound_ = true;
-                ks->local_port_ = udp__sock_fetch_port(b);
+                ks->local_port_ = udp__sock_fetch_port(b, new_gen);
                 net_idx = b;
+                net_gen = new_gen;
                 spin_unlock_irqrestore(&ks->lock__, kflags);
             }
             else
             {
                 net_idx = ks->net_idx_;
+                net_gen = ks->net_gen_;
                 spin_unlock_irqrestore(&ks->lock__, kflags);
-                udp__sock_close(b);
+                udp__sock_close(b, new_gen);
             }
         }
         int chunk = count > 1500 ? 1500 : count;
         while (1)
         {
-            int r = udp__sock_recv_nb(net_idx, kbuf, (u16)chunk, out_src_ip, out_src_port, is_peek);
+            int r = udp__sock_recv_nb(net_idx, net_gen, kbuf, (u16)chunk, out_src_ip, out_src_port, is_peek);
             if (r >= 0 || r != -err_again)
                 return r;
             if (is_nonblock)
@@ -151,15 +156,17 @@ int sock__send_core(struct vfs_node *node, const u8 *kbuf, int count, int msg_fl
             return -err_destaddrreq;
         if (net_idx < 0)
         {
-            int b = udp__sock_bind(-1, 0);
+            u32 new_gen = 0;
+            int b = udp__sock_bind(-1, 0, 0, &new_gen);
             if (b < 0)
                 return b;
             spin_lock_irqsave(&ks->lock__, &kflags);
             if (ks->net_idx_ < 0)
             {
                 ks->net_idx_ = b;
+                ks->net_gen_ = new_gen;
                 ks->is_bound_ = true;
-                ks->local_port_ = udp__sock_fetch_port(b);
+                ks->local_port_ = udp__sock_fetch_port(b, new_gen);
                 lport = ks->local_port_;
                 spin_unlock_irqrestore(&ks->lock__, kflags);
             }
@@ -167,7 +174,7 @@ int sock__send_core(struct vfs_node *node, const u8 *kbuf, int count, int msg_fl
             {
                 lport = ks->local_port_;
                 spin_unlock_irqrestore(&ks->lock__, kflags);
-                udp__sock_close(b);
+                udp__sock_close(b, new_gen);
             }
         }
         if (count > 1472)
@@ -200,7 +207,7 @@ static void sock_vfs_close(struct vfs_node *node)
         if (ks->type_ == KRNL_SOCK_STREAM && net_idx >= 0)
             tcp__sock_close(net_idx, net_gen);
         else if (ks->type_ == KRNL_SOCK_DGRAM && net_idx >= 0)
-            udp__sock_close(net_idx);
+            udp__sock_close(net_idx, net_gen);
     }
     mfree_kern(ks);
     node->ptr_ = 0;
@@ -239,9 +246,10 @@ static int sock_vfs_ioctl(struct vfs_node *node, u64 req, void *arg)
         }
         else if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_DGRAM)
         {
-            int net_idx = sock__snap_tcp(ks, 0);
+            u32 net_gen = 0;
+            int net_idx = sock__snap_tcp(ks, &net_gen);
             if (net_idx >= 0)
-                bytes = udp__sock_rx_avail(net_idx);
+                bytes = udp__sock_rx_avail(net_idx, net_gen);
         }
         *(int *)arg = bytes;
         return 0;
@@ -334,7 +342,9 @@ int sock__poll_events(struct vfs_node *node, i16 requested_events)
     }
     if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_DGRAM)
     {
-        int st = (ks->net_idx_ >= 0) ? udp__sock_poll_state(ks->net_idx_) : POLLOUT_BIT;
+        u32 net_gen = 0;
+        int net_idx = sock__snap_tcp(ks, &net_gen);
+        int st = (net_idx >= 0) ? udp__sock_poll_state(net_idx, net_gen) : POLLOUT_BIT;
         if ((st & POLLIN_BIT) && (requested_events & POLLIN_BIT))
             rev |= POLLIN_BIT;
         if ((st & POLLOUT_BIT) && (requested_events & POLLOUT_BIT))
