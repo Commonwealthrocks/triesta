@@ -1,5 +1,5 @@
 // panic.c
-// last updated: 30/11/2026
+// last updated: 14/12/2026
 #include "core/panic.h"
 #include "core/serial.h"
 #include "core/io.h"
@@ -252,7 +252,7 @@ void panic__regs(struct exc_regs *regs, const char *reason)
     u32 bg_color = 0x000000AA;
     u32 fg_color = 0x00FFFFFF;
     int y = 30;
-    if (FB_ADDR != 0 && SCREEN_W >= 640 && SCREEN_H >= 480)
+    if (is_video_active() && SCREEN_W >= 640 && SCREEN_H >= 480)
     {
         fill_rect(0, 0, SCREEN_W, SCREEN_H, bg_color);
         int center_x = SCREEN_W / 2;
@@ -284,7 +284,7 @@ void panic__regs(struct exc_regs *regs, const char *reason)
         y += 20;
     }
     panic__backtrace(rbp_bt, y, fg_color);
-    if (FB_ADDR != 0 && SCREEN_W >= 640 && SCREEN_H >= 480)
+    if (is_video_active() && SCREEN_W >= 640 && SCREEN_H >= 480)
     {
         font__draw_string(40, SCREEN_H - 40, "press [R] to reboot, [H] to halt the CPU.", 16, fg_color);
         video__flush();
