@@ -1,5 +1,5 @@
 // pthread.h
-// last updated: 09/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <stddef.h>
 #include <sched.h>
@@ -75,7 +75,7 @@ typedef struct
 #define PTHREAD_PRIO_NONE 0
 #define PTHREAD_PRIO_INHERIT 1
 #define PTHREAD_PRIO_PROTECT 2
-#define PTHREAD_KEYS_MAX 64
+#define PTHREAD_KEYS_MAX 256
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4
 #define PTHREAD_CANCELED ((void *)-1)
 #define PTHREAD_CANCEL_ENABLE 0
