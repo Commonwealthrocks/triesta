@@ -2,7 +2,7 @@
 // last updated: 20/11/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
-#include "tin/tin_handle.h"
+#include "tin/tin_obj.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
 #include "core/io.h"
@@ -377,7 +377,7 @@ void task__reap_dead_threads(void)
             int total_cpus = smp__fetch_total_cpus();
             do
             {
-                if (curr->is_thread_ && curr->state_ == _task_dead)
+                if ((curr->is_thread_ || curr->is_tin_proc_) && curr->state_ == _task_dead)
                 {
                     bool on_cpu = false;
                     for (int c = 0; c < total_cpus; c++)
@@ -503,6 +503,11 @@ void rm_task_unlinked(struct task *t)
         mfree_kern(t->unveil_paths_);
         t->unveil_paths_ = 0;
     }
+    if (t->tin_blob_)
+    {
+        mfree_kern(t->tin_blob_);
+        t->tin_blob_ = 0;
+    }
     mfree_kern(t);
 }
 void rm_task(struct task *t)
@@ -553,6 +558,8 @@ void task__terminate_cur(int exit_code, int exit_signal)
         cur_task->clear_tid_ptr_ = 0;
     }
     bool is_thread = cur_task->is_thread_;
+    tin_proc__notify_exit(cur_task, exit_code);
+    tin_thread__notify_exit(cur_task);
     if (fg_task__ == cur_task)
         fg_task__ = 0;
     if (kbd_wait_task__ == cur_task)
