@@ -366,14 +366,24 @@ static inline int cmd__read_password(char *out_buf, usize max_len)
     }
     usize idx = 0;
     bool is_aborted = false;
+    bool has_pending = false;
+    u8 pending_ch = 0;
     while (true)
     {
         u8 uc = 0;
-        int r = read(0, &uc, 1);
-        if (r <= 0)
+        if (has_pending)
         {
-            is_aborted = true;
-            break;
+            uc = pending_ch;
+            has_pending = false;
+        }
+        else
+        {
+            int r = read(0, &uc, 1);
+            if (r <= 0)
+            {
+                is_aborted = true;
+                break;
+            }
         }
         if (uc == '\r' || uc == '\n')
         {
@@ -428,6 +438,11 @@ static inline int cmd__read_password(char *out_buf, usize max_len)
                             continue;
                     }
                     read(0, &ch, 1);
+                }
+                else
+                {
+                    pending_ch = next;
+                    has_pending = true;
                 }
             }
             continue;
