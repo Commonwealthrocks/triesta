@@ -1,5 +1,5 @@
 // sort.c
-// last updated: 29/11/2026
+// last updated: 26/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -88,8 +88,8 @@ static int sort_cmp(const void *pa, const void *pb)
 {
     const char *sa = *(const char *const *)pa;
     const char *sb = *(const char *const *)pb;
-    char ka[256];
-    char kb[256];
+    char ka[4096];
+    char kb[4096];
     const char *a = extract_key(sa, opt_key_field__, opt_sep__, ka, sizeof(ka));
     const char *b = extract_key(sb, opt_key_field__, opt_sep__, kb, sizeof(kb));
     int r = cmp_str_mode(a, b);
@@ -122,7 +122,9 @@ static void read_lines(FILE *fp, char ***io_lines, usize *io_cnt, usize *io_cap)
 int main(int argc, char **argv)
 {
     const char *out_path = NULL;
-    const char *files[128];
+    const char **files = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!files)
+        return 2;
     int nfiles = 0;
     bool end_opts = false;
     for (int i = 1; i < argc; i++)
@@ -182,8 +184,7 @@ int main(int argc, char **argv)
             }
             continue;
         }
-        if (nfiles < 128)
-            files[nfiles++] = a;
+        files[nfiles++] = a;
     }
     char **lines = NULL;
     usize cnt = 0;
