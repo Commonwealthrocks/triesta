@@ -314,5 +314,37 @@ struct tin_net_dgram_req
     usize *out_n_;
     u32 flags_;
 };
+#define TIN_ABI_PROT_NONE 0U
+#define TIN_ABI_PROT_READ (1U << 0)
+#define TIN_ABI_PROT_WRITE (1U << 1)
+#define TIN_ABI_PROT_EXEC (1U << 2)
+#define TIN_ABI_PROT_ALL ((1U << 3) - 1U)
+#define TIN_ABI_MEM_PRIVATE (1U << 0)
+#define TIN_ABI_MEM_SHARED (1U << 1)
+#define TIN_ABI_MEM_ALL ((1U << 2) - 1U)
+#define TIN_ABI_SYSINFO_MAGIC 0x54494E5F53595331ULL
+struct tin_mem_map_req
+{
+    usize size_;
+    u64 len_;
+    u32 prot_;
+    u32 flags_;
+    tin_handle shm_h_;
+    u64 off_;
+    void **out_addr_;
+};
+struct tin_sysinfo_data
+{
+    u64 magic_;
+    u32 version_;
+    u32 page_size_;
+    u32 cpu_count_;
+    u32 tick_hz_;
+    u64 tsc_khz_;
+    u64 boot_tsc_;
+    u64 boot_mono_ns_;
+    i64 realtime_epoch_ns_;
+    u8 boot_id_[16];
+};
 
 // end
