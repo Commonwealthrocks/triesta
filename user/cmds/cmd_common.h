@@ -1,5 +1,5 @@
 // cmd_common.h
-// last updated: 28/11/2026
+// last updated: 30/11/2026
 #pragma once
 #include <ini.h>
 #include <pwd.h>
@@ -532,6 +532,69 @@ static inline void cmd__info_line(const char *cmd, const char *fmt, ...)
     va_start(ap, fmt);
     cmd__vprint_msg(stdout, cmd, fmt, ap, false);
     va_end(ap);
+}
+#define CMD_MAX_WALK_DEPTH 64
+struct cmd_dir_guard
+{
+    u32 dev_[CMD_MAX_WALK_DEPTH];
+    u32 ino_[CMD_MAX_WALK_DEPTH];
+    int depth_;
+};
+static inline void cmd__walk_init(struct cmd_dir_guard *g)
+{
+    if (g)
+        g->depth_ = 0;
+}
+static inline bool cmd__is_drives_root_dir(const char *path)
+{
+    if (!path || !path[0])
+        return false;
+    char norm[256];
+    int n = 0;
+    for (int i = 0; path[i] && n < (int)sizeof(norm) - 1; i++)
+    {
+        char c = path[i];
+        if (c == '\\')
+            c = '/';
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c + 32);
+        if (n > 0 && c == '/' && norm[n - 1] == '/')
+            continue;
+        norm[n++] = c;
+    }
+    while (n > 1 && norm[n - 1] == '/')
+        n--;
+    norm[n] = '\0';
+    return strcmp(norm, "/system/drives") == 0 || strcmp(norm, "c:/system/drives") == 0 || strcmp(norm, "/mnt") == 0;
+}
+static inline bool cmd__walk_enter(struct cmd_dir_guard *g, const char *path, bool allow_symlink_root)
+{
+    if (!g || !path || g->depth_ >= CMD_MAX_WALK_DEPTH)
+        return false;
+    struct stat st;
+    if (lstat(path, &st) != 0)
+        return false;
+    if (S_ISLNK(st.mode) && !allow_symlink_root)
+        return false;
+    if (!(st.is_dir || S_ISDIR(st.mode)))
+        return false;
+    if (st.st_dev != 0 && st.st_ino != 0)
+    {
+        for (int i = 0; i < g->depth_; i++)
+        {
+            if (g->dev_[i] == st.st_dev && g->ino_[i] == st.st_ino)
+                return false;
+        }
+    }
+    g->dev_[g->depth_] = st.st_dev;
+    g->ino_[g->depth_] = st.st_ino;
+    g->depth_++;
+    return true;
+}
+static inline void cmd__walk_leave(struct cmd_dir_guard *g)
+{
+    if (g && g->depth_ > 0)
+        g->depth_--;
 }
 
 // end
