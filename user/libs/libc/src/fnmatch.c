@@ -1,5 +1,5 @@
 // fnmatch.c
-// last updated: 28/11/2026
+// last updated: 30/11/2026
 #include <fnmatch.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -48,89 +48,95 @@ static int match_bracket(const char **pat_io, unsigned char sc, int flags)
     *pat_io = p + 1;
     return (neg ? !matched : matched) ? 1 : 0;
 }
-static int fnmatch_rec(const char *p, const char *s, int flags, bool at_start)
+static bool is_period_blocked(const char *s, const char *s_base, int flags)
 {
-    while (*p)
+    if (!(flags & FNM_PERIOD) || *s != '.')
+        return false;
+    if (s == s_base)
+        return true;
+    return (flags & FNM_PATHNAME) && s[-1] == '/';
+}
+static int fnmatch_iter(const char *p, const char *s, const char *s_base, int flags)
+{
+    const char *star_p = NULL;
+    const char *star_s = NULL;
+    while (*s)
     {
-        char c = *p;
+        unsigned char c = (unsigned char)*p;
         if (c == '*')
         {
             while (*p == '*')
                 p++;
-            if ((flags & FNM_PERIOD) && *s == '.' && (at_start || ((flags & FNM_PATHNAME) && s[-1] == '/')))
+            if (is_period_blocked(s, s_base, flags))
                 return FNM_NOMATCH;
-            if (*p == '\0')
-            {
-                if (flags & FNM_PATHNAME)
-                {
-                    for (const char *t = s; *t; t++)
-                    {
-                        if (*t == '/')
-                            return FNM_NOMATCH;
-                    }
-                }
-                return 0;
-            }
-            for (const char *t = s;; t++)
-            {
-                if (fnmatch_rec(p, t, flags, at_start && t == s) == 0)
-                    return 0;
-                if (*t == '\0')
-                    break;
-                if ((flags & FNM_PATHNAME) && *t == '/')
-                    break;
-            }
-            return FNM_NOMATCH;
-        }
-        if (c == '?')
-        {
-            if (*s == '\0')
-                return FNM_NOMATCH;
-            if ((flags & FNM_PATHNAME) && *s == '/')
-                return FNM_NOMATCH;
-            if ((flags & FNM_PERIOD) && *s == '.' && (at_start || ((flags & FNM_PATHNAME) && s[-1] == '/')))
-                return FNM_NOMATCH;
-            p++;
-            s++;
-            at_start = false;
+            star_p = p;
+            star_s = s;
             continue;
         }
-        if (c == '[')
+        bool matched = false;
+        if (c == '?')
         {
-            if (*s == '\0')
-                return FNM_NOMATCH;
-            if ((flags & FNM_PATHNAME) && *s == '/')
-                return FNM_NOMATCH;
-            if ((flags & FNM_PERIOD) && *s == '.' && (at_start || ((flags & FNM_PATHNAME) && s[-1] == '/')))
-                return FNM_NOMATCH;
-            const char *next_p = p;
-            int r = match_bracket(&next_p, (unsigned char)*s, flags);
-            if (r == 1)
+            if (!((flags & FNM_PATHNAME) && *s == '/') && !is_period_blocked(s, s_base, flags))
             {
-                p = next_p;
+                p++;
                 s++;
-                at_start = false;
-                continue;
+                matched = true;
             }
-            if (r == 0)
-                return FNM_NOMATCH;
         }
-        if (c == '\\' && !(flags & FNM_NOESCAPE))
+        else if (c == '[')
         {
-            if (p[1])
-                c = *++p;
+            if (!((flags & FNM_PATHNAME) && *s == '/') && !is_period_blocked(s, s_base, flags))
+            {
+                const char *next_p = p;
+                int r = match_bracket(&next_p, (unsigned char)*s, flags);
+                if (r == 1)
+                {
+                    p = next_p;
+                    s++;
+                    matched = true;
+                }
+                else if (r < 0)
+                {
+                    if (fold_char((unsigned char)'[', flags) == fold_char((unsigned char)*s, flags))
+                    {
+                        p++;
+                        s++;
+                        matched = true;
+                    }
+                }
+            }
         }
-        if (*s == '\0')
+        else if (c != '\0')
+        {
+            const char *np = p;
+            unsigned char mc = c;
+            if (mc == '\\' && !(flags & FNM_NOESCAPE) && np[1])
+            {
+                np++;
+                mc = (unsigned char)*np;
+            }
+            if (fold_char(mc, flags) == fold_char((unsigned char)*s, flags))
+            {
+                p = np + 1;
+                s++;
+                matched = true;
+            }
+        }
+        if (matched)
+            continue;
+        if ((flags & FNM_LEADING_DIR) && *p == '\0' && *s == '/')
+            return 0;
+        if (!star_p)
             return FNM_NOMATCH;
-        if (fold_char((unsigned char)c, flags) != fold_char((unsigned char)*s, flags))
+        if ((flags & FNM_PATHNAME) && *star_s == '/')
             return FNM_NOMATCH;
-        p++;
-        s++;
-        at_start = false;
+        star_s++;
+        s = star_s;
+        p = star_p;
     }
-    if (*s == '\0')
-        return 0;
-    if ((flags & FNM_LEADING_DIR) && *s == '/')
+    while (*p == '*')
+        p++;
+    if (*p == '\0')
         return 0;
     return FNM_NOMATCH;
 }
@@ -138,7 +144,7 @@ int fnmatch(const char *pattern, const char *string, int flags)
 {
     if (!pattern || !string)
         return FNM_NOMATCH;
-    return fnmatch_rec(pattern, string, flags, true);
+    return fnmatch_iter(pattern, string, string, flags);
 }
 
 // end
