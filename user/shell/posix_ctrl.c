@@ -1,5 +1,5 @@
 // posix_ctrl.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -911,6 +911,17 @@ static void ctrl__store_func(const char *name, const char *body, int len)
         shell_func_cnt__++;
     }
 }
+bool shell__is_func_defined(const char *name)
+{
+    if (!name || !name[0])
+        return false;
+    for (int i = 0; i < shell_func_cnt__; i++)
+    {
+        if (strcmp(shell_funcs__[i].name_, name) == 0)
+            return true;
+    }
+    return false;
+}
 bool shell__try_call_func(const char *cmd, int argc, char **argv, int *out_rc)
 {
     if (!cmd || !cmd[0])
@@ -1154,9 +1165,23 @@ static int ctrl__exec_compound_tail(char *input, int cend)
     int tail = cend;
     while (input[tail] == ' ' || input[tail] == '\t')
         tail++;
+    int saved_fds[16];
+    int target_fds[16];
+    int redir_cnt = 0;
+    char *after_redirs = input + tail;
+    if (input[tail] != '\0' && input[tail] != ';' &&
+        !(input[tail] == '&' && input[tail + 1] == '&') &&
+        !(input[tail] == '|' && input[tail + 1] == '|'))
+    {
+        if (shell__apply_tail_redirs(input + tail, saved_fds, target_fds, &redir_cnt, &after_redirs) < 0)
+            return 1;
+    }
     char *head = ctrl__dup_slice(input, 0, cend);
     if (!head)
+    {
+        shell__restore_tail_redirs(saved_fds, target_fds, redir_cnt);
         return 1;
+    }
     int rc = 0;
     if (is_kw_at(head, 0, "if"))
         rc = ctrl__exec_if(head);
@@ -1176,24 +1201,27 @@ static int ctrl__exec_compound_tail(char *input, int cend)
         free(inner);
     }
     free(head);
+    shell__restore_tail_redirs(saved_fds, target_fds, redir_cnt);
     rc = shell__normalize_exit(rc);
     shell_last_exit__ = rc;
     if (has_shell_exit__ || shell_loop_ctrl__ != 0)
         return rc;
-    if (input[tail] == ';')
+    while (*after_redirs == ' ' || *after_redirs == '\t')
+        after_redirs++;
+    if (after_redirs[0] == ';')
     {
-        if (input[tail + 1])
-            rc = shell__exec_posix_block(input + tail + 1);
+        if (after_redirs[1])
+            rc = shell__exec_posix_block(after_redirs + 1);
     }
-    else if (input[tail] == '&' && input[tail + 1] == '&')
+    else if (after_redirs[0] == '&' && after_redirs[1] == '&')
     {
         if (rc == 0)
-            rc = shell__exec_posix_block(input + tail + 2);
+            rc = shell__exec_posix_block(after_redirs + 2);
     }
-    else if (input[tail] == '|' && input[tail + 1] == '|')
+    else if (after_redirs[0] == '|' && after_redirs[1] == '|')
     {
         if (rc != 0)
-            rc = shell__exec_posix_block(input + tail + 2);
+            rc = shell__exec_posix_block(after_redirs + 2);
     }
     return rc;
 }
@@ -1476,6 +1504,7 @@ int shell__exec_posix_block(const char *src)
             rc = shell_last_exit__;
         }
         free(stmt);
+        shell__poll_signal_traps();
         if (has_shell_exit__ || shell_loop_ctrl__ != 0 || shell_func_returning__)
             break;
         if (shell_errexit__ && rc != 0)
