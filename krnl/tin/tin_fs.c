@@ -1,5 +1,5 @@
 // tin_fs.c
-// last updated: 14/12/2026
+// last updated: 21/12/2026
 #include "tin/tin_obj.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -10,11 +10,14 @@
 #include "fs/path_handler.h"
 #include "fs/pipe.h"
 #include "fs/vfs/vfs_internal.h"
+#include "exec/elf.h"
 #include "mm/heap.h"
+#include "mm/page_cache.h"
 #include "posix/errno.h"
 #include "posix/termios.h"
 #include "security/sandbox.h"
 #include "syscalls/uaccess.h"
+extern void posix__hash_cache_inval_ino(u32 dev, u32 ino);
 struct tin_vfs_obj
 {
     struct tin_kobj base_;
@@ -95,7 +98,7 @@ int tin_vfs__wrap_node(struct hnd_table *tbl, struct vfs_node *node, u32 kind, c
     if (kind == _tin_kind_dir && root_path && root_path[0])
     {
         struct stat pst;
-        if (vfs__lstat_abs(root_path, &pst) == 0)
+        if (vfs__lstat(root_path, &pst) == 0)
         {
             v->pin_dev_ = pst.st_dev_;
             v->pin_ino_ = pst.st_ino_;
@@ -249,7 +252,7 @@ static int check_dir_root_pinned(const struct tin_vfs_obj *dir)
             prefix[plen++] = *p++;
         }
         prefix[plen] = '\0';
-        if (vfs__lstat_abs(prefix, &st) != 0)
+        if (vfs__lstat(prefix, &st) != 0)
             return -err_noent;
         if ((st.mode_ & 0170000U) == 0120000U)
             return -err_acces;
@@ -625,7 +628,10 @@ u64 sys_tin__fs_open(u64 arg1, u64 arg2, u64 arg3)
     if (is_rd_open && (dir_rights & TIN_RIGHT_READ))
     {
         file_max |= TIN_RIGHT_READ | TIN_RIGHT_SEEK | TIN_RIGHT_MAP_R;
-        if ((dir_rights & TIN_RIGHT_EXEC) && vfs__access(resolved, 1) == 0)
+        if ((dir_rights & TIN_RIGHT_EXEC) &&
+            is_unveil_ok(cur_task, resolved, UNVEIL_EXEC) &&
+            !is_vfs_path_noexec(resolved) &&
+            vfs__access(resolved, 1) == 0)
             file_max |= TIN_RIGHT_EXEC;
     }
     if ((req.flags_ & TIN_ABI_OPEN_WRITE) && (dir_rights & TIN_RIGHT_WRITE))
@@ -792,6 +798,11 @@ static u64 handle_io_rw(u64 arg1, bool is_write, bool is_pos)
                     io_err = -err_inval;
                     break;
                 }
+                if (v->node_->mount_ && (v->node_->mount_->flags_ & MNT_RDONLY))
+                {
+                    io_err = -err_rofs;
+                    break;
+                }
                 if (uaccess__from_user(kbuf, (const u8 *)req.buf_ + done, chunk) != 0)
                 {
                     if (done == 0)
@@ -807,6 +818,13 @@ static u64 handle_io_rw(u64 arg1, bool is_write, bool is_pos)
                 }
                 if (w == 0)
                     break;
+                if (v->node_->inode_)
+                {
+                    page_cache__sync_write(v->node_->dev_, v->node_->inode_, off + done, (u32)w, kbuf);
+                    elf__exec_cache_inval_ino(v->node_->dev_, v->node_->inode_);
+                    elf__dyn_cache_inval_ino(v->node_->dev_, v->node_->inode_);
+                    posix__hash_cache_inval_ino(v->node_->dev_, v->node_->inode_);
+                }
                 done += (usize)w;
                 if ((u32)w < chunk)
                     break;
@@ -917,7 +935,20 @@ u64 sys_tin__fs_stat(u64 arg1, u64 arg2, u64 arg3)
     struct stat kst;
     memset(&kst, 0, sizeof(kst));
     if (v->root_path_[0])
-        rc = v->is_lstat_ ? vfs__lstat(v->root_path_, &kst) : vfs__stat(v->root_path_, &kst);
+    {
+        if (obj->kind_ == _tin_kind_dir)
+        {
+            rc = check_dir_root_pinned(v);
+            if (rc == 0 && !is_unveil_safe_ok(cur_task, v->root_path_, UNVEIL_READ))
+                rc = -err_acces;
+        }
+        else if (!is_unveil_safe_ok(cur_task, v->root_path_, UNVEIL_READ))
+        {
+            rc = -err_acces;
+        }
+        if (rc == 0)
+            rc = v->is_lstat_ ? vfs__lstat(v->root_path_, &kst) : vfs__stat(v->root_path_, &kst);
+    }
     else if (v->node_)
     {
         kst.size_ = v->node_->size_;
@@ -972,6 +1003,12 @@ u64 sys_tin__fs_readdir(u64 arg1, u64 arg2, u64 arg3)
     if (rc != 0)
         return (u64)rc;
     struct tin_vfs_obj *v = (struct tin_vfs_obj *)obj;
+    rc = check_dir_root_pinned(v);
+    if (rc != 0 || !is_unveil_safe_ok(cur_task, v->root_path_, UNVEIL_READ))
+    {
+        tin_kobj__unref(obj);
+        return (u64)(rc != 0 ? rc : -err_acces);
+    }
     u64 cookie = 0;
     if (uaccess__from_user(&cookie, req.cookie_, sizeof(cookie)) != 0)
     {
@@ -1257,7 +1294,19 @@ u64 sys_tin__fs_truncate(u64 arg1, u64 arg2, u64 arg3)
         tin_kobj__unref(obj);
         return (u64)-err_inval;
     }
+    if (v->node_->mount_ && (v->node_->mount_->flags_ & MNT_RDONLY))
+    {
+        tin_kobj__unref(obj);
+        return (u64)-err_rofs;
+    }
     rc = v->node_->truncate_(v->node_, arg2);
+    if (rc == 0 && v->node_->inode_)
+    {
+        page_cache__truncate(v->node_->dev_, v->node_->inode_, arg2);
+        elf__exec_cache_inval_ino(v->node_->dev_, v->node_->inode_);
+        elf__dyn_cache_inval_ino(v->node_->dev_, v->node_->inode_);
+        posix__hash_cache_inval_ino(v->node_->dev_, v->node_->inode_);
+    }
     tin_kobj__unref(obj);
     return (u64)rc;
 }
@@ -1404,8 +1453,12 @@ u64 sys_tin__sys_mount(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
-    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
-        return (u64)-err_perm;
+    if (cur_task && cur_task->is_ring3_)
+    {
+        if (cur_task->euid_ != 0 || cur_task->is_unveil_active_ ||
+            (cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0'))
+            return (u64)-err_perm;
+    }
     struct tin_mount_req req;
     int rc = uaccess__copy_ext(&req, sizeof(req), (const void *)arg1, 4096ULL);
     if (rc != 0)
@@ -1421,8 +1474,12 @@ u64 sys_tin__sys_mount(u64 arg1, u64 arg2, u64 arg3)
 }
 u64 sys_tin__sys_umount(u64 arg1, u64 arg2, u64 arg3)
 {
-    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
-        return (u64)-err_perm;
+    if (cur_task && cur_task->is_ring3_)
+    {
+        if (cur_task->euid_ != 0 || cur_task->is_unveil_active_ ||
+            (cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0'))
+            return (u64)-err_perm;
+    }
     if ((u32)arg3 != 0)
         return (u64)-err_inval;
     char target[TIN_ABI_PATH_MAX];
