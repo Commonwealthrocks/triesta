@@ -1,5 +1,5 @@
 // net.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "net.h"
 #include "arp.h"
 #include "dhcp.h"
@@ -114,7 +114,7 @@ void net__set_dns(u32 dns)
 }
 void net__send_eth(const u8 *dest_mac, u16 type, const void *payload, u16 payload_len)
 {
-    if (!dest_mac || (!payload && payload_len > 0) || payload_len > 1514)
+    if (!dest_mac || (!payload && payload_len > 0) || payload_len > 1500)
         return;
     u16 frame_len = (u16)(sizeof(struct eth_hdr) + payload_len);
     if (frame_len < 60)
