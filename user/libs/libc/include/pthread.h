@@ -1,5 +1,5 @@
 // pthread.h
-// last updated: 27/11/2026
+// last updated: 29/11/2026
 #pragma once
 #include <stddef.h>
 #include <sched.h>
@@ -70,6 +70,7 @@ extern "C"
     int pthread_condattr_init(pthread_condattr_t *attr);
     int pthread_condattr_destroy(pthread_condattr_t *attr);
     int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clock_id);
+    int pthread_condattr_getclock(const pthread_condattr_t *attr, clockid_t *clock_id);
     int pthread_cond_init(pthread_cond_t *cond, const pthread_condattr_t *attr);
     int pthread_cond_destroy(pthread_cond_t *cond);
     int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex);
@@ -100,7 +101,7 @@ extern "C"
     int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(void));
     int pthread_getschedparam(pthread_t thread, int *policy, struct sched_param *param);
     int pthread_setschedparam(pthread_t thread, int policy, const struct sched_param *param);
-    void pthread_exit(void *retval);
+    void pthread_exit(void *retval) __attribute__((__noreturn__));
 #ifdef __cplusplus
 }
 #endif
