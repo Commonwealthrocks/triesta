@@ -2483,8 +2483,8 @@ int main(int argc, char **argv)
 	typeahead(-1);
 
 #ifdef HAVE_SET_ESCDELAY
-	/* Tell ncurses to pass the Esc key quickly. */
-	set_escdelay(50);
+	/* Allow extra slack for serial/ConPTY split escape sequences (e.g. bracketed paste). */
+	set_escdelay(200);
 #endif
 
 	/* Read the files mentioned on the command line into new buffers. */
