@@ -1,5 +1,5 @@
 // dirname.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
@@ -7,7 +7,7 @@
 #include "cmd_common.h"
 static void print_dir(const char *path, bool zero_end)
 {
-    char buf[1024];
+    char buf[PATH_MAX];
     snprintf(buf, sizeof(buf), "%s", path ? path : "");
     usize len = strlen(buf);
     while (len > 1 && buf[len - 1] == '/')
