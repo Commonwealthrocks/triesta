@@ -1,5 +1,5 @@
 // sys_misc.c
-// last updated: 27/11/2026
+// last updated: 20/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
@@ -180,25 +180,11 @@ int setlogmask(int mask)
 }
 int setitimer(int which, const struct itimerval *new_value, struct itimerval *old_value)
 {
-    if (which != ITIMER_REAL && which != ITIMER_VIRTUAL && which != ITIMER_PROF)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    if (old_value)
-        memset(old_value, 0, sizeof(*old_value));
-    (void)new_value;
-    return 0;
+    return (int)__syscall_ret(syscall3(SYS_SETITIMER, (i64)which, (i64)new_value, (i64)old_value));
 }
 int getitimer(int which, struct itimerval *curr_value)
 {
-    if ((which != ITIMER_REAL && which != ITIMER_VIRTUAL && which != ITIMER_PROF) || !curr_value)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    memset(curr_value, 0, sizeof(*curr_value));
-    return 0;
+    return (int)__syscall_ret(syscall2(SYS_GETITIMER, (i64)which, (i64)curr_value));
 }
 struct servent *getservbyname(const char *name, const char *proto)
 {
