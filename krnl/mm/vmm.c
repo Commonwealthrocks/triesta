@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 25/11/2026
+// last updated: 07/12/2026
 #include "vmm.h"
 #include "pmm.h"
 #include "arch/smp.h"
@@ -382,6 +382,47 @@ bool vmm__unmap_page(u64 *pml4, u64 vaddr)
         pmm__mfree_page((void *)paddr);
     return true;
 }
+void vmm__unmap_range(u64 *pml4, u64 addr, u64 num_pages)
+{
+    if (!pml4 || num_pages == 0)
+        return;
+    if (num_pages == 1)
+    {
+        vmm__unmap_page(pml4, addr);
+        return;
+    }
+    u64 done = 0;
+    while (done < num_pages)
+    {
+        u64 free_list[64];
+        int free_cnt = 0;
+        bool was_unmapped = false;
+        u64 batch = num_pages - done;
+        if (batch > 64ULL)
+            batch = 64ULL;
+        irq_flags_t flags;
+        spin_lock_irqsave(&cow_lock__, &flags);
+        for (u64 i = 0; i < batch; i++)
+        {
+            u64 vaddr = addr + (done + i) * PAGE_SIZE;
+            u64 *pte = vmm__fetch_pte(pml4, vaddr);
+            if (!pte || !(*pte & PAGE_PRESENT))
+                continue;
+            u64 old_pte = *pte;
+            u64 paddr = old_pte & PTE_ADDR_MASK;
+            *pte = 0;
+            was_unmapped = true;
+            if (paddr && !(old_pte & PAGE_MMIO))
+                free_list[free_cnt++] = paddr;
+        }
+        spin_unlock_irqrestore(&cow_lock__, flags);
+        if (was_unmapped)
+            smp__tlb_shootdown((u64)pml4, 0);
+        for (int k = 0; k < free_cnt; k++)
+            pmm__mfree_page((void *)free_list[k]);
+        done += batch;
+    }
+}
 int vmm__mprotect_pages_ex(u64 *pml4, u64 addr, u64 num_pages, bool allow_user, bool allow_write, bool allow_exec)
 {
     if (!pml4 || num_pages == 0)
@@ -634,7 +675,7 @@ bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write)
     }
     return true;
 }
-void *vmm__map_mmio(u64 phys_addr, u64 size)
+static void *vmm__map_mmio_flags(u64 phys_addr, u64 size, u64 mflags)
 {
     if (!kern_pml4__ || size == 0)
         return 0;
@@ -653,29 +694,37 @@ void *vmm__map_mmio(u64 phys_addr, u64 size)
     }
     u64 old_next = mmio_next_va__;
     mmio_next_va__ += map_len + PAGE_SIZE;
-    u64 mflags = PAGE_PRESENT | PAGE_WRITE | PAGE_NX | PAGE_PCD | PAGE_PWT | PAGE_MMIO;
     u64 mapped_end = 0;
-    bool failed = false;
+    bool is_failed = false;
     for (u64 p = 0; p < map_len; p += PAGE_SIZE)
     {
         if (!vmm__map_page(kern_pml4__, va_base + p, phys_base + p, mflags))
         {
             mapped_end = p;
-            failed = true;
+            is_failed = true;
             break;
         }
     }
-    if (failed)
+    if (is_failed)
     {
         mmio_next_va__ = old_next;
         spin_unlock_irqrestore(&mmio_lock__, flags);
-        for (u64 q = 0; q < mapped_end; q += PAGE_SIZE)
-            vmm__unmap_page(kern_pml4__, va_base + q);
+        vmm__unmap_range(kern_pml4__, va_base, mapped_end / PAGE_SIZE);
         return 0;
     }
     spin_unlock_irqrestore(&mmio_lock__, flags);
     smp__tlb_shootdown((u64)kern_pml4__, 0);
     return (void *)(va_base + off);
+}
+void *vmm__map_mmio(u64 phys_addr, u64 size)
+{
+    u64 mflags = PAGE_PRESENT | PAGE_WRITE | PAGE_NX | PAGE_PCD | PAGE_PWT | PAGE_MMIO;
+    return vmm__map_mmio_flags(phys_addr, size, mflags);
+}
+void *vmm__map_wc(u64 phys_addr, u64 size)
+{
+    u64 mflags = PAGE_PRESENT | PAGE_WRITE | PAGE_NX | PAGE_PWT | PAGE_MMIO;
+    return vmm__map_mmio_flags(phys_addr, size, mflags);
 }
 
 // end
