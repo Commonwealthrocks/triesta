@@ -1,8 +1,11 @@
 // exit.c
 // last updated: 26/12/2026
+#include "../stdio/stdio_internal.h"
+#include "../tcb.h"
 #include <errno.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/syscall.h>
@@ -22,15 +25,38 @@ static struct atexit_entry *atexit_entries__ = atexit_static__;
 static int atexit_cap__ = INITIAL_ATEXIT_CAP;
 static int atexit_cnt__ = 0;
 static volatile int atexit_lock__ = 0;
+static volatile unsigned long atexit_owner__ = 0;
+static int atexit_depth__ = 0;
+static volatile int is_exiting__ = 0;
 static void (**libc_fini_list__)(void) = 0;
+static inline unsigned long exit_owner_id(void)
+{
+    return (unsigned long)(uintptr_t)__libc_cur_tcb();
+}
 static inline void lock_atexit(void)
 {
+    unsigned long me = exit_owner_id();
+    if (__atomic_load_n(&atexit_lock__, __ATOMIC_ACQUIRE) != 0 &&
+        __atomic_load_n(&atexit_owner__, __ATOMIC_RELAXED) == me)
+    {
+        atexit_depth__++;
+        return;
+    }
     while (__atomic_exchange_n(&atexit_lock__, 1, __ATOMIC_ACQUIRE) != 0)
         while (__atomic_load_n(&atexit_lock__, __ATOMIC_RELAXED) != 0)
             sched_yield();
+    __atomic_store_n(&atexit_owner__, me, __ATOMIC_RELAXED);
+    atexit_depth__ = 1;
 }
 static inline void unlock_atexit(void)
 {
+    if (atexit_depth__ > 1)
+    {
+        atexit_depth__--;
+        return;
+    }
+    atexit_depth__ = 0;
+    __atomic_store_n(&atexit_owner__, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&atexit_lock__, 0, __ATOMIC_RELEASE);
 }
 void __libc_set_fini_list(void (**fini_list)(void))
@@ -119,11 +145,13 @@ int atexit(void (*function)(void))
 }
 void exit(int status)
 {
+    if (__atomic_exchange_n(&is_exiting__, 1, __ATOMIC_ACQ_REL) != 0)
+        _Exit(status);
     __cxa_finalize(0);
     if (libc_fini_list__)
         for (int i = 0; libc_fini_list__[i] != 0; i++)
             libc_fini_list__[i]();
-    fflush(0);
+    __stdio_flush_exit();
     syscall1(SYS_EXIT, status);
     while (1)
     {
