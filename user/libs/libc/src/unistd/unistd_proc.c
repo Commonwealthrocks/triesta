@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 int exec(const char *path)
 {
     return (int)__syscall_keep_ret(syscall3(SYS_EXEC, (i64)path, 0, 0));
@@ -208,14 +209,55 @@ unsigned int sleep(unsigned int seconds)
 {
     if (seconds == 0)
         return 0;
-    u64 ms = (u64)seconds * 1000ULL;
-    syscall1(SYS_SLEEP, (i64)ms);
+    struct timespec req;
+    struct timespec rem;
+    req.tv_sec = (time_t)seconds;
+    req.tv_nsec = 0;
+    rem.tv_sec = 0;
+    rem.tv_nsec = 0;
+    int saved = errno;
+    int rc = nanosleep(&req, &rem);
+    errno = saved;
+    if (rc < 0)
+    {
+        i64 left = (i64)rem.tv_sec + ((rem.tv_nsec > 0) ? 1LL : 0LL);
+        return (left > 0) ? (unsigned int)left : 0U;
+    }
     return 0;
 }
 unsigned int alarm(unsigned int seconds)
 {
-    (void)seconds;
-    return 0;
+    struct itimerval itv;
+    struct itimerval old;
+    memset(&itv, 0, sizeof(itv));
+    memset(&old, 0, sizeof(old));
+    itv.it_value.tv_sec = (time_t)seconds;
+    int saved = errno;
+    int rc = setitimer(ITIMER_REAL, &itv, &old);
+    errno = saved;
+    if (rc < 0)
+        return 0;
+    u64 rem_sec = (old.it_value.tv_sec > 0) ? (u64)old.it_value.tv_sec : 0ULL;
+    if (old.it_value.tv_usec >= 500000LL || (rem_sec == 0 && old.it_value.tv_usec > 0))
+        rem_sec++;
+    return (unsigned int)rem_sec;
+}
+useconds_t ualarm(useconds_t usecs, useconds_t interval)
+{
+    struct itimerval itv;
+    struct itimerval old;
+    memset(&itv, 0, sizeof(itv));
+    memset(&old, 0, sizeof(old));
+    itv.it_value.tv_sec = (time_t)(usecs / 1000000U);
+    itv.it_value.tv_usec = (suseconds_t)(usecs % 1000000U);
+    itv.it_interval.tv_sec = (time_t)(interval / 1000000U);
+    itv.it_interval.tv_usec = (suseconds_t)(interval % 1000000U);
+    int saved = errno;
+    int rc = setitimer(ITIMER_REAL, &itv, &old);
+    errno = saved;
+    if (rc < 0)
+        return 0;
+    return (useconds_t)(old.it_value.tv_sec * 1000000LL + old.it_value.tv_usec);
 }
 int pause(void)
 {
