@@ -1,0 +1,335 @@
+// execute.c
+// last updated: 17/11/2026
+#include "shell.h"
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+int shell__exec_script(const char *path)
+{
+    int fd = open(path, 0);
+    if (fd < 0)
+    {
+        printf("\033[31merr:\033[0m could not open script '%s'\n\n", path);
+        return -err_noent;
+    }
+    char line[2048];
+    int line_pos = 0;
+    char ch;
+    int ret = 0;
+    while (read(fd, (u8 *)&ch, 1) == 1)
+    {
+        if (ch == '\r')
+            continue;
+        if (ch == '\n')
+        {
+            line[line_pos] = '\0';
+            line_pos = 0;
+            char *p = line;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            if (*p == '\0' || *p == '#' || strncmp(p, "REM ", 4) == 0 ||
+                strncmp(p, "rem ", 4) == 0)
+                continue;
+            ret = shell__exec_cmd(p);
+            shell_last_exit__ = ret;
+        }
+        else if (line_pos < (int)sizeof(line) - 1)
+        {
+            line[line_pos++] = ch;
+        }
+    }
+    if (line_pos > 0)
+    {
+        line[line_pos] = '\0';
+        char *p = line;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p != '\0' && *p != '#' && strncmp(p, "REM ", 4) != 0 &&
+            strncmp(p, "rem ", 4) != 0)
+        {
+            ret = shell__exec_cmd(p);
+            shell_last_exit__ = ret;
+        }
+    }
+    close(fd);
+    return ret;
+}
+static int exec__split_argv(const char *input, char *out_storage, usize storage_sz, char **out_argv, int max_args)
+{
+    int argc = 0;
+    usize spos = 0;
+    const char *p = input ? input : "";
+    while (*p && argc < max_args - 1)
+    {
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (!*p)
+            break;
+        out_argv[argc++] = out_storage + spos;
+        char q = 0;
+        while (*p)
+        {
+            if (q == 0)
+            {
+                if (*p == ' ' || *p == '\t')
+                    break;
+                if (*p == '"' || *p == '\'')
+                {
+                    q = *p++;
+                    continue;
+                }
+                if (*p == '\\' && is_shell_escape_char(p[1]))
+                {
+                    p++;
+                    if (spos + 1 < storage_sz)
+                        out_storage[spos++] = *p;
+                    p++;
+                    continue;
+                }
+            }
+            else if (*p == q)
+            {
+                q = 0;
+                p++;
+                continue;
+            }
+            if (spos + 1 < storage_sz)
+                out_storage[spos++] = *p;
+            p++;
+        }
+        if (spos < storage_sz)
+            out_storage[spos++] = '\0';
+        else
+            out_storage[storage_sz - 1] = '\0';
+    }
+    out_argv[argc] = NULL;
+    return argc;
+}
+static int exec__run_binary(const char *path, const char *input, bool is_bg)
+{
+    struct stat st;
+    if (stat(path, &st) < 0 || st.is_dir || S_ISDIR(st.st_mode))
+        return -err_noent;
+    char arg_buf[2048];
+    char *argv[128];
+    int argc = exec__split_argv(input, arg_buf, sizeof(arg_buf), argv, 128);
+    if (argc == 0)
+    {
+        argv[0] = (char *)path;
+        argv[1] = NULL;
+    }
+    int pid = fork();
+    if (pid < 0)
+        return -err_again;
+    if (pid == 0)
+    {
+        execve(path, argv, environ);
+        int saved_err = errno;
+        fprintf(stderr, "shell: %s: %s\n", path, strerror(saved_err));
+        _exit((saved_err == EACCES || saved_err == ENOEXEC) ? 126 : 127);
+    }
+    if (is_bg)
+    {
+        jobs__add(pid, input);
+        return 0;
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0)
+        return -err_io;
+    if (WIFEXITED(status))
+        return WEXITSTATUS(status);
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return status;
+}
+static const char *exec__map_alias(const char *cmd)
+{
+    static const struct
+    {
+        const char *alias_;
+        const char *target_;
+    } aliases__[] =
+        {
+            {"dir", "ls"},
+            {"type", "cat"},
+            {"copy", "cp"},
+            {"del", "rm"},
+            {"erase", "rm"},
+            {"ren", "mv"},
+            {"move", "mv"},
+            {"md", "mkdir"},
+            {"clear", "cls"},
+            {"amievil?", "amievil"},
+            {"ifconfig", "ipconfig"},
+            {"nslookup", "host"},
+            {"wget", "fetch"},
+            {"taskkill", "kill"},
+            {"checkdisk", "chkdsk"},
+            {"where", "which"},
+            {"tasklist", "ps"},
+            {"man", "help"}};
+    for (usize i = 0; i < sizeof(aliases__) / sizeof(aliases__[0]); i++)
+    {
+        if (strcmp(cmd, aliases__[i].alias_) == 0)
+            return aliases__[i].target_;
+    }
+    return cmd;
+}
+int shell__exec_one(char *input)
+{
+    return shell__exec_one_ex(input, false);
+}
+int shell__exec_one_ex(char *input, bool is_bg)
+{
+    if (input[0] == '\0')
+        return 0;
+    char var_expanded[2048];
+    shell__expand_vars(input, var_expanded, (int)sizeof(var_expanded));
+    input = var_expanded;
+    if (input[0] == '\0')
+        return 0;
+    char expanded[2048];
+    shell__expand_globs(input, expanded, (int)sizeof(expanded));
+    input = expanded;
+    while (*input == ' ' || *input == '\t')
+        input++;
+    if (input[0] == '\0')
+        return 0;
+    int builtin_exit = 0;
+    if (shell__try_builtin(input, &builtin_exit))
+        return builtin_exit;
+    char cmd[256];
+    int i = 0;
+    if (input[0] == '"' || input[0] == '\'')
+    {
+        char q = input[0];
+        int j = 1;
+        while (input[j] && input[j] != q && i < 255)
+            cmd[i++] = input[j++];
+    }
+    else
+    {
+        while (input[i] && input[i] != ' ' && input[i] != '\t' && i < 255)
+        {
+            cmd[i] = input[i];
+            i++;
+        }
+    }
+    cmd[i] = '\0';
+    int clen = (int)strlen(cmd);
+    if ((clen > 3 && strcmp(cmd + clen - 3, ".sh") == 0) ||
+        (clen > 4 && strcmp(cmd + clen - 4, ".bat") == 0))
+    {
+        int fd_s = open(cmd, 0);
+        if (fd_s >= 0)
+        {
+            close(fd_s);
+            if (is_bg)
+            {
+                char sh_cmd[256];
+                snprintf(sh_cmd, sizeof(sh_cmd), "shell %s", input);
+                int pid = spawn("/System/shell.elf", sh_cmd);
+                if (pid > 0)
+                {
+                    jobs__add(pid, input);
+                    return 0;
+                }
+            }
+            return shell__exec_script(cmd);
+        }
+    }
+    const char *actual_cmd = exec__map_alias(cmd);
+    if (strcmp(cmd, "desktop") == 0 || strcmp(cmd, "gui") == 0 ||
+        strcmp(cmd, "win") == 0)
+    {
+        printf("TriestaOS is operating as a pure headless OS.\n");
+        printf("Graphical desktop components have been retired.\n");
+        printf("Type 'help' to list available command-line tools.\n\n");
+        return 0;
+    }
+    bool has_sep = false;
+    for (int k = 0; cmd[k]; k++)
+    {
+        if (cmd[k] == '/' || cmd[k] == '\\')
+        {
+            has_sep = true;
+            break;
+        }
+    }
+    if (has_sep)
+    {
+        int err = exec__run_binary(cmd, input, is_bg);
+        if (err < 0)
+        {
+            char try_elf[256];
+            snprintf(try_elf, sizeof(try_elf), "%s.elf", cmd);
+            err = exec__run_binary(try_elf, input, is_bg);
+        }
+        if (err < 0)
+        {
+            printf("\033[31mError:\033[0m '%s' is not recognized as an "
+                   "internal or external command,\n",
+                   cmd);
+            printf("operable program or batch file.\n\n");
+        }
+        return err;
+    }
+    struct stat cwd_st;
+    if (stat(cmd, &cwd_st) == 0 && !cwd_st.is_dir &&
+        !S_ISDIR(cwd_st.st_mode) && access(cmd, X_OK) == 0)
+        return exec__run_binary(cmd, input, is_bg);
+    char local_elf[256];
+    snprintf(local_elf, sizeof(local_elf), "%s.elf", cmd);
+    if (stat(local_elf, &cwd_st) == 0 && !cwd_st.is_dir &&
+        !S_ISDIR(cwd_st.st_mode) && access(local_elf, X_OK) == 0)
+        return exec__run_binary(local_elf, input, is_bg);
+    const char *path_env = getenv("PATH");
+    if (!path_env || path_env[0] == '\0')
+        path_env = "/usr/bin;/bin;\\System\\Commands;C:\\System\\Commands";
+    char path_buf[512];
+    strncpy(path_buf, path_env, sizeof(path_buf) - 1);
+    path_buf[sizeof(path_buf) - 1] = '\0';
+    char *dir = path_buf;
+    while (*dir)
+    {
+        while (*dir == ' ' || *dir == ';' || *dir == ':')
+            dir++;
+        if (*dir == '\0')
+            break;
+        char *next = dir;
+        while (*next && *next != ';' && *next != ':')
+            next++;
+        char save = *next;
+        *next = '\0';
+        usize dlen = strlen(dir);
+        while (dlen > 1 && (dir[dlen - 1] == '/' || dir[dlen - 1] == '\\'))
+            dlen--;
+        char sep = (strchr(dir, '/') != NULL) ? '/' : '\\';
+        char dir_clean[128];
+        if (dlen >= sizeof(dir_clean))
+            dlen = sizeof(dir_clean) - 1;
+        memcpy(dir_clean, dir, dlen);
+        dir_clean[dlen] = '\0';
+        const char *fmt_sep =
+            (dlen == 1 && (dir_clean[0] == '/' || dir_clean[0] == '\\')) ? "" : (sep == '/' ? "/" : "\\");
+        char exec_path[256];
+        const char *exts[3] = {".elf", "", ".exe"};
+        for (int ei = 0; ei < 3; ei++)
+        {
+            snprintf(exec_path, sizeof(exec_path), "%s%s%s%s", dir_clean, fmt_sep, actual_cmd, exts[ei]);
+            int err = exec__run_binary(exec_path, input, is_bg);
+            if (err >= 0)
+                return err;
+        }
+        if (save == '\0')
+            break;
+        dir = next + 1;
+    }
+    printf("\033[31mError:\033[0m '%s' is not recognized as an internal or "
+           "external command,\n",
+           cmd);
+    printf("operable program or batch file.\n\n");
+    return -err_noent;
+}
+
+// end
