@@ -1,5 +1,5 @@
 // video.h
-// last updated: 18/11/2026
+// last updated: 01/12/2026
 #pragma once
 #include "types.h"
 #define FB_ADDR (*(volatile u32 *)0x0900)
@@ -30,5 +30,6 @@ void video__init(void);
 void video__flush(void);
 u8 *video__fetch_backbuf(void);
 void video__scroll_up(int lines, u32 bg_color);
+void video__fetch_fb_info(u64 *out_phys, u8 **out_va, u32 *out_w, u32 *out_h, u32 *out_pitch, u32 *out_bpp);
 
 // end
