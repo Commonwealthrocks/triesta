@@ -1,5 +1,5 @@
 // amievil.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
@@ -15,13 +15,12 @@ int main(int argc, char **argv)
             static const char *const usage[] = {"amievil [options]"};
             static const struct cmd_opt_doc opts[] = {
                 {"-v, /v, --lyrics", "print extended output"},
-                {"-h, --help, /?, /h", "display this help and exit"}
-            };
+                {"-h, --help, /?, /h", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"amievil", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
         }
-        if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "/v") == 0 || strcmp(argv[i], "/V") == 0 || strcmp(argv[i], "--lyrics") == 0)
+        if (strcmp(argv[i], "-v") == 0 || cmd__match_slash_ci(argv[i], "v") || strcmp(argv[i], "--lyrics") == 0)
             is_verbose = true;
     }
     int uid = getuid();
