@@ -1,5 +1,5 @@
 // dir.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,14 +249,19 @@ static void print_wide_entries(struct tin_dirent *shown, int shown_cnt, int *out
         }
     }
 }
+static struct cmd_dir_guard dir_guard__;
 static void list_dir(const char *path, const struct dir_opts *opts, bool *out_first, int *out_files, int *out_dirs, u32 *out_size, int *out_err)
 {
+    if (opts->is_recursive_ && !cmd__walk_enter(&dir_guard__, path, dir_guard__.depth_ == 0))
+        return;
     struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
     struct tin_dirent *shown = (struct tin_dirent *)malloc(1024 * sizeof(*shown));
     if (!entries || !shown)
     {
         free(entries);
         free(shown);
+        if (opts->is_recursive_)
+            cmd__walk_leave(&dir_guard__);
         if (out_err)
             *out_err = 2;
         return;
@@ -267,6 +272,8 @@ static void list_dir(const char *path, const struct dir_opts *opts, bool *out_fi
         cmd__err_errno_line("dir", errno, "cannot access '%s'", path);
         free(entries);
         free(shown);
+        if (opts->is_recursive_)
+            cmd__walk_leave(&dir_guard__);
         if (out_err)
             *out_err = 2;
         return;
@@ -309,7 +316,7 @@ static void list_dir(const char *path, const struct dir_opts *opts, bool *out_fi
     }
     if (!opts->is_bare_)
         printf("     %d file(s), %d dir(s)\n", file_count, dir_count);
-    if (opts->is_recursive_)
+    if (opts->is_recursive_ && !cmd__is_drives_root_dir(path))
     {
         for (int i = 0; i < shown_cnt; i++)
         {
@@ -317,12 +324,14 @@ static void list_dir(const char *path, const struct dir_opts *opts, bool *out_fi
                 continue;
             if (strcmp(shown[i].name, ".") == 0 || strcmp(shown[i].name, "..") == 0)
                 continue;
-            char new_path[256];
+            char new_path[512];
             cmd__join_path(new_path, sizeof(new_path), path, shown[i].name);
             list_dir(new_path, opts, out_first, out_files, out_dirs, out_size, out_err);
         }
     }
     free(shown);
+    if (opts->is_recursive_)
+        cmd__walk_leave(&dir_guard__);
 }
 static void print_usage(void)
 {
