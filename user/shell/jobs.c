@@ -1,5 +1,5 @@
 // jobs.c
-// last updated: 07/12/2026
+// last updated: 27/12/2026
 #include "jobs.h"
 #include "shell.h"
 #include <errno.h>
@@ -163,8 +163,15 @@ int jobs__wait(int job_id)
                 (jobs_table__[i].state_ == _job_running || jobs_table__[i].state_ == _job_stopped))
             {
                 int status = 0;
-                waitpid(jobs_table__[i].pid_, &status, 0);
-                int code = jobs__decode_status(status);
+                int wr = -1;
+                for (;;)
+                {
+                    wr = waitpid(jobs_table__[i].pid_, &status, 0);
+                    if (wr < 0 && errno == EINTR)
+                        continue;
+                    break;
+                }
+                int code = (wr > 0) ? jobs__decode_status(status) : 127;
                 jobs_table__[i].exit_code_ = code;
                 printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
                 jobs_table__[i].state_ = _job_empty;
@@ -172,7 +179,15 @@ int jobs__wait(int job_id)
             }
         }
         int status = 0;
-        if (waitpid(job_id, &status, 0) > 0)
+        int wr = -1;
+        for (;;)
+        {
+            wr = waitpid(job_id, &status, 0);
+            if (wr < 0 && errno == EINTR)
+                continue;
+            break;
+        }
+        if (wr > 0)
             return jobs__decode_status(status);
         fprintf(stderr, "wait: %d: no such job.\n\n", job_id);
         return 127;
@@ -183,8 +198,15 @@ int jobs__wait(int job_id)
         if (jobs_table__[i].state_ == _job_running)
         {
             int status = 0;
-            waitpid(jobs_table__[i].pid_, &status, 0);
-            int code = jobs__decode_status(status);
+            int wr = -1;
+            for (;;)
+            {
+                wr = waitpid(jobs_table__[i].pid_, &status, 0);
+                if (wr < 0 && errno == EINTR)
+                    continue;
+                break;
+            }
+            int code = (wr > 0) ? jobs__decode_status(status) : 0;
             jobs_table__[i].exit_code_ = code;
             printf("[%d]+ done (%d)               %s\n", jobs_table__[i].id_, code, jobs_table__[i].cmd_);
             jobs_table__[i].state_ = _job_empty;
@@ -300,6 +322,11 @@ int jobs__resolve_pid(const char *spec)
         return -err_inval;
     if (spec[0] == '%')
     {
+        if (spec[1] == '\0' || spec[1] == '+' || spec[1] == '%')
+        {
+            int slot = jobs__find_slot(0, _job_stopped, _job_running);
+            return (slot >= 0) ? jobs_table__[slot].pid_ : -err_srch;
+        }
         int jid = atoi(spec + 1);
         for (int i = 0; i < MAX_JOBS; i++)
         {
@@ -310,6 +337,20 @@ int jobs__resolve_pid(const char *spec)
         return -err_srch;
     }
     return atoi(spec);
+}
+void jobs__hup_stopped(void)
+{
+    for (int i = 0; i < MAX_JOBS; i++)
+    {
+        if (jobs_table__[i].state_ == _job_stopped && jobs_table__[i].pid_ > 1)
+        {
+            int pg = jobs_table__[i].pid_;
+            if (kill(-pg, SIGHUP) < 0)
+                kill(pg, SIGHUP);
+            if (kill(-pg, SIGCONT) < 0)
+                kill(pg, SIGCONT);
+        }
+    }
 }
 
 // end
