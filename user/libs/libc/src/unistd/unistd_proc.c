@@ -1,5 +1,5 @@
 // unistd_proc.c
-// last updated: 05/12/2026
+// last updated: 06/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -22,6 +22,28 @@ int execve(const char *path, char *const argv[], char *const envp[])
 int execv(const char *path, char *const argv[])
 {
     return execve(path, argv, environ);
+}
+static bool is_drive_colon_at(const char *entry_start, const char *colon_pos)
+{
+    if (!entry_start || !colon_pos || *colon_pos != ':')
+        return false;
+    usize idx = (usize)(colon_pos - entry_start);
+    if (idx == 1)
+    {
+        char c = entry_start[0];
+        bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        return is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+    }
+    if (idx >= 3 && entry_start[0] == '_')
+    {
+        usize k = 1;
+        while (k + 1 < idx && entry_start[k] >= '0' && entry_start[k] <= '9')
+            k++;
+        char c = entry_start[idx - 1];
+        bool is_alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        return k == idx - 1 && is_alpha && (colon_pos[1] == '/' || colon_pos[1] == '\\');
+    }
+    return false;
 }
 int execvp(const char *file, char *const argv[])
 {
@@ -57,19 +79,25 @@ int execvp(const char *file, char *const argv[])
         if (!*p)
             break;
         const char *sep = p;
-        while (*sep && *sep != ':' && *sep != ';')
+        while (*sep && *sep != ';')
+        {
+            if (*sep == ':' && !is_drive_colon_at(p, sep))
+                break;
             sep++;
+        }
         usize dlen = (usize)(sep - p);
         usize flen = strlen(file);
         if (dlen > 0 && dlen + 1 + flen + 1 < sizeof(buf))
         {
             memcpy(buf, p, dlen);
-            buf[dlen] = '/';
-            memcpy(buf + dlen + 1, file, flen + 1);
+            usize pos = dlen;
+            if (buf[pos - 1] != '/' && buf[pos - 1] != '\\')
+                buf[pos++] = '/';
+            memcpy(buf + pos, file, flen + 1);
             execve(buf, argv, environ);
-            if (!strstr(file, ".elf") && dlen + 1 + flen + 5 < sizeof(buf))
+            if (!strstr(file, ".elf") && pos + flen + 5 < sizeof(buf))
             {
-                memcpy(buf + dlen + 1 + flen, ".elf", 5);
+                memcpy(buf + pos + flen, ".elf", 5);
                 execve(buf, argv, environ);
             }
         }
