@@ -671,10 +671,14 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
                     if (ext2__read_blk(fs, dir_block, bbuf) == 0)
                     {
                         struct ext2_dir_entry_2 *dot = (struct ext2_dir_entry_2 *)bbuf;
-                        struct ext2_dir_entry_2 *dotdot =
-                            (struct ext2_dir_entry_2 *)(bbuf + dot->rec_len_);
-                        dotdot->inode_ = p_new_ino;
-                        ext2__write_blk(fs, dir_block, bbuf);
+                        if (dot->rec_len_ >= sizeof(struct ext2_dir_entry_2) &&
+                            dot->rec_len_ <= fs->blk_sz_ - sizeof(struct ext2_dir_entry_2))
+                        {
+                            struct ext2_dir_entry_2 *dotdot =
+                                (struct ext2_dir_entry_2 *)(bbuf + dot->rec_len_);
+                            dotdot->inode_ = p_new_ino;
+                            ext2__write_blk(fs, dir_block, bbuf);
+                        }
                     }
                     mfree_kern(bbuf);
                 }
@@ -686,8 +690,13 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
         p_new_inode.i_links_count_++;
         ext2__write_inode(fs, p_new_ino, &p_new_inode);
     }
-    custody__inval_prefix(fs, old_path);
-    custody__inval_prefix(fs, new_path);
+    if (target_type == EXT2_FT_SYMLINK)
+        custody__clear();
+    else
+    {
+        custody__inval_prefix(fs, old_path);
+        custody__inval_prefix(fs, new_path);
+    }
     return 0;
 }
 static int ext2__rename(struct vfs_mount *mount, const char *old_path, const char *new_path)
