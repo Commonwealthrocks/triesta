@@ -63,7 +63,9 @@ int fat32__init(int drive)
         return -err_io;
     for (usize i = 0; i < sizeof(struct fat32_bpb); i++)
         ((u8 *)&bpb__)[i] = boot_sector[i];
-    if (bpb__.bytes_per_sector_ == 0 || bpb__.sectors_per_cluster_ == 0)
+    if (bpb__.bytes_per_sector_ != 512U || bpb__.sectors_per_cluster_ == 0 ||
+        (bpb__.sectors_per_cluster_ & (bpb__.sectors_per_cluster_ - 1U)) != 0 ||
+        bpb__.num_fats_ == 0 || bpb__.sectors_per_fat_32_ == 0)
         return -err_inval;
     cached_fat_sec__ = 0xFFFFFFFFU;
     fat32__inval_cache();
