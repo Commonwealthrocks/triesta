@@ -1,5 +1,5 @@
 // stat.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,22 +37,26 @@ static const char *fetch_type_label(const struct stat *st)
 int main(int argc, char **argv)
 {
     bool is_terse = false;
-    const char *targets[128];
+    const char **targets = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!targets)
+        return 1;
     int ntargets = 0;
     for (int i = 1; i < argc; i++)
     {
         if (is_help_flag(argv[i]))
         {
+            free(targets);
             print_help();
             return 0;
         }
         if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--terse") == 0)
             is_terse = true;
-        else if (ntargets < 128)
+        else
             targets[ntargets++] = argv[i];
     }
     if (ntargets == 0)
     {
+        free(targets);
         cmd__usage_err("stat", "missing operand");
         return 1;
     }
