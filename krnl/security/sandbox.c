@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -70,6 +70,23 @@ static void sandbox__abort_pledge(struct task *task, u64 sys_num)
     serial__put_dec(sys_num);
     serial__puts("\n");
     task__send_sig(task, 9);
+}
+static bool is_path_case_eq(const char *a, const char *b)
+{
+    if (!a || !b)
+        return false;
+    while (*a && *b)
+    {
+        char ca = *a++;
+        char cb = *b++;
+        if (ca >= 'A' && ca <= 'Z')
+            ca += 32;
+        if (cb >= 'A' && cb <= 'Z')
+            cb += 32;
+        if (ca != cb)
+            return false;
+    }
+    return *a == '\0' && *b == '\0';
 }
 static bool is_path_prefix(const char *full, const char *prefix)
 {
@@ -161,7 +178,7 @@ u64 sys_unveil_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     for (int i = 0; i < cur_task->unveil_count_; i++)
     {
-        if (strcmp(cur_task->unveil_paths_[i], norm) == 0)
+        if (is_path_case_eq(cur_task->unveil_paths_[i], norm))
         {
             cur_task->unveil_perms_[i] &= perms;
             return 0;
