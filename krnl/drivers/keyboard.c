@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 19/11/2026
+// last updated: 26/11/2026
 #include "keyboard.h"
 #include "core/io.h"
 #include "core/task.h"
@@ -508,6 +508,23 @@ bool has_kbd_char(void)
     bool has = (kbd_head__ != kbd_tail__);
     spin_unlock_irqrestore(&kbd_lock__, flags);
     return has;
+}
+void kbd__fetch_info(struct kbd_info *out)
+{
+    if (!out)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&kbd_lock__, &flags);
+    int head = kbd_head__;
+    int tail = kbd_tail__;
+    out->serial_active_ = (is_serial_active__ != 0);
+    out->shift_ = is_shift__;
+    out->ctrl_ = is_ctrl__;
+    out->alt_ = is_alt__;
+    out->caps_ = is_caps__;
+    out->buf_used_ = (u32)((head - tail + KBD_BUF_SIZE) % KBD_BUF_SIZE);
+    out->buf_cap_ = KBD_BUF_SIZE - 1U;
+    spin_unlock_irqrestore(&kbd_lock__, flags);
 }
 
 // end
