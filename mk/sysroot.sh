@@ -33,7 +33,7 @@ for sub in panel menu form; do
     cp "$sysroot/lib/lib${sub}w.so" "$sysroot/lib/lib$sub.so"
 done
 cp -a pkgs/ncurses/terminfo/* "$sysroot/usr/share/terminfo/"
-for pkg in xz libarchive pkgconf bzip2 zstd libffi expat pcre2 sqlite3 lua; do
+for pkg in xz libarchive pkgconf bzip2 zstd libffi expat pcre2 sqlite3 readline lua; do
     pkg_usr="$obj_dir/pkgs/$pkg/usr"
     if [ -d "$pkg_usr/include" ]; then
         cp -a "$pkg_usr/include/"* "$sysroot/usr/include/"
