@@ -5,7 +5,11 @@
 #include "ata.h"
 #include "blkdev.h"
 #include "e1000.h"
+#include "netdev.h"
 #include "nvme.h"
+#include "r8169.h"
+#include "virtio_net.h"
+#include "xhci.h"
 #include "core/io.h"
 #include "drivers/terminal.h"
 u32 pci__fetch_cfg32(u8 bus, u8 slot, u8 func, u8 off)
@@ -117,9 +121,22 @@ static bool is_intel_e1000_dev(u16 vendor, u16 device)
     }
     return false;
 }
+static bool is_realtek_r8169_dev(u16 vendor, u16 device)
+{
+    if (vendor != 0x10ECU)
+        return false;
+    static const u16 ids[] = {0x8168U, 0x8169U, 0x8161U, 0x8136U, 0x8125U, 0x2502U};
+    for (usize i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
+    {
+        if (device == ids[i])
+            return true;
+    }
+    return false;
+}
 void pci__init(void)
 {
     blk__init();
+    netdev__init();
     ata__probe_all();
     term__print("pci: scanning PCI bus...\n");
     for (u16 bus = 0; bus < 256; bus++)
@@ -162,10 +179,25 @@ void pci__init(void)
                     term__print("pci: NVMe SSD controller initialized\n");
                     nvme__init_dev((u8)bus, slot, func);
                 }
+                else if (base_class == 0x0C && sub_class == 0x03 && prog_if == 0x30)
+                {
+                    term__print("pci: xHCI USB controller initialized\n");
+                    xhci__init_dev((u8)bus, slot, func);
+                }
                 if (is_intel_e1000_dev(vendor, device))
                 {
                     term__print("pci: Intel PRO / 1000 (e1000) initialized\n");
                     e1000__init_dev((u8)bus, slot, func);
+                }
+                else if (is_realtek_r8169_dev(vendor, device))
+                {
+                    term__print("pci: Realtek RTL8168/8169 GbE initialized\n");
+                    r8169__init_dev((u8)bus, slot, func);
+                }
+                else if (vendor == 0x1AF4U && (device == 0x1000U || device == 0x1041U))
+                {
+                    term__print("pci: VirtIO-net controller initialized\n");
+                    vnet__init_dev((u8)bus, slot, func);
                 }
             }
         }
