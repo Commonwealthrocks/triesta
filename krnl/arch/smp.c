@@ -1,5 +1,5 @@
 // smp.c
-// last updated: 25/11/2026
+// last updated: 12/12/2026
 #include "smp.h"
 #include "apic.h"
 #include "acpi.h"
@@ -196,6 +196,7 @@ void smp__init(void)
     u32 bsp_high = (u64)&smp_cpus__[0] >> 32;
     __asm__ __volatile__("wrmsr" : : "c"(0xC0000101), "a"(bsp_low), "d"(bsp_high));
     __asm__ __volatile__("wrmsr" : : "c"(0xC0000102), "a"(0), "d"(0));
+    pmm__enable_magazines();
     smp_lapic_cnt__ = lapic__fetch(LAPIC_TIMER_INITCNT);
     if (smp_lapic_cnt__ < 1000)
         smp_lapic_cnt__ = 40000;
