@@ -1,5 +1,5 @@
 // sock_internal.h
-// last updated: 12/12/2026
+// last updated: 15/12/2026
 #pragma once
 #include "net/socket.h"
 #include "posix/errno.h"
@@ -10,15 +10,15 @@
 #include "fs/vfs.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
-#define POLLIN_BIT         0x001
-#define POLLOUT_BIT        0x004
-#define POLLERR_BIT        0x008
-#define POLLHUP_BIT        0x010
-#define POLLNVAL_BIT       0x020
+#define POLLIN_BIT 0x001
+#define POLLOUT_BIT 0x004
+#define POLLERR_BIT 0x008
+#define POLLHUP_BIT 0x010
+#define POLLNVAL_BIT 0x020
 #define UNIX_SOCK_BUF_SIZE 16384
-#define UNIX_MAX_PASS_FDS  16
-#define UNIX_MAX_FD_MSGS   16
-#define UNIX_BACKLOG_MAX   16
+#define UNIX_MAX_PASS_FDS 16
+#define UNIX_MAX_FD_MSGS 16
+#define UNIX_BACKLOG_MAX 16
 struct unix_fd_msg
 {
     int count_;
@@ -70,6 +70,7 @@ struct krnl_socket
     int type_;
     int protocol_;
     int net_idx_;
+    u32 net_gen_;
     bool is_bound_;
     u32 local_ip_;
     u16 local_port_;
@@ -87,6 +88,16 @@ struct krnl_socket
     char unix_peer_path_[256];
 };
 bool has_sock_signal(void);
+static inline int sock__snap_tcp(struct krnl_socket *ks, u32 *out_gen)
+{
+    irq_flags_t f;
+    spin_lock_irqsave(&ks->lock__, &f);
+    int idx = ks->net_idx_;
+    if (out_gen)
+        *out_gen = ks->net_gen_;
+    spin_unlock_irqrestore(&ks->lock__, f);
+    return idx;
+}
 void sock__raise_sigpipe(void);
 int sock__alloc_fd(struct krnl_socket *ks, int sock_type_flags, int *out_fd);
 struct krnl_socket *sock__fetch_by_fd(int fd, struct vfs_node **out_node);
