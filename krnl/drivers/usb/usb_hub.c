@@ -47,9 +47,9 @@ static bool hub__update_slot_ctx(struct xhci_usb_dev *d)
     slot_ctx[1] = (slot_ctx[1] & 0x00FFFFFFU) | ((u32)d->hub_ports_ << 24);
     if (d->speed_ == USB_SPEED_HS)
         slot_ctx[2] = (slot_ctx[2] & ~(3U << 16)) | (((u32)d->hub_ttt_ & 3U) << 16);
-    xhci__ring_push(&c->cmd_ring_, (u64)d->in_ctx_, 0, (XHCI_TRB_CFG_EP << 10) | ((u32)d->slot_id_ << 24));
+    u64 trb = xhci__ring_push(&c->cmd_ring_, (u64)d->in_ctx_, 0, (XHCI_TRB_CFG_EP << 10) | ((u32)d->slot_id_ << 24));
     xhci__ring_db(c, 0, 0);
-    return xhci__wait_evt(c, XHCI_TRB_CMD_EVT, d->slot_id_, 0, 500000ULL, 0, 0);
+    return xhci__wait_evt(c, XHCI_TRB_CMD_EVT, d->slot_id_, 0, trb, 500000ULL, 0, 0);
 }
 static bool hub__reset_and_probe_port(struct xhci_usb_dev *hub, u8 port)
 {
@@ -87,9 +87,9 @@ static bool hub__reset_and_probe_port(struct xhci_usb_dev *hub, u8 port)
     else if (st & HUB_PORT_STAT_HS)
         child_spd = USB_SPEED_HS;
     u32 route = hub->route_str_ | (((u32)(port & 0xFU)) << (hub->depth_ * 4U));
-    u8 tt_slot = (hub->speed_ == USB_SPEED_HS) ? hub->slot_id_ : hub->parent_slot_;
-    u8 tt_port = (hub->speed_ == USB_SPEED_HS) ? port : hub->parent_port_;
-    return usb__attach_device(hub->ctrl_, hub->root_port_, port, child_spd, tt_slot, tt_port, route, (u8)(hub->depth_ + 1U));
+    u8 tt_slot = (hub->speed_ == USB_SPEED_HS) ? hub->slot_id_ : hub->tt_slot_;
+    u8 tt_port = (hub->speed_ == USB_SPEED_HS) ? port : hub->tt_port_;
+    return usb__attach_device(hub->ctrl_, hub->root_port_, port, child_spd, hub->slot_id_, tt_slot, tt_port, route, (u8)(hub->depth_ + 1U));
 }
 // locked: caller holds d->ctrl_->lock_ ->
 bool usb_hub__attach(struct xhci_usb_dev *d)
@@ -98,10 +98,13 @@ bool usb_hub__attach(struct xhci_usb_dev *d)
         return false;
     if (d->speed_ >= USB_SPEED_SS)
         xhci__ctrl_xfer(d, 0x20U, 12U, (u16)d->depth_, 0U, 0U, 0, false);
-    u16 desc_val = (d->speed_ >= USB_SPEED_SS) ? 0x2A00U : 0x2900U;
+    u8 exp_type = (d->speed_ >= USB_SPEED_SS) ? 0x2AU : 0x29U;
+    u16 desc_val = (u16)((u16)exp_type << 8);
     u8 *buf = d->ctrl_dma_;
     memset(buf, 0, 16);
     if (!xhci__ctrl_xfer(d, 0xA0U, 6U, desc_val, 0U, 9U, buf, true))
+        return false;
+    if (buf[0] < 7U || buf[1] != exp_type)
         return false;
     u8 nports = buf[2];
     if (nports == 0)
@@ -117,7 +120,11 @@ bool usb_hub__attach(struct xhci_usb_dev *d)
     d->hub_ttt_ = (u8)((chars >> 5) & 3U);
     d->hub_pwr_ms_ = pwr_ms;
     d->hub_port_mask_ = 0U;
-    hub__update_slot_ctx(d);
+    if (!hub__update_slot_ctx(d))
+    {
+        d->is_hub_ = false;
+        return false;
+    }
     serial__puts("usb: hub attached (slot #");
     serial__put_dec(d->slot_id_);
     serial__puts(", ports=");
@@ -141,11 +148,10 @@ void usb_hub__poll_ports(struct xhci_ctrl *c)
 {
     if (!c)
         return;
-    static u64 last_hub_poll_us__ = 0;
     u64 now = tsc__fetch_us();
-    if ((now - last_hub_poll_us__) < 500000ULL)
+    if ((now - c->last_hub_poll_us_) < 500000ULL)
         return;
-    last_hub_poll_us__ = now;
+    c->last_hub_poll_us_ = now;
     irq_flags_t flags;
     spin_lock_irqsave(&c->lock_, &flags);
     for (int i = 0; i < XHCI_MAX_DEVS; i++)
@@ -175,6 +181,7 @@ void usb_hub__poll_ports(struct xhci_ctrl *c)
         }
     }
     spin_unlock_irqrestore(&c->lock_, flags);
+    xhci__flush_deferred_unreg(c);
 }
 
 // end
