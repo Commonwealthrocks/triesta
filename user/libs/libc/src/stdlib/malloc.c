@@ -1,0 +1,381 @@
+// malloc.c
+// last updated: 17/11/2026
+#include <sched.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <triesta_types.h>
+#include <unistd.h>
+#define BLOCK_MAGIC 0x4D454D31U   // "MEM1" (sbrk heap block)
+#define MMAP_MAGIC 0x4D4D4150U    // "MMAP" (direct mmap allocation)
+#define ALIGNED_MAGIC 0x414C474EU // "ALGN" (aligned sub-allocation wrapper)
+#define CHUNK_SIZE 65536UL
+#define MMAP_THRESHOLD (128UL * 1024UL)
+#define NUM_FREE_BINS 26
+struct blk_hdr
+{
+    usize size_;
+    struct blk_hdr *next_;
+    struct blk_hdr *prev_;
+    int is_free_;
+    u32 magic_;
+};
+// stored inside the payload of free blocks (>= 16 bytes guaranteed)
+struct free_links
+{
+    struct blk_hdr *prev_free_;
+    struct blk_hdr *next_free_;
+};
+#define HEADER_SIZE sizeof(struct blk_hdr)
+static struct blk_hdr *heap_start__ = 0;
+static struct blk_hdr *heap_tail__ = 0;
+static struct blk_hdr *free_bins__[NUM_FREE_BINS];
+static u32 free_bin_bitmap__ = 0;
+static usize sbrk_chunk_cnt__ = 0;
+static volatile int heap_lock__ = 0;
+static inline void acquire_heap_lock(void)
+{
+    while (__atomic_exchange_n(&heap_lock__, 1, __ATOMIC_ACQUIRE) != 0)
+        while (__atomic_load_n(&heap_lock__, __ATOMIC_RELAXED) != 0)
+            sched_yield();
+}
+static inline void release_heap_lock(void)
+{
+    __atomic_store_n(&heap_lock__, 0, __ATOMIC_RELEASE);
+}
+static inline int size_to_bin(usize size)
+{
+    if (size <= 256UL)
+    {
+        if (size < 16UL)
+            return 0;
+        return (int)(size >> 4) - 1;
+    }
+    u32 bit = 31U - (u32)__builtin_clz((u32)(size - 1UL));
+    int bin = 16 + (int)(bit - 8U);
+    if (bin >= NUM_FREE_BINS)
+        bin = NUM_FREE_BINS - 1;
+    return bin;
+}
+static inline struct free_links *fetch_blk_links(struct blk_hdr *blk)
+{
+    return (struct free_links *)((char *)blk + HEADER_SIZE);
+}
+// locked: caller must hold heap_lock__ ->
+static void ins_freelist__(struct blk_hdr *blk)
+{
+    if (!blk || blk->size_ < 16UL)
+        return;
+    int bin = size_to_bin(blk->size_);
+    struct blk_hdr *head = free_bins__[bin];
+    struct free_links *links = fetch_blk_links(blk);
+    links->prev_free_ = 0;
+    links->next_free_ = head;
+    if (head)
+        fetch_blk_links(head)->prev_free_ = blk;
+    free_bins__[bin] = blk;
+    free_bin_bitmap__ |= (1U << bin);
+}
+// locked: caller must hold heap_lock__ ->
+static void rm_freelist__(struct blk_hdr *blk)
+{
+    if (!blk || blk->size_ < 16UL)
+        return;
+    int bin = size_to_bin(blk->size_);
+    struct free_links *links = fetch_blk_links(blk);
+    struct blk_hdr *pf = links->prev_free_;
+    struct blk_hdr *nf = links->next_free_;
+    if (pf)
+        fetch_blk_links(pf)->next_free_ = nf;
+    else
+    {
+        free_bins__[bin] = nf;
+        if (!nf)
+            free_bin_bitmap__ &= ~(1U << bin);
+    }
+    if (nf)
+        fetch_blk_links(nf)->prev_free_ = pf;
+    links->prev_free_ = 0;
+    links->next_free_ = 0;
+}
+// locked: caller must hold heap_lock__ ->
+static struct blk_hdr *coalesce_blk__(struct blk_hdr *block)
+{
+    if (!block)
+        return 0;
+    if (block->next_ && block->next_->is_free_)
+    {
+        char *curr_end = (char *)block + HEADER_SIZE + block->size_;
+        if (curr_end == (char *)block->next_)
+        {
+            struct blk_hdr *nxt = block->next_;
+            rm_freelist__(nxt);
+            block->size_ += HEADER_SIZE + nxt->size_;
+            block->next_ = nxt->next_;
+            if (block->next_)
+                block->next_->prev_ = block;
+            else
+                heap_tail__ = block;
+        }
+    }
+    if (block->prev_ && block->prev_->is_free_)
+    {
+        char *prev_end = (char *)block->prev_ + HEADER_SIZE + block->prev_->size_;
+        if (prev_end == (char *)block)
+        {
+            struct blk_hdr *prev = block->prev_;
+            rm_freelist__(prev);
+            prev->size_ += HEADER_SIZE + block->size_;
+            prev->next_ = block->next_;
+            if (prev->next_)
+                prev->next_->prev_ = prev;
+            else
+                heap_tail__ = prev;
+            ins_freelist__(prev);
+            return prev;
+        }
+    }
+    ins_freelist__(block);
+    return block;
+}
+// locked: caller must hold heap_lock__ ->
+static struct blk_hdr *req_more_mem__(usize min_size)
+{
+    usize alloc_size = (sbrk_chunk_cnt__ >= 4UL) ? (256UL * 1024UL) : CHUNK_SIZE;
+    if (min_size + HEADER_SIZE + 16 > alloc_size)
+        alloc_size = ((min_size + HEADER_SIZE + 16 + 4095) / 4096) * 4096;
+    void *mem = sbrk((i64)alloc_size);
+    if (mem == (void *)-1)
+        return 0;
+    sbrk_chunk_cnt__++;
+    usize raw = (usize)mem;
+    usize aligned = (raw + 15UL) & ~15UL;
+    usize pad = aligned - raw;
+    if (alloc_size <= pad + HEADER_SIZE)
+        return 0;
+    struct blk_hdr *block = (struct blk_hdr *)aligned;
+    block->size_ = (alloc_size - pad - HEADER_SIZE) & ~15UL;
+    block->is_free_ = 1;
+    block->magic_ = BLOCK_MAGIC;
+    block->next_ = 0;
+    block->prev_ = 0;
+    if (!heap_start__)
+    {
+        heap_start__ = block;
+        heap_tail__ = block;
+        ins_freelist__(block);
+        return block;
+    }
+    heap_tail__->next_ = block;
+    block->prev_ = heap_tail__;
+    heap_tail__ = block;
+    return coalesce_blk__(block);
+}
+// locked: caller must hold heap_lock__ ->
+static struct blk_hdr *grp_free_blk__(usize size)
+{
+    int bin = size_to_bin(size);
+    struct blk_hdr *curr = free_bins__[bin];
+    if (curr)
+    {
+        if (bin < 16)
+            return curr;
+        for (int steps = 0; curr && steps < 32; steps++, curr = fetch_blk_links(curr)->next_free_)
+        {
+            if (curr->magic_ != BLOCK_MAGIC)
+                return 0;
+            if (curr->is_free_ && curr->size_ >= size)
+                return curr;
+        }
+    }
+    if (bin + 1 < NUM_FREE_BINS)
+    {
+        u32 mask = free_bin_bitmap__ & (~0U << (bin + 1));
+        if (mask)
+        {
+            int hbin = __builtin_ctz(mask);
+            struct blk_hdr *best = free_bins__[hbin];
+            if (best && best->magic_ == BLOCK_MAGIC && best->is_free_ && best->size_ >= size)
+                return best;
+        }
+    }
+    return 0;
+}
+// locked: caller must hold heap_lock__ ->
+static void *malloc__(usize size)
+{
+    if (size == 0)
+        return 0;
+    // 16-byte alignment for SysV SSE/AVX ABI
+    if (size > (~(usize)0 - 15UL - HEADER_SIZE))
+        return 0;
+    size = (size + 15UL) & ~15UL;
+    if (size >= MMAP_THRESHOLD)
+    {
+        u64 map_len = ((u64)HEADER_SIZE + size + 4095ULL) & ~4095ULL;
+        void *mapped = mmap(0, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mapped == MAP_FAILED || !mapped)
+            return 0;
+        struct blk_hdr *blk = (struct blk_hdr *)mapped;
+        blk->size_ = size;
+        blk->next_ = 0;
+        blk->prev_ = (struct blk_hdr *)(usize)map_len;
+        blk->is_free_ = 0;
+        blk->magic_ = MMAP_MAGIC;
+        return (void *)((char *)blk + HEADER_SIZE);
+    }
+    struct blk_hdr *best = grp_free_blk__(size);
+    if (!best)
+    {
+        best = req_more_mem__(size);
+        if (!best)
+            return 0;
+    }
+    rm_freelist__(best);
+    if (best->size_ >= size + HEADER_SIZE + 32)
+    {
+        struct blk_hdr *new_block = (struct blk_hdr *)((char *)best + HEADER_SIZE + size);
+        new_block->size_ = best->size_ - size - HEADER_SIZE;
+        new_block->is_free_ = 1;
+        new_block->magic_ = BLOCK_MAGIC;
+        new_block->next_ = best->next_;
+        new_block->prev_ = best;
+        if (new_block->next_)
+            new_block->next_->prev_ = new_block;
+        else
+            heap_tail__ = new_block;
+        best->size_ = size;
+        best->next_ = new_block;
+        ins_freelist__(new_block);
+    }
+    best->is_free_ = 0;
+    return (void *)((char *)best + HEADER_SIZE);
+}
+// locked: caller must hold heap_lock__ ->
+static void mfree__(void *ptr)
+{
+    if (!ptr)
+        return;
+    struct blk_hdr *block = (struct blk_hdr *)((char *)ptr - HEADER_SIZE);
+    if (block->magic_ == MMAP_MAGIC)
+    {
+        u64 map_len = (u64)(usize)block->prev_;
+        block->magic_ = 0;
+        munmap((void *)block, map_len);
+        return;
+    }
+    if (block->magic_ == ALIGNED_MAGIC)
+    {
+        void *raw = (void *)block->prev_;
+        block->magic_ = 0;
+        mfree__(raw);
+        return;
+    }
+    if (block->magic_ != BLOCK_MAGIC || block->is_free_)
+        return;
+    block->is_free_ = 1;
+    coalesce_blk__(block);
+}
+void *malloc(unsigned long size)
+{
+    acquire_heap_lock();
+    void *res = malloc__(size);
+    release_heap_lock();
+    return res;
+}
+void free(void *ptr)
+{
+    if (!ptr)
+        return;
+    acquire_heap_lock();
+    mfree__(ptr);
+    release_heap_lock();
+}
+void *calloc(unsigned long nmemb, unsigned long size)
+{
+    if (nmemb == 0 || size == 0)
+        return malloc(16);
+    if (size > (~0UL) / nmemb)
+        return 0;
+    usize total = nmemb * size;
+    void *ptr = malloc(total);
+    if (ptr)
+        memset(ptr, 0, total);
+    return ptr;
+}
+void *realloc(void *ptr, unsigned long size)
+{
+    if (!ptr)
+        return malloc(size);
+    if (size == 0)
+    {
+        free(ptr);
+        return 0;
+    }
+    struct blk_hdr *block = (struct blk_hdr *)((char *)ptr - HEADER_SIZE);
+    u32 magic = block->magic_;
+    if (magic != BLOCK_MAGIC && magic != MMAP_MAGIC && magic != ALIGNED_MAGIC)
+        return 0;
+    if (block->size_ >= size)
+        return ptr;
+    usize old_size = block->size_;
+    void *new_ptr = 0;
+    if (magic == ALIGNED_MAGIC)
+    {
+        usize align = (usize)(uintptr_t)block->next_;
+        if (align < sizeof(void *) || (align & (align - 1)) != 0)
+            align = 16UL;
+        if (posix_memalign(&new_ptr, align, size) != 0)
+            new_ptr = 0;
+    }
+    else
+        new_ptr = malloc(size);
+    if (new_ptr)
+    {
+        memcpy(new_ptr, ptr, old_size);
+        free(ptr);
+    }
+    return new_ptr;
+}
+int posix_memalign(void **memptr, size_t alignment, size_t size)
+{
+    if (!memptr || alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0)
+        return 22;
+    if (alignment <= 16)
+    {
+        void *p = malloc(size ? size : 1);
+        if (!p)
+            return 12;
+        *memptr = p;
+        return 0;
+    }
+    // allocate space for alignment and a synthetic header referencing
+    // the raw base pointer so free() can recover it
+    usize req_size = size ? size : 1;
+    if (req_size > (~(usize)0) - alignment - HEADER_SIZE)
+        return 12;
+    void *raw = malloc(req_size + alignment + HEADER_SIZE);
+    if (!raw)
+        return 12;
+    uintptr_t aligned = ((uintptr_t)raw + HEADER_SIZE + alignment - 1) & ~(uintptr_t)(alignment - 1);
+    struct blk_hdr *hdr = (struct blk_hdr *)(aligned - HEADER_SIZE);
+    hdr->size_ = req_size;
+    hdr->next_ = (struct blk_hdr *)(uintptr_t)alignment;
+    hdr->prev_ = (struct blk_hdr *)raw;
+    hdr->is_free_ = 0;
+    hdr->magic_ = ALIGNED_MAGIC;
+    *memptr = (void *)aligned;
+    return 0;
+}
+void *aligned_alloc(size_t alignment, size_t size)
+{
+    void *p = 0;
+    if (alignment < sizeof(void *))
+        alignment = sizeof(void *);
+    if (posix_memalign(&p, alignment, size) != 0)
+        return 0;
+    return p;
+}
+
+// end
