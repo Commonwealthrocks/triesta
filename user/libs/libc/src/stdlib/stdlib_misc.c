@@ -1,8 +1,9 @@
 // stdlib_misc.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,23 +122,23 @@ char *realpath(const char *path, char *resolved_path)
         errno = ENOENT;
         return 0;
     }
-    char combined[512];
-    usize pos = 0;
+    char work[1024];
+    usize wpos = 0;
     if (path[0] != '/' && !(((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':'))
     {
-        char cwd[256];
+        char cwd[1024];
         if (!getcwd(cwd, sizeof(cwd)))
             return 0;
         const char *c = cwd;
         if (((c[0] >= 'A' && c[0] <= 'Z') || (c[0] >= 'a' && c[0] <= 'z')) && c[1] == ':')
             c += 2;
-        while (*c && pos + 2 < sizeof(combined))
+        while (*c && wpos + 2 < sizeof(work))
         {
-            combined[pos++] = (*c == '\\') ? '/' : *c;
+            work[wpos++] = (*c == '\\') ? '/' : *c;
             c++;
         }
-        if (pos == 0 || combined[pos - 1] != '/')
-            combined[pos++] = '/';
+        if (wpos == 0 || work[wpos - 1] != '/')
+            work[wpos++] = '/';
     }
     const char *p = path;
     while (*p == '/' || *p == '\\')
@@ -152,79 +153,138 @@ char *realpath(const char *path, char *resolved_path)
     }
     if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
         p += 2;
-    while (*p && pos + 1 < sizeof(combined))
+    while (*p && wpos + 1 < sizeof(work))
     {
-        combined[pos++] = (*p == '\\') ? '/' : *p;
+        work[wpos++] = (*p == '\\') ? '/' : *p;
         p++;
     }
     if (*p != '\0')
     {
-        errno = ERANGE;
+        errno = ENAMETOOLONG;
         return 0;
     }
-    combined[pos] = '\0';
-    // normalize '.' and '..' segments into stack
-    const char *segs[64];
-    int seglens[64];
-    int depth = 0;
-    usize i = 0;
-    while (combined[i])
+    work[wpos] = '\0';
+    char out[1024];
+    for (int hops = 0; hops < 16; hops++)
     {
-        while (combined[i] == '/')
-            i++;
-        if (!combined[i])
-            break;
-        usize start = i;
-        while (combined[i] && combined[i] != '/')
-            i++;
-        usize slen = i - start;
-        if (slen == 1 && combined[start] == '.')
-            continue;
-        if (slen == 2 && combined[start] == '.' && combined[start + 1] == '.')
+        usize olen = 0;
+        out[0] = '/';
+        out[1] = '\0';
+        olen = 1;
+        bool restarted = false;
+        usize i = 0;
+        while (work[i])
         {
-            if (depth > 0)
-                depth--;
-            continue;
-        }
-        if (depth >= 64)
-        {
-            errno = ERANGE;
-            return 0;
-        }
-        segs[depth] = combined + start;
-        seglens[depth] = (int)slen;
-        depth++;
-    }
-    char out[256];
-    usize olen = 0;
-    if (depth == 0)
-        out[olen++] = '/';
-    else
-    {
-        for (int d = 0; d < depth; d++)
-        {
-            if (olen + 1 + (usize)seglens[d] >= sizeof(out))
+            while (work[i] == '/')
+                i++;
+            if (!work[i])
+                break;
+            usize start = i;
+            while (work[i] && work[i] != '/')
+                i++;
+            usize slen = i - start;
+            if (slen == 1 && work[start] == '.')
+                continue;
+            if (slen == 2 && work[start] == '.' && work[start + 1] == '.')
             {
-                errno = ERANGE;
+                if (olen > 1)
+                {
+                    while (olen > 1 && out[olen - 1] != '/')
+                        olen--;
+                    if (olen > 1)
+                        olen--;
+                    out[olen] = '\0';
+                }
+                continue;
+            }
+            usize prev_len = olen;
+            if (olen > 1)
+            {
+                if (olen + 1 >= sizeof(out))
+                {
+                    errno = ENAMETOOLONG;
+                    return 0;
+                }
+                out[olen++] = '/';
+            }
+            if (olen + slen >= sizeof(out))
+            {
+                errno = ENAMETOOLONG;
                 return 0;
             }
-            out[olen++] = '/';
-            memcpy(out + olen, segs[d], (usize)seglens[d]);
-            olen += (usize)seglens[d];
+            memcpy(out + olen, work + start, slen);
+            olen += slen;
+            out[olen] = '\0';
+            struct stat st;
+            if (lstat(out, &st) != 0)
+                return 0;
+            if (S_ISLNK(st.st_mode))
+            {
+                char target[1024];
+                ssize_t rl = readlink(out, target, sizeof(target) - 1);
+                if (rl < 0)
+                    return 0;
+                target[rl] = '\0';
+                char next_work[1024];
+                usize npos = 0;
+                if (target[0] == '/')
+                {
+                    if ((usize)rl >= sizeof(next_work))
+                    {
+                        errno = ENAMETOOLONG;
+                        return 0;
+                    }
+                    memcpy(next_work, target, (usize)rl);
+                    npos = (usize)rl;
+                }
+                else
+                {
+                    if (prev_len + 1 + (usize)rl >= sizeof(next_work))
+                    {
+                        errno = ENAMETOOLONG;
+                        return 0;
+                    }
+                    memcpy(next_work, out, prev_len);
+                    npos = prev_len;
+                    if (npos == 0 || next_work[npos - 1] != '/')
+                        next_work[npos++] = '/';
+                    memcpy(next_work + npos, target, (usize)rl);
+                    npos += (usize)rl;
+                }
+                if (work[i])
+                {
+                    usize rem = strlen(work + i);
+                    if (npos + rem >= sizeof(next_work))
+                    {
+                        errno = ENAMETOOLONG;
+                        return 0;
+                    }
+                    memcpy(next_work + npos, work + i, rem);
+                    npos += rem;
+                }
+                next_work[npos] = '\0';
+                memcpy(work, next_work, npos + 1);
+                restarted = true;
+                break;
+            }
+        }
+        if (!restarted)
+        {
+            struct stat st;
+            if (stat(out, &st) != 0)
+                return 0;
+            char *dst = resolved_path ? resolved_path : (char *)malloc(olen + 1);
+            if (!dst)
+            {
+                errno = ENOMEM;
+                return 0;
+            }
+            memcpy(dst, out, olen + 1);
+            return dst;
         }
     }
-    out[olen] = '\0';
-    struct stat st;
-    if (stat(out, &st) != 0)
-        return 0;
-    char *dst = resolved_path ? resolved_path : (char *)malloc(256);
-    if (!dst)
-    {
-        errno = ENOMEM;
-        return 0;
-    }
-    memcpy(dst, out, olen + 1);
-    return dst;
+    errno = ELOOP;
+    return 0;
 }
 static void swap_mem(u8 *a, u8 *b, usize size)
 {
