@@ -1,5 +1,5 @@
 // fetch.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <stdio.h>
@@ -15,7 +15,7 @@ static void print_help(void)
     static const char *const usage[] = {"fetch [options] <url>"};
     static const struct cmd_opt_doc opts[] = {
         {"-i, --insecure", "disable TLS certificate verification"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"fetch", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
