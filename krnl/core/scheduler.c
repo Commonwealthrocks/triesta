@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 02/12/2026
+// last updated: 07/12/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -98,7 +98,7 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
             extern void net__poll_try(void);
             net__poll_try();
         }
-        if ((timer_ticks__ % 4) == 0)
+        if ((timer_ticks__ % 8) == 0)
         {
             extern void video__flush(void);
             video__flush();
@@ -108,7 +108,7 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
     {
         if ((u64)cur_task & 1)
         {
-            serial__puts("CRITICAL ERROR: current_task has odd ptr: ");
+            serial__puts("err: current_task has odd ptr: ");
             serial__put_hex((u64)cur_task);
             serial__puts("\n");
         }
