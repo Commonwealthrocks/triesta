@@ -38,17 +38,6 @@ static bool pty__ring_pop(u8 *buf, int *head, int tail, u8 *out_byte)
     *head = (*head + 1) % PTY_BUFFER_SIZE;
     return true;
 }
-static bool pty__ring_has_char(u8 *buf, int head, int tail, u8 target)
-{
-    int cur = head;
-    while (cur != tail)
-    {
-        if (buf[cur] == target)
-            return true;
-        cur = (cur + 1) % PTY_BUFFER_SIZE;
-    }
-    return false;
-}
 static int pty__ring_cnt(int head, int tail)
 {
     if (tail >= head)
