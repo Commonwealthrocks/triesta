@@ -1,5 +1,5 @@
 // sandbox.h
-// last updated: 29/11/2026
+// last updated: 04/12/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -28,5 +28,6 @@ bool is_open_pledge_ok(struct task *task, int flags);
 bool is_ioctl_pledge_ok(struct task *task, u64 req);
 bool is_unveil_ok(struct task *task, const char *path, u32 req_perms);
 bool is_unveil_safe_ok(struct task *task, const char *safe_path, u32 req_perms);
+bool is_unveil_canon_ok(struct task *task, const char *path, bool is_follow_last, u32 req_perms, int *out_err);
 
 // end
