@@ -1,5 +1,5 @@
 // service.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -10,6 +10,7 @@
 #include <sys/syscall.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 #define ASI_STATUS_FILE "/tmp/services.status"
 #define ASI_STATUS_FALLBACK "/System/Configuration/services.status"
 #define ASI_IPC_CTRL "/System/IPC/asi.ctrl"
@@ -41,16 +42,6 @@ static int fetch_term_width(void)
             return c;
     }
     return 80;
-}
-static const char *fetch_status_color(const char *status)
-{
-    if (strcmp(status, "stopped") == 0)
-        return "\033[33m";
-    if (strcmp(status, "disabled") == 0)
-        return "\033[90m";
-    if (strcmp(status, "failed") == 0)
-        return "\033[31m";
-    return "\033[32m";
 }
 static void parse_status_line(char *line, struct svc_info *out_svc)
 {
@@ -122,29 +113,28 @@ static int parse_status_file(struct svc_info *out_svcs, int max_svcs)
 }
 static void print_usage(void)
 {
-    printf("Usage: service <command> [args]\n");
-    printf("       service [service_name] <action>\n\n");
-    printf("Commands:\n");
-    printf("  list, status                 List all system services\n");
-    printf("  check                        Validate /System/Configuration/asi.ini\n");
-    printf("  reload                       Validate and reload /System/Configuration/asi.ini\n");
-    printf("  shutdown                     Gracefully stop all running services\n");
-    printf("  posix check|reload|status    Validate, reload, or inspect posix.ini policy\n");
-    printf("  tz reload                    Validate and reload /System/Configuration/timezone.conf\n");
-    printf("  help                         Show this help message\n\n");
-    printf("Actions:\n");
-    printf("  <service> status             Show detailed status of service\n");
-    printf("  <service> start              Start service (runtime)\n");
-    printf("  <service> stop               Stop service gracefully (runtime)\n");
-    printf("  <service> restart            Restart service\n");
-    printf("  <service> enable             Enable service in asi.ini\n");
-    printf("  <service> disable            Disable service in asi.ini\n\n");
+    static const char *const usage[] = {
+        "service <command> [args]",
+        "service [service_name] <action>"};
+    static const struct cmd_opt_doc opts[] = {
+        {"list, status", "list all system services"},
+        {"check", "validate /System/Configuration/asi.ini"},
+        {"reload", "validate and reload /System/Configuration/asi.ini"},
+        {"shutdown", "gracefully stop all running services"},
+        {"posix check|reload|status", "validate, reload, or inspect posix.ini policy"},
+        {"tz reload", "validate and reload /System/Configuration/timezone.conf"},
+        {"<service> status|start|stop", "query or control a service at runtime"},
+        {"<service> restart", "restart a running service"},
+        {"<service> enable|disable", "enable or disable service in asi.ini"},
+        {"help, -h, --help, /?", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"service", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static int send_asi_cmd(const char *cmd, char *out_reply, usize reply_cap)
 {
     if (getuid() != 0)
     {
-        printf("service: operation requires root privileges\n");
+        cmd__err("service", "operation requires root privileges");
         return -err_perm;
     }
     char local_reply[256];
@@ -158,7 +148,7 @@ static int send_asi_cmd(const char *cmd, char *out_reply, usize reply_cap)
     int fd = open(ASI_IPC_CTRL, O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd < 0)
     {
-        printf("service: failed to open IPC channel (%s)\n\n", ASI_IPC_CTRL);
+        cmd__err("service", "failed to open IPC channel (%s)", ASI_IPC_CTRL);
         return -err_io;
     }
     char msg[320];
@@ -189,7 +179,7 @@ static int send_asi_cmd(const char *cmd, char *out_reply, usize reply_cap)
             }
         }
     }
-    printf("service: timed out waiting for asi response\n\n");
+    cmd__err("service", "timed out waiting for ASI response");
     return -err_timedout;
 }
 static int handle_posix_subcmd(const char *sub)
@@ -205,12 +195,12 @@ static int handle_posix_subcmd(const char *sub)
         op = POSIX_CTRL_RELOAD;
     else
     {
-        printf("service: unknown POSIX subcommand '%s' (expected check|reload|status)\n\n", sub);
+        cmd__err("service", "unknown POSIX subcommand '%s' (expected check|reload|status)", sub);
         return 1;
     }
     if (op != POSIX_CTRL_STATUS && getuid() != 0)
     {
-        printf("service: operation requires root privileges\n\n");
+        cmd__err("service", "operation requires root privileges");
         return 1;
     }
     struct sys_posix_ctrl_res res;
@@ -219,37 +209,44 @@ static int handle_posix_subcmd(const char *sub)
     long long rc = syscall3(SYS_POSIX_CTRL, (long long)op, (long long)&res, 0);
     if (rc < 0)
     {
-        printf("service: POSIX %s failed (%d)\n\n", sub, (int)(-rc));
+        cmd__err("service", "POSIX %s failed (%d)", sub, (int)(-rc));
         return 1;
     }
     if (op == POSIX_CTRL_STATUS)
     {
-        printf("POSIX subsystem: %s | allow_unprivileged=%u | require_hash=%u | rules=%u | tz=%d\n\n", res.enabled_ ? "enabled" : "disabled", res.allow_unpriv_, res.req_hash_, res.rule_cnt_, res.tz_offset_);
+        cmd__info("service", "POSIX subsystem %s (allow_unprivileged=%u, require_hash=%u, rules=%u, tz=%d)", res.enabled_ ? "enabled" : "disabled", res.allow_unpriv_, res.req_hash_, res.rule_cnt_, res.tz_offset_);
         return 0;
     }
     if (!res.ok_)
     {
-        if (res.err_line_ > 0)
-            printf("posix.ini:%d: err: %s\n", res.err_line_, res.err_msg_);
-        else
-            printf("posix.ini: err: %s\n", res.err_msg_[0] ? res.err_msg_ : "invalid configuration");
         if (op == POSIX_CTRL_RELOAD)
-            printf("service: active posix.ini policy kept unchanged.\n\n");
+        {
+            if (res.err_line_ > 0)
+                cmd__err_line("service", "posix.ini:%d: %s", res.err_line_, res.err_msg_);
+            else
+                cmd__err_line("service", "posix.ini: %s", res.err_msg_[0] ? res.err_msg_ : "invalid configuration");
+            cmd__info("service", "active posix.ini policy kept unchanged");
+        }
         else
-            printf("\n");
+        {
+            if (res.err_line_ > 0)
+                cmd__err("service", "posix.ini:%d: %s", res.err_line_, res.err_msg_);
+            else
+                cmd__err("service", "posix.ini: %s", res.err_msg_[0] ? res.err_msg_ : "invalid configuration");
+        }
         return 1;
     }
     if (op == POSIX_CTRL_CHECK)
-        printf("posix.ini syntax OK (%u omission_zone rules, allow_unprivileged=%u, require_hash=%u).\n\n", res.rule_cnt_, res.allow_unpriv_, res.req_hash_);
+        cmd__info("service", "posix.ini syntax OK (%u omission_zone rules, allow_unprivileged=%u, require_hash=%u)", res.rule_cnt_, res.allow_unpriv_, res.req_hash_);
     else
-        printf("posix.ini reloaded (%u omission_zone rules, allow_unprivileged=%u, require_hash=%u).\n\n", res.rule_cnt_, res.allow_unpriv_, res.req_hash_);
+        cmd__info("service", "posix.ini reloaded (%u omission_zone rules, allow_unprivileged=%u, require_hash=%u)", res.rule_cnt_, res.allow_unpriv_, res.req_hash_);
     return 0;
 }
 static int handle_tz_reload(void)
 {
     if (getuid() != 0)
     {
-        printf("service: operation requires root privileges\n\n");
+        cmd__err("service", "operation requires root privileges");
         return 1;
     }
     struct sys_posix_ctrl_res res;
@@ -258,18 +255,18 @@ static int handle_tz_reload(void)
     long long rc = syscall3(SYS_POSIX_CTRL, POSIX_CTRL_TZ_RELOAD, (long long)&res, 0);
     if (rc < 0)
     {
-        printf("service: timezone reload failed (%d)\n\n", (int)(-rc));
+        cmd__err("service", "timezone reload failed (%d)", (int)(-rc));
         return 1;
     }
     if (!res.ok_)
     {
         if (res.err_line_ > 0)
-            printf("timezone.conf:%d: err: %s\n\n", res.err_line_, res.err_msg_);
+            cmd__err("service", "timezone.conf:%d: %s", res.err_line_, res.err_msg_);
         else
-            printf("timezone.conf: err: %s\n\n", res.err_msg_);
+            cmd__err("service", "timezone.conf: %s", res.err_msg_);
         return 1;
     }
-    printf("timezone.conf reloaded (UTC offset=%d).\n\n", res.tz_offset_);
+    cmd__info("service", "timezone.conf reloaded (UTC offset=%d)", res.tz_offset_);
     return 0;
 }
 static int show_svc_list(void)
@@ -278,12 +275,12 @@ static int show_svc_list(void)
     int count = parse_status_file(svcs, 32);
     if (count < 0)
     {
-        printf("service: cannot read %s: %s\n\n", ASI_STATUS_FILE, strerror(-count));
+        cmd__err_errno("service", -count, "cannot read %s", ASI_STATUS_FILE);
         return 1;
     }
     if (count == 0)
     {
-        printf("service: no active services reported by init.\n\n");
+        cmd__info("service", "no active services reported by init");
         return 0;
     }
     int term_width = fetch_term_width();
@@ -299,7 +296,6 @@ static int show_svc_list(void)
             snprintf(pid_str, sizeof(pid_str), "%d", svcs[i].pid_);
         else
             strcpy(pid_str, "-");
-        const char *color = fetch_status_color(svcs[i].status_);
         char desc_buf[128];
         if ((int)strlen(svcs[i].desc_) > max_desc)
         {
@@ -317,8 +313,9 @@ static int show_svc_list(void)
         }
         else
             strcpy(desc_buf, svcs[i].desc_);
-        printf("%-12s %s%-10s\033[0m %-7s %-13s %s\n", svcs[i].name_, color, svcs[i].status_, pid_str, svcs[i].type_, desc_buf);
+        printf("%-12s %-10s %-7s %-13s %s\n", svcs[i].name_, svcs[i].status_, pid_str, svcs[i].type_, desc_buf);
     }
+    printf("\n");
     return 0;
 }
 static int show_svc_status(const char *service_name)
@@ -327,29 +324,28 @@ static int show_svc_status(const char *service_name)
     int count = parse_status_file(svcs, 32);
     if (count < 0)
     {
-        printf("service: cannot read %s: %s\n\n", ASI_STATUS_FILE, strerror(-count));
+        cmd__err_errno("service", -count, "cannot read %s", ASI_STATUS_FILE);
         return 1;
     }
     for (int i = 0; i < count; i++)
     {
         if (strcmp(svcs[i].name_, service_name) == 0)
         {
-            const char *color = fetch_status_color(svcs[i].status_);
-            printf("%s* %s.service\033[0m - %s\n", color, svcs[i].name_, svcs[i].desc_);
-            printf("     Loaded: /System/Configuration/asi.ini (%s)\n", svcs[i].is_enabled_ ? "enabled" : "disabled");
+            printf("* %s.service - %s\n", svcs[i].name_, svcs[i].desc_);
+            printf("     loaded: /System/Configuration/asi.ini (%s)\n", svcs[i].is_enabled_ ? "enabled" : "disabled");
             if (svcs[i].pid_ > 0)
-                printf("     Active: %s%s\033[0m (PID %d)\n", color, svcs[i].status_, svcs[i].pid_);
+                printf("     active: %s (PID %d)\n", svcs[i].status_, svcs[i].pid_);
             else
-                printf("     Active: %s%s\033[0m\n", color, svcs[i].status_);
-            printf("       Type: %s\n", svcs[i].type_);
+                printf("     active: %s\n", svcs[i].status_);
+            printf("       type: %s\n", svcs[i].type_);
             if (svcs[i].user_[0])
-                printf("       User: %s\n", svcs[i].user_);
-            printf("    Command: %s\n", svcs[i].cmd_);
-            printf("    Restart: %s\n\n", svcs[i].restart_ ? "yes" : "no");
+                printf("       user: %s\n", svcs[i].user_);
+            printf("    command: %s\n", svcs[i].cmd_);
+            printf("    restart: %s\n\n", svcs[i].restart_ ? "yes" : "no");
             return 0;
         }
     }
-    printf("service: service '%s' not found\n\n", service_name);
+    cmd__err("service", "service '%s' was not found", service_name);
     return 1;
 }
 static bool is_svc_action(const char *s)
@@ -360,7 +356,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2)
         return show_svc_list();
-    if (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "help") == 0 || strcmp(argv[1], "/?") == 0)
+    if (is_help_flag(argv[1]) || strcmp(argv[1], "help") == 0)
     {
         print_usage();
         return 0;
@@ -378,10 +374,10 @@ int main(int argc, char **argv)
             return 1;
         if (strncmp(reply, "ERR ", 4) == 0)
         {
-            printf("%s\n", reply + 4);
+            cmd__err("service", "%s", reply + 4);
             return 1;
         }
-        printf("asi.ini syntax OK\n\n");
+        cmd__info("service", "asi.ini syntax OK");
         return 0;
     }
     if (strcmp(argv[1], "shutdown") == 0)
@@ -391,10 +387,10 @@ int main(int argc, char **argv)
             return 1;
         if (strncmp(reply, "ERR ", 4) == 0)
         {
-            printf("%s\n", reply + 4);
+            cmd__err("service", "%s", reply + 4);
             return 1;
         }
-        printf("service: services shutting down.\n\n");
+        cmd__info("service", "services shutting down");
         return 0;
     }
     if (strcmp(argv[1], "reload") == 0)
@@ -404,10 +400,11 @@ int main(int argc, char **argv)
             return 1;
         if (strncmp(reply, "ERR ", 4) == 0)
         {
-            printf("%sActive services kept unchanged.\n\n", reply + 4);
+            cmd__err_line("service", "%s", reply + 4);
+            cmd__info("service", "active services kept unchanged");
             return 1;
         }
-        printf("Configuration reloaded.\n\n");
+        cmd__info("service", "configuration reloaded");
         return 0;
     }
     // support both `<service> <action>` and `<action> <service>`
@@ -432,8 +429,7 @@ int main(int argc, char **argv)
     {
         if (strcmp(action, "status") == 0)
             return show_svc_list();
-        printf("service: missing service name for '%s'\n\n", action);
-        print_usage();
+        cmd__usage_err("service", "missing service name");
         return 1;
     }
     if (strcmp(action, "status") == 0)
@@ -459,14 +455,13 @@ int main(int argc, char **argv)
                 return 1;
             if (strncmp(reply, "ERR ", 4) == 0)
             {
-                printf("service: %s\n", reply + 4);
+                cmd__err("service", "%s", reply + 4);
                 return 1;
             }
             return 0;
         }
     }
-    printf("service: unknown action '%s'\n\n", action);
-    print_usage();
+    cmd__err("service", "unknown action '%s'", action);
     return 1;
 }
 
