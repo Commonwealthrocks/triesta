@@ -1,5 +1,5 @@
 // ext2_internal.h
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #pragma once
 #include "fs/ext2.h"
 #include "core/task.h"
@@ -24,7 +24,7 @@ struct ext2_file_handle
     struct ext2_incore_inode *ic_;
     char path_[256];
 };
-extern smp_spinlock_t ext2_lock__;
+extern struct kmutex ext2_lock__;
 extern smp_spinlock_t ext2_icache_lock__;
 extern struct ext2_incore_inode ext2_icache__[EXT2_INCORE_MAX];
 u32 ext2__fetch_unix_time(void);
