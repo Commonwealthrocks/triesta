@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 07/12/2026
+// last updated: 16/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -163,6 +163,35 @@ fail:
         errno = saved;
         return -1;
     }
+}
+pid_t forkpty(int *amaster, char *name, const struct termios *termp, const struct winsize *winp)
+{
+    int master = -1;
+    int slave = -1;
+    if (openpty(&master, &slave, name, termp, winp) != 0)
+        return -1;
+    pid_t pid = fork();
+    if (pid < 0)
+    {
+        int saved = errno;
+        close(master);
+        close(slave);
+        errno = saved;
+        return -1;
+    }
+    if (pid == 0)
+    {
+        close(master);
+        if (login_tty(slave) != 0)
+            _exit(1);
+        return 0;
+    }
+    close(slave);
+    if (amaster)
+        *amaster = master;
+    else
+        close(master);
+    return pid;
 }
 
 // end
