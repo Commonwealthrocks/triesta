@@ -1,5 +1,5 @@
 // pipe.c
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #include "pipe.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -226,6 +226,56 @@ int mk_pipe(int out_fds[2])
     }
     out_fds[0] = r_fd;
     out_fds[1] = w_fd;
+    return 0;
+}
+int mk_pipe_nodes(struct vfs_node **out_r, struct vfs_node **out_w)
+{
+    if (!out_r || !out_w)
+        return -err_inval;
+    *out_r = 0;
+    *out_w = 0;
+    struct pipe_buf *p = (struct pipe_buf *)malloc_kern(sizeof(struct pipe_buf));
+    if (!p)
+        return -err_nomem;
+    memset(p, 0, sizeof(struct pipe_buf));
+    p->readers_ = 1;
+    p->writers_ = 1;
+    p->refcnt_ = 2;
+    wq__init(&p->read_wait_);
+    wq__init(&p->write_wait_);
+    struct vfs_node *r_node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+    if (!r_node)
+    {
+        mfree_kern(p);
+        return -err_nomem;
+    }
+    memset(r_node, 0, sizeof(struct vfs_node));
+    strcpy(r_node->name_, "pipe:[read]");
+    r_node->flags_ = O_RDONLY;
+    r_node->mode_ = 0010600;
+    r_node->refcount_ = 1;
+    r_node->read_ = pipe__read;
+    r_node->write_ = 0;
+    r_node->close_ = pipe__read_close;
+    r_node->ptr_ = p;
+    struct vfs_node *w_node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+    if (!w_node)
+    {
+        mfree_kern(r_node);
+        mfree_kern(p);
+        return -err_nomem;
+    }
+    memset(w_node, 0, sizeof(struct vfs_node));
+    strcpy(w_node->name_, "pipe:[write]");
+    w_node->flags_ = O_WRONLY;
+    w_node->mode_ = 0010600;
+    w_node->refcount_ = 1;
+    w_node->read_ = 0;
+    w_node->write_ = pipe__write;
+    w_node->close_ = pipe__write_close;
+    w_node->ptr_ = p;
+    *out_r = r_node;
+    *out_w = w_node;
     return 0;
 }
 bool has_pipe_data(struct vfs_node *node)
