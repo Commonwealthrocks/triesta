@@ -1,7 +1,7 @@
 *~
 Makefile
 buildpkg.sh
-config.h
+!config.h
 config.log
 config.status
 openbsd-compat/Makefile
@@ -36,4 +36,3 @@ sshd-auth
 !regress/misc/**/Makefile
 !regress/unittests/**/Makefile
 tags
-
