@@ -1,5 +1,5 @@
 // random.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "random.h"
 #include "arch/acpi.h"
 #include "arch/smp.h"
@@ -386,9 +386,9 @@ static void reseed_csprng__(bool is_full_collect)
 static void init_csprng__(void)
 {
     memset(&csprng__, 0, sizeof(csprng__));
-    extern int e1000__fetch_mac(u8 * mac_out);
+    extern int netdev__fetch_mac(u8 * mac_out);
     u8 mac[6] = {0};
-    if (e1000__fetch_mac(mac))
+    if (netdev__fetch_mac(mac))
     {
         for (int i = 0; i < 6; i++)
             csprng__.pool_[i] = mac[i];
