@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +16,9 @@ extern int shell_exit_code__;
 extern bool shell_posix_mode__;
 extern bool shell_errexit__;
 extern int shell_loop_ctrl__;
+extern bool shell_func_returning__;
+extern int shell_func_retcode__;
+bool shell__try_call_func(const char *cmd, int argc, char **argv, int *out_rc);
 extern const char *shell_arg0__;
 extern char **shell_pos_argv__;
 extern int shell_pos_argc__;
