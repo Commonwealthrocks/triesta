@@ -204,6 +204,7 @@ mk_ext2() {
     chown -R 0:0 "$stg"
     chown -R 1000:1000 "$stg/Users/Common"
     chown -R 1001:1001 "$stg/Users/Guest"
+    chmod 755 "$stg" "$stg/Users"
     chmod -R 755 "$stg/System"
     chmod 644 "$stg/System/Configuration/"*.ini "$stg/System/Configuration/"*.conf \
               "$stg/System/Configuration/nanorc" "$stg/System/Configuration/certs.pem"
