@@ -1,5 +1,5 @@
 // setjmp.h
-// last updated: 29/11/2026
+// last updated: 26/12/2026
 #pragma once
 typedef long long jmp_buf[8];
 typedef struct
@@ -14,6 +14,8 @@ extern "C"
 #endif
     int setjmp(jmp_buf env);
     void longjmp(jmp_buf env, int val) __attribute__((__noreturn__));
+    int _setjmp(jmp_buf env);
+    void _longjmp(jmp_buf env, int val) __attribute__((__noreturn__));
     void __sigsetjmp_save(sigjmp_buf env, int savemask);
     void siglongjmp(sigjmp_buf env, int val) __attribute__((__noreturn__));
 #ifdef __cplusplus
