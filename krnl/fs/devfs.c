@@ -1,8 +1,11 @@
 // devfs.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "devfs.h"
 #include "posix/errno.h"
+#include "posix/fcntl.h"
+#include "posix/termios.h"
 #include "core/io.h"
+#include "core/task.h"
 #include "crypto/random.h"
 #include "dlib/string.h"
 #include "drivers/keyboard.h"
@@ -109,27 +112,7 @@ static int dev__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
         csprng__fetch_bytes(out_buf, sz);
         return (int)sz;
     case _dev_con:
-    {
-        u32 cnt = 0;
-        bool is_raw = is_console_raw();
-        while (cnt < sz)
-        {
-            char c = kbd__fetch_char();
-            if (c)
-            {
-                out_buf[cnt++] = (u8)c;
-                if (is_raw || c == '\n')
-                    break;
-            }
-            else
-            {
-                if (cnt > 0)
-                    break;
-                __asm__ __volatile__("sti\n\thlt\n\tcli");
-            }
-        }
-        return (int)cnt;
-    }
+        return console__tty_read(out_buf, sz, (node->flags_ & O_NONBLOCK) != 0);
     case _dev_com1:
     {
         u32 cnt = 0;
@@ -171,7 +154,7 @@ static int dev__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
     case _dev_log:
         return dev__read_str("log: kernel serial logger OK\n", off, sz, out_buf);
     case _dev_loop:
-        return loop__read((int)(node->flags_ & 0xFF), off, out_buf, sz);
+        return loop__read((int)(node->inode_ & 0xFF), off, out_buf, sz);
     default:
         return -err_inval;
     }
@@ -291,7 +274,7 @@ static int dev__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf
         return (int)sz;
     }
     case _dev_loop:
-        return loop__write((int)(node->flags_ & 0xFF), off, buf, sz);
+        return loop__write((int)(node->inode_ & 0xFF), off, buf, sz);
     default:
         return -err_inval;
     }
@@ -302,7 +285,7 @@ static void dev__node_close(struct vfs_node *node)
 }
 static int dev__node_ioctl(struct vfs_node *node, u64 req, void *arg)
 {
-    if (!node || !arg)
+    if (!node)
         return -err_inval;
     enum dev_type type = (enum dev_type)(u64)node->ptr_;
     if (type == _dev_con)
@@ -313,10 +296,47 @@ static int dev__node_ioctl(struct vfs_node *node, u64 req, void *arg)
             return console__set_winsize((const struct winsize *)arg);
         if (req == TCGETS)
             return console__tcgets((struct termios *)arg);
-        if (req == TCSETS || req == 0x5403 || req == 0x5404)
+        if (req == TCSETS || req == TCSETSW || req == TCSETSF)
+        {
+            if (req == TCSETSF)
+                console__flush_input();
             return console__tcsets((const struct termios *)arg);
+        }
+        if (req == TCFLSH)
+        {
+            int sel = (int)(u64)arg;
+            if (sel == TCIFLUSH || sel == TCIOFLUSH)
+                console__flush_input();
+            return 0;
+        }
+        if (req == FIONREAD)
+        {
+            if (!arg)
+                return -err_fault;
+            *(int *)arg = has_kbd_char() ? 1 : 0;
+            return 0;
+        }
+        if (req == FIONBIO)
+        {
+            if (!arg)
+                return -err_fault;
+            if (*(int *)arg)
+                node->flags_ |= O_NONBLOCK;
+            else
+                node->flags_ &= ~O_NONBLOCK;
+            return 0;
+        }
+        if (req == TIOCSCTTY)
+            return 0;
+        return -err_notty;
     }
     return -err_noent;
+}
+bool dev__is_tty(const struct vfs_node *node)
+{
+    if (!node || node->read_ != dev__node_read)
+        return false;
+    return (enum dev_type)(u64)node->ptr_ == _dev_con;
 }
 static bool is_loop_name(const char *name)
 {
@@ -340,6 +360,30 @@ static int dev__open_node(struct vfs_mount *mount, const char *path, int flags, 
     if (name[0] == '\0')
         return -err_isdir;
     enum dev_type type;
+    if (dev__strcasecmp(name, "tty") == 0 && cur_task)
+    {
+        int pty_id = cur_task->ctty_pty_id_;
+        if (pty_id < 0)
+        {
+            for (int fi = 0; fi < 3; fi++)
+            {
+                if (cur_task->fds_[fi] && cur_task->fds_[fi]->is_pty_ == 2 && cur_task->fds_[fi]->ptr_)
+                {
+                    struct pty_pair *p = (struct pty_pair *)cur_task->fds_[fi]->ptr_;
+                    pty_id = p->id_;
+                    break;
+                }
+            }
+        }
+        if (pty_id >= 0 && is_pty_active(pty_id))
+        {
+            struct vfs_node *ptyn = mk_pty_slave_node(pty_id);
+            if (!ptyn)
+                return -err_nomem;
+            *out_node = ptyn;
+            return 0;
+        }
+    }
     if (dev__strcasecmp(name, "NUL") == 0 || dev__strcasecmp(name, "null") == 0)
         type = _dev_nul;
     else if (dev__strcasecmp(name, "ZERO") == 0 || dev__strcasecmp(name, "zero") == 0)
@@ -371,7 +415,7 @@ static int dev__open_node(struct vfs_mount *mount, const char *path, int flags, 
     if (type == _dev_loop)
     {
         int minor = name[4] - '0';
-        node->flags_ = (u32)minor;
+        node->inode_ = (u32)minor;
         u64 lsz = 0;
         if (loop__fetch_sz(minor, &lsz) == 0)
             node->size_ = (u32)lsz;
