@@ -1,5 +1,5 @@
 // builtin_posix.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -237,32 +237,58 @@ static bool is_ext_test_primary_ok(struct ext_test_ctx *ctx)
         is_test_binary_op(ctx->toks_[ctx->pos_ + 1].raw_) && is_ext_test_word_tok(cur) &&
         is_ext_test_word_tok(&ctx->toks_[ctx->pos_ + 2]))
     {
-        char lhs[4096];
-        char rhs[4096];
+        char *lhs = (char *)malloc(16384);
+        char *rhs = (char *)malloc(16384);
+        if (!lhs || !rhs)
+        {
+            free(lhs);
+            free(rhs);
+            ctx->pos_ += 3;
+            return false;
+        }
         const char *op = ctx->toks_[ctx->pos_ + 1].raw_;
         bool is_rhs_quoted = ctx->toks_[ctx->pos_ + 2].is_quoted_;
-        ext_expand_tok(cur->raw_, lhs, sizeof(lhs));
-        ext_expand_tok(ctx->toks_[ctx->pos_ + 2].raw_, rhs, sizeof(rhs));
+        ext_expand_tok(cur->raw_, lhs, 16384);
+        ext_expand_tok(ctx->toks_[ctx->pos_ + 2].raw_, rhs, 16384);
         ctx->pos_ += 3;
+        bool is_res = false;
         if (strcmp(op, "=") == 0 || strcmp(op, "==") == 0)
-            return is_rhs_quoted ? (strcmp(lhs, rhs) == 0) : is_glob_match(rhs, lhs);
-        if (strcmp(op, "!=") == 0)
-            return is_rhs_quoted ? (strcmp(lhs, rhs) != 0) : !is_glob_match(rhs, lhs);
-        return is_test_binary_ok(lhs, op, rhs);
+            is_res = is_rhs_quoted ? (strcmp(lhs, rhs) == 0) : is_glob_match(rhs, lhs);
+        else if (strcmp(op, "!=") == 0)
+            is_res = is_rhs_quoted ? (strcmp(lhs, rhs) != 0) : !is_glob_match(rhs, lhs);
+        else
+            is_res = is_test_binary_ok(lhs, op, rhs);
+        free(lhs);
+        free(rhs);
+        return is_res;
     }
     if (ctx->pos_ + 1 < ctx->ntoks_ && !cur->is_quoted_ && is_test_unary_op(cur->raw_) &&
         is_ext_test_word_tok(&ctx->toks_[ctx->pos_ + 1]))
     {
-        char arg[4096];
+        char *arg = (char *)malloc(16384);
+        if (!arg)
+        {
+            ctx->pos_ += 2;
+            return false;
+        }
         const char *op = cur->raw_;
-        ext_expand_tok(ctx->toks_[ctx->pos_ + 1].raw_, arg, sizeof(arg));
+        ext_expand_tok(ctx->toks_[ctx->pos_ + 1].raw_, arg, 16384);
         ctx->pos_ += 2;
-        return is_test_unary_ok(op, arg);
+        bool is_res = is_test_unary_ok(op, arg);
+        free(arg);
+        return is_res;
     }
-    char val[4096];
-    ext_expand_tok(cur->raw_, val, sizeof(val));
+    char *val = (char *)malloc(16384);
+    if (!val)
+    {
+        ctx->pos_++;
+        return false;
+    }
+    ext_expand_tok(cur->raw_, val, 16384);
     ctx->pos_++;
-    return val[0] != '\0';
+    bool is_nonempty = (val[0] != '\0');
+    free(val);
+    return is_nonempty;
 }
 static bool is_ext_test_and_ok(struct ext_test_ctx *ctx)
 {
@@ -328,18 +354,25 @@ static bool is_ext_test_or_ok(struct ext_test_ctx *ctx)
     }
     return is_val;
 }
-static bool ext_test_push_tok(struct ext_test_tok *toks, int *ntoks, int cap, const char *s, int len, bool is_op, bool is_quoted)
+static bool ext_test_push_tok(struct ext_test_tok **io_toks, int *ntoks, int *io_cap, const char *s, int len, bool is_op, bool is_quoted)
 {
-    if (*ntoks >= cap)
-        return false;
+    if (*ntoks >= *io_cap)
+    {
+        int ncap = (*io_cap > 0) ? (*io_cap * 2) : 64;
+        struct ext_test_tok *nt = (struct ext_test_tok *)realloc(*io_toks, (usize)ncap * sizeof(*nt));
+        if (!nt)
+            return false;
+        *io_toks = nt;
+        *io_cap = ncap;
+    }
     char *copy = (char *)malloc((usize)len + 1);
     if (!copy)
         return false;
     memcpy(copy, s, (usize)len);
     copy[len] = '\0';
-    toks[*ntoks].raw_ = copy;
-    toks[*ntoks].is_op_ = is_op;
-    toks[*ntoks].is_quoted_ = is_quoted;
+    (*io_toks)[*ntoks].raw_ = copy;
+    (*io_toks)[*ntoks].is_op_ = is_op;
+    (*io_toks)[*ntoks].is_quoted_ = is_quoted;
     (*ntoks)++;
     return true;
 }
@@ -347,8 +380,9 @@ int shell__exec_ext_test(const char *expr)
 {
     if (!expr)
         return 1;
-    struct ext_test_tok toks[256];
+    struct ext_test_tok *toks = NULL;
     int ntoks = 0;
+    int cap = 0;
     int i = 0;
     while (expr[i])
     {
@@ -358,13 +392,13 @@ int shell__exec_ext_test(const char *expr)
             break;
         if ((expr[i] == '&' && expr[i + 1] == '&') || (expr[i] == '|' && expr[i + 1] == '|'))
         {
-            ext_test_push_tok(toks, &ntoks, 256, expr + i, 2, true, false);
+            ext_test_push_tok(&toks, &ntoks, &cap, expr + i, 2, true, false);
             i += 2;
             continue;
         }
         if (expr[i] == '(' || expr[i] == ')')
         {
-            ext_test_push_tok(toks, &ntoks, 256, expr + i, 1, true, false);
+            ext_test_push_tok(&toks, &ntoks, &cap, expr + i, 1, true, false);
             i++;
             continue;
         }
@@ -429,7 +463,7 @@ int shell__exec_ext_test(const char *expr)
             }
             i++;
         }
-        ext_test_push_tok(toks, &ntoks, 256, expr + start, i - start, false, is_quoted);
+        ext_test_push_tok(&toks, &ntoks, &cap, expr + start, i - start, false, is_quoted);
     }
     int rc = 1;
     if (ntoks > 0)
@@ -447,6 +481,7 @@ int shell__exec_ext_test(const char *expr)
     }
     for (int k = 0; k < ntoks; k++)
         free(toks[k].raw_);
+    free(toks);
     return rc;
 }
 static int printf_hex_val(char c)
@@ -893,10 +928,10 @@ static struct ulimit_entry ulimit_tbl__[] = {
     {'c', "core file size (blocks, -c)       ", 0},
     {'d', "data seg size (kbytes, -d)        ", -1},
     {'f', "file size (blocks, -f)            ", -1},
-    {'n', "open files (-n)                   ", 256},
-    {'s', "stack size (kbytes, -s)           ", 8192},
+    {'n', "open files (-n)                   ", 1024},
+    {'s', "stack size (kbytes, -s)           ", 32768},
     {'t', "cpu time (seconds, -t)            ", -1},
-    {'u', "max user processes (-u)           ", 256},
+    {'u', "max user processes (-u)           ", 4096},
     {'v', "virtual memory (kbytes, -v)       ", -1}};
 static void ulimit_print_val(i64 val)
 {
