@@ -1,5 +1,5 @@
 // chmod.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -304,7 +304,7 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
             {
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0 || strcmp(entries[i].name, "lost+found") == 0)
                     continue;
-                char subpath[512];
+                char subpath[PATH_MAX];
                 cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
                 if (apply_chmod(subpath, is_octal, octal_mode, sym_spec, has_flags, add_fl, clr_fl, is_recursive, is_verbose, is_changes) != 0)
                     ret = 1;
@@ -324,7 +324,12 @@ int main(int argc, char **argv)
     bool has_flags = false;
     u32 add_fl = 0, clr_fl = 0;
     const char *mode_str = NULL;
-    const char *files[128];
+    const char **files = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!files)
+    {
+        cmd__err_errno("chmod", ENOMEM, "out of memory");
+        return 1;
+    }
     int num_files = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -384,14 +389,15 @@ int main(int argc, char **argv)
             u32 dummy_o = 0, dummy_m = 0;
             if (parse_octal_mode(arg, &dummy_o) == 0 || apply_sym_mode(arg, 0644, false, &dummy_m) == 0)
                 mode_str = arg;
-            else if (num_files < 128)
+            else
                 files[num_files++] = arg;
         }
-        else if (num_files < 128)
+        else
             files[num_files++] = arg;
     }
     if ((!mode_str && !has_flags) || num_files == 0)
     {
+        free(files);
         cmd__usage_err("chmod", "missing operand");
         return 1;
     }
