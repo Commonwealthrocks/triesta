@@ -1,5 +1,5 @@
 // ext4_pcache.c
-// last updated: 16/12/2026
+// last updated: 26/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -265,6 +265,25 @@ bool is_ext4_canon_cached(struct vfs_mount *mount, const char *rel_path, bool is
     if (is_follow_last && (in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFLNK)
         return false;
     return true;
+}
+int ext4__pcache_shrink(void)
+{
+    struct ext4_pcache_entry *tbl = 0;
+    irq_flags_t flags = irq_save();
+    if (!smp__trylock(&pcache_lock__))
+    {
+        irq_restore(flags);
+        return 0;
+    }
+    tbl = pcache_tbl__;
+    pcache_tbl__ = 0;
+    pcache_acc_cnt__ = 0;
+    spin_unlock_irqrestore(&pcache_lock__, flags);
+    if (!tbl)
+        return 0;
+    mfree_kern(tbl);
+    usize bytes = sizeof(struct ext4_pcache_entry) * EXT4_PCACHE_TOTAL;
+    return (int)((bytes + 4095U) / 4096U);
 }
 
 // end
