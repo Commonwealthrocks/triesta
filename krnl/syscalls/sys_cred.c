@@ -1,5 +1,5 @@
 // sys_cred.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -299,8 +299,8 @@ u64 sys_getgroups_handler(u64 arg1, u64 arg2, u64 arg3)
     int n = cur_task->ngroups_;
     if (n < 0)
         n = 0;
-    if (n > 16)
-        n = 16;
+    if (n > TASK_MAX_GROUPS)
+        n = TASK_MAX_GROUPS;
     if (size == 0)
         return (u64)n;
     if (size < n)
@@ -319,10 +319,10 @@ u64 sys_setgroups_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_perm;
     u64 size = arg1;
     const u32 *list = (const u32 *)arg2;
-    if (size > 16ULL)
+    if (size > (u64)TASK_MAX_GROUPS)
         return (u64)-err_inval;
-    u32 kgroups[16];
-    for (int i = 0; i < 16; i++)
+    u32 kgroups[TASK_MAX_GROUPS];
+    for (int i = 0; i < TASK_MAX_GROUPS; i++)
         kgroups[i] = 0;
     if (size > 0)
     {
@@ -330,7 +330,7 @@ u64 sys_setgroups_handler(u64 arg1, u64 arg2, u64 arg3)
             return (u64)-err_fault;
     }
     cur_task->ngroups_ = (int)size;
-    for (int i = 0; i < 16; i++)
+    for (int i = 0; i < TASK_MAX_GROUPS; i++)
         cur_task->groups_[i] = kgroups[i];
     task__sync_tgid_creds(cur_task);
     return 0;
