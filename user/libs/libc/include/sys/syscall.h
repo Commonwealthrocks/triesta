@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 19/11/2026
+// last updated: 21/11/2026
 #pragma once
 #define SYS_PRINT 1
 #define SYS_EXIT 2
@@ -133,6 +133,23 @@ struct sys_mmap_args
 #define SYS_SYMLINK 128
 #define SYS_READLINK 129
 #define SYS_LSTAT 130
+#define SYS_POSIX_CTRL 131
+#define POSIX_CTRL_CHECK 1
+#define POSIX_CTRL_RELOAD 2
+#define POSIX_CTRL_STATUS 3
+#define POSIX_CTRL_TZ_RELOAD 4
+struct sys_posix_ctrl_res
+{
+    unsigned int size_;
+    unsigned int ok_;
+    int err_line_;
+    unsigned int rule_cnt_;
+    unsigned int enabled_;
+    unsigned int allow_unpriv_;
+    unsigned int req_hash_;
+    int tz_offset_;
+    char err_msg_[96];
+};
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
 struct sys_thread_args
