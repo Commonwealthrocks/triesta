@@ -1,0 +1,98 @@
+// stat.c
+// last updated: 17/11/2026
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <triesta_types.h>
+#include "cmd_common.h"
+static void print_help(void)
+{
+    printf("Usage: stat [options] <file...>\n");
+    printf("Display file permissions, ownership, timestamps, and TriestaOS/Ext2 flags.\n\n");
+    printf("Options (supports both UNIX - and DOS / flags):\n");
+    printf("  -t, /t, --terse   Print information in terse single-line form\n");
+    printf("  -h, /?, --help    Display this help and exit\n\n");
+}
+static const char *fetch_type_label(const struct stat *st)
+{
+    if (S_ISDIR(st->st_mode) || st->is_dir)
+        return "directory";
+    if (S_ISCHR(st->st_mode))
+        return "character device";
+    if (S_ISBLK(st->st_mode))
+        return "block device";
+    if (S_ISFIFO(st->st_mode))
+        return "fifo";
+    if (S_ISLNK(st->st_mode))
+        return "symbolic link";
+    if (S_ISSOCK(st->st_mode))
+        return "socket";
+    if (st->size == 0)
+        return "regular empty file";
+    return "regular file";
+}
+int main(int argc, char **argv)
+{
+    bool is_terse = false;
+    const char *targets[128];
+    int ntargets = 0;
+    for (int i = 1; i < argc; i++)
+    {
+        if (is_help_flag(argv[i]))
+        {
+            print_help();
+            return 0;
+        }
+        if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "/t") == 0 || strcmp(argv[i], "/T") == 0 || strcmp(argv[i], "--terse") == 0)
+            is_terse = true;
+        else if (ntargets < 128)
+            targets[ntargets++] = argv[i];
+    }
+    if (ntargets == 0)
+    {
+        printf("stat: missing operand\n");
+        printf("Try 'stat --help' or 'stat /?' for more information.\n\n");
+        return 1;
+    }
+    int ret = 0;
+    for (int i = 0; i < ntargets; i++)
+    {
+        const char *path = targets[i];
+        struct stat st;
+        if (stat(path, &st) != 0)
+        {
+            printf("\033[31mstat:\033[0m cannot stat '%s': %s\n\n", path, strerror(errno));
+            ret = 1;
+            continue;
+        }
+        u32 fl = 0;
+        if (getflags(path, &fl) != 0)
+            fl = 0;
+        char mode_str[12];
+        char uid_name[32], gid_name[32];
+        char fl_short[16], fl_long[128];
+        char mtime_str[40];
+        cmd__fmt_mode(st.st_mode, st.is_dir != 0, mode_str);
+        cmd__uid_to_name((u32)st.st_uid, uid_name, sizeof(uid_name));
+        cmd__gid_to_name((u32)st.st_gid, gid_name, sizeof(gid_name));
+        cmd__fmt_flags_short(fl, fl_short, sizeof(fl_short));
+        cmd__fmt_flags_long(fl, fl_long, sizeof(fl_long));
+        cmd__fmt_unix_time((u32)st.st_mtime, mtime_str, sizeof(mtime_str));
+        if (is_terse)
+            printf("%s %u %04o %s %s %s %s\n", path, (u32)st.st_size, (u32)(st.st_mode & 07777U), mode_str, uid_name, gid_name, fl_short);
+        else
+        {
+            printf("  File: %s\n", path);
+            printf("  Size: %-10u Blocks: %-8u %s\n", (u32)st.st_size, (u32)st.st_blocks, fetch_type_label(&st));
+            printf("Device: %-10u Inode:  %-8u Links: %u\n", (u32)st.st_dev, (u32)st.st_ino, (u32)st.st_nlink);
+            printf("Access: (%04o/%s)  Uid: (%5u/%8s)  Gid: (%5u/%8s)\n", (u32)(st.st_mode & 07777U), mode_str, (u32)st.st_uid, uid_name, (u32)st.st_gid, gid_name);
+            printf(" Flags: 0x%08x (%s)\n", fl, fl_long);
+            printf("Modify: %s\n\n", mtime_str);
+        }
+    }
+    return ret;
+}
+
+// end
