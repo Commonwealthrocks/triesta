@@ -222,7 +222,7 @@ void __fill_stat_from_kstat(struct stat *out_st, const struct __triesta_kstat *k
     out_st->st_mtime = (time_t)kst->mtime_;
     out_st->st_dev = (dev_t)kst->st_dev_;
     out_st->st_ino = (ino_t)kst->st_ino_;
-    out_st->st_nlink = (nlink_t)1;
+    out_st->st_nlink = (nlink_t)kst->st_nlink_;
     out_st->st_atime = (time_t)kst->mtime_;
     out_st->st_ctime = (time_t)kst->mtime_;
     out_st->st_blksize = (blksize_t)4096;
