@@ -1,5 +1,5 @@
 // loop.c
-// last updated: 13/12/2026
+// last updated: 26/12/2026
 #include "drivers/loop.h"
 #include "drivers/bcache.h"
 #include "drivers/blkdev.h"
@@ -160,7 +160,7 @@ int loop__attach_fd(int minor, int fd)
     }
     bool is_ro = ((node->flags_ & (O_WRONLY | O_RDWR)) == 0) || !node->write_;
     u64 sz = node->size_;
-    const char *pstr = node->vfs_path_[0] ? node->vfs_path_ : node->name_;
+    const char *pstr = (node->vfs_path_ && node->vfs_path_[0]) ? node->vfs_path_ : node->name_;
     int rc = loop__attach_node(minor, node, pstr, sz, is_ro);
     if (rc != 0)
         vfs__rel_node(node);
