@@ -1,5 +1,5 @@
 // tcp_rx.c
-// last updated: 17/12/2026
+// last updated: 22/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 // locked: caller must hold net_raw_lock__ ->
@@ -70,17 +70,27 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
     }
     if (!sock)
     {
-        if (tcp->flags_ & TCP_SYN)
+        // accept only pure syn packets for new connections
+        if ((tcp->flags_ & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN)
         {
             int listener_idx = -1;
+            int wild_idx = -1;
             for (int i = 0; i < MAX_TCP_SOCKETS; i++)
             {
-                if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].state_ == _tcp_listen && tcp_sockets__[i].local_port_ == dest_port)
+                if (!tcp_sockets__[i].is_in_use_ ||
+                    tcp_sockets__[i].state_ != _tcp_listen ||
+                    tcp_sockets__[i].local_port_ != dest_port)
+                    continue;
+                if (tcp_sockets__[i].local_ip_ == ip->dest_ip_)
                 {
                     listener_idx = i;
                     break;
                 }
+                if (tcp_sockets__[i].local_ip_ == 0 && wild_idx < 0)
+                    wild_idx = i;
             }
+            if (listener_idx < 0)
+                listener_idx = wild_idx;
             if (listener_idx >= 0)
             {
                 int syn_count = 0;
@@ -161,7 +171,7 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         net__unlock(flags);
         return;
     }
-    if ((tcp->flags_ & TCP_ACK) && (sock->state_ == _tcp_established || sock->state_ == _tcp_fin_wait_1 || sock->state_ == _tcp_fin_wait_2 || sock->state_ == _tcp_close_wait || sock->state_ == _tcp_last_ack))
+    if ((tcp->flags_ & TCP_ACK) && (sock->state_ == _tcp_established || sock->state_ == _tcp_fin_wait_1 || sock->state_ == _tcp_fin_wait_2 || sock->state_ == _tcp_close_wait || sock->state_ == _tcp_last_ack || sock->state_ == _tcp_closing))
     {
         int unacked = (sock->tx_nxt_ - sock->tx_head_ + TCP_TX_BUF_SIZE) % TCP_TX_BUF_SIZE;
         u32 head_seq = sock->seq_num_ - (u32)unacked;
@@ -225,13 +235,26 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         }
         break;
     case _tcp_fin_wait_1:
-        if ((tcp->flags_ & TCP_ACK) && ack == sock->seq_num_)
-            sock->state_ = _tcp_fin_wait_2;
-        tcp__accept_rx_data(sock, data, data_len, seq);
-        if ((tcp->flags_ & TCP_FIN) && seq + data_len == sock->ack_num_)
         {
-            sock->ack_num_++;
-            tcp__send_seg(sock, TCP_ACK, 0, 0);
+            bool is_our_fin_acked = ((tcp->flags_ & TCP_ACK) && ack == sock->seq_num_);
+            if (is_our_fin_acked)
+            {
+                sock->state_ = _tcp_fin_wait_2;
+                sock->last_tx_time_ = timer_ticks__;
+            }
+            tcp__accept_rx_data(sock, data, data_len, seq);
+            if ((tcp->flags_ & TCP_FIN) && seq + data_len == sock->ack_num_)
+            {
+                sock->ack_num_++;
+                tcp__send_seg(sock, TCP_ACK, 0, 0);
+                sock->state_ = is_our_fin_acked ? _tcp_time_wait : _tcp_closing;
+                sock->last_tx_time_ = timer_ticks__;
+            }
+        }
+        break;
+    case _tcp_closing:
+        if ((tcp->flags_ & TCP_ACK) && ack == sock->seq_num_)
+        {
             sock->state_ = _tcp_time_wait;
             sock->last_tx_time_ = timer_ticks__;
         }
