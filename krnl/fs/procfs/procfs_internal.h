@@ -1,5 +1,5 @@
 // procfs_internal.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include "fs/procfs.h"
 #include "core/task.h"
@@ -14,7 +14,10 @@ struct proc_task_snap
     bool is_found_;
     int pid_;
     int ppid_;
+    int pgid_;
+    int sid_;
     int state_;
+    bool is_stopped_;
     int assigned_cpu_;
     u32 uid_;
     u32 gid_;
@@ -33,7 +36,7 @@ void proc__itoa(u64 num, char *out_str, int base);
 int proc__buf_ensure(struct proc_buf *pb, u32 extra);
 void proc__buf_append(struct proc_buf *pb, const char *s);
 void proc__buf_append_num(struct proc_buf *pb, u64 num, int base);
-char proc__state_char(int state);
+char proc__state_char(int state, bool is_stopped);
 void proc__snap_task(int pid, struct proc_task_snap *out_snap);
 char *proc__gen_meminfo(u32 *out_len);
 char *proc__gen_cpuinfo(u32 *out_len);
