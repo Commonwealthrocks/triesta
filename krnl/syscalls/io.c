@@ -1,5 +1,5 @@
 // io.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -25,8 +25,9 @@ static bool is_io_unveil_ok(const char *path, bool is_follow_last, u32 req_perms
 u64 sys_open_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int flags = (int)arg2;
     int mode = (int)arg3;
     if (!is_open_pledge_ok(cur_task, flags))
@@ -47,8 +48,6 @@ u64 sys_open_handler(u64 arg1, u64 arg2, u64 arg3)
     if (flags & 0x0040)
     {
         int creation_mode = (mode & 0777);
-        if (creation_mode == 0)
-            creation_mode = 0666;
         u32 um = (cur_task && cur_task->is_ring3_) ? (cur_task->umask_ & 0777U) : 022U;
         creation_mode &= (int)(~um & 0777U);
         flags = (flags & ~0x3FF00000) | 0x20000000 | ((creation_mode & 0777) << 20);
@@ -352,11 +351,9 @@ u64 sys_close_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
-    int fd = (int)arg1;
-    if (fd < 0 || fd >= MAX_FD)
+    if (arg1 >= (u64)MAX_FD)
         return (u64)-err_badf;
-    vfs__close(fd);
-    return 0;
+    return (u64)vfs__close((int)arg1);
 }
 u64 sys_dup2_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -370,14 +367,15 @@ u64 sys_dup2_handler(u64 arg1, u64 arg2, u64 arg3)
 u64 sys_readdir_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     struct vfs_dirent *entries = (struct vfs_dirent *)arg2;
-    int max_entries = (int)arg3;
     if (!entries)
         return (u64)-err_fault;
-    if (max_entries <= 0 || max_entries > 1024)
+    if (arg3 == 0 || arg3 > 1024ULL)
         return (u64)-err_inval;
+    int max_entries = (int)arg3;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, true, UNVEIL_READ, &uerr))
         return (u64)uerr;
@@ -403,8 +401,9 @@ u64 sys_chdir_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg2;
     (void)arg3;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, true, UNVEIL_READ, &uerr))
         return (u64)uerr;
@@ -413,10 +412,10 @@ u64 sys_chdir_handler(u64 arg1, u64 arg2, u64 arg3)
 u64 sys_getcwd_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     void *user_buf = (void *)arg1;
-    int size = (int)arg2;
     int win_mode = (int)arg3;
-    if (!user_buf || size <= 0)
+    if (!user_buf || arg2 == 0 || arg2 > 0x7FFFFFFFULL)
         return (u64)-err_inval;
+    int size = (int)arg2;
     char kbuf[256];
     if (win_mode == 1)
     {
@@ -446,14 +445,13 @@ u64 sys_mkdir_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
     u32 mode = (u32)(arg2 & 0777ULL);
-    if (mode == 0)
-        mode = 0777U;
     return (u64)vfs__mkdir_mode(kpath, mode);
 }
 u64 sys_unlink_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -461,8 +459,9 @@ u64 sys_unlink_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg2;
     (void)arg3;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
@@ -473,9 +472,12 @@ u64 sys_rename_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     char kold[256];
     char knew[256];
-    if (uaccess__str_from_user(kold, (const char *)arg1, sizeof(kold)) < 0 ||
-        uaccess__str_from_user(knew, (const char *)arg2, sizeof(knew)) < 0)
-        return (u64)-err_fault;
+    isize r1 = uaccess__str_from_user(kold, (const char *)arg1, sizeof(kold));
+    if (r1 < 0)
+        return (u64)r1;
+    isize r2 = uaccess__str_from_user(knew, (const char *)arg2, sizeof(knew));
+    if (r2 < 0)
+        return (u64)r2;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kold, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
@@ -486,8 +488,9 @@ u64 sys_rename_handler(u64 arg1, u64 arg2, u64 arg3)
 static u64 run_stat_syscall(u64 user_path, u64 user_st, bool is_lstat)
 {
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)user_path, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)user_path, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     void *dst = (void *)user_st;
     if (!dst)
         return (u64)-err_fault;
@@ -517,9 +520,12 @@ u64 sys_link_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     char kold[256];
     char knew[256];
-    if (uaccess__str_from_user(kold, (const char *)arg1, sizeof(kold)) < 0 ||
-        uaccess__str_from_user(knew, (const char *)arg2, sizeof(knew)) < 0)
-        return (u64)-err_fault;
+    isize r1 = uaccess__str_from_user(kold, (const char *)arg1, sizeof(kold));
+    if (r1 < 0)
+        return (u64)r1;
+    isize r2 = uaccess__str_from_user(knew, (const char *)arg2, sizeof(knew));
+    if (r2 < 0)
+        return (u64)r2;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kold, false, UNVEIL_READ, &uerr))
         return (u64)uerr;
@@ -532,9 +538,12 @@ u64 sys_symlink_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg3;
     char ktarget[256];
     char klink[256];
-    if (uaccess__str_from_user(ktarget, (const char *)arg1, sizeof(ktarget)) < 0 ||
-        uaccess__str_from_user(klink, (const char *)arg2, sizeof(klink)) < 0)
-        return (u64)-err_fault;
+    isize r1 = uaccess__str_from_user(ktarget, (const char *)arg1, sizeof(ktarget));
+    if (r1 < 0)
+        return (u64)r1;
+    isize r2 = uaccess__str_from_user(klink, (const char *)arg2, sizeof(klink));
+    if (r2 < 0)
+        return (u64)r2;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(klink, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
@@ -543,8 +552,9 @@ u64 sys_symlink_handler(u64 arg1, u64 arg2, u64 arg3)
 u64 sys_readlink_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     void *user_buf = (void *)arg2;
     i64 bufsiz = (i64)arg3;
     if (!user_buf)
@@ -567,13 +577,22 @@ u64 sys_getargs_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
     void *user_buf = (void *)arg1;
-    int size = (int)arg2;
-    if (!user_buf || size <= 0)
+    if (!cur_task)
+        return (u64)-err_perm;
+    if (!user_buf || arg2 == 0 || arg2 > 0x7FFFFFFFULL)
         return (u64)-err_inval;
+    int size = (int)arg2;
     int len = (int)strlen(cur_task->cmdline_) + 1;
-    if (len > size)
-        len = size;
-    if (uaccess__to_user(user_buf, cur_task->cmdline_, (u64)len) != 0)
+    if (len <= size)
+    {
+        if (uaccess__to_user(user_buf, cur_task->cmdline_, (u64)len) != 0)
+            return (u64)-err_fault;
+        return 0;
+    }
+    if (size > 1 && uaccess__to_user(user_buf, cur_task->cmdline_, (u64)(size - 1)) != 0)
+        return (u64)-err_fault;
+    char nul = '\0';
+    if (uaccess__to_user((char *)user_buf + (size - 1), &nul, 1) != 0)
         return (u64)-err_fault;
     return 0;
 }
@@ -581,12 +600,16 @@ u64 sys_isatty_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
-    int fd = (int)arg1;
-    if (fd < 0 || fd >= MAX_FD)
+    if (arg1 >= (u64)MAX_FD)
         return 0;
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fds && fds[fd] && (fds[fd]->is_pty_ == 2 || dev__is_tty(fds[fd])))
-        return 1;
+    int fd = (int)arg1;
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (node)
+    {
+        bool is_tty = (node->is_pty_ == 2 || dev__is_tty(node));
+        vfs__rel_node(node);
+        return is_tty ? 1ULL : 0ULL;
+    }
     if (fd == 0 || fd == 1 || fd == 2)
         return is_vfs_redirected(fd) ? 0ULL : 1ULL;
     return 0;
@@ -595,8 +618,9 @@ u64 sys_chmod_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, true, UNVEIL_WRITE, &uerr))
         return (u64)uerr;
@@ -605,8 +629,9 @@ u64 sys_chmod_handler(u64 arg1, u64 arg2, u64 arg3)
 u64 sys_chown_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, true, UNVEIL_WRITE, &uerr))
         return (u64)uerr;
@@ -618,65 +643,120 @@ u64 sys_fchown_handler(u64 arg1, u64 arg2, u64 arg3)
 }
 u64 sys_ioctl_handler(u64 arg1, u64 arg2, u64 arg3)
 {
+    if (arg1 >= (u64)MAX_FD)
+        return (u64)-err_badf;
     int fd = (int)arg1;
     u64 req = arg2;
     void *arg = (void *)arg3;
-    if (fd < 0 || fd >= MAX_FD)
-        return (u64)-err_badf;
-    if (req == TCFLSH || req == TCXONC || req == TIOCSCTTY || req == BLKFLSBUF || req == BLKRRPART || req == LOOP_CLR_FD || req == LOOP_SET_FD)
+    if (req == TCFLSH || req == TCXONC || req == TIOCSCTTY || req == 0x5422ULL || req == BLKFLSBUF || req == BLKRRPART || req == LOOP_CLR_FD || req == LOOP_SET_FD)
     {
-        struct vfs_node **fds = vfs__fetch_cur_fds();
-        if (req == TCFLSH && ((fd == 0 && !is_vfs_redirected(0)) || (fds && fds[fd] && dev__is_tty(fds[fd]))))
+        if (req == TCFLSH)
         {
-            int sel = (int)arg3;
-            if (sel == TCIFLUSH || sel == TCIOFLUSH)
-                console__flush_input();
-            return 0;
+            struct vfs_node *node = vfs__get_fd(fd);
+            bool is_con = (!node && fd == 0 && !is_vfs_redirected(0)) || (node && dev__is_tty(node));
+            if (node)
+                vfs__rel_node(node);
+            if (is_con)
+            {
+                int sel = (int)arg3;
+                if (sel == TCIFLUSH || sel == TCIOFLUSH)
+                    console__flush_input();
+                return 0;
+            }
         }
         return (u64)vfs__ioctl(fd, req, arg);
     }
-    u64 arg_size = 64;
-    if (req >= TCGETS && req <= TCSETSF)
+    u64 arg_size = 0;
+    bool is_copy_in = false;
+    bool is_copy_out = false;
+    if (req == TCGETS)
+    {
         arg_size = sizeof(struct termios);
-    else if (req == TIOCGWINSZ || req == TIOCSWINSZ)
+        is_copy_out = true;
+    }
+    else if (req == TCSETS || req == TCSETSW || req == TCSETSF)
+    {
+        arg_size = sizeof(struct termios);
+        is_copy_in = true;
+    }
+    else if (req == TIOCGWINSZ)
+    {
         arg_size = sizeof(struct winsize);
-    else if (req == TIOCGPGRP || req == TIOCSPGRP || req == FIONREAD || req == FIONBIO || req == TIOCGPTN || req == TIOCSPTLCK || req == BLKSSZGET)
+        is_copy_out = true;
+    }
+    else if (req == TIOCSWINSZ)
+    {
+        arg_size = sizeof(struct winsize);
+        is_copy_in = true;
+    }
+    else if (req == TIOCGPGRP || req == FIONREAD || req == TIOCGPTN || req == BLKSSZGET)
+    {
         arg_size = sizeof(int);
+        is_copy_out = true;
+    }
+    else if (req == TIOCSPGRP || req == FIONBIO || req == TIOCSPTLCK)
+    {
+        arg_size = sizeof(int);
+        is_copy_in = true;
+    }
     else if (req == BLKGETSIZE64)
+    {
         arg_size = sizeof(u64);
+        is_copy_out = true;
+    }
     else if (req == LOOP_SET_FILE)
+    {
         arg_size = 256;
+        is_copy_in = true;
+    }
     else if (req == LOOP_GET_INFO)
+    {
         arg_size = sizeof(struct loop_info_data);
+        is_copy_out = true;
+    }
     else if (req == FBIOGET_VSCREENINFO)
+    {
         arg_size = sizeof(struct fb_var_screeninfo);
+        is_copy_out = true;
+    }
     else if (req == FBIOGET_FSCREENINFO)
+    {
         arg_size = sizeof(struct fb_fix_screeninfo);
+        is_copy_out = true;
+    }
+    else
+    {
+        return (u64)-err_notty;
+    }
     u8 karg[384];
     if (arg_size > sizeof(karg))
         return (u64)-err_inval;
     memset(karg, 0, sizeof(karg));
-    if (arg)
+    if (is_copy_in)
     {
+        if (!arg)
+            return (u64)-err_fault;
         if (req == LOOP_SET_FILE)
         {
-            if (uaccess__str_from_user((char *)karg, (const char *)arg, 256) < 0)
-                return (u64)-err_fault;
+            isize lrc = uaccess__str_from_user((char *)karg, (const char *)arg, 256);
+            if (lrc < 0)
+                return (u64)lrc;
+            int uerr = -err_acces;
+            if (!is_io_unveil_ok((const char *)karg, true, UNVEIL_READ | UNVEIL_WRITE, &uerr))
+                return (u64)uerr;
         }
         else if (uaccess__from_user(karg, arg, arg_size) != 0)
             return (u64)-err_fault;
     }
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (req == TCSETSF && ((fd == 0 && !is_vfs_redirected(0)) || (fds && fds[fd] && dev__is_tty(fds[fd]))))
-        console__flush_input();
-    int res = vfs__ioctl(fd, req, arg ? (void *)karg : 0);
-    if (res >= 0 && arg)
+    else if (is_copy_out && !arg)
     {
-        if (req == TCGETS || req == TIOCGWINSZ || req == TIOCGPGRP || req == FIONREAD || req == TIOCGPTN || req == FBIOGET_VSCREENINFO || req == FBIOGET_FSCREENINFO || req == BLKGETSIZE64 || req == BLKSSZGET || req == LOOP_GET_INFO)
-        {
-            if (uaccess__to_user(arg, karg, arg_size) != 0)
-                return (u64)-err_fault;
-        }
+        return (u64)-err_fault;
+    }
+    int res = vfs__ioctl(fd, req, arg ? (void *)karg : 0);
+    if (res >= 0 && is_copy_out && arg)
+    {
+        if (uaccess__to_user(arg, karg, arg_size) != 0)
+            return (u64)-err_fault;
     }
     return (u64)res;
 }
@@ -684,8 +764,9 @@ u64 sys_access_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, true, UNVEIL_READ, &uerr))
         return (u64)uerr;
@@ -747,8 +828,9 @@ u64 sys_rmdir_handler(u64 arg1, u64 arg2, u64 arg3)
     (void)arg2;
     (void)arg3;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, false, UNVEIL_CREATE | UNVEIL_WRITE, &uerr))
         return (u64)uerr;
@@ -786,8 +868,9 @@ u64 sys_fchmod_handler(u64 arg1, u64 arg2, u64 arg3)
 u64 sys_chflags_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int op = (int)arg2;
     if (op == CHFLAGS_GET)
     {
@@ -826,8 +909,9 @@ u64 sys_utime_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
     char kpath[256];
-    if (uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath)) < 0)
-        return (u64)-err_fault;
+    isize plen = uaccess__str_from_user(kpath, (const char *)arg1, sizeof(kpath));
+    if (plen < 0)
+        return (u64)plen;
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, true, UNVEIL_WRITE, &uerr))
         return (u64)uerr;
@@ -838,8 +922,8 @@ u64 sys_utime_handler(u64 arg1, u64 arg2, u64 arg3)
         struct triesta_utimbuf kt;
         if (uaccess__from_user(&kt, (const void *)arg2, sizeof(kt)) != 0)
             return (u64)-err_fault;
-        at = (kt.actime_ > 0) ? (u32)kt.actime_ : 0U;
-        mt = (kt.modtime_ > 0) ? (u32)kt.modtime_ : 0U;
+        at = (kt.actime_ <= 0) ? 0U : ((kt.actime_ > 0xFFFFFFFFLL) ? 0xFFFFFFFFU : (u32)kt.actime_);
+        mt = (kt.modtime_ <= 0) ? 0U : ((kt.modtime_ > 0xFFFFFFFFLL) ? 0xFFFFFFFFU : (u32)kt.modtime_);
     }
     return (u64)vfs__utime(kpath, at, mt);
 }
