@@ -1,6 +1,7 @@
 // chmod.c
-// last updated: 12/12/2026
+// last updated: 22/12/2026
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -200,14 +201,35 @@ static struct cmd_dir_guard chmod_guard__;
 static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const char *sym_spec, bool has_flags, u32 add_fl, u32 clr_fl, bool is_recursive, bool is_verbose, bool is_changes)
 {
     struct stat st;
-    int sres = is_recursive ? lstat(path, &st) : stat(path, &st);
-    if (sres != 0)
+    int fd = -1;
+    if (is_recursive)
+    {
+        fd = open(path, O_RDONLY | O_NOFOLLOW);
+        if (fd < 0)
+        {
+            if (errno == ELOOP)
+                return 0;
+            if (lstat(path, &st) != 0)
+            {
+                cmd__err_errno_line("chmod", errno, "cannot access '%s'", path);
+                return 1;
+            }
+            if (S_ISLNK(st.mode))
+                return 0;
+        }
+        else if (fstat(fd, &st) != 0)
+        {
+            int se = errno;
+            close(fd);
+            cmd__err_errno_line("chmod", se, "cannot access '%s'", path);
+            return 1;
+        }
+    }
+    else if (stat(path, &st) != 0)
     {
         cmd__err_errno_line("chmod", errno, "cannot access '%s'", path);
         return 1;
     }
-    if (is_recursive && S_ISLNK(st.mode))
-        return 0;
     int ret = 0;
     u32 old_mode = st.mode & 07777U;
     u32 target_mode = old_mode;
@@ -217,13 +239,16 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
     {
         if (apply_sym_mode(sym_spec, old_mode, st.is_dir != 0, &target_mode) != 0)
         {
+            if (fd >= 0)
+                close(fd);
             cmd__err_line("chmod", "invalid mode '%s'", sym_spec);
             return 1;
         }
     }
     if (is_octal || sym_spec)
     {
-        if (chmod(path, (mode_t)target_mode) < 0)
+        int cres = (fd >= 0) ? fchmod(fd, (mode_t)target_mode) : chmod(path, (mode_t)target_mode);
+        if (cres < 0)
         {
             cmd__err_errno_line("chmod", errno, "changing permissions of '%s'", path);
             ret = 1;
@@ -242,6 +267,8 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
                 cmd__info_line("chmod", "mode of '%s' retained as %04o (%s)", path, old_mode, cur_str);
         }
     }
+    if (fd >= 0)
+        close(fd);
     if (has_flags)
     {
         u32 cur_fl = 0;
