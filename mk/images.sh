@@ -9,7 +9,8 @@ mk_ext2() {
     trap 'rm -rf "$stg"' EXIT
     for d in \
         System/Commands System/Process System/Drivers System/Server/ssh \
-        System/Server/ssh-empty System/IPC System/Configuration System/Help System/Tin32b \
+        System/Server/ssh-empty System/IPC System/Configuration System/Help \
+        System/Libraries/tin32b/docs System/Libraries/tin32b/include System/Libraries/tin32b/lib System/Libraries/tin32b/src/crt \
         System/Libraries/libc/include System/Libraries/libc/lib \
         System/Libraries/cryptography/include/mbedtls System/Libraries/cryptography/include/psa \
         System/Libraries/cryptography/lib System/Libraries/cryptography/src/argon2id \
@@ -26,8 +27,7 @@ mk_ext2() {
     done
     cp -r base_fs/system/configuration/* "$stg/System/Configuration/"
     cp -r base_fs/system/help/* "$stg/System/Help/"
-    cp -r base_fs/system/tin32b/* "$stg/System/Tin32b/"
-    cp user/libs/libc/include/triesta.h user/libs/libc/include/tin32b.h "$stg/System/Tin32b/"
+    cp -r base_fs/system/tin32b/* "$stg/System/Libraries/tin32b/docs/"
     cp "$obj_dir/asi.elf" "$stg/System/asi.elf"
     cp "$obj_dir/init.elf" "$stg/System/init.elf"
     cp "$obj_dir/shell.elf" "$stg/System/shell.elf"
@@ -39,11 +39,16 @@ mk_ext2() {
     cp $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS "$stg/System/Commands/"
     cp pkgs/nano/syntax/*.nanorc "$stg/System/Libraries/nano/nano/"
     cp -r user/libs/libc/include/* "$stg/System/Libraries/libc/include/"
-    cp -r user/libs/libtin32b/include/* "$stg/System/Libraries/libc/include/"
-    cp -r user/libs/libtin32b/include/* "$stg/System/Tin32b/"
-    cp user/libs/libtin32b/tin.ld "$stg/System/Tin32b/tin.ld"
-    cp "$obj_dir/tin_crt0.o" "$stg/System/Libraries/libc/lib/tin_crt0.o"
-    cp "$LIBC_SO" "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" "$LIBTIN32B_A" \
+    cp -r user/libs/libtin32b/include/* "$stg/System/Libraries/tin32b/include/"
+    cp -r user/libs/libtin32b/src/* "$stg/System/Libraries/tin32b/src/"
+    cp -r user/libs/libtin32b/crt/* "$stg/System/Libraries/tin32b/src/crt/"
+    cp user/libs/libtin32b/tin.ld mk/tin_gcc.sh "$stg/System/Libraries/tin32b/lib/"
+    cp "$obj_dir/tin_crt0.o" "$LIBTIN32B_A" "$stg/System/Libraries/tin32b/lib/"
+    chmod +x "$stg/System/Libraries/tin32b/lib/tin_gcc.sh"
+    cp -alf "$stg/System/Libraries/tin32b/include/"* "$stg/System/Libraries/libc/include/"
+    ln -f "$stg/System/Libraries/tin32b/lib/tin_crt0.o" "$stg/System/Libraries/libc/lib/tin_crt0.o"
+    ln -f "$stg/System/Libraries/tin32b/lib/libtin32b.a" "$stg/System/Libraries/libc/lib/libtin32b.a"
+    cp "$LIBC_SO" "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" \
        "$obj_dir/libc/crt0.o" "$obj_dir/libc/crti.o" "$obj_dir/libc/crtn.o" \
        "$stg/System/Libraries/libc/lib/"
     ln -f "$stg/System/Libraries/libc/lib/libc.so" "$stg/System/Libraries/libc.so"
@@ -233,7 +238,10 @@ mk_fat32() {
     for d in \
         System System/Commands System/Process System/Reserved System/Drivers \
         System/Server System/Server/ssh System/Server/ssh-empty System/IPC \
-        System/Configuration System/Help System/Tin32b System/Libraries \
+        System/Configuration System/Help System/Libraries \
+        System/Libraries/tin32b System/Libraries/tin32b/docs \
+        System/Libraries/tin32b/include System/Libraries/tin32b/include/triesta \
+        System/Libraries/tin32b/lib System/Libraries/tin32b/src System/Libraries/tin32b/src/crt \
         System/Libraries/libc System/Libraries/libc/lib \
         System/Libraries/cryptography System/Libraries/cryptography/include System/Libraries/cryptography/lib \
         System/Libraries/zlib System/Libraries/zlib/include System/Libraries/zlib/lib \
@@ -249,7 +257,12 @@ mk_fat32() {
     mcopy -i fat32.img base_fs/system/server/ssh/sshd_config base_fs/system/server/ssh/ssh_config ::/System/Server/ssh/
     mcopy -i fat32.img $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS ::/System/Commands/
     mcopy -i fat32.img pkgs/nano/syntax/*.nanorc ::/System/Libraries/nano/nano/
-    mcopy -o -i fat32.img base_fs/system/tin32b/* user/libs/libc/include/triesta.h user/libs/libc/include/tin32b.h ::/System/Tin32b/
+    mcopy -o -i fat32.img base_fs/system/tin32b/* ::/System/Libraries/tin32b/docs/
+    mcopy -o -i fat32.img user/libs/libtin32b/include/triesta/* ::/System/Libraries/tin32b/include/triesta/
+    mcopy -o -i fat32.img "$LIBTIN32B_A" "$obj_dir/tin_crt0.o" user/libs/libtin32b/tin.ld mk/tin_gcc.sh ::/System/Libraries/tin32b/lib/
+    mcopy -o -i fat32.img user/libs/libtin32b/src/* ::/System/Libraries/tin32b/src/
+    mcopy -o -i fat32.img user/libs/libtin32b/crt/* ::/System/Libraries/tin32b/src/crt/
+    mcopy -o -i fat32.img "$LIBTIN32B_A" "$obj_dir/tin_crt0.o" ::/System/Libraries/libc/lib/
     mcopy -i fat32.img base_fs/system/configuration/* ::/System/Configuration/
     mcopy -i fat32.img base_fs/system/help/*.txt ::/System/Help/
     mcopy -i fat32.img "$LIBC_SO" ::/System/Libraries/libc/lib/libc.so
