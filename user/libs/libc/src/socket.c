@@ -1,5 +1,5 @@
 // socket.c
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ifaddrs.h>
@@ -192,7 +192,7 @@ i64 sendmsg(int sockfd, const struct msghdr *msg, int flags)
         errno = EINVAL;
         return -1;
     }
-    int pass_fds[16];
+    int pass_fds[32];
     int num_fds = 0;
     if (msg->msg_controllen > 0)
     {
@@ -212,7 +212,7 @@ i64 sendmsg(int sockfd, const struct msghdr *msg, int flags)
                 }
                 usize data_bytes = (usize)(cmsg->cmsg_len - CMSG_LEN(0));
                 int n = (int)(data_bytes / sizeof(int));
-                if (num_fds + n > 16)
+                if (num_fds + n > 32)
                 {
                     errno = EINVAL;
                     return -1;
@@ -317,7 +317,7 @@ i64 recvmsg(int sockfd, struct msghdr *msg, int flags)
         {
             max_fds = (int)((orig_ctrllen - hdr_space) / sizeof(int));
             if (max_fds > 16)
-                max_fds = 16;
+                max_fds = 32;
         }
     }
     if (max_fds == 0 && msg->msg_name)
@@ -375,7 +375,7 @@ i64 recvmsg(int sockfd, struct msghdr *msg, int flags)
     i64 ret;
     if (max_fds > 0 || !msg->msg_name)
     {
-        int recv_fds[16];
+        int recv_fds[32];
         int num_fds_out = 0;
         int msg_flags_out = 0;
         struct sys_recvmsg_args rargs;
