@@ -1,69 +1,15 @@
 // ext2_block.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
-#include "core/io.h"
 #include "dlib/string.h"
 #include "drivers/bcache.h"
 #include "mm/heap.h"
-extern volatile u64 timer_ticks__;
 struct ext2_incore_inode ext2_icache__[EXT2_INCORE_MAX];
 smp_spinlock_t ext2_icache_lock__ = SMP_SPINLOCK_INIT;
-static smp_spinlock_t cmos_time_lock__ = SMP_SPINLOCK_INIT;
-static bool has_cached_time__ = false;
-static u32 cached_unix_base__ = 0;
-static u64 cached_tick_base__ = 0;
-static u32 ext2__cmos_read(u8 reg)
-{
-    outb(0x70, reg);
-    return inb(0x71);
-}
-static u32 ext2__read_cmos_unix_time(void)
-{
-    while (ext2__cmos_read(0x0A) & 0x80)
-        ;
-    u32 sec = ext2__cmos_read(0x00);
-    u32 min = ext2__cmos_read(0x02);
-    u32 hr = ext2__cmos_read(0x04);
-    u32 day = ext2__cmos_read(0x07);
-    u32 mon = ext2__cmos_read(0x08);
-    u32 yr = ext2__cmos_read(0x09);
-    u32 stb = ext2__cmos_read(0x0B);
-    if (!(stb & 0x04))
-    {
-        sec = (sec & 0x0F) + ((sec >> 4) * 10);
-        min = (min & 0x0F) + ((min >> 4) * 10);
-        hr = ((hr & 0x0F) + (((hr & 0x70) >> 4) * 10)) | (hr & 0x80);
-        day = (day & 0x0F) + ((day >> 4) * 10);
-        mon = (mon & 0x0F) + ((mon >> 4) * 10);
-        yr = (yr & 0x0F) + ((yr >> 4) * 10);
-    }
-    if (!(stb & 0x02) && (hr & 0x80))
-        hr = ((hr & 0x7F) + 12) % 24;
-    yr += 2000;
-    if (mon < 1 || mon > 12 || day < 1 || day > 31)
-        return (u32)(timer_ticks__ / 250);
-    static const u32 mdays[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
-    u32 y = yr;
-    u32 leap_days = (y - 1969) / 4 - (y - 1901) / 100 + (y - 1601) / 400;
-    u32 is_leap = (((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)) && (mon > 2)) ? 1U : 0U;
-    u32 days = (y - 1970) * 365 + leap_days + mdays[mon - 1] + (day - 1) + is_leap;
-    return days * 86400U + hr * 3600U + min * 60U + sec;
-}
 u32 ext2__fetch_unix_time(void)
 {
-    irq_flags_t flags;
-    spin_lock_irqsave(&cmos_time_lock__, &flags);
-    u64 now_ticks = timer_ticks__;
-    if (!has_cached_time__ || (now_ticks - cached_tick_base__) >= (250ULL * 60ULL))
-    {
-        cached_unix_base__ = ext2__read_cmos_unix_time();
-        cached_tick_base__ = now_ticks;
-        has_cached_time__ = true;
-    }
-    u32 res = cached_unix_base__ + (u32)((now_ticks - cached_tick_base__) / 250ULL);
-    spin_unlock_irqrestore(&cmos_time_lock__, flags);
-    return res;
+    return vfs__fetch_unix_time();
 }
 #define EXT2_ICACHE_BUCKETS 1024
 static i16 icache_buckets__[EXT2_ICACHE_BUCKETS];
