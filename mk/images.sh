@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 19/11/2026
+## last updated: 20/11/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -39,7 +39,9 @@ mk_ext2() {
     cp $CMD_ELFS "$NANO_ELF" "$CURL_ELF" $OPENSSH_CLIENT_ELFS "$stg/System/Commands/"
     cp pkgs/nano/syntax/*.nanorc "$stg/System/Libraries/nano/nano/"
     cp -r user/libs/libc/include/* "$stg/System/Libraries/libc/include/"
-    cp "$LIBC_SO" "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" \
+    cp -r user/libs/libtin32b/include/* "$stg/System/Libraries/libc/include/"
+    cp -r user/libs/libtin32b/include/* "$stg/System/Tin32b/"
+    cp "$LIBC_SO" "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" "$LIBTIN32B_A" \
        "$obj_dir/libc/crt0.o" "$obj_dir/libc/crti.o" "$obj_dir/libc/crtn.o" \
        "$stg/System/Libraries/libc/lib/"
     ln -f "$stg/System/Libraries/libc/lib/libc.so" "$stg/System/Libraries/libc.so"
