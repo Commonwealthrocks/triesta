@@ -1,5 +1,5 @@
 // procfs_sys.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "procfs_internal.h"
 #include "arch/cpu.h"
 #include "dlib/string.h"
@@ -342,9 +342,9 @@ char *proc__gen_tasks(u32 *out_len)
     struct proc_buf pb = {0, 0, 0};
     if (proc__buf_ensure(&pb, 4096) != 0)
         return 0;
-    proc__buf_append(&pb, "PID   PPID  USER      STATE     RING  COMMAND\n");
-    proc__buf_append(&pb, "----  ----  --------  --------  ----  ------------------\n");
-    proc__buf_append(&pb, "0     0     root      RUNNING   R0    [swapper]\n");
+    proc__buf_append(&pb, "PID   PPID  PGID  USER      STATE     RING  COMMAND\n");
+    proc__buf_append(&pb, "----  ----  ----  --------  --------  ----  ------------------\n");
+    proc__buf_append(&pb, "0     0     0     root      RUNNING   R0    [swapper]\n");
     extern smp_spinlock_t global_task_lock__;
     irq_flags_t flags;
     spin_lock_irqsave(&global_task_lock__, &flags);
@@ -364,11 +364,19 @@ char *proc__gen_tasks(u32 *out_len)
                 proc__buf_append(&pb, num);
                 for (int k = (int)strlen(num); k < 6; k++)
                     proc__buf_append(&pb, " ");
+                proc__itoa((u64)(t->pgid_ > 0 ? t->pgid_ : t->pid_), num, 10);
+                proc__buf_append(&pb, num);
+                for (int k = (int)strlen(num); k < 6; k++)
+                    proc__buf_append(&pb, " ");
                 const char *uname = (t->username_[0] != '\0') ? t->username_ : (t->uid_ == 0 ? "root" : "user");
                 proc__buf_append(&pb, uname);
                 for (int k = (int)strlen(uname); k < 10; k++)
                     proc__buf_append(&pb, " ");
-                if (t->state_ == _task_running)
+                if (t->state_ == _task_dead)
+                    proc__buf_append(&pb, "DEAD      ");
+                else if (t->is_stopped_)
+                    proc__buf_append(&pb, "STOPPED   ");
+                else if (t->state_ == _task_running)
                     proc__buf_append(&pb, "RUNNING   ");
                 else if (t->state_ == _task_sleeping)
                     proc__buf_append(&pb, "SLEEPING  ");
