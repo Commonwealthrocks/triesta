@@ -1,5 +1,5 @@
 // path_handler.c
-// last updated: 13/12/2026
+// last updated: 20/12/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
@@ -672,8 +672,8 @@ int path__norm_full(const char *in_path, const char *cwd, char *out_path, int ou
     }
     else if (in_path[0] == '\0')
     {
-        path__copy(combined, (cwd && cwd[0]) ? cwd : "/", (int)sizeof(combined));
-        path_to_norm = combined;
+        out_path[0] = '\0';
+        return -err_noent;
     }
     char work[512];
     int nrc = path__norm(path_to_norm, work, (int)sizeof(work));
