@@ -272,8 +272,8 @@ static int oz_load_from_disk(struct oz_policy_state *out_st, struct ini_diag *ou
         ini__set_diag(out_diag, 0, "out of kernel memory reading posix.ini", 0);
         return -err_nomem;
     }
-    int fd = vfs__open(ini_path, 0);
-    if (fd < 0)
+    struct vfs_node *node = vfs__open_node_abs(ini_path, 0);
+    if (!node)
     {
         mfree_kern(raw);
         ini__set_diag(out_diag, 0, "failed opening posix.ini", 0);
@@ -282,12 +282,12 @@ static int oz_load_from_disk(struct oz_policy_state *out_st, struct ini_diag *ou
     u32 total = 0;
     while (total < ini_st.size_)
     {
-        int r = vfs__read(fd, (u8 *)(raw + total), (int)(ini_st.size_ - total));
+        int r = vfs__node_pread(node, (u64)total, (u8 *)(raw + total), (int)(ini_st.size_ - total));
         if (r <= 0)
             break;
         total += (u32)r;
     }
-    vfs__close(fd);
+    vfs__rel_node(node);
     raw[total] = '\0';
     int rc = ini__parse(raw, true, oz_ini_cb, out_st, out_diag);
     mfree_kern(raw);
@@ -408,8 +408,8 @@ static bool is_oz_sha256_verified(const char *safe_exec_path, const struct stat 
         if (is_cached)
             return is_oz_hash_eq(digest, expected);
     }
-    int fd = vfs__open(safe_exec_path, 0);
-    if (fd < 0)
+    struct vfs_node *node = vfs__open_node_abs(safe_exec_path, 0);
+    if (!node)
         return false;
     u8 stack_buf[1024];
     usize io_cap = 65536;
@@ -422,10 +422,10 @@ static bool is_oz_sha256_verified(const char *safe_exec_path, const struct stat 
     u32 hashed = 0;
     for (;;)
     {
-        int r = vfs__read(fd, io_buf, (int)io_cap);
+        int r = vfs__node_pread(node, (u64)hashed, io_buf, (int)io_cap);
         if (r < 0)
         {
-            vfs__close(fd);
+            vfs__rel_node(node);
             if (heap_buf)
                 mfree_kern(heap_buf);
             return false;
@@ -435,7 +435,7 @@ static bool is_oz_sha256_verified(const char *safe_exec_path, const struct stat 
         sha256__update(&ctx, io_buf, (u32)r);
         hashed += (u32)r;
     }
-    vfs__close(fd);
+    vfs__rel_node(node);
     if (heap_buf)
         mfree_kern(heap_buf);
     if (hashed != bst->size_)
