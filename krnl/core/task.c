@@ -1,5 +1,5 @@
 // task.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -899,6 +899,18 @@ int task__send_sig(struct task *task, int signum)
 int task__send_sig_async(struct task *task, int signum)
 {
     return send_sig_core(task, signum, false, true);
+}
+int task__send_sig_fg_async(int signum)
+{
+    if (signum < 0 || signum >= 32)
+        return -err_inval;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    int rc = -err_srch;
+    if (fg_task__ && fg_task__->state_ != _task_dead)
+        rc = send_sig_core(fg_task__, signum, true, true);
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    return rc;
 }
 int task__kill(struct task *task)
 {
