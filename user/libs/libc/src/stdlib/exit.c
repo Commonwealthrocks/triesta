@@ -1,5 +1,5 @@
 // exit.c
-// last updated: 09/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <sched.h>
 #include <signal.h>
@@ -9,7 +9,7 @@
 #include <sys/wait.h>
 #include <triesta_types.h>
 #include <unistd.h>
-#define MAX_ATEXIT 64
+#define INITIAL_ATEXIT_CAP 64
 struct atexit_entry
 {
     void (*fn_)(void *);
@@ -17,7 +17,9 @@ struct atexit_entry
     void *dso_handle_;
     bool is_cxa_;
 };
-static struct atexit_entry atexit_entries__[MAX_ATEXIT];
+static struct atexit_entry atexit_static__[INITIAL_ATEXIT_CAP];
+static struct atexit_entry *atexit_entries__ = atexit_static__;
+static int atexit_cap__ = INITIAL_ATEXIT_CAP;
 static int atexit_cnt__ = 0;
 static volatile int atexit_lock__ = 0;
 static void (**libc_fini_list__)(void) = 0;
@@ -40,10 +42,35 @@ static int reg_atexit_entry(void (*fn)(void *), void *arg, void *dso_handle, boo
     if (!fn)
         return -1;
     lock_atexit();
-    if (atexit_cnt__ >= MAX_ATEXIT)
+    if (atexit_cnt__ >= atexit_cap__)
     {
-        unlock_atexit();
-        return -1;
+        int new_cap = atexit_cap__ * 2;
+        if (new_cap <= atexit_cap__ || new_cap > 65536)
+        {
+            unlock_atexit();
+            return -1;
+        }
+        struct atexit_entry *nb = 0;
+        if (atexit_entries__ == atexit_static__)
+        {
+            nb = (struct atexit_entry *)malloc((size_t)new_cap * sizeof(struct atexit_entry));
+            if (nb)
+            {
+                for (int i = 0; i < atexit_cnt__; i++)
+                    nb[i] = atexit_static__[i];
+            }
+        }
+        else
+        {
+            nb = (struct atexit_entry *)realloc(atexit_entries__, (size_t)new_cap * sizeof(struct atexit_entry));
+        }
+        if (!nb)
+        {
+            unlock_atexit();
+            return -1;
+        }
+        atexit_entries__ = nb;
+        atexit_cap__ = new_cap;
     }
     atexit_entries__[atexit_cnt__].fn_ = fn;
     atexit_entries__[atexit_cnt__].arg_ = arg;
