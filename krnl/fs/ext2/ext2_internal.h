@@ -1,7 +1,7 @@
 // ext2_internal.h
-// last updated: 12/12/2026
+// last updated: 14/12/2026
 #pragma once
-#include "ext2.h"
+#include "fs/ext2.h"
 #include "core/task.h"
 #include "core/lock.h"
 #define EXT2_INCORE_MAX 512
