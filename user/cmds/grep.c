@@ -1,5 +1,5 @@
 // grep.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -284,7 +284,7 @@ static char *grp_re_match(const char *pat, const char *line, bool is_nocase, boo
     }
     return NULL;
 }
-static int grep_fd(int fd, const char *filename, const char *const *terms, int num_terms, bool is_nocase, bool is_fixed, bool is_ere, bool should_show_ln, bool is_invert, bool is_count_only, bool is_quiet, bool is_files_only, bool should_show_fn)
+static int grep_fd(int fd, const char *filename, const char *const *terms, int num_terms, bool is_nocase, bool is_fixed, bool is_ere, bool should_show_ln, bool is_invert, bool is_count_only, bool is_quiet, bool is_files_only, bool is_only_match, bool should_show_fn)
 {
     FILE *fp = (fd == 0) ? stdin : fdopen(fd, "r");
     if (!fp)
@@ -335,7 +335,48 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
                 printf("%s\n", filename ? filename : "(standard input)");
                 break;
             }
-            if (!is_count_only)
+            if (!is_count_only && is_only_match && !is_invert)
+            {
+                const char *cur = line;
+                while (*cur)
+                {
+                    char *bm = NULL;
+                    int blen = 0;
+                    for (int t = 0; t < num_terms; t++)
+                    {
+                        int ml = 0;
+                        char *m = NULL;
+                        if (is_fixed)
+                        {
+                            m = is_nocase ? grp_casestr(cur, terms[t]) : strstr(cur, terms[t]);
+                            if (m)
+                                ml = (int)strlen(terms[t]);
+                        }
+                        else
+                            m = grp_re_match(terms[t], cur, is_nocase, is_ere, &ml);
+                        if (m && (!bm || m < bm))
+                        {
+                            bm = m;
+                            blen = ml;
+                        }
+                    }
+                    if (!bm)
+                        break;
+                    if (blen > 0)
+                    {
+                        if (should_show_fn && filename)
+                            printf(is_color ? "\033[35m%s\033[0m:" : "%s:", filename);
+                        if (should_show_ln)
+                            printf(is_color ? "\033[36m%d:\033[0m" : "%d:", line_num);
+                        fwrite(bm, 1, (usize)blen, stdout);
+                        putchar('\n');
+                        cur = bm + blen;
+                    }
+                    else
+                        cur = bm + 1;
+                }
+            }
+            else if (!is_count_only)
             {
                 if (should_show_fn && filename)
                     printf(is_color ? "\033[35m%s\033[0m:" : "%s:", filename);
@@ -369,6 +410,7 @@ int main(int argc, char **argv)
     bool is_count_only = false;
     bool is_quiet = false;
     bool is_files_only = false;
+    bool is_only_match = false;
     int force_filename = 0;
     bool end_opts = false;
     usize arg_cap = (usize)(argc > 1 ? argc : 1);
@@ -401,6 +443,7 @@ int main(int argc, char **argv)
                     {"-c", "print only count of matching lines per file"},
                     {"-q", "quiet; exit immediately with 0 if any match is found"},
                     {"-l", "print only names of files with selected lines"},
+                    {"-o", "print only matching non-empty parts of each line"},
                     {"-h, -H", "suppress or force filename prefix"},
                     {"-e <pat>", "use pattern for matching"},
                     {"--help", "display this help and exit"}};
@@ -419,8 +462,7 @@ int main(int argc, char **argv)
                 for (int j = 1; argv[i][j]; j++)
                 {
                     char c = argv[i][j];
-                    if (c == 'i' || c == 'n' || c == 'v' || c == 'c' || c == 'q' || c == 'l' ||
-                        c == 'h' || c == 'H' || c == 'F' || c == 'E' || c == 's' || c == 'a')
+                    if (c == 'i' || c == 'n' || c == 'v' || c == 'c' || c == 'q' || c == 'l' || c == 'o' || c == 'h' || c == 'H' || c == 'F' || c == 'E' || c == 's' || c == 'a')
                         continue;
                     if (c == 'e')
                         break;
@@ -444,6 +486,8 @@ int main(int argc, char **argv)
                             is_quiet = true;
                         else if (c == 'l')
                             is_files_only = true;
+                        else if (c == 'o')
+                            is_only_match = true;
                         else if (c == 'h')
                             force_filename = -1;
                         else if (c == 'H')
@@ -479,7 +523,7 @@ int main(int argc, char **argv)
     bool had_err = false;
     if (num_files == 0)
     {
-        total_matches = grep_fd(0, NULL, terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, false);
+        total_matches = grep_fd(0, NULL, terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, is_only_match, false);
         if (is_count_only && !is_quiet && !is_files_only)
             printf("%d\n", total_matches);
     }
@@ -505,7 +549,7 @@ int main(int argc, char **argv)
                 close(fd);
                 continue;
             }
-            int m = grep_fd(fd, filenames[i], terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, show_fn);
+            int m = grep_fd(fd, filenames[i], terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, is_only_match, show_fn);
             total_matches += m;
             if (is_count_only && !is_quiet && !is_files_only)
             {
