@@ -1,8 +1,9 @@
 // elf_dyn_load.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
+#include "security/sandbox.h"
 bool is_elf_dynamic(const struct elf64_phdr *phdrs, int phnum)
 {
     if (!phdrs)
@@ -19,8 +20,8 @@ static int open_shared_lib(const char *lib_name, char *out_path, usize found_cap
     if (!lib_name || !*lib_name || !out_path || found_cap < 300)
         return -err_inval;
     usize lib_len = strlen(lib_name);
-    if (lib_len >= 200)
-        return -err_nametoolong;
+    if (lib_len >= 200 || strstr(lib_name, "..") != 0)
+        return -err_acces;
     static const char *const direct_prefixes__[] =
         {
             "/System/Libraries/",
@@ -31,6 +32,8 @@ static int open_shared_lib(const char *lib_name, char *out_path, usize found_cap
     {
         strcpy(out_path, direct_prefixes__[p]);
         strcat(out_path, lib_name);
+        if (!is_unveil_ok(cur_task, out_path, UNVEIL_READ))
+            continue;
         int fd = vfs__open(out_path, 0);
         if (fd >= 0)
             return fd;
