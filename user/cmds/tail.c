@@ -1,5 +1,5 @@
 // tail.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,8 +8,6 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
-#define MAX_TAIL_LINES 512
-#define MAX_LINE_LEN 512
 static void print_help(void)
 {
     static const char *const usage[] = {"tail [options] [file...]"};
@@ -22,15 +20,36 @@ static void print_help(void)
 }
 static void tail_stream_from(int fd, int start_line)
 {
-    u8 ch = 0;
+    u8 buf[8192];
     int line_no = 1;
-    while (read(fd, &ch, 1) == 1)
+    for (;;)
     {
-        if (line_no >= start_line)
-            putchar((int)ch);
-        if (ch == '\n')
-            line_no++;
+        isize r = read(fd, buf, sizeof(buf));
+        if (r <= 0)
+            break;
+        for (isize i = 0; i < r; i++)
+        {
+            if (line_no >= start_line)
+                putchar((int)buf[i]);
+            if (buf[i] == '\n')
+                line_no++;
+        }
     }
+}
+static void tail_push_line(char **ring, usize *lens, int max_lines, int *head, int *count, const char *cur, usize len)
+{
+    char *copy = (char *)malloc(len + 1);
+    if (!copy)
+        return;
+    if (len > 0)
+        memcpy(copy, cur, len);
+    copy[len] = '\0';
+    free(ring[*head]);
+    ring[*head] = copy;
+    lens[*head] = len;
+    *head = (*head + 1) % max_lines;
+    if (*count < max_lines)
+        (*count)++;
 }
 static void tail_stream(int fd, int max_lines, bool is_from_start)
 {
@@ -41,46 +60,73 @@ static void tail_stream(int fd, int max_lines, bool is_from_start)
     }
     if (max_lines <= 0)
         return;
-    if (max_lines > MAX_TAIL_LINES)
-        max_lines = MAX_TAIL_LINES;
-    static char lines__[MAX_TAIL_LINES][MAX_LINE_LEN];
+    char **ring = (char **)calloc((usize)max_lines, sizeof(char *));
+    usize *lens = (usize *)calloc((usize)max_lines, sizeof(usize));
+    if (!ring || !lens)
+    {
+        free(ring);
+        free(lens);
+        return;
+    }
     int count = 0;
     int head = 0;
-    char current[MAX_LINE_LEN];
-    int pos = 0;
-    u8 ch = 0;
-    while (read(fd, &ch, 1) == 1)
+    usize cur_cap = 256;
+    usize cur_len = 0;
+    char *cur = (char *)malloc(cur_cap);
+    if (!cur)
     {
-        if (ch == '\r')
-            continue;
-        if (ch == '\n')
+        free(ring);
+        free(lens);
+        return;
+    }
+    u8 rbuf[8192];
+    for (;;)
+    {
+        isize r = read(fd, rbuf, sizeof(rbuf));
+        if (r <= 0)
+            break;
+        for (isize i = 0; i < r; i++)
         {
-            current[pos] = '\0';
-            strncpy(lines__[head], current, MAX_LINE_LEN - 1);
-            lines__[head][MAX_LINE_LEN - 1] = '\0';
-            head = (head + 1) % max_lines;
-            if (count < max_lines)
-                count++;
-            pos = 0;
+            u8 ch = rbuf[i];
+            if (ch == '\r')
+                continue;
+            if (ch == '\n')
+            {
+                tail_push_line(ring, lens, max_lines, &head, &count, cur, cur_len);
+                cur_len = 0;
+            }
+            else
+            {
+                if (cur_len + 2 > cur_cap)
+                {
+                    usize ncap = cur_cap * 2;
+                    char *nc = (char *)realloc(cur, ncap);
+                    if (!nc)
+                        continue;
+                    cur = nc;
+                    cur_cap = ncap;
+                }
+                cur[cur_len++] = (char)ch;
+            }
         }
-        else if (pos < MAX_LINE_LEN - 1)
-            current[pos++] = (char)ch;
     }
-    if (pos > 0)
-    {
-        current[pos] = '\0';
-        strncpy(lines__[head], current, MAX_LINE_LEN - 1);
-        lines__[head][MAX_LINE_LEN - 1] = '\0';
-        head = (head + 1) % max_lines;
-        if (count < max_lines)
-            count++;
-    }
+    if (cur_len > 0)
+        tail_push_line(ring, lens, max_lines, &head, &count, cur, cur_len);
+    free(cur);
     int start = (count < max_lines) ? 0 : head;
     for (int i = 0; i < count; i++)
     {
         int idx = (start + i) % max_lines;
-        printf("%s\n", lines__[idx]);
+        if (ring[idx])
+        {
+            fwrite(ring[idx], 1, lens[idx], stdout);
+            putchar('\n');
+        }
     }
+    for (int i = 0; i < max_lines; i++)
+        free(ring[i]);
+    free(ring);
+    free(lens);
 }
 int main(int argc, char **argv)
 {
