@@ -1,5 +1,5 @@
 // time.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,18 +46,18 @@ int main(int argc, char **argv)
     if (argc >= 2 && is_help_flag(argv[1]))
     {
         static const char *const usage[] = {
-            "time [-t | /t]",
-            "time -s | /s <offset>",
+            "time [-t]",
+            "time -s <offset>",
             "time <command> [args...]"};
         static const struct cmd_opt_doc opts[] = {
-            {"-t, /t, /T", "display current local time"},
-            {"-s, /s, --set <offset>", "set timezone offset (-12..+14)"},
-            {"-h, --help, /?, /h", "display this help and exit"}};
+            {"-t", "display current local time"},
+            {"-s, --set <offset>", "set timezone offset (-12..+14)"},
+            {"-h, --help", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"time", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
         return 0;
     }
-    if (argc >= 3 && (strcmp(argv[1], "-s") == 0 || cmd__match_slash_ci(argv[1], "s") || strcmp(argv[1], "--set") == 0))
+    if (argc >= 3 && (strcmp(argv[1], "-s") == 0 || strcmp(argv[1], "--set") == 0))
     {
         int tz_val = 0;
         if (!parse_strict_tz_offset(argv[2], &tz_val))
@@ -93,7 +93,7 @@ int main(int argc, char **argv)
             printf("\n");
         return 0;
     }
-    if (argc < 2 || (argc == 2 && (cmd__match_slash_ci(argv[1], "t") || strcmp(argv[1], "-t") == 0)))
+    if (argc < 2 || (argc == 2 && strcmp(argv[1], "-t") == 0))
     {
         struct rtc_time t;
         if (getdate(&t))
@@ -116,7 +116,7 @@ int main(int argc, char **argv)
     }
     if (pid == 0)
     {
-        if (strchr(cmd, '/') || strchr(cmd, '\\'))
+        if (strchr(cmd, '/'))
         {
             execve(cmd, cmd_argv, environ);
             if (!strstr(cmd, ".elf") && strlen(cmd) + 5 < 512)
