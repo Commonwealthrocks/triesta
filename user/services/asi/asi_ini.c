@@ -1,5 +1,5 @@
 // asi_ini.c
-// last updated: 04/12/2026
+// last updated: 21/12/2026
 #include "asi.h"
 static void set_asi_err(char *err_buf, usize cap, int line, const char *a, const char *b)
 {
@@ -121,31 +121,41 @@ static bool has_users_section(const char *users_text, const char *user)
     }
     return false;
 }
-void asi__lookup_user_cred(const char *users_text, const char *user, u32 *out_uid, u32 *out_gid, char *out_dir, usize dir_cap)
+bool asi__lookup_user_cred(const char *users_text, const char *user, u32 *out_uid, u32 *out_gid, char *out_dir, usize dir_cap)
 {
-    u32 uid = 0;
-    u32 gid = 0;
     if (out_dir && dir_cap > 0)
+    {
         strncpy(out_dir, "/", dir_cap - 1);
-    if (!user || !user[0] || strcmp(user, "root") == 0)
+        out_dir[dir_cap - 1] = '\0';
+    }
+    if (!user || !user[0])
+        return false;
+    if (strcmp(user, "root") == 0)
     {
         if (out_uid)
             *out_uid = 0;
         if (out_gid)
             *out_gid = 0;
-        return;
+        return true;
     }
+    u32 uid = 0;
+    u32 gid = 0;
     char vbuf[128];
     if (users_text && users_text[0])
     {
-        if (ini_buf_get(users_text, user, "uid", vbuf, sizeof(vbuf)))
-            asi__parse_u32(vbuf, &uid);
-        else if (strcmp(user, "Common") == 0)
-            uid = 1000U;
+        if (!has_users_section(users_text, user))
+            return false;
+        if (!ini_buf_get(users_text, user, "uid", vbuf, sizeof(vbuf)) || !asi__parse_u32(vbuf, &uid))
+            return false;
         if (ini_buf_get(users_text, user, "gid", vbuf, sizeof(vbuf)))
-            asi__parse_u32(vbuf, &gid);
+        {
+            if (!asi__parse_u32(vbuf, &gid))
+                return false;
+        }
         else
+        {
             gid = uid;
+        }
         if (out_dir && dir_cap > 0)
         {
             if (ini_buf_get(users_text, user, "dir", vbuf, sizeof(vbuf)) && vbuf[0])
@@ -167,11 +177,21 @@ void asi__lookup_user_cred(const char *users_text, const char *user, u32 *out_ui
     {
         uid = 1000U;
         gid = 1000U;
+        if (out_dir && dir_cap > 0)
+        {
+            strncpy(out_dir, "/Users/Common", dir_cap - 1);
+            out_dir[dir_cap - 1] = '\0';
+        }
+    }
+    else
+    {
+        return false;
     }
     if (out_uid)
         *out_uid = uid;
     if (out_gid)
         *out_gid = gid;
+    return true;
 }
 static bool sort_plan_deps(struct asi_cfg_plan *plan, char *err_buf, usize err_cap)
 {
@@ -480,7 +500,7 @@ static bool validate_ini(const char *ini_text, const char *users_text, struct as
 bool asi__read_and_validate(struct asi_cfg_plan *out_plan, char *err_buf, usize err_cap)
 {
     char *ini_text = (char *)malloc(ASI_MAX_CFG_BYTES);
-    char *users_text = (char *)malloc(4096U);
+    char *users_text = (char *)malloc(ASI_USERS_MAX_BYTES);
     if (!ini_text || !users_text)
     {
         free(ini_text);
@@ -496,7 +516,7 @@ bool asi__read_and_validate(struct asi_cfg_plan *out_plan, char *err_buf, usize 
         goto cleanup;
     }
     users_text[0] = '\0';
-    asi__read_rel_file(ASI_USERS_REL, users_text, 4096U, (usize *)0);
+    asi__read_rel_file(ASI_USERS_REL, users_text, ASI_USERS_MAX_BYTES, (usize *)0);
     if (!validate_ini(ini_text, users_text, out_plan, err_buf, err_cap))
         goto cleanup;
     char vbuf[64];
