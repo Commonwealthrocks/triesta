@@ -1,5 +1,5 @@
 // sleep.c
-// last updated: 04/12/2026
+// last updated: 12/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +16,7 @@ static void print_help(void)
         {"<number>ms", "pause for milliseconds"},
         {"<number>m", "pause for minutes"},
         {"<number>h", "pause for hours"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"sleep", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
