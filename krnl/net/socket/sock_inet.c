@@ -1,5 +1,5 @@
 // sock_inet.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -262,6 +262,7 @@ static u64 accept_core(int fd, void *user_addr, u32 *user_len, int accept_flags)
     int child_tcp = -1;
     while (1)
     {
+        u64 seen_gen = net__fetch_gen();
         child_tcp = tcp__sock_accept_nb(listen_idx, listen_gen, &cip, &cport, &child_gen);
         if (child_tcp >= 0)
             break;
@@ -280,7 +281,7 @@ static u64 accept_core(int fd, void *user_addr, u32 *user_len, int accept_flags)
             vfs__rel_node(lnode);
             return (u64)-err_intr;
         }
-        task__sleep(2);
+        net__wait_gen(seen_gen, true, timer_ticks__ + 5ULL);
     }
     vfs__rel_node(lnode);
     struct krnl_socket *cks = (struct krnl_socket *)malloc_kern(sizeof(struct krnl_socket));
@@ -545,6 +546,7 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 start = timer_ticks__;
     while ((timer_ticks__ - start) < 2500)
     {
+        u64 seen_gen = net__fetch_gen();
         net__poll();
         int st = tcp__sock_poll_state(idx, gen);
         if (st & POLLERR_BIT)
@@ -580,7 +582,7 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
             rc = (u64)-err_intr;
             goto cleanup;
         }
-        task__sleep(1);
+        net__wait_gen(seen_gen, true, timer_ticks__ + 5ULL);
     }
     spin_lock_irqsave(&ks->lock__, &kflags);
     if (ks->net_idx_ == idx && ks->net_gen_ == gen)
