@@ -1,5 +1,5 @@
 // shm.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "shm.h"
 #include "pmm.h"
 #include "vmm.h"
@@ -83,10 +83,7 @@ void *shm__map(int shm_id)
         if (!vmm__map_page(pml4, vaddr + (u64)i * 4096, paddr, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX | PAGE_SHARED))
         {
             for (int j = 0; j < mapped; j++)
-            {
                 vmm__unmap_page(pml4, vaddr + (u64)j * 4096);
-                pmm__dec_ref((u64)phys + (u64)j * 4096);
-            }
             spin_unlock_irqrestore(&shm_lock__, flags);
             return 0;
         }
