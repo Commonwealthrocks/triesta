@@ -1,5 +1,5 @@
 // elf_reloc.c
-// last updated: 30/11/2026
+// last updated: 03/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -41,7 +41,8 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *
     u64 sym_addr = 0;
     u8 sym_bind = ELF64_ST_BIND(sym.st_info_);
     u8 sym_vis = (u8)(sym.st_other_ & 0x3U);
-    bool is_local_only = (obj_base == 0) ? (type != R_X86_64_COPY && sym.st_shndx_ != 0) : (type != R_X86_64_COPY && sym.st_shndx_ != 0 && (sym_bind == 0 || sym_vis >= 2 || sym.st_name_ == 0));
+    bool is_exec_obj = (ctx_tag && strcmp(ctx_tag, "exec") == 0);
+    bool is_local_only = is_exec_obj ? (type != R_X86_64_COPY && sym.st_shndx_ != 0) : (type != R_X86_64_COPY && sym.st_shndx_ != 0 && (sym_bind == 0 || sym_vis >= 2 || sym.st_name_ == 0));
     if (is_local_only)
     {
         sym_addr = (sym.st_shndx_ == 0xFFF1U) ? sym.st_value_ : (obj_base + sym.st_value_);
@@ -62,7 +63,7 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *
         {
             sym_addr = elf__grp_sym_across_libs(pml4, sname_ptr, all_libs, lib_caches, num_libs);
             if (!sym_addr && type != R_X86_64_COPY &&
-                obj_base != 0 && sym.st_shndx_ != 0)
+                !is_exec_obj && sym.st_shndx_ != 0)
             {
                 sym_addr = (sym.st_shndx_ == 0xFFF1U) ? sym.st_value_ : (obj_base + sym.st_value_);
             }
