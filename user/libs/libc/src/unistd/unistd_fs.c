@@ -1,14 +1,14 @@
 // unistd_fs.c
-// last updated: 17/11/2026
+// last updated: 20/11/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <sys/syscall.h>
-static int run_stat(const char *path, struct stat *out_st, bool should_fill_ts)
+static int run_stat(int sys_num, const char *path, struct stat *out_st, bool should_fill_ts)
 {
     if (!out_st)
-        return (int)__syscall_ret(syscall2(SYS_STAT, (i64)path, 0));
+        return (int)__syscall_ret(syscall2(sys_num, (i64)path, 0));
     struct __triesta_kstat kst;
-    int ret = (int)__syscall_ret(syscall2(SYS_STAT, (i64)path, (i64)&kst));
+    int ret = (int)__syscall_ret(syscall2(sys_num, (i64)path, (i64)&kst));
     if (ret == 0)
         __fill_stat_from_kstat(out_st, &kst, should_fill_ts);
     return ret;
@@ -53,19 +53,19 @@ int rename(const char *old_path, const char *new_path)
 }
 int stat(const char *path, struct stat *st)
 {
-    return run_stat(path, st, false);
+    return run_stat(SYS_STAT, path, st, false);
 }
 int __stat_ts(const char *path, struct stat *st)
 {
-    return run_stat(path, st, true);
+    return run_stat(SYS_STAT, path, st, true);
 }
 int lstat(const char *path, struct stat *buf)
 {
-    return stat(path, buf);
+    return run_stat(SYS_LSTAT, path, buf, false);
 }
 int __lstat_ts(const char *path, struct stat *buf)
 {
-    return __stat_ts(path, buf);
+    return run_stat(SYS_LSTAT, path, buf, true);
 }
 int triesta_readdir(const char *path, struct tin_dirent *entries, int max_entries)
 {
@@ -105,25 +105,15 @@ int access(const char *pathname, int mode)
 }
 int link(const char *oldpath, const char *newpath)
 {
-    (void)oldpath;
-    (void)newpath;
-    errno = ENOSYS;
-    return -1;
+    return (int)__syscall_ret(syscall2(SYS_LINK, (i64)oldpath, (i64)newpath));
 }
 int symlink(const char *target, const char *linkpath)
 {
-    (void)target;
-    (void)linkpath;
-    errno = ENOSYS;
-    return -1;
+    return (int)__syscall_ret(syscall2(SYS_SYMLINK, (i64)target, (i64)linkpath));
 }
 ssize_t readlink(const char *pathname, char *buf, size_t bufsiz)
 {
-    (void)pathname;
-    (void)buf;
-    (void)bufsiz;
-    errno = EINVAL;
-    return -1;
+    return (ssize_t)__syscall_ret(syscall3(SYS_READLINK, (i64)pathname, (i64)buf, (i64)bufsiz));
 }
 
 // end
