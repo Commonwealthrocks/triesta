@@ -1,5 +1,5 @@
 // krnl.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -47,10 +47,10 @@ static void scrub_env_allowlist(void)
 {
     if (!environ)
         return;
-    char *kept[8] = {0};
+    char *kept[12] = {0};
     int nkept = 0;
-    static const char *const allow[] = {"TERM=", "PWD=", "LANG=", "TZ="};
-    for (int i = 0; environ[i] && nkept < 7; i++)
+    static const char *const allow[] = {"TERM=", "PWD=", "LANG=", "TZ=", "TRIESTA_PATH_DIVISOR=", "TRIESTA_PATH_DISPLAY="};
+    for (int i = 0; environ[i] && nkept < 11; i++)
     {
         for (usize j = 0; j < sizeof(allow) / sizeof(allow[0]); j++)
         {
@@ -124,7 +124,7 @@ int main(int argc, char **argv)
         cmd__print_help(&spec);
         return 0;
     }
-    bool is_interactive = (strcmp(argv[1], "-i") == 0 || strcmp(argv[1], "-s") == 0 || strcmp(argv[1], "/i") == 0 || strcmp(argv[1], "/s") == 0);
+    bool is_interactive = (strcmp(argv[1], "-i") == 0 || strcmp(argv[1], "-s") == 0 || cmd__match_slash_ci(argv[1], "i") || cmd__match_slash_ci(argv[1], "s"));
     if (is_interactive && ruid == 0)
     {
         cmd__err("krnl", "already running in an elevated root shell (type 'exit' to return)");
@@ -170,7 +170,7 @@ int main(int argc, char **argv)
     setenv("PATH", "/System/Commands", 1);
     setenv("USER", "root", 1);
     setenv("HOME", "/Users/root", 1);
-    if (strcmp(argv[1], "-c") == 0 || strcmp(argv[1], "/c") == 0)
+    if (strcmp(argv[1], "-c") == 0 || cmd__match_slash_ci(argv[1], "c"))
     {
         char shell_line[512] = {0};
         for (int i = 2; i < argc; i++)
