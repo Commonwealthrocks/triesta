@@ -1,7 +1,28 @@
 // string.c
-// last updated: 28/11/2026
+// last updated: 23/12/2026
+#include <stdint.h>
 #include <string.h>
 #include <triesta_types.h>
+#define SWAR_LO 0x0101010101010101ULL
+#define SWAR_HI 0x8080808080808080ULL
+static inline u64 swar_has_zero(u64 w)
+{
+    return (w - SWAR_LO) & ~w & SWAR_HI;
+}
+static inline u64 swar_splat(u8 c)
+{
+    return (u64)c * SWAR_LO;
+}
+static inline u64 load_u64_unaligned(const void *p)
+{
+    u64 v;
+    __builtin_memcpy(&v, p, sizeof(v));
+    return v;
+}
+static inline void store_u64_unaligned(void *p, u64 v)
+{
+    __builtin_memcpy(p, &v, sizeof(v));
+}
 extern void *malloc(unsigned long size);
 void *memcpy(void *dest, const void *src, size_t n)
 {
@@ -15,20 +36,23 @@ void *memcpy(void *dest, const void *src, size_t n)
 }
 void *memmove(void *dest, const void *src, size_t n)
 {
-    char *d = (char *)dest;
-    const char *s = (const char *)src;
-    if (d < s)
+    u8 *d = (u8 *)dest;
+    const u8 *s = (const u8 *)src;
+    if (d == s || n == 0)
+        return dest;
+    if (d < s || (usize)(d - s) >= n)
+        return memcpy(dest, src, n);
+    d += n;
+    s += n;
+    while (n >= 8)
     {
-        while (n--)
-            *d++ = *s++;
+        d -= 8;
+        s -= 8;
+        store_u64_unaligned(d, load_u64_unaligned(s));
+        n -= 8;
     }
-    else if (d > s)
-    {
-        d += n;
-        s += n;
-        while (n--)
-            *--d = *--s;
-    }
+    while (n--)
+        *--d = *--s;
     return dest;
 }
 void *memset(void *s, int c, size_t n)
@@ -56,10 +80,23 @@ int memcmp(const void *s1, const void *s2, size_t n)
 {
     const u8 *a = (const u8 *)s1;
     const u8 *b = (const u8 *)s2;
+    while (n >= 8)
+    {
+        u64 wa = load_u64_unaligned(a);
+        u64 wb = load_u64_unaligned(b);
+        if (wa != wb)
+        {
+            u32 idx = (u32)(__builtin_ctzll(wa ^ wb) >> 3);
+            return (int)a[idx] - (int)b[idx];
+        }
+        a += 8;
+        b += 8;
+        n -= 8;
+    }
     while (n--)
     {
         if (*a != *b)
-            return *a - *b;
+            return (int)*a - (int)*b;
         a++;
         b++;
     }
@@ -67,10 +104,21 @@ int memcmp(const void *s1, const void *s2, size_t n)
 }
 size_t strlen(const char *s)
 {
-    usize len = 0;
-    while (s[len])
-        len++;
-    return (size_t)len;
+    const u8 *p = (const u8 *)s;
+    while (((uintptr_t)p & 7U) != 0)
+    {
+        if (*p == 0)
+            return (size_t)(p - (const u8 *)s);
+        p++;
+    }
+    for (;;)
+    {
+        u64 w = *(const u64 *)p;
+        u64 z = swar_has_zero(w);
+        if (z)
+            return (size_t)(p - (const u8 *)s) + (size_t)(__builtin_ctzll(z) >> 3);
+        p += 8;
+    }
 }
 char *strcpy(char *dest, const char *src)
 {
@@ -96,24 +144,103 @@ char *strncpy(char *dest, const char *src, size_t n)
 }
 int strcmp(const char *s1, const char *s2)
 {
-    while (*s1 && (*s1 == *s2))
+    const u8 *a = (const u8 *)s1;
+    const u8 *b = (const u8 *)s2;
+    if ((((uintptr_t)a ^ (uintptr_t)b) & 7U) == 0)
     {
-        s1++;
-        s2++;
+        while (((uintptr_t)a & 7U) != 0)
+        {
+            if (*a != *b || *a == 0)
+                return (int)*a - (int)*b;
+            a++;
+            b++;
+        }
+        for (;;)
+        {
+            u64 wa = *(const u64 *)a;
+            u64 wb = *(const u64 *)b;
+            u64 diff = wa ^ wb;
+            u64 z = swar_has_zero(wa);
+            if (diff | z)
+            {
+                u32 idx = 0;
+                if (diff && z)
+                {
+                    u32 di = (u32)(__builtin_ctzll(diff) >> 3);
+                    u32 zi = (u32)(__builtin_ctzll(z) >> 3);
+                    idx = (di < zi) ? di : zi;
+                }
+                else if (diff)
+                {
+                    idx = (u32)(__builtin_ctzll(diff) >> 3);
+                }
+                else
+                {
+                    return 0;
+                }
+                return (int)a[idx] - (int)b[idx];
+            }
+            a += 8;
+            b += 8;
+        }
     }
-    return *(const u8 *)s1 - *(const u8 *)s2;
+    while (*a && (*a == *b))
+    {
+        a++;
+        b++;
+    }
+    return (int)*a - (int)*b;
 }
 int strncmp(const char *s1, const char *s2, size_t n)
 {
-    while (n && *s1 && (*s1 == *s2))
+    const u8 *a = (const u8 *)s1;
+    const u8 *b = (const u8 *)s2;
+    if (n >= 8 && ((((uintptr_t)a ^ (uintptr_t)b) & 7U) == 0))
     {
-        s1++;
-        s2++;
+        while (n > 0 && (((uintptr_t)a & 7U) != 0))
+        {
+            if (*a != *b || *a == 0)
+                return (int)*a - (int)*b;
+            a++;
+            b++;
+            n--;
+        }
+        while (n >= 8)
+        {
+            u64 wa = *(const u64 *)a;
+            u64 wb = *(const u64 *)b;
+            u64 diff = wa ^ wb;
+            u64 z = swar_has_zero(wa);
+            if (diff | z)
+            {
+                if (diff && z)
+                {
+                    u32 di = (u32)(__builtin_ctzll(diff) >> 3);
+                    u32 zi = (u32)(__builtin_ctzll(z) >> 3);
+                    u32 idx = (di < zi) ? di : zi;
+                    return (int)a[idx] - (int)b[idx];
+                }
+                if (diff)
+                {
+                    u32 idx = (u32)(__builtin_ctzll(diff) >> 3);
+                    return (int)a[idx] - (int)b[idx];
+                }
+                return 0;
+            }
+            a += 8;
+            b += 8;
+            n -= 8;
+        }
+    }
+    while (n && *a && (*a == *b))
+    {
+        a++;
+        b++;
         n--;
     }
     if (n == 0)
         return 0;
-    return *(const u8 *)s1 - *(const u8 *)s2;
+    return (int)*a - (int)*b;
 }
 char *strcat(char *dest, const char *src)
 {
@@ -160,15 +287,30 @@ char *strstr(const char *haystack, const char *needle)
 }
 char *strchr(const char *s, int c)
 {
-    while (*s)
+    const u8 *p = (const u8 *)s;
+    u8 uc = (u8)c;
+    while (((uintptr_t)p & 7U) != 0)
     {
-        if (*s == (char)c)
-            return (char *)s;
-        s++;
+        if (*p == uc)
+            return (char *)p;
+        if (*p == 0)
+            return NULL;
+        p++;
     }
-    if ((char)c == '\0')
-        return (char *)s;
-    return NULL;
+    u64 mask = swar_splat(uc);
+    for (;;)
+    {
+        u64 w = *(const u64 *)p;
+        u64 z = swar_has_zero(w);
+        u64 m = swar_has_zero(w ^ mask);
+        if (m | z)
+        {
+            if (m && (!z || __builtin_ctzll(m) <= __builtin_ctzll(z)))
+                return (char *)(p + (__builtin_ctzll(m) >> 3));
+            return NULL;
+        }
+        p += 8;
+    }
 }
 char *strrchr(const char *s, int c)
 {
@@ -379,6 +521,26 @@ void *memchr(const void *s, int c, size_t n)
 {
     const u8 *p = (const u8 *)s;
     u8 uc = (u8)c;
+    while (n > 0 && (((uintptr_t)p & 7U) != 0))
+    {
+        if (*p == uc)
+            return (void *)p;
+        p++;
+        n--;
+    }
+    if (n >= 8)
+    {
+        u64 mask = swar_splat(uc);
+        while (n >= 8)
+        {
+            u64 w = *(const u64 *)p;
+            u64 m = swar_has_zero(w ^ mask);
+            if (m)
+                return (void *)(p + (__builtin_ctzll(m) >> 3));
+            p += 8;
+            n -= 8;
+        }
+    }
     while (n--)
     {
         if (*p == uc)
@@ -458,10 +620,30 @@ char *strtok(char *str, const char *delim)
 }
 size_t strnlen(const char *s, size_t maxlen)
 {
-    size_t n = 0;
-    while (n < maxlen && s[n])
-        n++;
-    return n;
+    const u8 *p = (const u8 *)s;
+    size_t rem = maxlen;
+    while (rem > 0 && (((uintptr_t)p & 7U) != 0))
+    {
+        if (*p == 0)
+            return (size_t)(p - (const u8 *)s);
+        p++;
+        rem--;
+    }
+    while (rem >= 8)
+    {
+        u64 w = *(const u64 *)p;
+        u64 z = swar_has_zero(w);
+        if (z)
+            return (size_t)(p - (const u8 *)s) + (size_t)(__builtin_ctzll(z) >> 3);
+        p += 8;
+        rem -= 8;
+    }
+    while (rem > 0 && *p)
+    {
+        p++;
+        rem--;
+    }
+    return (size_t)(p - (const u8 *)s);
 }
 
 // end
