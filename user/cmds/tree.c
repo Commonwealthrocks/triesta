@@ -1,5 +1,5 @@
 // tree.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,12 +114,12 @@ static void print_usage(void)
 {
     static const char *const usage[] = {"tree [path] [-a] [-d] [-f] [-s] [-L level]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-a, /a", "list all files including hidden entries"},
-        {"-d, /d", "list directories only"},
-        {"-f, /f", "print full path prefix for each file"},
-        {"-s, /s", "print size in bytes of each file"},
-        {"-L, /L <level>", "max display depth of directory tree"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-a", "list all files including hidden entries"},
+        {"-d", "list directories only"},
+        {"-f", "print full path prefix for each file"},
+        {"-s", "print size in bytes of each file"},
+        {"-L <level>", "max display depth of directory tree"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"tree", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -129,15 +129,15 @@ int main(int argc, char **argv)
     const char *target_path = NULL;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-a") == 0 || cmd__match_slash_ci(argv[i], "a"))
+        if (strcmp(argv[i], "-a") == 0)
             opts.is_show_all_ = true;
-        else if (strcmp(argv[i], "-d") == 0 || cmd__match_slash_ci(argv[i], "d"))
+        else if (strcmp(argv[i], "-d") == 0)
             opts.is_dirs_only_ = true;
-        else if (strcmp(argv[i], "-s") == 0 || cmd__match_slash_ci(argv[i], "s"))
+        else if (strcmp(argv[i], "-s") == 0)
             opts.is_show_size_ = true;
-        else if (strcmp(argv[i], "-f") == 0 || cmd__match_slash_ci(argv[i], "f"))
+        else if (strcmp(argv[i], "-f") == 0)
             opts.is_full_path_ = true;
-        else if ((strcmp(argv[i], "-L") == 0 || cmd__match_slash_ci(argv[i], "l")) && i + 1 < argc)
+        else if (strcmp(argv[i], "-L") == 0 && i + 1 < argc)
         {
             opts.max_level_ = atoi(argv[++i]);
             if (opts.max_level_ < 1)
