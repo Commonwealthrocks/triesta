@@ -1,5 +1,5 @@
 // awk.c
-// last updated: 03/12/2026
+// last updated: 12/12/2026
 #include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
@@ -8,7 +8,7 @@
 #include <string.h>
 #include "cmd_common.h"
 #define AWK_MAX_RULES 64
-#define AWK_MAX_VARS 2048
+#define AWK_VAR_INIT_BUCKETS 4096
 #define AWK_MAX_FIELDS 256
 #define AWK_MAX_FUNCS 32
 #define AWK_MAX_FUNC_PARAMS 16
@@ -24,7 +24,7 @@ struct awk_var
     char name_[64];
     char *arr_key_;
     struct awk_val val_;
-    bool used_;
+    struct awk_var *next_;
 };
 struct awk_rule
 {
@@ -49,7 +49,9 @@ struct awk_io
 };
 struct awk_vm
 {
-    struct awk_var vars_[AWK_MAX_VARS];
+    struct awk_var **var_buckets_;
+    usize var_nbuckets_;
+    usize var_cnt_;
     struct awk_func funcs_[AWK_MAX_FUNCS];
     int nfuncs_;
     struct awk_io ios_[AWK_MAX_IO];
@@ -113,33 +115,151 @@ static bool val_truthy(const struct awk_val *v)
         return v->num_ != 0.0;
     return v->str_ && v->str_[0] != '\0' && strcmp(v->str_, "0") != 0;
 }
-static struct awk_var *find_var(struct awk_vm *vm, const char *name, const char *key, bool create)
+static u32 awk_var_hash(const char *name, const char *key)
 {
-    struct awk_var *free_slot = NULL;
-    for (int i = 0; i < AWK_MAX_VARS; i++)
+    u32 h = 2166136261U;
+    for (const u8 *p = (const u8 *)name; *p; p++)
     {
-        if (!vm->vars_[i].used_)
+        h ^= *p;
+        h *= 16777619U;
+    }
+    if (key)
+    {
+        h ^= 0xFFU;
+        h *= 16777619U;
+        for (const u8 *p = (const u8 *)key; *p; p++)
         {
-            if (!free_slot)
-                free_slot = &vm->vars_[i];
-            continue;
-        }
-        if (strcmp(vm->vars_[i].name_, name) == 0)
-        {
-            if (!key && !vm->vars_[i].arr_key_)
-                return &vm->vars_[i];
-            if (key && vm->vars_[i].arr_key_ && strcmp(vm->vars_[i].arr_key_, key) == 0)
-                return &vm->vars_[i];
+            h ^= *p;
+            h *= 16777619U;
         }
     }
-    if (!create || !free_slot)
+    return h;
+}
+static int awk_var_grow(struct awk_vm *vm)
+{
+    usize new_n = vm->var_nbuckets_ ? (vm->var_nbuckets_ * 2) : AWK_VAR_INIT_BUCKETS;
+    struct awk_var **nb = (struct awk_var **)calloc(new_n, sizeof(struct awk_var *));
+    if (!nb)
+        return -1;
+    usize mask = new_n - 1;
+    for (usize i = 0; i < vm->var_nbuckets_; i++)
+    {
+        struct awk_var *v = vm->var_buckets_[i];
+        while (v)
+        {
+            struct awk_var *nxt = v->next_;
+            usize idx = (usize)awk_var_hash(v->name_, v->arr_key_) & mask;
+            v->next_ = nb[idx];
+            nb[idx] = v;
+            v = nxt;
+        }
+    }
+    free(vm->var_buckets_);
+    vm->var_buckets_ = nb;
+    vm->var_nbuckets_ = new_n;
+    return 0;
+}
+static struct awk_var *awk_var_slot(struct awk_vm *vm, const char *name, const char *key, bool should_create)
+{
+    if (vm->var_nbuckets_ > 0)
+    {
+        usize idx = (usize)awk_var_hash(name, key) & (vm->var_nbuckets_ - 1);
+        for (struct awk_var *v = vm->var_buckets_[idx]; v; v = v->next_)
+        {
+            if (strcmp(v->name_, name) == 0)
+            {
+                if (!key && !v->arr_key_)
+                    return v;
+                if (key && v->arr_key_ && strcmp(v->arr_key_, key) == 0)
+                    return v;
+            }
+        }
+    }
+    if (!should_create)
         return NULL;
-    memset(free_slot, 0, sizeof(*free_slot));
-    free_slot->used_ = true;
-    snprintf(free_slot->name_, sizeof(free_slot->name_), "%s", name);
-    free_slot->arr_key_ = key ? strdup(key) : NULL;
-    free_slot->val_ = val_str("");
-    return free_slot;
+    if (vm->var_nbuckets_ == 0 || (vm->var_cnt_ + 1) * 2 > vm->var_nbuckets_)
+    {
+        if (awk_var_grow(vm) != 0)
+            return NULL;
+    }
+    struct awk_var *nv = (struct awk_var *)calloc(1, sizeof(*nv));
+    if (!nv)
+        return NULL;
+    snprintf(nv->name_, sizeof(nv->name_), "%s", name);
+    nv->arr_key_ = key ? strdup(key) : NULL;
+    nv->val_ = val_str("");
+    usize idx = (usize)awk_var_hash(nv->name_, nv->arr_key_) & (vm->var_nbuckets_ - 1);
+    nv->next_ = vm->var_buckets_[idx];
+    vm->var_buckets_[idx] = nv;
+    vm->var_cnt_++;
+    return nv;
+}
+static void awk_var_unlink(struct awk_vm *vm, const char *name, const char *key)
+{
+    if (vm->var_nbuckets_ == 0)
+        return;
+    usize idx = (usize)awk_var_hash(name, key) & (vm->var_nbuckets_ - 1);
+    struct awk_var **pp = &vm->var_buckets_[idx];
+    while (*pp)
+    {
+        struct awk_var *v = *pp;
+        bool is_match = (strcmp(v->name_, name) == 0) &&
+                        ((!key && !v->arr_key_) || (key && v->arr_key_ && strcmp(v->arr_key_, key) == 0));
+        if (is_match)
+        {
+            *pp = v->next_;
+            free(v->arr_key_);
+            val_free(&v->val_);
+            free(v);
+            if (vm->var_cnt_ > 0)
+                vm->var_cnt_--;
+            return;
+        }
+        pp = &v->next_;
+    }
+}
+static void awk_var_clear_array(struct awk_vm *vm, const char *arr_name)
+{
+    for (usize i = 0; i < vm->var_nbuckets_; i++)
+    {
+        struct awk_var **pp = &vm->var_buckets_[i];
+        while (*pp)
+        {
+            struct awk_var *v = *pp;
+            if (v->arr_key_ && strcmp(v->name_, arr_name) == 0)
+            {
+                *pp = v->next_;
+                free(v->arr_key_);
+                val_free(&v->val_);
+                free(v);
+                if (vm->var_cnt_ > 0)
+                    vm->var_cnt_--;
+            }
+            else
+            {
+                pp = &v->next_;
+            }
+        }
+    }
+}
+static void awk_var_free_all(struct awk_vm *vm)
+{
+    for (usize i = 0; i < vm->var_nbuckets_; i++)
+    {
+        struct awk_var *v = vm->var_buckets_[i];
+        while (v)
+        {
+            struct awk_var *nxt = v->next_;
+            free(v->arr_key_);
+            val_free(&v->val_);
+            free(v);
+            v = nxt;
+        }
+    }
+    free(vm->var_buckets_);
+    vm->var_buckets_ = NULL;
+    vm->var_nbuckets_ = 0;
+    vm->var_cnt_ = 0;
 }
 static struct awk_val get_var(struct awk_vm *vm, const char *name, const char *key)
 {
@@ -158,7 +278,7 @@ static struct awk_val get_var(struct awk_vm *vm, const char *name, const char *k
         if (strcmp(name, "FILENAME") == 0)
             return val_str(vm->filename_ ? vm->filename_ : "");
     }
-    struct awk_var *v = find_var(vm, name, key, false);
+    struct awk_var *v = awk_var_slot(vm, name, key, false);
     if (!v)
         return val_str("");
     return v->val_.is_num_ ? val_num(v->val_.num_) : val_str(v->val_.str_);
@@ -186,7 +306,7 @@ static void set_var(struct awk_vm *vm, const char *name, const char *key, struct
             return;
         }
     }
-    struct awk_var *v = find_var(vm, name, key, true);
+    struct awk_var *v = awk_var_slot(vm, name, key, true);
     if (!v)
     {
         val_free(&nv);
@@ -803,7 +923,7 @@ static struct awk_val awk_call_func(struct awk_vm *vm, const struct awk_func *fn
     struct awk_val saved[AWK_MAX_FUNC_PARAMS];
     for (int i = 0; i < fn->nparams_; i++)
     {
-        struct awk_var *existing = find_var(vm, fn->params_[i], NULL, false);
+        struct awk_var *existing = awk_var_slot(vm, fn->params_[i], NULL, false);
         if (existing)
         {
             was_defined[i] = true;
@@ -837,12 +957,7 @@ static struct awk_val awk_call_func(struct awk_vm *vm, const struct awk_func *fn
         else
         {
             val_free(&saved[i]);
-            struct awk_var *v = find_var(vm, fn->params_[i], NULL, false);
-            if (v)
-            {
-                val_free(&v->val_);
-                v->used_ = false;
-            }
+            awk_var_unlink(vm, fn->params_[i], NULL);
         }
     }
     return out;
@@ -942,7 +1057,7 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
     {
         char ident[64];
         int n = 0;
-        while ((isalnum((u8)**p) || **p == '_') && n < 63)
+        while ((isalnum((u8) * *p) || **p == '_') && n < 63)
             ident[n++] = *(*p)++;
         ident[n] = '\0';
         skip_horiz_ws(p);
@@ -951,10 +1066,10 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
             char tvar[64];
             tvar[0] = '\0';
             char *tkey = NULL;
-            if ((isalpha((u8)**p) || **p == '_') && !is_kw_match(*p, "in"))
+            if ((isalpha((u8) * *p) || **p == '_') && !is_kw_match(*p, "in"))
             {
                 int tn = 0;
-                while ((isalnum((u8)**p) || **p == '_') && tn < 63)
+                while ((isalnum((u8) * *p) || **p == '_') && tn < 63)
                     tvar[tn++] = *(*p)++;
                 tvar[tn] = '\0';
                 skip_horiz_ws(p);
@@ -1041,7 +1156,7 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
                     else
                     {
                         int tn = 0;
-                        while ((isalnum((u8)**p) || **p == '_') && tn < 63)
+                        while ((isalnum((u8) * *p) || **p == '_') && tn < 63)
                             tname[tn++] = *(*p)++;
                         tname[tn] = '\0';
                         skip_horiz_ws(p);
@@ -1094,7 +1209,7 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
                 skip_ws(p);
                 char arr_name[64];
                 int an = 0;
-                while ((isalnum((u8)**p) || **p == '_') && an < 63)
+                while ((isalnum((u8) * *p) || **p == '_') && an < 63)
                     arr_name[an++] = *(*p)++;
                 arr_name[an] = '\0';
                 skip_ws(p);
@@ -1110,16 +1225,7 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
                 skip_ws(p);
                 if (**p == ')')
                     (*p)++;
-                for (int vi = 0; vi < AWK_MAX_VARS; vi++)
-                {
-                    if (vm->vars_[vi].used_ && vm->vars_[vi].arr_key_ && strcmp(vm->vars_[vi].name_, arr_name) == 0)
-                    {
-                        free(vm->vars_[vi].arr_key_);
-                        val_free(&vm->vars_[vi].val_);
-                        vm->vars_[vi].arr_key_ = NULL;
-                        vm->vars_[vi].used_ = false;
-                    }
-                }
+                awk_var_clear_array(vm, arr_name);
                 const char *src = val_as_str(&sv);
                 int count = 0;
                 usize seplen = strlen(sep_buf);
@@ -1335,7 +1441,7 @@ static struct awk_val eval_unary(struct awk_vm *vm, const char **p)
         skip_ws(p);
         char ident[64];
         int n = 0;
-        while ((isalnum((u8)**p) || **p == '_') && n < 63)
+        while ((isalnum((u8) * *p) || **p == '_') && n < 63)
             ident[n++] = *(*p)++;
         ident[n] = '\0';
         char *key = NULL;
@@ -1474,10 +1580,10 @@ static struct awk_val eval_rel(struct awk_vm *vm, const char **p)
             skip_ws(p);
             char arr_name[64];
             int an = 0;
-            while ((isalnum((u8)**p) || **p == '_') && an < 63)
+            while ((isalnum((u8) * *p) || **p == '_') && an < 63)
                 arr_name[an++] = *(*p)++;
             arr_name[an] = '\0';
-            bool is_found = find_var(vm, arr_name, val_as_str(&v), false) != NULL;
+            bool is_found = awk_var_slot(vm, arr_name, val_as_str(&v), false) != NULL;
             val_free(&v);
             v = val_num(is_found ? 1.0 : 0.0);
             continue;
@@ -1900,17 +2006,20 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
             if (*probe == ')')
                 probe++;
             const char *body_p = probe;
-            char **keys = (char **)malloc(AWK_MAX_VARS * sizeof(char *));
-            int nkeys = 0;
+            usize kcap = vm->var_cnt_ ? vm->var_cnt_ : 1;
+            char **keys = (char **)malloc(kcap * sizeof(char *));
+            usize nkeys = 0;
             if (keys)
             {
-                for (int vi = 0; vi < AWK_MAX_VARS; vi++)
+                for (usize bi = 0; bi < vm->var_nbuckets_; bi++)
                 {
-                    if (vm->vars_[vi].used_ && vm->vars_[vi].arr_key_ &&
-                        strcmp(vm->vars_[vi].name_, arr_name) == 0)
-                        keys[nkeys++] = strdup(vm->vars_[vi].arr_key_);
+                    for (struct awk_var *v = vm->var_buckets_[bi]; v; v = v->next_)
+                    {
+                        if (v->arr_key_ && strcmp(v->name_, arr_name) == 0 && nkeys < kcap)
+                            keys[nkeys++] = strdup(v->arr_key_);
+                    }
                 }
-                for (int ki = 0; ki < nkeys; ki++)
+                for (usize ki = 0; ki < nkeys; ki++)
                 {
                     if (vm->exiting_ || vm->next_rec_ || vm->is_returning_)
                         break;
@@ -1924,7 +2033,7 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
                     }
                     vm->is_loop_cont_ = false;
                 }
-                for (int ki = 0; ki < nkeys; ki++)
+                for (usize ki = 0; ki < nkeys; ki++)
                     free(keys[ki]);
                 free(keys);
             }
@@ -2392,12 +2501,7 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < vm->nf_; i++)
         free(vm->fields_[i]);
-    for (int i = 0; i < AWK_MAX_VARS; i++)
-        if (vm->vars_[i].used_)
-        {
-            free(vm->vars_[i].arr_key_);
-            val_free(&vm->vars_[i].val_);
-        }
+    awk_var_free_all(vm);
     free(prog_text);
     free(vm);
     return rc;
