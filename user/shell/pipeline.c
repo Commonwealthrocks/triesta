@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 03/12/2026
+// last updated: 04/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -198,6 +198,14 @@ static void pipe__restore_fd(int saved_fd, int target_fd)
     {
         close(target_fd);
     }
+}
+int shell__save_fd(int target_fd)
+{
+    return pipe__save_fd(target_fd);
+}
+void shell__restore_fd(int saved_fd, int target_fd)
+{
+    pipe__restore_fd(saved_fd, target_fd);
 }
 enum pipe_redir_kind
 {
@@ -497,7 +505,7 @@ static int pipe__apply_redir(const struct pipe_redir *r, int *out_saved1, int *o
         desc = "append writing (stdout+stderr)";
     }
     int fd = -1;
-    if (r->kind_ == REDIR_IN && strncmp(r->filename_, "/tmp/shhx", 9) == 0)
+    if (r->kind_ == REDIR_IN && is_shell_heredoc_expand_path(r->filename_))
     {
         // expand unquoted heredoc body with live variables at execution time
         int sfd = open(r->filename_, O_RDONLY);
