@@ -1,5 +1,5 @@
 // tin_abi.h
-// last updated: 24/11/2026
+// last updated: 06/12/2026
 #pragma once
 #include "types.h"
 #include "tin/tin_handle.h"
@@ -71,6 +71,9 @@ struct tin_fs_statvfs_data
     u64 bfree_;
     u64 inodes_;
     u64 ifree_;
+    u64 bavail_;
+    u64 flags_;
+    u64 fsid_;
 };
 struct tin_fs_dirent_data
 {
