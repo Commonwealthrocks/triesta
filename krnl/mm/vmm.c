@@ -1,5 +1,5 @@
 // vmm.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "vmm.h"
 #include "pmm.h"
 #include "arch/smp.h"
@@ -297,7 +297,7 @@ static bool vmm__map_page_locked(u64 *pml4, u64 vaddr, u64 paddr, u64 flags, u64
         __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
     return true;
 }
-bool vmm__alloc_demand_page(u64 *pml4, u64 fault_addr)
+bool vmm__try_alloc_demand_page(u64 *pml4, u64 fault_addr, u64 page_flags)
 {
     if (!pml4)
         return false;
@@ -307,9 +307,11 @@ bool vmm__alloc_demand_page(u64 *pml4, u64 fault_addr)
     u64 *cur_pte = vmm__fetch_pte(pml4, page);
     if (cur_pte && (*cur_pte & PAGE_PRESENT))
     {
-        bool ok = (*cur_pte & PAGE_USER) != 0;
+        bool is_ok = (*cur_pte & PAGE_USER) != 0;
+        if (is_ok && (page_flags & PAGE_WRITE) && !(*cur_pte & PAGE_WRITE) && !(*cur_pte & PAGE_COW))
+            is_ok = false;
         spin_unlock_irqrestore(&cow_lock__, flags);
-        return ok;
+        return is_ok;
     }
     void *phys = pmm__malloc_page();
     if (!phys)
@@ -317,7 +319,7 @@ bool vmm__alloc_demand_page(u64 *pml4, u64 fault_addr)
         spin_unlock_irqrestore(&cow_lock__, flags);
         return false;
     }
-    if (!vmm__map_page_locked(pml4, page, (u64)phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX, 0))
+    if (!vmm__map_page_locked(pml4, page, (u64)phys, page_flags, 0))
     {
         pmm__mfree_page(phys);
         spin_unlock_irqrestore(&cow_lock__, flags);
@@ -325,6 +327,10 @@ bool vmm__alloc_demand_page(u64 *pml4, u64 fault_addr)
     }
     spin_unlock_irqrestore(&cow_lock__, flags);
     return true;
+}
+bool vmm__alloc_demand_page(u64 *pml4, u64 fault_addr)
+{
+    return vmm__try_alloc_demand_page(pml4, fault_addr, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX);
 }
 bool vmm__map_page(u64 *pml4, u64 vaddr, u64 paddr, u64 flags)
 {
@@ -423,39 +429,45 @@ void vmm__unmap_range(u64 *pml4, u64 addr, u64 num_pages)
         done += batch;
     }
 }
-int vmm__mprotect_pages_ex(u64 *pml4, u64 addr, u64 num_pages, bool allow_user, bool allow_write, bool allow_exec)
+int vmm__mprotect_pages_opt(u64 *pml4, u64 addr, u64 num_pages, bool can_user, bool can_write, bool can_exec, bool can_unmapped)
 {
     if (!pml4 || num_pages == 0)
         return -22;
     irq_flags_t flags;
     spin_lock_irqsave(&cow_lock__, &flags);
-    for (u64 i = 0; i < num_pages; i++)
+    if (!can_unmapped)
     {
-        u64 page_vaddr = addr + i * PAGE_SIZE;
-        u64 *pte = vmm__fetch_pte(pml4, page_vaddr);
-        if (!pte || !(*pte & PAGE_PRESENT))
+        for (u64 i = 0; i < num_pages; i++)
         {
-            spin_unlock_irqrestore(&cow_lock__, flags);
-            return -12;
+            u64 page_vaddr = addr + i * PAGE_SIZE;
+            u64 *pte = vmm__fetch_pte(pml4, page_vaddr);
+            if (!pte || !(*pte & PAGE_PRESENT))
+            {
+                spin_unlock_irqrestore(&cow_lock__, flags);
+                return -12;
+            }
         }
     }
+    bool has_modified = false;
     for (u64 i = 0; i < num_pages; i++)
     {
         u64 page_vaddr = addr + i * PAGE_SIZE;
         u64 *pte = vmm__fetch_pte(pml4, page_vaddr);
         if (!pte || !(*pte & PAGE_PRESENT))
         {
+            if (can_unmapped)
+                continue;
             spin_unlock_irqrestore(&cow_lock__, flags);
             return -12;
         }
         u64 val = *pte;
         u64 paddr = val & PTE_ADDR_MASK;
-        if (allow_write)
+        if (can_write)
         {
             if ((val & PAGE_COW) || (!(val & PAGE_SHARED) && pmm__fetch_ref(paddr) > 1))
             {
                 spin_unlock_irqrestore(&cow_lock__, flags);
-                void *new_page = pmm__malloc_page();
+                void *new_page = pmm__malloc_page_raw();
                 if (!new_page)
                     return -12;
                 spin_lock_irqsave(&cow_lock__, &flags);
@@ -464,7 +476,7 @@ int vmm__mprotect_pages_ex(u64 *pml4, u64 addr, u64 num_pages, bool allow_user, 
                 {
                     spin_unlock_irqrestore(&cow_lock__, flags);
                     pmm__mfree_page(new_page);
-                    return -12;
+                    return can_unmapped ? 0 : -12;
                 }
                 val = *pte;
                 paddr = val & PTE_ADDR_MASK;
@@ -486,7 +498,7 @@ int vmm__mprotect_pages_ex(u64 *pml4, u64 addr, u64 num_pages, bool allow_user, 
         {
             val &= ~(PAGE_WRITE | PAGE_COW);
         }
-        if (allow_user)
+        if (can_user)
         {
             val |= PAGE_USER;
             val &= ~PAGE_PROT_NONE;
@@ -496,16 +508,22 @@ int vmm__mprotect_pages_ex(u64 *pml4, u64 addr, u64 num_pages, bool allow_user, 
             val &= ~PAGE_USER;
             val |= PAGE_PROT_NONE;
         }
-        if (allow_exec)
+        if (can_exec)
             val &= ~PAGE_NX;
         else
             val |= PAGE_NX;
         *pte = val;
+        has_modified = true;
         __asm__ __volatile__("invlpg (%0)" : : "r"(page_vaddr) : "memory");
     }
     spin_unlock_irqrestore(&cow_lock__, flags);
-    smp__tlb_shootdown((u64)pml4, 0);
+    if (has_modified)
+        smp__tlb_shootdown((u64)pml4, 0);
     return 0;
+}
+int vmm__mprotect_pages_ex(u64 *pml4, u64 addr, u64 num_pages, bool can_user, bool can_write, bool can_exec)
+{
+    return vmm__mprotect_pages_opt(pml4, addr, num_pages, can_user, can_write, can_exec, false);
 }
 int vmm__mprotect_pages(u64 *pml4, u64 addr, u64 num_pages, bool allow_write, bool allow_exec)
 {
@@ -596,6 +614,23 @@ void vmm__init(void)
     term__print(hex);
     term__print("\n");
 }
+static bool try_demand_user_page(u64 *pml4, u64 page, bool is_write)
+{
+    if (!cur_task || (u64 *)cur_task->cr3_ != pml4)
+        return false;
+    u64 cur_heap = task__heap_end(cur_task);
+    bool is_stack = (page >= (0x8000000000ULL - 0x800000ULL) && page < 0x8000000000ULL);
+    bool is_heap = (cur_heap > 0x800000000ULL && page >= 0x800000000ULL && page < cur_heap);
+    if (is_stack || is_heap)
+        return vmm__alloc_demand_page(pml4, page);
+    if (cur_task->vm_)
+    {
+        u64 lazy_flags = 0;
+        if (has_mmap_lazy_vma(cur_task->vm_, page, &lazy_flags, is_write, false))
+            return vmm__try_alloc_demand_page(pml4, page, lazy_flags);
+    }
+    return false;
+}
 bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write)
 {
     if (!pml4 || len == 0)
@@ -612,13 +647,27 @@ bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write)
         u64 pdpt_idx = (page >> 30) & 0x1FF;
         u64 pd_idx = (page >> 21) & 0x1FF;
         u64 pt_idx = (page >> 12) & 0x1FF;
-        if (!(pml4[pml4_idx] & PAGE_PRESENT) || !(pml4[pml4_idx] & PAGE_USER))
+        if (!(pml4[pml4_idx] & PAGE_PRESENT))
+        {
+            spin_unlock_irqrestore(&cow_lock__, cflags);
+            if (try_demand_user_page(pml4, page, is_write))
+                continue;
+            return false;
+        }
+        if (!(pml4[pml4_idx] & PAGE_USER))
         {
             spin_unlock_irqrestore(&cow_lock__, cflags);
             return false;
         }
         u64 *pdpt = (u64 *)(pml4[pml4_idx] & PTE_ADDR_MASK);
-        if (!(pdpt[pdpt_idx] & PAGE_PRESENT) || !(pdpt[pdpt_idx] & PAGE_USER))
+        if (!(pdpt[pdpt_idx] & PAGE_PRESENT))
+        {
+            spin_unlock_irqrestore(&cow_lock__, cflags);
+            if (try_demand_user_page(pml4, page, is_write))
+                continue;
+            return false;
+        }
+        if (!(pdpt[pdpt_idx] & PAGE_USER))
         {
             spin_unlock_irqrestore(&cow_lock__, cflags);
             return false;
@@ -632,31 +681,29 @@ bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write)
                 return false;
             continue;
         }
-        u64 cur_heap = task__heap_end(cur_task);
-        bool is_stack = (page >= (0x8000000000ULL - 0x800000ULL) && page < 0x8000000000ULL);
-        bool is_heap = (cur_task && cur_heap > 0x800000000ULL && page >= 0x800000000ULL && page < cur_heap);
-        if (!(pd[pd_idx] & PAGE_PRESENT) || !(pd[pd_idx] & PAGE_USER))
+        if (!(pd[pd_idx] & PAGE_PRESENT))
         {
             spin_unlock_irqrestore(&cow_lock__, cflags);
-            if (is_stack || is_heap)
-            {
-                if (!vmm__alloc_demand_page(pml4, page))
-                    return false;
+            if (try_demand_user_page(pml4, page, is_write))
                 continue;
-            }
+            return false;
+        }
+        if (!(pd[pd_idx] & PAGE_USER))
+        {
+            spin_unlock_irqrestore(&cow_lock__, cflags);
             return false;
         }
         u64 *pt = (u64 *)(pd[pd_idx] & PTE_ADDR_MASK);
-        if (!(pt[pt_idx] & PAGE_PRESENT) || !(pt[pt_idx] & PAGE_USER))
+        if (!(pt[pt_idx] & PAGE_PRESENT))
         {
-            bool had_present = (pt[pt_idx] & PAGE_PRESENT) != 0;
             spin_unlock_irqrestore(&cow_lock__, cflags);
-            if (!had_present && (is_stack || is_heap))
-            {
-                if (!vmm__alloc_demand_page(pml4, page))
-                    return false;
+            if (try_demand_user_page(pml4, page, is_write))
                 continue;
-            }
+            return false;
+        }
+        if (!(pt[pt_idx] & PAGE_USER))
+        {
+            spin_unlock_irqrestore(&cow_lock__, cflags);
             return false;
         }
         if (is_write && !(pt[pt_idx] & PAGE_WRITE))
