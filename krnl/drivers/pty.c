@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 29/11/2026
+// last updated: 01/12/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -204,6 +204,24 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
             node->flags_ |= O_NONBLOCK;
         else
             node->flags_ &= ~O_NONBLOCK;
+        spin_unlock_irqrestore(&pty->lock__, flags);
+        return 0;
+    case TIOCGPTN:
+        if (!arg)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return -err_fault;
+        }
+        *(unsigned int *)arg = (unsigned int)pty->id_;
+        spin_unlock_irqrestore(&pty->lock__, flags);
+        return 0;
+    case TIOCSPTLCK:
+        if (!arg)
+        {
+            spin_unlock_irqrestore(&pty->lock__, flags);
+            return -err_fault;
+        }
+        pty->is_locked_ = (*(const int *)arg != 0);
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
     default:
@@ -657,10 +675,8 @@ static void pty__slave_close(struct vfs_node *node)
     spin_unlock_irqrestore(&pty->lock__, flags);
     spin_unlock_irqrestore(&pty_tbl_lock__, tflags);
 }
-int mk_pty(int *out_master_fd, int *out_slave_fd)
+static struct pty_pair *pty__alloc_slot(int init_slave_refs, bool is_locked)
 {
-    if (!out_master_fd || !out_slave_fd)
-        return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&pty_tbl_lock__, &flags);
     int slot = -1;
@@ -675,14 +691,15 @@ int mk_pty(int *out_master_fd, int *out_slave_fd)
     if (slot == -1)
     {
         spin_unlock_irqrestore(&pty_tbl_lock__, flags);
-        return -err_nospc;
+        return 0;
     }
     struct pty_pair *pty = &ptys__[slot];
     memset(pty, 0, sizeof(struct pty_pair));
     pty->is_used_ = true;
     pty->id_ = slot;
     pty->master_refs_ = 1;
-    pty->slave_refs_ = 1;
+    pty->slave_refs_ = init_slave_refs;
+    pty->is_locked_ = is_locked;
     pty->owner_uid_ = cur_task ? (u32)cur_task->euid_ : 0U;
     pty->lock__ = SMP_SPINLOCK_INIT;
     wq__init(&pty->slave_wait_);
@@ -702,40 +719,75 @@ int mk_pty(int *out_master_fd, int *out_slave_fd)
     pty->term_.c_cc[VMIN] = 1;
     pty->term_.c_cc[VWERASE] = 23;
     spin_unlock_irqrestore(&pty_tbl_lock__, flags);
-    struct vfs_node *master_node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+    return pty;
+}
+static void pty__abort_slot(struct pty_pair *pty)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&pty_tbl_lock__, &flags);
+    pty->master_refs_ = 0;
+    pty->slave_refs_ = 0;
+    pty->is_used_ = false;
+    spin_unlock_irqrestore(&pty_tbl_lock__, flags);
+}
+static struct vfs_node *pty__mk_master_node(struct pty_pair *pty)
+{
+    struct vfs_node *node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+    if (!node)
+        return 0;
+    memset(node, 0, sizeof(struct vfs_node));
+    strcpy(node->name_, "ptm");
+    node->flags_ = O_RDWR;
+    node->mode_ = 0020666;
+    node->read_ = pty__master_read;
+    node->write_ = pty__master_write;
+    node->close_ = pty__master_close;
+    node->ioctl_ = pty__ioctl;
+    node->is_pty_ = 1;
+    node->refcount_ = 1;
+    node->ptr_ = pty;
+    return node;
+}
+int pty__alloc_ptmx(struct vfs_node **out_master_node)
+{
+    if (!out_master_node)
+        return -err_inval;
+    struct pty_pair *pty = pty__alloc_slot(0, true);
+    if (!pty)
+        return -err_nospc;
+    struct vfs_node *master_node = pty__mk_master_node(pty);
     if (!master_node)
     {
-        spin_lock_irqsave(&pty_tbl_lock__, &flags);
-        pty->master_refs_ = 0;
-        pty->slave_refs_ = 0;
-        pty->is_used_ = false;
-        spin_unlock_irqrestore(&pty_tbl_lock__, flags);
+        pty__abort_slot(pty);
         return -err_nomem;
     }
-    memset(master_node, 0, sizeof(struct vfs_node));
-    strcpy(master_node->name_, "ptm");
-    master_node->flags_ = O_RDWR;
-    master_node->read_ = pty__master_read;
-    master_node->write_ = pty__master_write;
-    master_node->close_ = pty__master_close;
-    master_node->ioctl_ = pty__ioctl;
-    master_node->is_pty_ = 1;
-    master_node->refcount_ = 1;
-    master_node->ptr_ = pty;
+    *out_master_node = master_node;
+    return 0;
+}
+int mk_pty(int *out_master_fd, int *out_slave_fd)
+{
+    if (!out_master_fd || !out_slave_fd)
+        return -err_inval;
+    struct pty_pair *pty = pty__alloc_slot(1, false);
+    if (!pty)
+        return -err_nospc;
+    struct vfs_node *master_node = pty__mk_master_node(pty);
+    if (!master_node)
+    {
+        pty__abort_slot(pty);
+        return -err_nomem;
+    }
     struct vfs_node *slave_node = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
     if (!slave_node)
     {
         mfree_kern(master_node);
-        spin_lock_irqsave(&pty_tbl_lock__, &flags);
-        pty->master_refs_ = 0;
-        pty->slave_refs_ = 0;
-        pty->is_used_ = false;
-        spin_unlock_irqrestore(&pty_tbl_lock__, flags);
+        pty__abort_slot(pty);
         return -err_nomem;
     }
     memset(slave_node, 0, sizeof(struct vfs_node));
     strcpy(slave_node->name_, "pts");
     slave_node->flags_ = O_RDWR;
+    slave_node->mode_ = 0020620;
     slave_node->read_ = pty__slave_read;
     slave_node->write_ = pty__slave_write;
     slave_node->close_ = pty__slave_close;
@@ -748,11 +800,7 @@ int mk_pty(int *out_master_fd, int *out_slave_fd)
     {
         mfree_kern(master_node);
         mfree_kern(slave_node);
-        spin_lock_irqsave(&pty_tbl_lock__, &flags);
-        pty->master_refs_ = 0;
-        pty->slave_refs_ = 0;
-        pty->is_used_ = false;
-        spin_unlock_irqrestore(&pty_tbl_lock__, flags);
+        pty__abort_slot(pty);
         return -err_mfile;
     }
     int sfd = vfs__alloc_fd(slave_node);
@@ -760,6 +808,7 @@ int mk_pty(int *out_master_fd, int *out_slave_fd)
     {
         vfs__close(mfd);
         mfree_kern(slave_node);
+        irq_flags_t flags;
         spin_lock_irqsave(&pty_tbl_lock__, &flags);
         pty->slave_refs_ = 0;
         if (pty->master_refs_ <= 0)
@@ -797,9 +846,20 @@ bool is_pty_active(int id)
         return false;
     irq_flags_t flags;
     spin_lock_irqsave(&pty_tbl_lock__, &flags);
-    bool active = ptys__[id].is_used_ && ptys__[id].slave_refs_ > 0;
+    bool active = ptys__[id].is_used_ && (ptys__[id].slave_refs_ > 0 || ptys__[id].master_refs_ > 0);
     spin_unlock_irqrestore(&pty_tbl_lock__, flags);
     return active;
+}
+bool is_pty_slave_unlocked(int id)
+{
+    if (id < 0 || id >= MAX_PTYS)
+        return false;
+    irq_flags_t flags;
+    spin_lock_irqsave(&pty_tbl_lock__, &flags);
+    bool ok = ptys__[id].is_used_ && !ptys__[id].is_locked_ &&
+              (ptys__[id].master_refs_ > 0 || ptys__[id].slave_refs_ > 0);
+    spin_unlock_irqrestore(&pty_tbl_lock__, flags);
+    return ok;
 }
 struct pty_pair *pty__fetch_by_id(int id)
 {
@@ -819,7 +879,8 @@ struct vfs_node *mk_pty_slave_node(int id)
     struct pty_pair *pty = &ptys__[id];
     irq_flags_t pflags;
     spin_lock_irqsave(&pty->lock__, &pflags);
-    if (!pty->is_used_ || pty->slave_refs_ <= 0)
+    if (!pty->is_used_ || pty->is_locked_ ||
+        (pty->slave_refs_ <= 0 && pty->master_refs_ <= 0))
     {
         spin_unlock_irqrestore(&pty->lock__, pflags);
         spin_unlock_irqrestore(&pty_tbl_lock__, tflags);
