@@ -1,5 +1,5 @@
 // malloc.c
-// last updated: 09/12/2026
+// last updated: 22/12/2026
 #include <errno.h>
 #include <malloc.h>
 #include <sched.h>
@@ -54,7 +54,7 @@ static inline int size_to_bin(usize size)
             return 0;
         return (int)(size >> 4) - 1;
     }
-    u32 bit = 31U - (u32)__builtin_clz((u32)(size - 1UL));
+    u32 bit = 63U - (u32)__builtin_clzll((u64)(size - 1UL));
     int bin = 16 + (int)(bit - 8U);
     if (bin >= NUM_FREE_BINS)
         bin = NUM_FREE_BINS - 1;
