@@ -1,5 +1,5 @@
 // setjmp.c
-// last updated: 29/11/2026
+// last updated: 26/12/2026
 #include <setjmp.h>
 #include <signal.h>
 #include <stddef.h>
@@ -14,6 +14,8 @@ __attribute__((naked)) void longjmp(jmp_buf env, int val)
     (void)val;
     __asm__ __volatile__( "mov %esi, %eax\n" "test %eax, %eax\n" "jnz 1f\n" "mov $1, %eax\n" "1:\n" "mov 0(%rdi), %rbx\n" "mov 8(%rdi), %rbp\n" "mov 16(%rdi), %r12\n" "mov 24(%rdi), %r13\n" "mov 32(%rdi), %r14\n" "mov 40(%rdi), %r15\n" "mov 48(%rdi), %rsp\n" "jmp *56(%rdi)\n" );
 }
+int _setjmp(jmp_buf env) __attribute__((alias("setjmp")));
+void _longjmp(jmp_buf env, int val) __attribute__((alias("longjmp")));
 void __sigsetjmp_save(sigjmp_buf env, int savemask)
 {
     env[0].has_mask_ = (savemask != 0) ? 1 : 0;
