@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -195,7 +195,9 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
         struct task *stopped_child = 0;
         struct task *cont_child = 0;
         struct task *live_target = 0;
-        bool nocldwait = (cur_task->sig_handlers_[17] == (void (*)(int))1) || ((cur_task->sig_action_flags_[17] & 0x00000002) != 0);
+        void (**cur_sh)(int) = task__sig_handlers(cur_task);
+        int *cur_sf = task__sig_action_flags(cur_task);
+        bool is_nocldwait = (cur_sh[17] == (void (*)(int))1) || ((cur_sf[17] & 0x00000002) != 0);
         irq_flags_t flags;
         spin_lock_irqsave(&global_task_lock__, &flags);
         int cur_tgid = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
@@ -222,7 +224,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
                         continue;
                     }
                     has_match = true;
-                    if (!nocldwait && curr->state_ == _task_dead)
+                    if (!is_nocldwait && curr->state_ == _task_dead)
                     {
                         dead_child = curr;
                         break;
@@ -304,7 +306,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
             fg_task__ = live_target;
             is_took_fg = true;
         }
-        if (cur_task->pending_signals_ & ~cur_task->blocked_signals_)
+        if (task__pending_unblocked(cur_task))
         {
             spin_unlock_irqrestore(&global_task_lock__, flags);
             if (is_took_fg)
@@ -370,12 +372,16 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     memcpy(child->fpu_state_, cur_task->fpu_state_, sizeof(child->fpu_state_));
     child->user_fs_base_ = cur_task->user_fs_base_;
     child->user_gs_base_ = cur_task->user_gs_base_;
+    void (**parent_sh)(int) = task__sig_handlers(cur_task);
+    void (**parent_sr)(void) = task__sig_restorers(cur_task);
+    u32 *parent_sm = task__sig_action_masks(cur_task);
+    int *parent_sf = task__sig_action_flags(cur_task);
     for (int i = 0; i < 32; i++)
     {
-        child->sig_handlers_[i] = cur_task->sig_handlers_[i];
-        child->sig_restorers_[i] = cur_task->sig_restorers_[i];
-        child->sig_action_masks_[i] = cur_task->sig_action_masks_[i];
-        child->sig_action_flags_[i] = cur_task->sig_action_flags_[i];
+        child->sig_handlers_[i] = parent_sh[i];
+        child->sig_restorers_[i] = parent_sr[i];
+        child->sig_action_masks_[i] = parent_sm[i];
+        child->sig_action_flags_[i] = parent_sf[i];
     }
     child->pending_signals_ = 0;
     child->blocked_signals_ = cur_task->blocked_signals_;
@@ -414,6 +420,13 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
             mfree_kern(child->unveil_paths_);
         mfree_kern(child);
         return (u64)-err_nomem;
+    }
+    for (int i = 0; i < 32; i++)
+    {
+        child_vm->sig_handlers_[i] = child->sig_handlers_[i];
+        child_vm->sig_restorers_[i] = child->sig_restorers_[i];
+        child_vm->sig_action_masks_[i] = child->sig_action_masks_[i];
+        child_vm->sig_action_flags_[i] = child->sig_action_flags_[i];
     }
     irq_flags_t vm_flags = 0;
     if (cur_task->vm_)
@@ -700,13 +713,6 @@ u64 sys_thread_create_handler(u64 arg1, u64 arg2, u64 arg3)
     fpu__init_task(th->fpu_state_);
     th->user_fs_base_ = kargs.tls_base_;
     th->user_gs_base_ = 0;
-    for (int i = 0; i < 32; i++)
-    {
-        th->sig_handlers_[i] = cur_task->sig_handlers_[i];
-        th->sig_restorers_[i] = cur_task->sig_restorers_[i];
-        th->sig_action_masks_[i] = cur_task->sig_action_masks_[i];
-        th->sig_action_flags_[i] = cur_task->sig_action_flags_[i];
-    }
     th->blocked_signals_ = cur_task->blocked_signals_;
     th->is_pledge_active_ = cur_task->is_pledge_active_;
     th->pledge_flags_ = cur_task->pledge_flags_;
