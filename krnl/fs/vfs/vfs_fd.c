@@ -1,5 +1,5 @@
 // vfs_fd.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -270,6 +270,11 @@ int vfs__fcntl(int fd, int cmd, i64 arg)
     {
         if (fd >= 0 && fd <= 2 && fd_flags && !(fd_flags[fd] & FD_STD_CLOSED))
         {
+            if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC)
+            {
+                spin_unlock_irqrestore(&fd_lock__, flags);
+                return vfs__dup_min(fd, (int)arg, cmd == F_DUPFD_CLOEXEC);
+            }
             int res = -err_inval;
             switch (cmd)
             {
