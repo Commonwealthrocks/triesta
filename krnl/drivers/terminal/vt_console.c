@@ -268,6 +268,10 @@ static void vt__emit_char__(char c, bool do_onlcr)
 }
 void term__print_char(char c)
 {
+    char buf[2] = {c, '\0'};
+    term__serial_puts(buf);
+    if (is_serial_console() && is_console_raw())
+        return;
     irq_flags_t flags;
     spin_lock_irqsave(&term_lock__, &flags);
     vt__draw_cursor(false);
