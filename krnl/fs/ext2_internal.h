@@ -1,5 +1,5 @@
 // ext2_internal.h
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #pragma once
 #include "ext2.h"
 #include "core/task.h"
@@ -24,6 +24,7 @@ struct ext2_file_handle
     char path_[256];
 };
 extern smp_spinlock_t ext2_lock__;
+extern smp_spinlock_t ext2_icache_lock__;
 extern struct ext2_incore_inode ext2_icache__[EXT2_INCORE_MAX];
 u32 ext2__fetch_unix_time(void);
 int ext2__check_perm(const struct ext2_inode *inode, int flags, struct task *task);
