@@ -1,5 +1,5 @@
 // path_handler.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
 #include "path_handler.h"
 #include "core/lock.h"
 #include "fs/vfs.h"
@@ -342,11 +342,16 @@ static void path__apply_posix_aliases(char *path, int out_sz)
             {"/usr/include", 12, "/System/POSIX/Include", 21},
             {"/usr/lib", 8, "/System/POSIX/Lib", 17},
             {"/usr/bin", 8, "/System/Commands", 16},
+            {"/dev/shm", 8, "/System/IPC", 11},
             {"/usr", 4, "/System/POSIX", 13},
             {"/bin", 4, "/System/Commands", 16},
             {"/lib", 4, "/System/Libraries", 17},
             {"/etc", 4, "/System/Configuration", 21},
-            {"/mnt", 4, "/System/Drives", 14}};
+            {"/mnt", 4, "/System/Drives", 14},
+            {"/dev", 4, "/System/Drivers", 15},
+            {"/proc", 5, "/System/Process", 15},
+            {"/sys", 4, "/System/Hardware", 16},
+            {"/temp", 5, "/tmp", 4}};
     irq_flags_t f;
     spin_lock_irqsave(&alias_lock__, &f);
     for (int i = 0; i < dyn_alias_cnt__; i++)
