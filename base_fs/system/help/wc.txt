@@ -1,0 +1,6 @@
+NAME
+    wc - count lines, words, and bytes
+
+SYNOPSIS
+    wc [-l] [-w] [-c] [files...]
+
