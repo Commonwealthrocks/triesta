@@ -1,5 +1,5 @@
 // nvme.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "nvme.h"
 #include "blkdev.h"
 #include "pci.h"
@@ -205,8 +205,9 @@ static int nvme__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
     spin_unlock_irqrestore(&ctrl->lock_, flags);
     return 0;
 }
-static int nvme__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf)
+static int nvme__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool is_contig)
 {
+    (void)is_contig;
     struct nvme_ctrl *ctrl = (struct nvme_ctrl *)ctx_ptr;
     if (!ctrl || !buf)
         return -err_inval;
