@@ -1,5 +1,5 @@
 // time.c
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #include "errno.h"
 #include "stdio.h"
 #include "sys/syscall.h"
@@ -65,6 +65,33 @@ int nanosleep(const struct timespec *req, struct timespec *rem)
         return -1;
     }
     return 0;
+}
+int clock_nanosleep(clockid_t clk_id, int flags, const struct timespec *req, struct timespec *rem)
+{
+    if (!req || req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000LL)
+        return EINVAL;
+    if (clk_id != CLOCK_REALTIME && clk_id != CLOCK_MONOTONIC)
+        return EINVAL;
+    if (flags != 0 && flags != TIMER_ABSTIME)
+        return EINVAL;
+    struct timespec rel = *req;
+    if (flags & TIMER_ABSTIME)
+    {
+        struct timespec now;
+        if (clock_gettime(clk_id, &now) < 0)
+            return errno;
+        rel.tv_sec = req->tv_sec - now.tv_sec;
+        rel.tv_nsec = req->tv_nsec - now.tv_nsec;
+        if (rel.tv_nsec < 0)
+        {
+            rel.tv_sec--;
+            rel.tv_nsec += 1000000000LL;
+        }
+        if (rel.tv_sec < 0 || (rel.tv_sec == 0 && rel.tv_nsec == 0))
+            return 0;
+    }
+    i64 ret = syscall2(SYS_NANOSLEEP, (i64)&rel, (flags & TIMER_ABSTIME) ? 0 : (i64)rem);
+    return (ret < 0) ? (int)(-ret) : 0;
 }
 int usleep(useconds_t usec)
 {
@@ -209,6 +236,10 @@ time_t mktime(struct tm *tm)
     time_t t = (time_t)total;
     gmtime_r(&t, tm);
     return t;
+}
+time_t timegm(struct tm *tm)
+{
+    return mktime(tm);
 }
 char *asctime_r(const struct tm *tm, char *buf)
 {
