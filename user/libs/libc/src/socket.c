@@ -1,5 +1,5 @@
 // socket.c
-// last updated: 27/11/2026
+// last updated: 30/11/2026
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ifaddrs.h>
@@ -528,28 +528,28 @@ const char *gai_strerror(int errcode)
 {
     switch (errcode)
     {
-        case 0:
-            return "Success";
-        case EAI_BADFLAGS:
-            return "Bad value for ai_flags";
-        case EAI_NONAME:
-            return "Name or service not known";
-        case EAI_AGAIN:
-            return "Temporary failure in name resolution";
-        case EAI_FAIL:
-            return "Non-recoverable failure in name resolution";
-        case EAI_FAMILY:
-            return "ai_family not supported";
-        case EAI_SOCKTYPE:
-            return "ai_socktype not supported";
-        case EAI_SERVICE:
-            return "Servname not supported";
-        case EAI_MEMORY:
-            return "Memory allocation failure";
-        case EAI_SYSTEM:
-            return "System error";
-        default:
-            return "Unknown error";
+    case 0:
+        return "Success";
+    case EAI_BADFLAGS:
+        return "Bad value for ai_flags";
+    case EAI_NONAME:
+        return "Name or service not known";
+    case EAI_AGAIN:
+        return "Temporary failure in name resolution";
+    case EAI_FAIL:
+        return "Non-recoverable failure in name resolution";
+    case EAI_FAMILY:
+        return "ai_family not supported";
+    case EAI_SOCKTYPE:
+        return "ai_socktype not supported";
+    case EAI_SERVICE:
+        return "Servname not supported";
+    case EAI_MEMORY:
+        return "Memory allocation failure";
+    case EAI_SYSTEM:
+        return "System error";
+    default:
+        return "Unknown error";
     }
 }
 void freeaddrinfo(struct addrinfo *res)
@@ -563,6 +563,43 @@ void freeaddrinfo(struct addrinfo *res)
         res = next;
     }
 }
+static u16 resolve_service_port(const char *service, bool *ok)
+{
+    *ok = false;
+    if (!service || !service[0])
+    {
+        *ok = true;
+        return 0;
+    }
+    char *end = NULL;
+    long p = strtol(service, &end, 10);
+    if (end && *end == '\0' && p >= 0 && p <= 65535)
+    {
+        *ok = true;
+        return (u16)p;
+    }
+    struct servent *se = getservbyname(service, NULL);
+    if (se)
+    {
+        *ok = true;
+        return (u16)ntohs((u16)se->s_port);
+    }
+    static const struct
+    {
+        const char *name;
+        u16 port;
+    } known[] = {
+        {"http", 80}, {"https", 443}, {"ssh", 22}, {"telnet", 23}, {"domain", 53}, {"ftp", 21}, {"smtp", 25}, {"ntp", 123}};
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+    {
+        if (strcmp(service, known[i].name) == 0)
+        {
+            *ok = true;
+            return known[i].port;
+        }
+    }
+    return 0;
+}
 int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res)
 {
     if (!res)
@@ -574,20 +611,22 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
     int flags = hints ? hints->ai_flags : 0;
     if (family != AF_UNSPEC && family != AF_INET)
         return EAI_FAMILY;
-    u16 port = 0;
-    if (service && service[0])
-    {
-        char *end = NULL;
-        long p = strtol(service, &end, 10);
-        if (!end || *end != '\0' || p < 0 || p > 65535)
-            return EAI_SERVICE;
-        port = (u16)p;
-    }
+    bool port_ok = false;
+    u16 port = resolve_service_port(service, &port_ok);
+    if (!port_ok)
+        return EAI_SERVICE;
     in_addr_t ip = INADDR_LOOPBACK;
+    const char *canon = NULL;
     if (!node || !node[0])
+    {
         ip = htonl((flags & AI_PASSIVE) ? INADDR_ANY : INADDR_LOOPBACK);
+        canon = (flags & AI_PASSIVE) ? "0.0.0.0" : "localhost";
+    }
     else if (strcmp(node, "localhost") == 0)
+    {
         ip = htonl(INADDR_LOOPBACK);
+        canon = "localhost";
+    }
     else
     {
         ip = inet_addr(node);
@@ -599,6 +638,11 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
             if (!he || !he->h_addr_list || !he->h_addr_list[0])
                 return EAI_NONAME;
             memcpy(&ip, he->h_addr_list[0], sizeof(in_addr_t));
+            canon = (he->h_name && he->h_name[0]) ? he->h_name : node;
+        }
+        else
+        {
+            canon = node;
         }
     }
     struct addrinfo *ai = calloc(1, sizeof(struct addrinfo));
@@ -617,10 +661,42 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
     ai->ai_protocol = protocol;
     ai->ai_addrlen = sizeof(struct sockaddr_in);
     ai->ai_addr = (struct sockaddr *)sin;
+    if ((flags & AI_CANONNAME) && canon)
+        ai->ai_canonname = strdup(canon);
     *res = ai;
     return 0;
 }
 const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
+struct triesta_ifaddr_node
+{
+    struct ifaddrs ifa_;
+    char name_[8];
+    struct sockaddr_in addr_;
+    struct sockaddr_in netmask_;
+    struct sockaddr_in broadaddr_;
+};
+static struct triesta_ifaddr_node *alloc_ifaddr_v4(const char *name, u32 flags, u32 ip_be, u32 mask_be, u32 bcast_be)
+{
+    struct triesta_ifaddr_node *n = calloc(1, sizeof(struct triesta_ifaddr_node));
+    if (!n)
+        return NULL;
+    strncpy(n->name_, name, sizeof(n->name_) - 1);
+    n->ifa_.ifa_name = n->name_;
+    n->ifa_.ifa_flags = flags;
+    n->addr_.sin_family = AF_INET;
+    n->addr_.sin_addr.s_addr = ip_be;
+    n->ifa_.ifa_addr = (struct sockaddr *)&n->addr_;
+    n->netmask_.sin_family = AF_INET;
+    n->netmask_.sin_addr.s_addr = mask_be;
+    n->ifa_.ifa_netmask = (struct sockaddr *)&n->netmask_;
+    if (bcast_be != 0)
+    {
+        n->broadaddr_.sin_family = AF_INET;
+        n->broadaddr_.sin_addr.s_addr = bcast_be;
+        n->ifa_.ifa_broadaddr = (struct sockaddr *)&n->broadaddr_;
+    }
+    return n;
+}
 int getifaddrs(struct ifaddrs **ifap)
 {
     if (!ifap)
@@ -629,11 +705,30 @@ int getifaddrs(struct ifaddrs **ifap)
         return -1;
     }
     *ifap = NULL;
+    struct triesta_ifaddr_node *lo = alloc_ifaddr_v4("lo", 0x49U, htonl(0x7F000001U), htonl(0xFF000000U), 0);
+    if (!lo)
+    {
+        errno = ENOMEM;
+        return -1;
+    }
+    u8 mac[6];
+    if (syscall1(SYS_NETINFO, (i64)mac) == 0)
+    {
+        struct triesta_ifaddr_node *eth0 = alloc_ifaddr_v4("eth0", 0x1043U, htonl(0x0A00020FU), htonl(0xFFFFFF00U), htonl(0x0A0002FFU));
+        if (eth0)
+            lo->ifa_.ifa_next = &eth0->ifa_;
+    }
+    *ifap = &lo->ifa_;
     return 0;
 }
 void freeifaddrs(struct ifaddrs *ifa)
 {
-    (void)ifa;
+    while (ifa)
+    {
+        struct ifaddrs *next = ifa->ifa_next;
+        free(ifa);
+        ifa = next;
+    }
 }
 
 // end
