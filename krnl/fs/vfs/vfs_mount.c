@@ -1,5 +1,5 @@
 // vfs_mount.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -695,7 +695,7 @@ int vfs__mount_blkdev_ex(const char *dev_name, const char *mount_point, const ch
         {
             if (mount_table__[i].is_used_ && vfs__strcasecmp(mount_table__[i].mount_point_, safe_mp) == 0)
             {
-                mount_table__[i].flags_ = clean_flags;
+                mount_table__[i].flags_ |= clean_flags;
                 break;
             }
         }
