@@ -1,5 +1,5 @@
 // chmod.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -264,19 +264,20 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
     }
     if (is_recursive && st.is_dir)
     {
-        struct tin_dirent entries[128];
-        int count = triesta_readdir(path, entries, 128);
-        if (count >= 0)
+        struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
+        if (entries)
         {
+            int count = triesta_readdir(path, entries, 1024);
             for (int i = 0; i < count; i++)
             {
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0 || strcmp(entries[i].name, "lost+found") == 0)
                     continue;
-                char subpath[256];
+                char subpath[512];
                 cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
                 if (apply_chmod(subpath, is_octal, octal_mode, sym_spec, has_flags, add_fl, clr_fl, is_recursive, is_verbose, is_changes) != 0)
                     ret = 1;
             }
+            free(entries);
         }
     }
     return ret;
@@ -307,20 +308,45 @@ int main(int argc, char **argv)
                 print_help();
                 return 0;
             }
-            if (strcmp(arg, "-R") == 0 || strcmp(arg, "-r") == 0 || strcmp(arg, "/r") == 0 || strcmp(arg, "/R") == 0 || strcmp(arg, "/s") == 0 || strcmp(arg, "/S") == 0)
+            if (strcmp(arg, "/r") == 0 || strcmp(arg, "/R") == 0 || strcmp(arg, "/s") == 0 || strcmp(arg, "/S") == 0)
             {
                 is_recursive = true;
                 continue;
             }
-            if (strcmp(arg, "-v") == 0 || strcmp(arg, "/v") == 0 || strcmp(arg, "/V") == 0)
+            if (strcmp(arg, "/v") == 0 || strcmp(arg, "/V") == 0)
             {
                 is_verbose = true;
                 continue;
             }
-            if (strcmp(arg, "-c") == 0 || strcmp(arg, "/c") == 0)
+            if (strcmp(arg, "/c") == 0)
             {
                 is_changes = true;
                 continue;
+            }
+            if (arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
+            {
+                bool r = is_recursive, v = is_verbose, c = is_changes, ok = true;
+                for (int j = 1; arg[j]; j++)
+                {
+                    if (arg[j] == 'R' || arg[j] == 'r')
+                        r = true;
+                    else if (arg[j] == 'v')
+                        v = true;
+                    else if (arg[j] == 'c')
+                        c = true;
+                    else
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok)
+                {
+                    is_recursive = r;
+                    is_verbose = v;
+                    is_changes = c;
+                    continue;
+                }
             }
             if (strncmp(arg, "--flags=", 8) == 0)
             {
