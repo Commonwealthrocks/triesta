@@ -1,10 +1,11 @@
 // poll.c
-// last updated: 18/11/2026
+// last updated: 27/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
 #include "core/task.h"
 #include "fs/vfs.h"
+#include "fs/devfs.h"
 #include "fs/pipe.h"
 #include "fs/ipcfs.h"
 #include "drivers/keyboard.h"
@@ -70,7 +71,7 @@ static int check_poll_fds(struct pollfd *fds, u64 nfds)
             }
             else if (node)
             {
-                if (has_pipe_data(node) || has_ipc_data(node) ||
+                if ((dev__is_tty(node) && has_kbd_char()) || has_pipe_data(node) || has_ipc_data(node) ||
                     (node->read_ && node->size_ > 0 &&
                      node->position_ < node->size_))
                 {
