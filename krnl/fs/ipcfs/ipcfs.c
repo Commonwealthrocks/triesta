@@ -1,6 +1,6 @@
 // ipcfs.c
-// last updated: 29/11/2026
-#include "ipcfs.h"
+// last updated: 14/12/2026
+#include "fs/ipcfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
 #include "dlib/string.h"
