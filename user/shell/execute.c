@@ -223,9 +223,18 @@ int shell__exec_one_ex(char *input, bool is_bg)
         }
     }
     cmd[i] = '\0';
+    bool has_sep = false;
+    for (int k = 0; cmd[k]; k++)
+    {
+        if (cmd[k] == '/' || cmd[k] == '\\')
+        {
+            has_sep = true;
+            break;
+        }
+    }
     int clen = (int)strlen(cmd);
-    if ((clen > 3 && strcmp(cmd + clen - 3, ".sh") == 0) ||
-        (clen > 4 && strcmp(cmd + clen - 4, ".bat") == 0))
+    if (has_sep && ((clen > 3 && strcmp(cmd + clen - 3, ".sh") == 0) ||
+                    (clen > 4 && strcmp(cmd + clen - 4, ".bat") == 0)))
     {
         int fd_s = open(cmd, 0);
         if (fd_s >= 0)
@@ -254,15 +263,6 @@ int shell__exec_one_ex(char *input, bool is_bg)
         printf("Type 'help' to list available command-line tools.\n\n");
         return 0;
     }
-    bool has_sep = false;
-    for (int k = 0; cmd[k]; k++)
-    {
-        if (cmd[k] == '/' || cmd[k] == '\\')
-        {
-            has_sep = true;
-            break;
-        }
-    }
     if (has_sep)
     {
         int err = exec__run_binary(cmd, input, is_bg);
@@ -281,15 +281,6 @@ int shell__exec_one_ex(char *input, bool is_bg)
         }
         return err;
     }
-    struct stat cwd_st;
-    if (stat(cmd, &cwd_st) == 0 && !cwd_st.is_dir &&
-        !S_ISDIR(cwd_st.st_mode) && access(cmd, X_OK) == 0)
-        return exec__run_binary(cmd, input, is_bg);
-    char local_elf[256];
-    snprintf(local_elf, sizeof(local_elf), "%s.elf", cmd);
-    if (stat(local_elf, &cwd_st) == 0 && !cwd_st.is_dir &&
-        !S_ISDIR(cwd_st.st_mode) && access(local_elf, X_OK) == 0)
-        return exec__run_binary(local_elf, input, is_bg);
     const char *path_env = getenv("PATH");
     if (!path_env || path_env[0] == '\0')
         path_env = "/usr/bin;/bin;\\System\\Commands;C:\\System\\Commands";
@@ -331,6 +322,23 @@ int shell__exec_one_ex(char *input, bool is_bg)
         if (save == '\0')
             break;
         dir = next + 1;
+    }
+    struct stat cwd_st;
+    char local_elf[256];
+    snprintf(local_elf, sizeof(local_elf), "%s.elf", cmd);
+    if (stat(cmd, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
+    {
+        printf("\033[31mError:\033[0m '%s' was not found anywhere in the "
+               "system's path; did you mean './%s'?\n\n",
+               cmd, cmd);
+        return -err_noent;
+    }
+    if (stat(local_elf, &cwd_st) == 0 && !cwd_st.is_dir && !S_ISDIR(cwd_st.st_mode))
+    {
+        printf("\033[31mError:\033[0m '%s' was not found anywhere in the "
+               "system's path; did you mean './%s'?\n\n",
+               cmd, local_elf);
+        return -err_noent;
     }
     printf("\033[31mError:\033[0m '%s' is not recognized as an internal or "
            "external command,\n",
