@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #include <errno.h>
 #include <signal.h>
 #include <sys/syscall.h>
@@ -89,6 +89,22 @@ int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
 int sigprocmask(int how, const sigset_t *set, sigset_t *oldset)
 {
     return (int)__syscall_ret(syscall3(SYS_SIGPROCMASK, (i64)how, (i64)set, (i64)oldset));
+}
+int sigpending(sigset_t *set)
+{
+    if (!set)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    *set = 0;
+    return 0;
+}
+int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset)
+{
+    if (sigprocmask(how, set, oldset) == 0)
+        return 0;
+    return errno;
 }
 char *strsignal(int sig)
 {
