@@ -1,8 +1,9 @@
 // virtio_blk.c
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #include "virtio_blk.h"
 #include "blkdev.h"
 #include "pci.h"
+#include "arch/tsc.h"
 #include "core/io.h"
 #include "core/lock.h"
 #include "core/serial.h"
@@ -42,7 +43,7 @@ struct vblk_avail
 {
     volatile u16 flags_;
     volatile u16 idx_;
-    volatile u16 ring_[256];
+    volatile u16 ring_[];
 } __attribute__((packed));
 struct vblk_used_elem
 {
@@ -53,7 +54,7 @@ struct vblk_used
 {
     volatile u16 flags_;
     volatile u16 idx_;
-    volatile struct vblk_used_elem ring_[256];
+    volatile struct vblk_used_elem ring_[];
 } __attribute__((packed));
 struct vblk_req_hdr
 {
@@ -77,12 +78,15 @@ struct vblk_ctx
     smp_spinlock_t lock_;
     bool is_ro_;
     bool has_flush_;
+    bool is_dead_;
 };
 static struct vblk_ctx vblk_devs__[VBLK_MAX_DEVS];
 static int vblk_cnt__ = 0;
 // locked: caller holds ctx->lock_ ->
 static int vblk_exec_req__(struct vblk_ctx *ctx, u32 req_type, u64 lba, u64 data_phys, u32 bytes)
 {
+    if (ctx->is_dead_)
+        return -err_io;
     ctx->req_hdr_->type_ = req_type;
     ctx->req_hdr_->rsvd_ = 0;
     ctx->req_hdr_->sector_ = lba;
@@ -117,7 +121,8 @@ static int vblk_exec_req__(struct vblk_ctx *ctx, u32 req_type, u64 lba, u64 data
     ctx->avail_->idx_ = ctx->avail_idx_;
     __asm__ __volatile__("mfence" ::: "memory");
     outw(ctx->io_base_ + VIO_REG_Q_NOTIFY, 0);
-    for (u32 spin = 0; spin < 10000000U; spin++)
+    u64 start = tsc__fetch_us();
+    while (tsc__fetch_us() - start < 5000000ULL)
     {
         __asm__ __volatile__("lfence" ::: "memory");
         if (ctx->used_->idx_ != ctx->last_used_)
@@ -128,6 +133,8 @@ static int vblk_exec_req__(struct vblk_ctx *ctx, u32 req_type, u64 lba, u64 data
         }
         __asm__ __volatile__("pause");
     }
+    outb(ctx->io_base_ + VIO_REG_STATUS, 0);
+    ctx->is_dead_ = true;
     return -err_io;
 }
 static int vblk__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_contig)
@@ -145,7 +152,7 @@ static int vblk__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
             chunk = VBLK_MAX_CHUNK_SECTS;
         u32 bytes = chunk * 512U;
         u8 *dst = buf + (usize)done * 512U;
-        bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst + (u64)bytes < 0x1000000000ULL);
+        bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst <= 0x1000000000ULL - (u64)bytes);
         u64 dma_phys = can_direct ? (u64)dst : (u64)ctx->dma_buf_;
         int rc = vblk_exec_req__(ctx, VIRTIO_BLK_T_IN, lba + done, dma_phys, bytes);
         if (rc != 0)
@@ -177,7 +184,7 @@ static int vblk__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
             chunk = VBLK_MAX_CHUNK_SECTS;
         u32 bytes = chunk * 512U;
         const u8 *src = buf + (usize)done * 512U;
-        bool can_direct = is_contig && (((u64)src & 0xFFFULL) == 0) && ((u64)src + (u64)bytes < 0x1000000000ULL);
+        bool can_direct = is_contig && (((u64)src & 0xFFFULL) == 0) && ((u64)src <= 0x1000000000ULL - (u64)bytes);
         u64 dma_phys = can_direct ? (u64)src : (u64)ctx->dma_buf_;
         if (!can_direct)
             memcpy(ctx->dma_buf_, src, bytes);
@@ -224,7 +231,7 @@ void virtio_blk__init_dev(u8 bus, u8 slot, u8 func)
     outl(io_base + VIO_REG_GST_FEAT, gst_feat);
     outw(io_base + VIO_REG_Q_SEL, 0);
     u16 qsz = inw(io_base + VIO_REG_Q_SIZE);
-    if (qsz < 4U)
+    if (qsz < 4U || qsz > 4096U)
     {
         outb(io_base + VIO_REG_STATUS, 0x80U);
         return;
@@ -234,13 +241,10 @@ void virtio_blk__init_dev(u8 bus, u8 slot, u8 func)
     u64 used_off = (desc_bytes + avail_bytes + 4095ULL) & ~4095ULL;
     u64 used_bytes = 6ULL + (u64)qsz * 8ULL;
     u64 total_pages = (used_off + used_bytes + 4095ULL) / 4096ULL;
-    u8 *qmem = (u8 *)pmm__malloc_pages_raw(total_pages);
-    u8 *req_page = (u8 *)pmm__malloc_page();
-    u8 *dma_buf = (u8 *)pmm__malloc_pages_raw(VBLK_DMA_PAGES);
-    if (!qmem || !req_page || !dma_buf ||
-        ((u64)qmem >> 12) > 0xFFFFFFFFULL ||
-        (u64)req_page >= 0x1000000000ULL ||
-        (u64)dma_buf >= 0x1000000000ULL)
+    u8 *qmem = (u8 *)pmm__malloc_pages_raw_flags(total_pages, PMM_NO_RECLAIM);
+    u8 *req_page = (u8 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
+    u8 *dma_buf = (u8 *)pmm__malloc_pages_raw_flags(VBLK_DMA_PAGES, PMM_NO_RECLAIM);
+    if (!qmem || !req_page || !dma_buf || ((u64)qmem >> 12) > 0xFFFFFFFFULL || (u64)req_page >= 0x1000000000ULL || (u64)dma_buf >= 0x1000000000ULL)
     {
         if (qmem)
             pmm__mfree_pages(qmem, (int)total_pages);
