@@ -1,5 +1,5 @@
 // vfs_mount.c
-// last updated: 25/11/2026
+// last updated: 28/11/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -721,7 +721,17 @@ bool is_vfs_path_valid(const char *path)
     if (!path)
         return false;
     int i = 0;
-    path__parse_drive_prefix(path, &i, 0, 0, 0, 0);
+    if (!path__parse_drive_prefix(path, &i, 0, 0, 0, 0) &&
+        (path[0] == '/' || path[0] == '\\'))
+    {
+        int skip = 0;
+        while (path[skip] == '/' || path[skip] == '\\')
+            skip++;
+        int sub = 0;
+        if (path__parse_drive_prefix(path + skip, &sub, 0, 0, 0, 0) &&
+            (path[skip + sub] == '\0' || path[skip + sub] == '/' || path[skip + sub] == '\\'))
+            i = skip + sub;
+    }
     for (; path[i]; i++)
     {
         u8 c = (u8)path[i];
