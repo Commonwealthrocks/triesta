@@ -1,5 +1,5 @@
 // fat32.c
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #include "fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -299,6 +299,8 @@ static bool is_fat32_resolve_path_ex__(struct fat32_fs_info *fs, const char *pat
         }
         else if (token_idx < 255)
             token[token_idx++] = path[path_idx];
+        else
+            return false;
         path_idx++;
     }
     token[token_idx] = '\0';
