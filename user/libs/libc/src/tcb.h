@@ -1,0 +1,27 @@
+// tcb.h
+// last updated: 20/11/2026
+#pragma once
+#include <triesta_types.h>
+#define TRIESTA_MAX_PTHREAD_KEYS 64
+struct __triesta_tcb
+{
+    int tid_;
+    int errno_val_;
+    int detached_;
+    int join_futex_;
+    void *(*start_fn_)(void *);
+    void *start_arg_;
+    void *retval_;
+    void *stack_map_base_;
+    usize stack_map_len_;
+    struct __triesta_tcb *reap_next_;
+    void *tls_keys_[TRIESTA_MAX_PTHREAD_KEYS];
+    char dlerror_buf_[128];
+    bool has_dlerror_;
+};
+struct __triesta_tcb *__libc_cur_tcb(void);
+void __libc_init_main_tcb(const void *phdrs, u16 phnum);
+void __libc_set_tls_box(u64 *box, struct __triesta_tcb *tcb);
+usize __libc_pt_tls_info(u64 *out_img_addr, usize *out_filesz, usize *out_memsz, usize *out_align);
+
+// end
