@@ -1,5 +1,5 @@
 // fat32.h
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #pragma once
 #include "types.h"
 struct fat32_bpb
@@ -66,6 +66,7 @@ struct fat32_lfn_entry
 #define FAT_ATTR_ARCHIVE 0x20
 #define FAT_ATTR_LFN (FAT_ATTR_READ_ONLY | FAT_ATTR_HIDDEN | FAT_ATTR_SYSTEM | FAT_ATTR_VOLUME_ID)
 struct vfs_node;
+struct vfs_mount;
 struct vfs_fs_ops;
 struct fat32_dirent_info
 {
@@ -73,17 +74,28 @@ struct fat32_dirent_info
     u32 size_;
     bool is_dir_;
 };
+struct fat32_path_cache_ent
+{
+    char path_[128];
+    u32 cluster_;
+    u32 size_;
+    bool is_dir_;
+};
+struct fat32_fs_info
+{
+    int drive_;
+    struct fat32_bpb bpb_;
+    u32 fat_start_lba_;
+    u32 data_start_lba_;
+    u32 root_cluster_;
+    u32 total_clusters_;
+    u32 free_clusters_;
+    u32 cached_fat_sec_;
+    u8 fat_sec_buf_[512];
+    u32 cached_cl_;
+    u8 *cached_buf_;
+    struct fat32_path_cache_ent path_cache_[16];
+};
 extern struct vfs_fs_ops fat32_fs_ops__;
-int fat32__init(int drive);
-int fat32__read_file(const char *path, u8 *out_buf);
-int fat32__list_root(struct fat32_dir_entry **out_entries);
-int fat32__mkdir(const char *path);
-int fat32__unlink(const char *path);
-int fat32__rename(const char *old_path, const char *new_path);
-void fat32__inval_cache(void);
-int fat32__open_node(const char *path, int flags, struct vfs_node **out_node);
-int fat32__list_dir(const char *path, struct fat32_dirent_info *out_entries, int max_entries);
-u32 fat32__resolve_path(const char *path, u32 *out_size, bool *out_is_dir);
-struct fat32_bpb *fat32__fetch_bpb(void);
 
 // end
