@@ -1,5 +1,5 @@
 #!/bin/sh
-## tin_gcc.h
+## tin_gcc.sh
 ## last updated: 20/11/2026
 set -eu
 script_dir=$(cd "$(dirname "$0")" && pwd)
