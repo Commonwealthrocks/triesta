@@ -1,5 +1,5 @@
 // ata.c
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #include "ata.h"
 #include "blkdev.h"
 #include "core/io.h"
@@ -379,8 +379,9 @@ static int ata__blk_read(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig)
     }
     return 0;
 }
-static int ata__blk_write(void *ctx, u64 lba, u32 cnt, const u8 *buf)
+static int ata__blk_write(void *ctx, u64 lba, u32 cnt, const u8 *buf, bool is_contig)
 {
+    (void)is_contig;
     int drive = (int)(u64)ctx;
     if (cnt > 0 && (lba > 0x0000FFFFFFFFFFFFULL || (u64)cnt > 0x0001000000000000ULL - lba))
         return -err_inval;
