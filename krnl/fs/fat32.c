@@ -1,5 +1,5 @@
 // fat32.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -150,7 +150,9 @@ static u32 fat32__grp_dir__(struct fat32_fs_info *fs, u32 dir_cluster, const cha
         return 0;
     char current_lfn[65] = {0};
     u32 current_cluster = dir_cluster;
-    while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U)
+    u32 hops = 0;
+    u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
+    while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U && hops++ < max_hops)
     {
         u32 lba = fat32__cluster_to_lba(fs, current_cluster);
         for (int s = 0; s < fs->bpb_.sectors_per_cluster_; s++)
@@ -329,7 +331,9 @@ static int fat32__list_dir__(struct fat32_fs_info *fs, const char *path, struct 
     char current_lfn[256] = {0};
     int entry_count = 0;
     u32 current_cluster = dir_cluster;
-    while (current_cluster < 0x0FFFFFF8U && entry_count < max_entries)
+    u32 hops = 0;
+    u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
+    while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U && entry_count < max_entries && hops++ < max_hops)
     {
         u32 lba = fat32__cluster_to_lba(fs, current_cluster);
         for (int s = 0; s < fs->bpb_.sectors_per_cluster_; s++)
