@@ -1,5 +1,5 @@
 // builtins.c
-// last updated: 26/11/2026
+// last updated: 28/11/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -503,7 +503,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
     if (strcmp(input, "cd") == 0 || strcmp(input, "chdir") == 0)
     {
         char cwd[256];
-        if (getcwd(cwd, sizeof(cwd)))
+        if (__triesta_getcwd_win(cwd, sizeof(cwd)))
             printf("%s\n", cwd);
         cmd__tty_gap();
         *out_exit_code = 0;
@@ -555,7 +555,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             if (*out_exit_code == 0)
             {
                 char now[256];
-                if (getcwd(now, sizeof(now)))
+                if (__triesta_getcwd_win(now, sizeof(now)))
                     printf("%s\n", now);
                 cmd__tty_gap();
             }
@@ -1069,7 +1069,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         char cwd[256];
-        printf("%s", getcwd(cwd, sizeof(cwd)) ? cwd : ".");
+        printf("%s", __triesta_getcwd_win(cwd, sizeof(cwd)) ? cwd : ".");
         for (int i = dir_stack_cnt__ - 1; i >= 0; i--)
             printf(" %s", dir_stack__[i]);
         printf("\n");
@@ -1093,7 +1093,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             return true;
         }
         char cur[256];
-        if (!getcwd(cur, sizeof(cur)))
+        if (!__triesta_getcwd_win(cur, sizeof(cur)))
             strcpy(cur, ".");
         if (*arg == '\0')
         {
@@ -1138,7 +1138,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
             snprintf(dir_stack__[dir_stack_cnt__++], sizeof(dir_stack__[0]), "%s", cur);
         }
         char now[256];
-        printf("%s", getcwd(now, sizeof(now)) ? now : ".");
+        printf("%s", __triesta_getcwd_win(now, sizeof(now)) ? now : ".");
         for (int i = dir_stack_cnt__ - 1; i >= 0; i--)
             printf(" %s", dir_stack__[i]);
         printf("\n");
@@ -1175,7 +1175,7 @@ bool shell__try_builtin(char *input, int *out_exit_code)
         }
         dir_stack_cnt__--;
         char now[256];
-        printf("%s", getcwd(now, sizeof(now)) ? now : ".");
+        printf("%s", __triesta_getcwd_win(now, sizeof(now)) ? now : ".");
         for (int i = dir_stack_cnt__ - 1; i >= 0; i--)
             printf(" %s", dir_stack__[i]);
         printf("\n");
