@@ -1,5 +1,5 @@
 // video.c
-// last updated: 19/11/2026
+// last updated: 01/12/2026
 #include "drivers/video.h"
 #include "core/lock.h"
 #include "dlib/string.h"
@@ -97,6 +97,29 @@ static bool video__ensure_backbuf(void)
     memset(backbuf__, 0, (usize)SCREEN_W * SCREEN_H * bpp_bytes);
     mark_dirty_rect(0, 0, SCREEN_W, SCREEN_H);
     return true;
+}
+void video__fetch_fb_info(u64 *out_phys, u8 **out_va, u32 *out_w, u32 *out_h, u32 *out_pitch, u32 *out_bpp)
+{
+    u32 w = (u32)SCREEN_W;
+    u32 h = (u32)SCREEN_H;
+    u32 bpp = cached_fb_bpp__ ? (u32)cached_fb_bpp__ : (u32)FB_BPP;
+    if (bpp == 0)
+        bpp = 32;
+    u32 pitch = cached_fb_pitch__ ? (u32)cached_fb_pitch__ : (u32)FB_PITCH;
+    if (pitch == 0)
+        pitch = w * (bpp / 8U);
+    if (out_phys)
+        *out_phys = is_video_init__ ? cached_fb_addr__ : 0ULL;
+    if (out_va)
+        *out_va = is_video_init__ ? (fb_va__ ? fb_va__ : (u8 *)cached_fb_addr__) : 0;
+    if (out_w)
+        *out_w = w;
+    if (out_h)
+        *out_h = h;
+    if (out_pitch)
+        *out_pitch = pitch;
+    if (out_bpp)
+        *out_bpp = bpp;
 }
 void video__init(void)
 {
