@@ -3,6 +3,7 @@
 #include "devfs_internal.h"
 #include "core/task.h"
 #include "posix/errno.h"
+#include "posix/termios.h"
 #include "dlib/string.h"
 #include "drivers/bcache.h"
 #include "drivers/blkdev.h"
@@ -119,6 +120,126 @@ static void dev_blk_close(struct vfs_node *node)
 {
     (void)node;
 }
+static int dev_blk_ioctl(struct vfs_node *node, u64 req, void *arg)
+{
+    if (!node)
+        return -err_inval;
+    int drive = (int)(u64)node->ptr_;
+    const struct blk_dev *bd = blk__fetch_dev(drive);
+    if (!bd)
+        return -err_nxio;
+    if (req == BLKGETSIZE64)
+    {
+        if (!arg)
+            return -err_fault;
+        *(u64 *)arg = bd->total_sects_ * (u64)bd->sect_sz_;
+        return 0;
+    }
+    if (req == BLKSSZGET)
+    {
+        if (!arg)
+            return -err_fault;
+        *(int *)arg = (int)bd->sect_sz_;
+        return 0;
+    }
+    if (req == BLKFLSBUF)
+    {
+        bcache__flush_drive(drive);
+        blk__flush(drive);
+        bcache__invalidate_drive(drive);
+        return 0;
+    }
+    if (req == BLKRRPART)
+    {
+        if (bd->is_part_)
+            return -err_inval;
+        if (is_vfs_blk_mounted(drive))
+            return -err_busy;
+        return blk__rescan(drive);
+    }
+    return -err_notty;
+}
+static int dev_loop_ioctl(struct vfs_node *node, u64 req, void *arg)
+{
+    if (!node)
+        return -err_inval;
+    int minor = (int)(node->inode_ & 0xFFU);
+    if (req == LOOP_SET_FILE)
+    {
+        if (!arg)
+            return -err_fault;
+        int rc = loop__attach(minor, (const char *)arg);
+        if (rc == 0)
+        {
+            u64 lsz = 0;
+            if (loop__fetch_sz(minor, &lsz) == 0)
+                node->size_ = lsz;
+        }
+        return rc;
+    }
+    if (req == LOOP_SET_FD)
+    {
+        int rc = loop__attach_fd(minor, (int)(u64)arg);
+        if (rc == 0)
+        {
+            u64 lsz = 0;
+            if (loop__fetch_sz(minor, &lsz) == 0)
+                node->size_ = lsz;
+        }
+        return rc;
+    }
+    if (req == LOOP_CLR_FD)
+    {
+        int rc = loop__detach(minor);
+        if (rc == 0)
+            node->size_ = 0;
+        return rc;
+    }
+    if (req == LOOP_GET_INFO)
+    {
+        if (!arg)
+            return -err_fault;
+        return loop__fetch_info(minor, (struct loop_info_data *)arg);
+    }
+    if (req == BLKGETSIZE64)
+    {
+        if (!arg)
+            return -err_fault;
+        u64 lsz = 0;
+        if (loop__fetch_sz(minor, &lsz) != 0)
+            lsz = 0;
+        *(u64 *)arg = lsz;
+        return 0;
+    }
+    if (req == BLKSSZGET)
+    {
+        if (!arg)
+            return -err_fault;
+        *(int *)arg = 512;
+        return 0;
+    }
+    if (req == BLKFLSBUF)
+    {
+        int bdrv = loop__fetch_blk_drive(minor);
+        if (bdrv >= 0)
+        {
+            bcache__flush_drive(bdrv);
+            blk__flush(bdrv);
+            bcache__invalidate_drive(bdrv);
+        }
+        return 0;
+    }
+    if (req == BLKRRPART)
+    {
+        int bdrv = loop__fetch_blk_drive(minor);
+        if (bdrv < 0)
+            return -err_nodev;
+        if (is_vfs_blk_mounted(bdrv))
+            return -err_busy;
+        return blk__rescan(bdrv);
+    }
+    return -err_notty;
+}
 int devfs__blk_open(const char *name, int flags, struct vfs_node **out_node)
 {
     (void)flags;
@@ -138,10 +259,11 @@ int devfs__blk_open(const char *name, int flags, struct vfs_node **out_node)
         node->mode_ = 0060660U;
         u64 lsz = 0;
         if (loop__fetch_sz(minor, &lsz) == 0)
-            node->size_ = (u32)lsz;
+            node->size_ = lsz;
         node->read_ = dev_loop_read;
         node->write_ = dev_loop_write;
         node->close_ = dev_blk_close;
+        node->ioctl_ = dev_loop_ioctl;
         *out_node = node;
         return 0;
     }
@@ -157,12 +279,13 @@ int devfs__blk_open(const char *name, int flags, struct vfs_node **out_node)
     memset(node, 0, sizeof(struct vfs_node));
     strncpy(node->name_, bd->name_, sizeof(node->name_) - 1);
     u64 bytes = bd->total_sects_ * (u64)bd->sect_sz_;
-    node->size_ = (bytes > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)bytes;
+    node->size_ = bytes;
     node->inode_ = (u32)(0x1000U + drive);
     node->mode_ = 0060660U;
     node->read_ = dev_blk_read;
     node->write_ = dev_blk_write;
     node->close_ = dev_blk_close;
+    node->ioctl_ = dev_blk_ioctl;
     node->ptr_ = (void *)(u64)drive;
     *out_node = node;
     return 0;
@@ -201,7 +324,7 @@ void devfs__blk_readdir(struct vfs_dirent *entries, int max_entries, int *io_cou
     for (int d = 0; d < BLKDEV_MAX && *io_count < max_entries; d++)
     {
         const struct blk_dev *bd = blk__fetch_dev(d);
-        if (!bd || !bd->name_[0])
+        if (!bd || !bd->name_[0] || is_loop_name(bd->name_))
             continue;
         strncpy(entries[*io_count].name_, bd->name_, sizeof(entries[*io_count].name_) - 1);
         entries[*io_count].name_[sizeof(entries[*io_count].name_) - 1] = '\0';
