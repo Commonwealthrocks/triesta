@@ -1,5 +1,5 @@
 // tcp_rx.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 // locked: caller must hold net_raw_lock__ ->
@@ -15,15 +15,20 @@ static void tcp__accept_rx_data(struct tcp_socket *sock, const u8 *data, u16 dat
             tcp__send_seg(sock, TCP_ACK, 0, 0);
             return;
         }
-        int accepted = 0;
-        for (int i = 0; i < data_len; i++)
+        int free_sp = sock->rx_head_ - sock->rx_tail_ - 1;
+        if (free_sp < 0)
+            free_sp += TCP_RX_BUF_SIZE;
+        int accepted = ((int)data_len < free_sp) ? (int)data_len : free_sp;
+        if (accepted > 0)
         {
-            int next_tail = (sock->rx_tail_ + 1) % TCP_RX_BUF_SIZE;
-            if (next_tail == sock->rx_head_)
-                break;
-            sock->rx_buf_[sock->rx_tail_] = data[i];
-            sock->rx_tail_ = next_tail;
-            accepted++;
+            int first = TCP_RX_BUF_SIZE - sock->rx_tail_;
+            if (first > accepted)
+                first = accepted;
+            memcpy(sock->rx_buf_ + sock->rx_tail_, data, (usize)first);
+            int second = accepted - first;
+            if (second > 0)
+                memcpy(sock->rx_buf_, data + first, (usize)second);
+            sock->rx_tail_ = (sock->rx_tail_ + accepted) % TCP_RX_BUF_SIZE;
         }
         sock->ack_num_ += (u32)accepted;
         tcp__send_seg(sock, TCP_ACK, 0, 0);
@@ -169,6 +174,7 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
             sock->parent_listener_ = -1;
         }
         net__unlock(flags);
+        net__notify();
         return;
     }
     if ((tcp->flags_ & TCP_ACK) && (sock->state_ == _tcp_established || sock->state_ == _tcp_fin_wait_1 || sock->state_ == _tcp_fin_wait_2 || sock->state_ == _tcp_close_wait || sock->state_ == _tcp_last_ack || sock->state_ == _tcp_closing))
@@ -281,6 +287,7 @@ void tcp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         break;
     }
     net__unlock(flags);
+    net__notify();
 }
 
 // end
