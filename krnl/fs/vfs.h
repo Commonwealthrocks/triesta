@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -127,6 +127,8 @@ int vfs__ioctl(int fd, u64 req, void *arg);
 int vfs__readdir(const char *path, struct vfs_dirent *out_entries, int max_entries);
 int vfs__chdir(const char *path);
 const char *vfs__getcwd(void);
+void vfs__norm_task_path(const char *in_path, const char *cwd, char *out_path, int out_sz);
+struct vfs_mount *vfs__resolve_mount(const char *path, const char **out_rel_path);
 char *vfs__fetch_cur_cwd(void);
 struct vfs_node **vfs__fetch_cur_fds(void);
 void vfs__getcwd_win(char *out_buf, int buf_sz);
