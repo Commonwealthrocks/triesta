@@ -1,5 +1,5 @@
 // virtio_net.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "virtio_net.h"
 #include "netdev.h"
 #include "pci.h"
@@ -196,8 +196,28 @@ static int vnet__send(void *ctx, const void *data, u16 len)
     }
     if (chosen < 0)
     {
-        spin_unlock_irqrestore(&c->lock_, flags);
-        return -err_again;
+        u64 wait_start = tsc__fetch_us();
+        while (chosen < 0 && tsc__fetch_us() - wait_start < 50000ULL)
+        {
+            vnet__reclaim_tx_locked(c);
+            for (u16 step = 0; step < c->txq_.size_; step++)
+            {
+                u16 cand = (u16)((c->tx_cur_ + step) % c->txq_.size_);
+                if (!c->tx_in_flight_[cand])
+                {
+                    chosen = (int)cand;
+                    c->tx_cur_ = (u16)((cand + 1U) % c->txq_.size_);
+                    break;
+                }
+            }
+            if (chosen < 0)
+                __asm__ __volatile__("pause");
+        }
+        if (chosen < 0)
+        {
+            spin_unlock_irqrestore(&c->lock_, flags);
+            return -err_again;
+        }
     }
     u16 idx = (u16)chosen;
     c->tx_in_flight_[idx] = true;
@@ -213,21 +233,7 @@ static int vnet__send(void *ctx, const void *data, u16 len)
     c->txq_.avail_idx_++;
     c->txq_.avail_->idx_ = c->txq_.avail_idx_;
     outw(c->io_base_ + VIO_REG_Q_NOTIFY, 1);
-    bool completed = false;
-    u64 start = tsc__fetch_us();
-    while (tsc__fetch_us() - start < 500000ULL)
-    {
-        vnet__reclaim_tx_locked(c);
-        if (!c->tx_in_flight_[idx])
-        {
-            completed = true;
-            break;
-        }
-        __asm__ __volatile__("pause");
-    }
     spin_unlock_irqrestore(&c->lock_, flags);
-    if (!completed)
-        return -err_timedout;
     csprng__add_entropy_u64((u64)len ^ ((u64)idx << 16));
     return 0;
 }
@@ -242,6 +248,7 @@ static int vnet__poll(void *ctx, void *out_buf, usize out_cap)
         irq_restore(flags);
         return 0;
     }
+    vnet__reclaim_tx_locked(c);
     if (c->rxq_.last_used_ == c->rxq_.used_->idx_)
     {
         spin_unlock_irqrestore(&c->lock_, flags);
