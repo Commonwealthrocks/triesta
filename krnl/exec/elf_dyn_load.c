@@ -1,0 +1,479 @@
+// elf_dyn_load.c
+// last updated: 17/11/2026
+#include "elf_internal.h"
+#include "mm/heap.h"
+#include "dlib/string.h"
+bool is_elf_dynamic(const struct elf64_phdr *phdrs, int phnum)
+{
+    if (!phdrs)
+        return false;
+    for (int i = 0; i < phnum; i++)
+    {
+        if (phdrs[i].p_type_ == PT_DYNAMIC)
+            return true;
+    }
+    return false;
+}
+static int open_shared_lib(const char *lib_name, char *out_path, usize found_cap)
+{
+    if (!lib_name || !*lib_name || !out_path || found_cap < 300)
+        return -err_inval;
+    usize lib_len = strlen(lib_name);
+    if (lib_len >= 200)
+        return -err_nametoolong;
+    static const char *const direct_prefixes__[] =
+        {
+            "/System/Libraries/",
+            "/System/POSIX/Lib/",
+            "/System/Commands/",
+            "/"};
+    for (int p = 0; p < 4; p++)
+    {
+        strcpy(out_path, direct_prefixes__[p]);
+        strcat(out_path, lib_name);
+        int fd = vfs__open(out_path, 0);
+        if (fd >= 0)
+            return fd;
+    }
+    struct vfs_dirent *entries =
+        (struct vfs_dirent *)malloc_kern(sizeof(struct vfs_dirent) * 64);
+    if (!entries)
+        return -err_nomem;
+    int count = vfs__readdir("/System/Libraries", entries, 64);
+    for (int i = 0; i < count; i++)
+    {
+        if (!entries[i].is_dir_)
+            continue;
+        if (strcmp(entries[i].name_, ".") == 0 ||
+            strcmp(entries[i].name_, "..") == 0)
+            continue;
+        usize dir_len = strlen(entries[i].name_);
+        if (18 + dir_len + 5 + lib_len + 1 >= found_cap)
+            continue;
+        strcpy(out_path, "/System/Libraries/");
+        strcat(out_path, entries[i].name_);
+        strcat(out_path, "/");
+        strcat(out_path, lib_name);
+        int fd = vfs__open(out_path, 0);
+        if (fd >= 0)
+        {
+            mfree_kern(entries);
+            return fd;
+        }
+        strcpy(out_path, "/System/Libraries/");
+        strcat(out_path, entries[i].name_);
+        strcat(out_path, "/lib/");
+        strcat(out_path, lib_name);
+        fd = vfs__open(out_path, 0);
+        if (fd >= 0)
+        {
+            mfree_kern(entries);
+            return fd;
+        }
+    }
+    mfree_kern(entries);
+    return -err_noent;
+}
+static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, struct loaded_shared_lib *out_lib, struct dyn_sym_cache **out_owned_sym, const struct shared_lib_cache_entry **out_cached_entry, char needed_queue[][256], int *queue_len, int queue_cap, struct elf_init_fini_info *out_initfini)
+{
+    *out_owned_sym = 0;
+    *out_cached_entry = 0;
+    char found_path[300];
+    int fd = open_shared_lib(lib_name, found_path, sizeof(found_path));
+    if (fd < 0)
+    {
+        elf__log("err: failed to find shared library: ", lib_name, 0);
+        return fd;
+    }
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    bool has_stat = (vfs__fstat(fd, &st) == 0);
+    if (has_stat)
+    {
+        struct shared_lib_cache_entry *cached = elf__grp_shared_cache(found_path, &st);
+        if (cached)
+        {
+            vfs__close(fd);
+            int res = elf__map_cached_shared_lib(pml4, cached, lib_name, lib_base, out_lib, needed_queue, queue_len, queue_cap, out_initfini);
+            if (res != 0)
+                return res;
+            *out_cached_entry = cached;
+            elf__dbg("loaded shared library: ", lib_name, lib_base);
+            return 0;
+        }
+    }
+    struct elf64_ehdr ehdr;
+    if (vfs__read(fd, (u8 *)&ehdr, (int)sizeof(struct elf64_ehdr)) !=
+        (int)sizeof(struct elf64_ehdr))
+    {
+        vfs__close(fd);
+        return -err_noexec;
+    }
+    if (ehdr.e_ident_[0] != 0x7F || ehdr.e_ident_[1] != 'E' ||
+        ehdr.e_ident_[2] != 'L' || ehdr.e_ident_[3] != 'F' ||
+        ehdr.e_ident_[4] != 2 || ehdr.e_phnum_ == 0 || ehdr.e_phnum_ > 128)
+    {
+        vfs__close(fd);
+        return -err_noexec;
+    }
+    struct elf64_phdr *phdrs =
+        (struct elf64_phdr *)malloc_kern(ehdr.e_phnum_ * sizeof(struct elf64_phdr));
+    if (!phdrs)
+    {
+        vfs__close(fd);
+        return -err_nomem;
+    }
+    vfs__seek(fd, (int)ehdr.e_phoff_);
+    int phdr_bytes = (int)(ehdr.e_phnum_ * sizeof(struct elf64_phdr));
+    if (vfs__read(fd, (u8 *)phdrs, phdr_bytes) != phdr_bytes)
+    {
+        mfree_kern(phdrs);
+        vfs__close(fd);
+        return -err_noexec;
+    }
+    memset(out_lib, 0, sizeof(struct loaded_shared_lib));
+    strncpy(out_lib->name_, lib_name, 255);
+    out_lib->base_vaddr_ = lib_base;
+    u64 lib_needed_offsets[32];
+    int lib_num_needed = 0;
+    bool has_textrel = false;
+    for (int i = 0; i < ehdr.e_phnum_; i++)
+    {
+        if (phdrs[i].p_type_ == PT_DYNAMIC && phdrs[i].p_filesz_ > 0 &&
+            phdrs[i].p_filesz_ <= 65536)
+        {
+            int num_dyn = (int)(phdrs[i].p_filesz_ / sizeof(struct elf64_dyn));
+            struct elf64_dyn *dyns = (struct elf64_dyn *)malloc_kern(phdrs[i].p_filesz_);
+            if (dyns)
+            {
+                vfs__seek(fd, (int)phdrs[i].p_offset_);
+                if (vfs__read(fd, (u8 *)dyns, (int)phdrs[i].p_filesz_) ==
+                    (int)phdrs[i].p_filesz_)
+                {
+                    elf__parse_dyn_entries(dyns, num_dyn, out_lib, lib_needed_offsets, &lib_num_needed, &has_textrel);
+                }
+                mfree_kern(dyns);
+            }
+            break;
+        }
+    }
+    if (has_stat && !has_textrel)
+    {
+        struct shared_lib_cache_entry *built = mk_shared_cache_entry(
+            fd, found_path, &st, &ehdr, phdrs, out_lib,
+            lib_needed_offsets, lib_num_needed);
+        if (built)
+        {
+            struct shared_lib_cache_entry *stored = elf__add_shared_cache(built, &st);
+            if (stored)
+            {
+                int map_res = elf__map_cached_shared_lib(pml4, stored, lib_name, lib_base, out_lib, needed_queue, queue_len, queue_cap, out_initfini);
+                mfree_kern(phdrs);
+                vfs__close(fd);
+                if (map_res != 0)
+                    return map_res;
+                *out_cached_entry = stored;
+                elf__dbg("loaded shared library: ", lib_name, lib_base);
+                return 0;
+            }
+            mfree_shared_cache_entry(built);
+        }
+    }
+    u64 max_vaddr = lib_base;
+    usize chunk_cap = (usize)ELF_LOAD_CHUNK_SIZE;
+    u8 stack_chunk[1024];
+    u8 *heap_chunk = (u8 *)malloc_kern(chunk_cap);
+    u8 *chunk_buf = heap_chunk ? heap_chunk : stack_chunk;
+    if (!heap_chunk)
+        chunk_cap = sizeof(stack_chunk);
+    for (int i = 0; i < ehdr.e_phnum_; i++)
+    {
+        struct elf64_phdr *phdr = &phdrs[i];
+        if (phdr->p_type_ != PT_LOAD)
+            continue;
+        u64 mem_size = phdr->p_memsz_;
+        u64 file_size = phdr->p_filesz_;
+        if (mem_size == 0)
+            continue;
+        if (file_size > mem_size)
+            file_size = mem_size;
+        u64 seg_vaddr = lib_base + phdr->p_vaddr_;
+        if (seg_vaddr < lib_base || !is_elf_user_range_valid(seg_vaddr, mem_size))
+        {
+            if (heap_chunk)
+                mfree_kern(heap_chunk);
+            mfree_kern(phdrs);
+            vfs__close(fd);
+            return -err_noexec;
+        }
+        u64 page_offset = seg_vaddr & 0xFFFULL;
+        u64 aligned_start = seg_vaddr & ~0xFFFULL;
+        u64 total_size = page_offset + mem_size;
+        if (total_size < mem_size || total_size > 512ULL * 1024ULL * 1024ULL)
+        {
+            if (heap_chunk)
+                mfree_kern(heap_chunk);
+            mfree_kern(phdrs);
+            vfs__close(fd);
+            return -err_noexec;
+        }
+        u32 pages = (u32)((total_size + 4095ULL) / 4096ULL);
+        u64 page_flags = PAGE_PRESENT | PAGE_USER;
+        if (phdr->p_flags_ & 2U)
+            page_flags |= PAGE_WRITE;
+        if (!(phdr->p_flags_ & 1U))
+            page_flags |= PAGE_NX;
+        for (u32 j = 0; j < pages; j++)
+        {
+            u64 curr_vaddr = aligned_start + ((u64)j * 4096ULL);
+            u64 *existing_pte = vmm__fetch_pte(pml4, curr_vaddr);
+            if (existing_pte && (*existing_pte & PAGE_PRESENT))
+            {
+                if (page_flags & PAGE_WRITE)
+                    *existing_pte |= PAGE_WRITE;
+            }
+            else
+            {
+                u64 phys = (u64)pmm__malloc_page();
+                if (!phys || !vmm__map_page(pml4, curr_vaddr, phys, page_flags))
+                {
+                    if (phys)
+                        pmm__mfree_page((void *)phys);
+                    if (heap_chunk)
+                        mfree_kern(heap_chunk);
+                    mfree_kern(phdrs);
+                    vfs__close(fd);
+                    return -err_nomem;
+                }
+                memset((void *)phys, 0, 4096);
+            }
+        }
+        if (file_size > 0)
+        {
+            vfs__seek(fd, (int)phdr->p_offset_);
+            u64 remaining = file_size;
+            u64 cur_dest = seg_vaddr;
+            while (remaining > 0)
+            {
+                u64 want = remaining > chunk_cap ? chunk_cap : remaining;
+                int r = vfs__read(fd, chunk_buf, (int)want);
+                if (r <= 0)
+                    break;
+                elf__write_vmm_virt(pml4, cur_dest, chunk_buf, (u64)r);
+                cur_dest += (u64)r;
+                remaining -= (u64)r;
+            }
+        }
+        if (seg_vaddr + mem_size > max_vaddr)
+            max_vaddr = seg_vaddr + mem_size;
+    }
+    if (heap_chunk)
+        mfree_kern(heap_chunk);
+    out_lib->end_vaddr_ = max_vaddr;
+    out_lib->sym_count_ = elf__fetch_sym_count(
+        pml4, 0, 0, lib_base, out_lib->dt_hash_, out_lib->dt_gnu_hash_);
+    struct dyn_sym_cache *owned =
+        (struct dyn_sym_cache *)malloc_kern(sizeof(struct dyn_sym_cache));
+    if (owned)
+    {
+        elf__mk_dynsym_cache(pml4, 0, 0, lib_base, out_lib->dt_symtab_, out_lib->dt_syment_, out_lib->dt_strtab_, out_lib->dt_strsz_, out_lib->dt_hash_, out_lib->dt_gnu_hash_, out_lib->sym_count_, owned);
+        *out_owned_sym = owned;
+    }
+    if (out_lib->dt_strtab_ && needed_queue && queue_len)
+    {
+        for (int n = 0; n < lib_num_needed && *queue_len < queue_cap; n++)
+        {
+            elf__fetch_user_dyn_str(pml4, lib_base + out_lib->dt_strtab_, out_lib->dt_strsz_, lib_needed_offsets[n], needed_queue[*queue_len], 256);
+            if (needed_queue[*queue_len][0])
+                (*queue_len)++;
+        }
+    }
+    if (out_initfini && out_initfini->num_dl_objs_ < MAX_DL_OBJS)
+    {
+        struct elf_dl_obj_info *dobj =
+            &out_initfini->dl_objs_[out_initfini->num_dl_objs_++];
+        memset(dobj, 0, sizeof(*dobj));
+        strncpy(dobj->name_, lib_name, sizeof(dobj->name_) - 1);
+        dobj->base_vaddr_ = lib_base;
+        u16 cnt = (ehdr.e_phnum_ > MAX_DL_OBJ_PHDRS) ? MAX_DL_OBJ_PHDRS : ehdr.e_phnum_;
+        dobj->phnum_ = cnt;
+        memcpy(dobj->phdrs_, phdrs, cnt * sizeof(struct elf64_phdr));
+    }
+    mfree_kern(phdrs);
+    vfs__close(fd);
+    elf__dbg("loaded shared library: ", lib_name, lib_base);
+    return 0;
+}
+int elf__load_dyn_deps(u64 *pml4, int exec_fd, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, struct elf_init_fini_info *out_initfini)
+{
+    if (!pml4 || exec_fd < 0 || !ehdr || !phdrs)
+        return -err_inval;
+    if (out_initfini)
+    {
+        out_initfini->num_inits_ = 0;
+        out_initfini->num_finis_ = 0;
+    }
+    const struct elf64_phdr *dyn_phdr = 0;
+    for (int i = 0; i < ehdr->e_phnum_; i++)
+    {
+        if (phdrs[i].p_type_ == PT_DYNAMIC)
+        {
+            dyn_phdr = &phdrs[i];
+            break;
+        }
+    }
+    if (!dyn_phdr || dyn_phdr->p_filesz_ == 0 || dyn_phdr->p_filesz_ > 65536)
+        return 0;
+    int num_dyn = (int)(dyn_phdr->p_filesz_ / sizeof(struct elf64_dyn));
+    struct elf64_dyn *dyns = (struct elf64_dyn *)malloc_kern(dyn_phdr->p_filesz_);
+    if (!dyns)
+        return -err_nomem;
+    vfs__seek(exec_fd, (int)dyn_phdr->p_offset_);
+    if (vfs__read(exec_fd, (u8 *)dyns, (int)dyn_phdr->p_filesz_) !=
+        (int)dyn_phdr->p_filesz_)
+    {
+        mfree_kern(dyns);
+        return -err_noexec;
+    }
+    struct loaded_shared_lib *loaded_libs = (struct loaded_shared_lib *)malloc_kern(
+        sizeof(struct loaded_shared_lib) * (MAX_LOADED_SHARED_LIBS + 1));
+    const struct dyn_sym_cache **lib_caches = (const struct dyn_sym_cache **)malloc_kern(
+        sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
+    struct dyn_sym_cache **owned_caches = (struct dyn_sym_cache **)malloc_kern(
+        sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
+    const struct shared_lib_cache_entry **cached_entries =
+        (const struct shared_lib_cache_entry **)malloc_kern(
+            sizeof(struct shared_lib_cache_entry *) * (MAX_LOADED_SHARED_LIBS + 1));
+    char (*needed_queue)[256] = (char (*)[256])malloc_kern(256 * 64);
+    if (!loaded_libs || !lib_caches || !owned_caches ||
+        !cached_entries || !needed_queue)
+    {
+        if (loaded_libs)
+            mfree_kern(loaded_libs);
+        if (lib_caches)
+            mfree_kern(lib_caches);
+        if (owned_caches)
+            mfree_kern(owned_caches);
+        if (cached_entries)
+            mfree_kern(cached_entries);
+        if (needed_queue)
+            mfree_kern(needed_queue);
+        mfree_kern(dyns);
+        return -err_nomem;
+    }
+    memset(loaded_libs, 0, sizeof(struct loaded_shared_lib) * (MAX_LOADED_SHARED_LIBS + 1));
+    memset(lib_caches, 0, sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
+    memset(owned_caches, 0, sizeof(struct dyn_sym_cache *) * (MAX_LOADED_SHARED_LIBS + 1));
+    memset(cached_entries, 0, sizeof(struct shared_lib_cache_entry *) * (MAX_LOADED_SHARED_LIBS + 1));
+    strcpy(loaded_libs[0].name_, "<exec>");
+    loaded_libs[0].dt_syment_ = sizeof(struct elf64_sym);
+    loaded_libs[0].dt_relaent_ = sizeof(struct elf64_rela);
+    u64 needed_offsets[32];
+    int num_needed = 0;
+    bool exec_textrel = false;
+    elf__parse_dyn_entries(dyns, num_dyn, &loaded_libs[0], needed_offsets, &num_needed, &exec_textrel);
+    (void)exec_textrel;
+    loaded_libs[0].sym_count_ = elf__fetch_sym_count(
+        pml4, 0, 0, 0, loaded_libs[0].dt_hash_, loaded_libs[0].dt_gnu_hash_);
+    struct dyn_sym_cache exec_sym_cache;
+    elf__mk_dynsym_cache(pml4, 0, 0, 0, loaded_libs[0].dt_symtab_, loaded_libs[0].dt_syment_, loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, loaded_libs[0].dt_hash_, loaded_libs[0].dt_gnu_hash_, loaded_libs[0].sym_count_, &exec_sym_cache);
+    lib_caches[0] = &exec_sym_cache;
+    int num_loaded_libs = 0;
+    int queue_len = 0;
+    u64 next_lib_base = 0x7000000000ULL;
+    for (int n = 0; n < num_needed && queue_len < 64; n++)
+    {
+        if (exec_sym_cache.strtab_ && needed_offsets[n] < exec_sym_cache.strsz_)
+        {
+            strncpy(needed_queue[queue_len], exec_sym_cache.strtab_ + needed_offsets[n], 255);
+            needed_queue[queue_len][255] = '\0';
+        }
+        else
+        {
+            elf__fetch_user_dyn_str(pml4, loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_, needed_offsets[n], needed_queue[queue_len], 256);
+        }
+        if (needed_queue[queue_len][0])
+            queue_len++;
+    }
+    for (int q = 0; q < queue_len && num_loaded_libs < MAX_LOADED_SHARED_LIBS; q++)
+    {
+        const char *lib_name = needed_queue[q];
+        bool is_already = false;
+        for (int existing = 1; existing <= num_loaded_libs; existing++)
+        {
+            if (strcmp(loaded_libs[existing].name_, lib_name) == 0)
+            {
+                is_already = true;
+                break;
+            }
+        }
+        if (is_already)
+            continue;
+        int slot_idx = 1 + num_loaded_libs;
+        struct loaded_shared_lib *slot = &loaded_libs[slot_idx];
+        struct dyn_sym_cache *owned_sym = 0;
+        const struct shared_lib_cache_entry *cached_entry = 0;
+        if (load_one_shared_lib(pml4, lib_name, next_lib_base, slot, &owned_sym, &cached_entry, needed_queue, &queue_len, 64, out_initfini) == 0)
+        {
+            owned_caches[slot_idx] = owned_sym;
+            cached_entries[slot_idx] = cached_entry;
+            lib_caches[slot_idx] = cached_entry ? &cached_entry->sym_cache_ : owned_sym;
+            u64 lib_span = slot->end_vaddr_ - slot->base_vaddr_;
+            u64 aligned_span = (lib_span + 0x1FFFFFULL) & ~0x1FFFFFULL;
+            if (aligned_span < 0x200000ULL)
+                aligned_span = 0x200000ULL;
+            next_lib_base += aligned_span;
+            num_loaded_libs++;
+        }
+    }
+    for (int l = 1; l <= num_loaded_libs; l++)
+    {
+        elf__reloc_shared_lib(pml4, &loaded_libs[l], lib_caches[l], cached_entries[l], loaded_libs, lib_caches, num_loaded_libs + 1);
+    }
+    elf__apply_rela_table(
+        pml4, 0, loaded_libs[0].dt_jmprel_, loaded_libs[0].dt_pltrelsz_,
+        sizeof(struct elf64_rela),
+        loaded_libs[0].dt_symtab_, loaded_libs[0].dt_syment_,
+        loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_,
+        &exec_sym_cache, 0, 0,
+        &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
+    elf__apply_rela_table(
+        pml4, 0, loaded_libs[0].dt_rela_, loaded_libs[0].dt_relasz_,
+        loaded_libs[0].dt_relaent_,
+        loaded_libs[0].dt_symtab_, loaded_libs[0].dt_syment_,
+        loaded_libs[0].dt_strtab_, loaded_libs[0].dt_strsz_,
+        &exec_sym_cache, 0, 0,
+        &loaded_libs[1], &lib_caches[1], num_loaded_libs, "exec");
+    if (out_initfini)
+    {
+        for (int l = num_loaded_libs; l >= 1; l--)
+        {
+            elf__fetch_obj_init(pml4, loaded_libs[l].base_vaddr_, loaded_libs[l].dt_init_, loaded_libs[l].dt_init_array_, loaded_libs[l].dt_init_arraysz_, out_initfini);
+        }
+        elf__fetch_obj_init(pml4, 0, loaded_libs[0].dt_init_, loaded_libs[0].dt_init_array_, loaded_libs[0].dt_init_arraysz_, out_initfini);
+        elf__fetch_obj_fini(pml4, 0, loaded_libs[0].dt_fini_, loaded_libs[0].dt_fini_array_, loaded_libs[0].dt_fini_arraysz_, out_initfini);
+        for (int l = 1; l <= num_loaded_libs; l++)
+        {
+            elf__fetch_obj_fini(pml4, loaded_libs[l].base_vaddr_, loaded_libs[l].dt_fini_, loaded_libs[l].dt_fini_array_, loaded_libs[l].dt_fini_arraysz_, out_initfini);
+        }
+    }
+    mfree_dynsym_cache(&exec_sym_cache);
+    for (int l = 1; l <= num_loaded_libs; l++)
+    {
+        if (owned_caches[l])
+        {
+            mfree_dynsym_cache(owned_caches[l]);
+            mfree_kern(owned_caches[l]);
+        }
+    }
+    mfree_kern(loaded_libs);
+    mfree_kern(lib_caches);
+    mfree_kern(owned_caches);
+    mfree_kern(cached_entries);
+    mfree_kern(needed_queue);
+    mfree_kern(dyns);
+    elf__dbg("dynamic relocation complete; libs linked: ", 0, (u64)num_loaded_libs);
+    return 0;
+}
+
+// end
