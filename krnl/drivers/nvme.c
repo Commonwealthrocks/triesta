@@ -157,6 +157,8 @@ static int nvme__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
     struct nvme_ctrl *ctrl = (struct nvme_ctrl *)ctx_ptr;
     if (!ctrl || !buf)
         return -err_inval;
+    if (lba + (u64)cnt < lba || lba + (u64)cnt > ctrl->sectors_512_)
+        return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ctrl->lock_, &flags);
     if (ctrl->lba_sz_ == 512U)
@@ -210,6 +212,8 @@ static int nvme__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool 
     (void)is_contig;
     struct nvme_ctrl *ctrl = (struct nvme_ctrl *)ctx_ptr;
     if (!ctrl || !buf)
+        return -err_inval;
+    if (lba + (u64)cnt < lba || lba + (u64)cnt > ctrl->sectors_512_)
         return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ctrl->lock_, &flags);
@@ -373,9 +377,10 @@ void nvme__init_dev(u8 bus, u8 slot, u8 func)
     u32 lbaf = *(const u32 *)(dma_buf + 128 + (u32)flbas * 4U);
     u32 lbads = (lbaf >> 16) & 0xFFU;
     ctrl->lba_sz_ = (lbads >= 9U && lbads <= 12U) ? (1U << lbads) : 512U;
-    ctrl->sectors_512_ = ctrl->ns_blocks_ * (u64)(ctrl->lba_sz_ / 512U);
-    if (ctrl->sectors_512_ == 0)
+    u64 lba_mult = (u64)(ctrl->lba_sz_ / 512U);
+    if (lba_mult == 0 || ctrl->ns_blocks_ == 0 || ctrl->ns_blocks_ > (0xFFFFFFFFFFFFFFFFULL / lba_mult))
         goto cleanup;
+    ctrl->sectors_512_ = ctrl->ns_blocks_ * lba_mult;
     memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0_ = 0x05;
     cmd.prp1_ = (u64)iocq;
