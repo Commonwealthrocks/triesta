@@ -1,5 +1,5 @@
 // task.c
-// last updated: 21/11/2026
+// last updated: 24/11/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -374,11 +374,23 @@ void task__reap_dead_threads(void)
         spin_lock_irqsave(&global_task_lock__, &flags);
         if (task_queue__)
         {
+            bool pid1_is_tin = false;
+            struct task *probe = task_queue__;
+            do
+            {
+                if (probe->pid_ == 1 && probe->is_tin_proc_)
+                {
+                    pid1_is_tin = true;
+                    break;
+                }
+                probe = probe->global_next_;
+            } while (probe && probe != task_queue__);
             struct task *curr = task_queue__;
             int total_cpus = smp__fetch_total_cpus();
             do
             {
-                if ((curr->is_thread_ || curr->is_tin_proc_) && curr->state_ == _task_dead)
+                bool auto_reap = curr->is_thread_ || curr->is_tin_proc_ || (pid1_is_tin && curr->ppid_ == 1 && curr->pid_ > 1);
+                if (auto_reap && curr->state_ == _task_dead)
                 {
                     bool on_cpu = false;
                     for (int c = 0; c < total_cpus; c++)
