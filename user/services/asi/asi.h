@@ -1,5 +1,5 @@
 // asi.h
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include <triesta/fs.h>
 #include <triesta/handle.h>
@@ -20,9 +20,9 @@ extern char *strncpy(char *dst, const char *src, usize n);
 extern char *strchr(const char *s, int c);
 extern void *malloc(usize size);
 extern void free(void *ptr);
-#define ASI_MAX_SERVICES 32
-#define ASI_MAX_CFG_BYTES 16384U
-#define ASI_USERS_MAX_BYTES 4096U
+#define ASI_MAX_SERVICES 128
+#define ASI_MAX_CFG_BYTES 131072U
+#define ASI_USERS_MAX_BYTES 65536U
 #define ASI_CFG_REL "System/Configuration/asi.ini"
 #define ASI_CFG_TMP_TEL "System/Configuration/asi.ini.tmp"
 #define ASI_USERS_REL "System/Configuration/users.ini"
@@ -46,8 +46,8 @@ enum svc_state_enum
 struct service
 {
     char name_[32];
-    char desc_[64];
-    char cmd_[256];
+    char desc_[128];
+    char cmd_[1024];
     char type_[16];
     char user_[32];
     char after_[32];
@@ -73,8 +73,8 @@ struct service
 struct asi_cfg_entry
 {
     char name_[32];
-    char desc_[64];
-    char cmd_[256];
+    char desc_[128];
+    char cmd_[1024];
     char type_[16];
     char user_[32];
     char after_[32];
