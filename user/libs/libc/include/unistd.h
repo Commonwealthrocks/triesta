@@ -1,5 +1,5 @@
 // unistd.h
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #pragma once
 #define _POSIX_VERSION 200809L
 #define _POSIX_THREADS 200809L
@@ -88,6 +88,7 @@ extern "C"
     unsigned long long uptime(void);
     unsigned int sleep(unsigned int seconds);
     int usleep(useconds_t usec);
+    int pause(void);
     unsigned int alarm(unsigned int seconds);
     void yield(void);
     void sysinfo(unsigned int *info); // info must be array of 3 ints; [uptime_ticks, total_mb, free_mb]
@@ -97,9 +98,9 @@ extern "C"
     char *ttyname(int fd);
     int ttyname_r(int fd, char *buf, size_t buflen);
     int kill(int pid, int sig);
-    int getuid(void);
-    int geteuid(void);
-    int setuid(int uid);
+    uid_t getuid(void);
+    uid_t geteuid(void);
+    int setuid(uid_t uid);
     int setuser(int uid, const char *username);
     int getusername(char *buf, int size);
     char *getlogin(void);
