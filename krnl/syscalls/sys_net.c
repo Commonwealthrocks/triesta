@@ -1,5 +1,5 @@
 // sys_net.c
-// last updated: 25/11/2026
+// last updated: 13/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -94,6 +94,8 @@ u64 sys_tcp_listen_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
+    if (arg1 > 0xFFFFULL)
+        return (u64)-err_inval;
     return (u64)tcp__sys_listen((u16)arg1);
 }
 u64 sys_tcp_accept_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -130,6 +132,8 @@ u64 sys_udp_bind_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
     (void)arg3;
+    if (arg1 > 0xFFFFULL)
+        return (u64)-err_inval;
     return (u64)udp__sys_bind((u16)arg1);
 }
 u64 sys_udp_close_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -146,7 +150,9 @@ u64 sys_udp_recv_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_udp_recv_args kargs;
     if (!arg1 || uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    if (!kargs.buf_ || kargs.max_len_ == 0)
+    if (!kargs.buf_)
+        return (u64)-err_fault;
+    if (kargs.max_len_ == 0)
         return (u64)-err_inval;
     u8 kbuf[2048];
     u16 chunk = kargs.max_len_ < sizeof(kbuf) ? kargs.max_len_ : (u16)sizeof(kbuf);
@@ -177,11 +183,12 @@ u64 sys_udp_send_handler(u64 arg1, u64 arg2, u64 arg3)
     {
         return (u64)udp__sys_send(kargs.dest_ip_, kargs.dest_port_, kargs.src_port_, 0, 0);
     }
-    u8 kbuf[2048];
-    u16 chunk = kargs.len_ < sizeof(kbuf) ? kargs.len_ : (u16)sizeof(kbuf);
-    if (!kargs.buf_ || uaccess__from_user(kbuf, kargs.buf_, chunk) != 0)
+    if (kargs.len_ > 1472U)
+        return (u64)-err_msgsize;
+    u8 kbuf[1472];
+    if (!kargs.buf_ || uaccess__from_user(kbuf, kargs.buf_, kargs.len_) != 0)
         return (u64)-err_fault;
-    return (u64)udp__sys_send(kargs.dest_ip_, kargs.dest_port_, kargs.src_port_, kbuf, chunk);
+    return (u64)udp__sys_send(kargs.dest_ip_, kargs.dest_port_, kargs.src_port_, kbuf, kargs.len_);
 }
 
 // end
