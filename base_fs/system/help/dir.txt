@@ -5,11 +5,11 @@ SYNOPSIS
     dir [options] [path...]
 
 OPTIONS
-    -a, /a, --all   Include hidden and dot entries
-    -l, /l          Use long listing format
-    -n, /n          Show numeric UID and GID in long format
-    -b, /b, -1      Bare format (one entry per line)
-    -w, /w          Wide multi-column listing
-    -F, /F          Append indicator (/ for dirs, * for executables)
-    -s, /s, -r, -R  Recurse into subdirectories
-    -h, /?, --help  Show usage information
+    -a, --all       Include hidden and dot entries
+    -l              Use long listing format
+    -n              Show numeric UID and GID in long format
+    -b, -1          Bare format (one entry per line)
+    -w              Wide multi-column listing
+    -F              Append indicator (/ for dirs, * for executables)
+    -s, -r, -R      Recurse into subdirectories
+    -h, --help      Show usage information
