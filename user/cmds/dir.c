@@ -1,5 +1,5 @@
 // dir.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -337,14 +337,14 @@ static void print_usage(void)
 {
     static const char *const usage[] = {"dir [options] [path...]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-a, /a, --all", "list all files including hidden entries"},
-        {"-l, /l", "use long listing format"},
-        {"-n, /n", "show numeric UID and GID in long format"},
-        {"-b, /b, -1", "use bare format (one entry per line)"},
-        {"-w, /w", "use wide list format"},
-        {"-F, /F", "append indicator (/ for dirs, * for executables)"},
-        {"-s, /s, -r, -R", "recurse into subdirectories"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-a, --all", "list all files including hidden entries"},
+        {"-l", "use long listing format"},
+        {"-n", "show numeric UID and GID in long format"},
+        {"-b, -1", "use bare format (one entry per line)"},
+        {"-w", "use wide list format"},
+        {"-F", "append indicator (/ for dirs, * for executables)"},
+        {"-s, -r, -R", "recurse into subdirectories"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"dir", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -366,42 +366,6 @@ int main(int argc, char **argv)
         if (strcmp(arg, "--all") == 0)
         {
             opts.is_show_all_ = true;
-            continue;
-        }
-        if (cmd__match_slash_ci(arg, "s") || cmd__match_slash_ci(arg, "r"))
-        {
-            opts.is_recursive_ = true;
-            continue;
-        }
-        if (cmd__match_slash_ci(arg, "a"))
-        {
-            opts.is_show_all_ = true;
-            continue;
-        }
-        if (cmd__match_slash_ci(arg, "l"))
-        {
-            opts.is_long_ = true;
-            continue;
-        }
-        if (cmd__match_slash_ci(arg, "n"))
-        {
-            opts.is_numeric_ = true;
-            opts.is_long_ = true;
-            continue;
-        }
-        if (cmd__match_slash_ci(arg, "b"))
-        {
-            opts.is_bare_ = true;
-            continue;
-        }
-        if (cmd__match_slash_ci(arg, "w"))
-        {
-            opts.is_wide_ = true;
-            continue;
-        }
-        if (cmd__match_slash_ci(arg, "f"))
-        {
-            opts.is_classify_ = true;
             continue;
         }
         if (arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
