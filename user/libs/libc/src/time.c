@@ -425,6 +425,275 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
     s[out] = '\0';
     return (size_t)out;
 }
+static int match_ci_prefix(const char *s, const char *word)
+{
+    int i = 0;
+    while (word[i])
+    {
+        char a = s[i];
+        char b = word[i];
+        if (a >= 'A' && a <= 'Z')
+            a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z')
+            b = (char)(b + 32);
+        if (a != b)
+            return 0;
+        i++;
+    }
+    return i;
+}
+static const char *parse_uint_range(const char *s, int max_digits, int min_v, int max_v, int *out)
+{
+    int val = 0;
+    int digs = 0;
+    while (digs < max_digits && s[digs] >= '0' && s[digs] <= '9')
+    {
+        val = val * 10 + (s[digs] - '0');
+        digs++;
+    }
+    if (digs == 0 || val < min_v || val > max_v)
+        return NULL;
+    *out = val;
+    return s + digs;
+}
+static const char *skip_ws(const char *s)
+{
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\v' || *s == '\f')
+        s++;
+    return s;
+}
+char *strptime(const char *s, const char *format, struct tm *tm)
+{
+    static const char *const wdays_f__[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    static const char *const wdays_s__[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *const mons_f__[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+    static const char *const mons_s__[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    if (!s || !format || !tm)
+        return NULL;
+    const char *p = s;
+    for (usize i = 0; format[i]; i++)
+    {
+        char c = format[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f')
+        {
+            p = skip_ws(p);
+            continue;
+        }
+        if (c != '%')
+        {
+            if (*p != c)
+                return NULL;
+            p++;
+            continue;
+        }
+        i++;
+        if (format[i] == 'E' || format[i] == 'O')
+            i++;
+        if (!format[i])
+            return NULL;
+        int val = 0;
+        switch (format[i])
+        {
+        case '%':
+            if (*p != '%')
+                return NULL;
+            p++;
+            break;
+        case 'n':
+        case 't':
+            p = skip_ws(p);
+            break;
+        case 'Y':
+            p = parse_uint_range(p, 4, 0, 9999, &val);
+            if (!p)
+                return NULL;
+            tm->tm_year = val - 1900;
+            break;
+        case 'y':
+            p = parse_uint_range(p, 2, 0, 99, &val);
+            if (!p)
+                return NULL;
+            tm->tm_year = (val >= 69) ? val : (val + 100);
+            break;
+        case 'C':
+            p = parse_uint_range(p, 2, 0, 99, &val);
+            if (!p)
+                return NULL;
+            tm->tm_year = val * 100 - 1900;
+            break;
+        case 'm':
+            p = parse_uint_range(p, 2, 1, 12, &val);
+            if (!p)
+                return NULL;
+            tm->tm_mon = val - 1;
+            break;
+        case 'd':
+        case 'e':
+            p = skip_ws(p);
+            p = parse_uint_range(p, 2, 1, 31, &val);
+            if (!p)
+                return NULL;
+            tm->tm_mday = val;
+            break;
+        case 'H':
+            p = parse_uint_range(p, 2, 0, 23, &val);
+            if (!p)
+                return NULL;
+            tm->tm_hour = val;
+            break;
+        case 'I':
+            p = parse_uint_range(p, 2, 1, 12, &val);
+            if (!p)
+                return NULL;
+            tm->tm_hour = (val == 12) ? 0 : val;
+            break;
+        case 'p':
+            if (match_ci_prefix(p, "am"))
+            {
+                if (tm->tm_hour == 12)
+                    tm->tm_hour = 0;
+                p += 2;
+            }
+            else if (match_ci_prefix(p, "pm"))
+            {
+                if (tm->tm_hour < 12)
+                    tm->tm_hour += 12;
+                p += 2;
+            }
+            else
+            {
+                return NULL;
+            }
+            break;
+        case 'M':
+            p = parse_uint_range(p, 2, 0, 59, &val);
+            if (!p)
+                return NULL;
+            tm->tm_min = val;
+            break;
+        case 'S':
+            p = parse_uint_range(p, 2, 0, 60, &val);
+            if (!p)
+                return NULL;
+            tm->tm_sec = val;
+            break;
+        case 'j':
+            p = parse_uint_range(p, 3, 1, 366, &val);
+            if (!p)
+                return NULL;
+            tm->tm_yday = val - 1;
+            break;
+        case 'w':
+            p = parse_uint_range(p, 1, 0, 6, &val);
+            if (!p)
+                return NULL;
+            tm->tm_wday = val;
+            break;
+        case 'u':
+            p = parse_uint_range(p, 1, 1, 7, &val);
+            if (!p)
+                return NULL;
+            tm->tm_wday = (val == 7) ? 0 : val;
+            break;
+        case 'a':
+        case 'A':
+        {
+            int matched = 0;
+            for (int d = 0; d < 7; d++)
+            {
+                int l = match_ci_prefix(p, wdays_f__[d]);
+                if (!l)
+                    l = match_ci_prefix(p, wdays_s__[d]);
+                if (l > 0)
+                {
+                    tm->tm_wday = d;
+                    p += l;
+                    matched = 1;
+                    break;
+                }
+            }
+            if (!matched)
+                return NULL;
+            break;
+        }
+        case 'b':
+        case 'B':
+        case 'h':
+        {
+            int matched = 0;
+            for (int m = 0; m < 12; m++)
+            {
+                int l = match_ci_prefix(p, mons_f__[m]);
+                if (!l)
+                    l = match_ci_prefix(p, mons_s__[m]);
+                if (l > 0)
+                {
+                    tm->tm_mon = m;
+                    p += l;
+                    matched = 1;
+                    break;
+                }
+            }
+            if (!matched)
+                return NULL;
+            break;
+        }
+        case 'F':
+            p = strptime(p, "%Y-%m-%d", tm);
+            if (!p)
+                return NULL;
+            break;
+        case 'T':
+        case 'X':
+            p = strptime(p, "%H:%M:%S", tm);
+            if (!p)
+                return NULL;
+            break;
+        case 'R':
+            p = strptime(p, "%H:%M", tm);
+            if (!p)
+                return NULL;
+            break;
+        case 'D':
+        case 'x':
+            p = strptime(p, "%m/%d/%y", tm);
+            if (!p)
+                return NULL;
+            break;
+        case 'z':
+            if (*p == 'Z' || *p == 'z')
+            {
+                p++;
+            }
+            else if (*p == '+' || *p == '-')
+            {
+                p++;
+                int zh = 0;
+                int zm = 0;
+                p = parse_uint_range(p, 2, 0, 23, &zh);
+                if (!p)
+                    return NULL;
+                if (*p == ':')
+                    p++;
+                p = parse_uint_range(p, 2, 0, 59, &zm);
+                if (!p)
+                    return NULL;
+            }
+            else
+            {
+                return NULL;
+            }
+            break;
+        case 'Z':
+            while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z'))
+                p++;
+            break;
+        default:
+            return NULL;
+        }
+    }
+    return (char *)p;
+}
 long timezone = 0;
 int daylight = 0;
 static char tz_utc_str__[] = "UTC";
