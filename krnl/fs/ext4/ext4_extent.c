@@ -1,5 +1,5 @@
 // ext4_extent.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -192,6 +192,139 @@ int ext4__map_blk_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *
     }
     if (blk_buf)
         mfree_kern(blk_buf);
+    return 0;
+}
+int ext4__map_run_ro(struct ext4_fs_info *fs, u32 ino, const struct ext4_inode *in, u32 lblk, u32 max_blks, u64 *out_pblk, u32 *out_cnt, bool *out_unwritten)
+{
+    *out_pblk = 0;
+    if (out_cnt)
+        *out_cnt = 0;
+    if (out_unwritten)
+        *out_unwritten = false;
+    if (!fs || !in || max_blks == 0)
+        return -err_inval;
+    if (max_blks > EXT4_EXT_MAX_LEN)
+        max_blks = EXT4_EXT_MAX_LEN;
+    u64 max_lblk_span = 0xFFFFFFFFULL - (u64)lblk + 1ULL;
+    if ((u64)max_blks > max_lblk_span)
+        max_blks = (u32)max_lblk_span;
+    if (!(in->i_flags_ & EXT4_FL_EXTENTS))
+    {
+        int lrc = legacy_map_blk_ro(fs, in, lblk, out_pblk);
+        if (lrc == 0 && out_cnt)
+            *out_cnt = 1U;
+        return lrc;
+    }
+    const struct ext4_extent_header *eh = (const struct ext4_extent_header *)in->i_block_;
+    if (eh->eh_depth_ > 5U || !is_valid_ext_hdr(fs, eh, eh->eh_depth_, true))
+        return -err_io;
+    u8 *blk_buf = 0;
+    u16 depth = eh->eh_depth_;
+    u64 prev_pblk = 0;
+    bool is_rightmost = true;
+    while (depth > 0)
+    {
+        if (eh->eh_entries_ == 0)
+        {
+            if (blk_buf)
+                mfree_kern(blk_buf);
+            if (out_cnt)
+                *out_cnt = is_rightmost ? max_blks : 1U;
+            return 0;
+        }
+        const struct ext4_extent_idx *idxs = (const struct ext4_extent_idx *)(eh + 1);
+        int chosen = -1;
+        for (u16 i = 0; i < eh->eh_entries_; i++)
+        {
+            if (idxs[i].ei_block_ <= lblk)
+                chosen = (int)i;
+            else
+                break;
+        }
+        if (chosen < 0)
+        {
+            u32 gap = idxs[0].ei_block_ - lblk;
+            if (blk_buf)
+                mfree_kern(blk_buf);
+            if (out_cnt)
+                *out_cnt = (gap > 0 && gap < max_blks) ? gap : max_blks;
+            return 0;
+        }
+        if ((u16)chosen + 1U < eh->eh_entries_)
+            is_rightmost = false;
+        u64 child_pblk = ext_idx_leaf(&idxs[chosen]);
+        if (child_pblk == 0 || child_pblk == prev_pblk)
+        {
+            if (blk_buf)
+                mfree_kern(blk_buf);
+            return -err_io;
+        }
+        if (!blk_buf)
+        {
+            blk_buf = (u8 *)malloc_kern(fs->blk_sz_);
+            if (!blk_buf)
+                return -err_nomem;
+        }
+        if (ext4__read_blk(fs, child_pblk, blk_buf) != 0)
+        {
+            mfree_kern(blk_buf);
+            return -err_io;
+        }
+        if (!is_ext4_extent_blk_csum_ok(fs, ino, in->i_generation_, blk_buf))
+        {
+            mfree_kern(blk_buf);
+            return -err_io;
+        }
+        eh = (const struct ext4_extent_header *)blk_buf;
+        if (!is_valid_ext_hdr(fs, eh, (u16)(depth - 1U), false))
+        {
+            mfree_kern(blk_buf);
+            return -err_io;
+        }
+        prev_pblk = child_pblk;
+        depth--;
+    }
+    const struct ext4_extent *exts = (const struct ext4_extent *)(eh + 1);
+    u32 run = is_rightmost ? max_blks : 1U;
+    for (u16 i = 0; i < eh->eh_entries_; i++)
+    {
+        bool is_unw = false;
+        u32 len = ext_actual_len(exts[i].ee_len_, &is_unw);
+        if (len > 0 && lblk >= exts[i].ee_block_ && (lblk - exts[i].ee_block_) < len)
+        {
+            u32 off = lblk - exts[i].ee_block_;
+            u64 pblk = ext_leaf_pblk(&exts[i]) + (u64)off;
+            u32 avail = len - off;
+            if (avail > max_blks)
+                avail = max_blks;
+            if (!is_unw)
+            {
+                if (pblk >= fs->blocks_count_)
+                {
+                    if (blk_buf)
+                        mfree_kern(blk_buf);
+                    return -err_io;
+                }
+                if ((u64)avail > fs->blocks_count_ - pblk)
+                    avail = (u32)(fs->blocks_count_ - pblk);
+            }
+            *out_pblk = pblk;
+            run = avail;
+            if (out_unwritten)
+                *out_unwritten = is_unw;
+            break;
+        }
+        if (exts[i].ee_block_ > lblk)
+        {
+            u32 gap = exts[i].ee_block_ - lblk;
+            run = (gap < max_blks) ? gap : max_blks;
+            break;
+        }
+    }
+    if (blk_buf)
+        mfree_kern(blk_buf);
+    if (out_cnt)
+        *out_cnt = (run > 0) ? run : 1U;
     return 0;
 }
 struct ext4_path_lvl
@@ -760,6 +893,71 @@ int ext4__map_blk_alloc(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *in,
     }
     ext4__inode_add_blocks(fs, in, 1);
     *out_pblk = pblk;
+    return 0;
+}
+int ext4__write_run_alloc(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *in, u32 lblk, u32 want_blks, const u8 *data, u32 *out_done_blks)
+{
+    if (!fs || !in || !data || !out_done_blks || want_blks == 0)
+        return -err_inval;
+    *out_done_blks = 0;
+    if (!(in->i_flags_ & EXT4_FL_EXTENTS))
+    {
+        u64 pblk = 0;
+        int rc = ext4__map_blk_alloc(fs, ino, in, lblk, &pblk);
+        if (rc != 0 || pblk == 0)
+            return rc ? rc : -err_nospc;
+        if (ext4__write_blk(fs, pblk, data) != 0)
+            return -err_io;
+        *out_done_blks = 1U;
+        return 0;
+    }
+    u64 existing = 0;
+    u32 run = 0;
+    bool is_unw = false;
+    int rc = ext4__map_run_ro(fs, ino, in, lblk, want_blks, &existing, &run, &is_unw);
+    if (rc != 0)
+        return rc;
+    if (run == 0)
+        run = 1U;
+    if (existing != 0)
+    {
+        if (!is_unw)
+        {
+            if (ext4__write_blks(fs, existing, run, data) != 0)
+                return -err_io;
+            *out_done_blks = run;
+            return 0;
+        }
+        u64 pblk = 0;
+        rc = ext4__map_blk_alloc(fs, ino, in, lblk, &pblk);
+        if (rc != 0 || pblk == 0)
+            return rc ? rc : -err_nospc;
+        if (ext4__write_blk(fs, pblk, data) != 0)
+            return -err_io;
+        *out_done_blks = 1U;
+        return 0;
+    }
+    u32 pref = (ino > 0) ? ((ino - 1U) / fs->sb_.s_inodes_per_group_) : 0U;
+    u32 got = 0;
+    u64 pblk = ext4__alloc_blk_run(fs, pref, run, &got);
+    if (!pblk || got == 0)
+        return -err_nospc;
+    // write data before publishing extent to avoid stale block exposure
+    if (ext4__write_blks(fs, pblk, got, data) != 0)
+    {
+        for (u32 k = 0; k < got; k++)
+            ext4__free_blk(fs, pblk + (u64)k);
+        return -err_io;
+    }
+    rc = ext_insert_leaf_extent_ex(fs, ino, in, lblk, pblk, (u16)got, pref);
+    if (rc != 0)
+    {
+        for (u32 k = 0; k < got; k++)
+            ext4__free_blk(fs, pblk + (u64)k);
+        return rc;
+    }
+    ext4__inode_add_blocks(fs, in, (i64)got);
+    *out_done_blks = got;
     return 0;
 }
 static int ext_trunc_node(struct ext4_fs_info *fs, u32 ino, struct ext4_inode *in, struct ext4_extent_header *eh, u64 node_pblk, u8 *node_buf, u16 exp_depth, bool is_root, u32 keep_blks)
