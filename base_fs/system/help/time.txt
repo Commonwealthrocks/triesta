@@ -1,0 +1,8 @@
+NAME
+    time - show local time, set RTC offset, or benchmark a command
+
+SYNOPSIS
+    time [/t]
+    time -s <offset_hours>
+    time <command> [args...]
+
