@@ -1,5 +1,5 @@
 // futex.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "core/futex.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -92,7 +92,7 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
     bool has_timeout = (timeout_ns > 0);
     if (has_timeout)
     {
-        u64 ticks = (timeout_ns + 3999999ULL) / 4000000ULL;
+        u64 ticks = (timeout_ns / 4000000ULL) + ((timeout_ns % 4000000ULL) ? 1ULL : 0ULL);
         if (ticks == 0)
             ticks = 1;
         deadline = timer_ticks__ + ticks;
@@ -105,8 +105,7 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
         cur_task->state_ = _task_waiting;
     }
     __asm__ __volatile__("mfence" ::: "memory");
-    if (task__pending_unblocked(cur_task) != 0 ||
-        cur_task->state_ == _task_dead)
+    if (cur_task->state_ != _task_dead && task__pending_unblocked(cur_task) != 0)
         cur_task->state_ = _task_running;
     spin_unlock_irqrestore(&b->lock__, flags);
     bool timed_out = false;
