@@ -1,5 +1,5 @@
 // mmap.c
-// last updated: 04/12/2026
+// last updated: 07/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -309,7 +309,6 @@ u64 sys_mmap_handler(u64 arg1, u64 arg2, u64 arg3)
                     vfs__rel_node(file_node);
                 return (u64)MAP_FAILED;
             }
-            memset(phys, 0, 4096);
             if (is_file_backed)
             {
                 u64 remaining = kargs.length_ - i * 4096ULL;
@@ -418,8 +417,7 @@ u64 sys_munmap_handler(u64 arg1, u64 arg2, u64 arg3)
         if (mrc != 0)
             return (u64)mrc;
     }
-    for (u64 i = 0; i < num_pages; i++)
-        vmm__unmap_page((u64 *)cur_task->cr3_, addr + i * 4096ULL);
+    vmm__unmap_range((u64 *)cur_task->cr3_, addr, num_pages);
     return 0;
 }
 u64 sys_msync_handler(u64 arg1, u64 arg2, u64 arg3)
