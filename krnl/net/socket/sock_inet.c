@@ -1,5 +1,5 @@
 // sock_inet.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -111,8 +111,10 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
         irq_flags_t kflags;
         spin_lock_irqsave(&ks->lock__, &kflags);
         int cur_idx = ks->net_idx_;
+        u32 cur_gen = ks->net_gen_;
         spin_unlock_irqrestore(&ks->lock__, kflags);
-        int b = udp__sock_bind(cur_idx, port);
+        u32 new_gen = 0;
+        int b = udp__sock_bind(cur_idx, cur_gen, port, &new_gen);
         if (b < 0)
         {
             rc = (u64)b;
@@ -123,13 +125,14 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
         {
             spin_unlock_irqrestore(&ks->lock__, kflags);
             if (b != cur_idx)
-                udp__sock_close(b);
+                udp__sock_close(b, new_gen);
             rc = (u64)-err_inval;
             goto cleanup;
         }
         ks->net_idx_ = b;
+        ks->net_gen_ = new_gen;
         ks->local_ip_ = sin.sin_addr_ ? sin.sin_addr_ : net__fetch_ip();
-        ks->local_port_ = udp__sock_fetch_port(b);
+        ks->local_port_ = udp__sock_fetch_port(b, new_gen);
         ks->is_bound_ = true;
         spin_unlock_irqrestore(&ks->lock__, kflags);
         rc = 0;
@@ -410,7 +413,8 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
         spin_unlock_irqrestore(&ks->lock__, kflags);
         if (cur_idx < 0)
         {
-            int b = udp__sock_bind(-1, lport);
+            u32 new_gen = 0;
+            int b = udp__sock_bind(-1, 0, lport, &new_gen);
             if (b < 0)
             {
                 rc = (u64)b;
@@ -420,14 +424,15 @@ u64 sys_connect_handler(u64 arg1, u64 arg2, u64 arg3)
             if (ks->net_idx_ < 0)
             {
                 ks->net_idx_ = b;
+                ks->net_gen_ = new_gen;
                 ks->is_bound_ = true;
-                ks->local_port_ = udp__sock_fetch_port(b);
+                ks->local_port_ = udp__sock_fetch_port(b, new_gen);
                 spin_unlock_irqrestore(&ks->lock__, kflags);
             }
             else
             {
                 spin_unlock_irqrestore(&ks->lock__, kflags);
-                udp__sock_close(b);
+                udp__sock_close(b, new_gen);
             }
         }
         spin_lock_irqsave(&ks->lock__, &kflags);
