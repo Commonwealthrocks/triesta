@@ -1,5 +1,5 @@
 // grep.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -116,13 +116,13 @@ int main(int argc, char **argv)
     int num_files = 0;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-i") == 0 || strcmp(argv[i], "/i") == 0 || strcmp(argv[i], "/I") == 0)
+        if (strcmp(argv[i], "/i") == 0 || strcmp(argv[i], "/I") == 0)
             is_nocase = true;
-        else if (strcmp(argv[i], "-n") == 0 || strcmp(argv[i], "/n") == 0 || strcmp(argv[i], "/N") == 0)
+        else if (strcmp(argv[i], "/n") == 0 || strcmp(argv[i], "/N") == 0)
             show_line_num = true;
-        else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "/v") == 0 || strcmp(argv[i], "/V") == 0)
+        else if (strcmp(argv[i], "/v") == 0 || strcmp(argv[i], "/V") == 0)
             is_invert = true;
-        else if (strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "/c") == 0 || strcmp(argv[i], "/C") == 0)
+        else if (strcmp(argv[i], "/c") == 0 || strcmp(argv[i], "/C") == 0)
             is_count_only = true;
         else if (is_help_flag(argv[i]))
         {
@@ -136,6 +136,37 @@ int main(int argc, char **argv)
             static const struct cmd_help_spec spec = {"grep", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
+        }
+        else if (argv[i][0] == '-' && argv[i][1] != '\0' && argv[i][1] != '-')
+        {
+            bool nc = is_nocase, ln = show_line_num, inv = is_invert, cnt = is_count_only, ok = true;
+            for (int j = 1; argv[i][j]; j++)
+            {
+                if (argv[i][j] == 'i')
+                    nc = true;
+                else if (argv[i][j] == 'n')
+                    ln = true;
+                else if (argv[i][j] == 'v')
+                    inv = true;
+                else if (argv[i][j] == 'c')
+                    cnt = true;
+                else
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+            {
+                is_nocase = nc;
+                show_line_num = ln;
+                is_invert = inv;
+                is_count_only = cnt;
+            }
+            else if (!term)
+                term = argv[i];
+            else if (num_files < 128)
+                filenames[num_files++] = argv[i];
         }
         else if (!term)
             term = argv[i];
