@@ -1,5 +1,5 @@
 // ipv4.h
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #pragma once
 #include "types.h"
 struct ipv4_hdr
@@ -20,7 +20,7 @@ struct ipv4_hdr
 #define IPV4_PROTO_TCP 6
 #define IPV4_PROTO_UDP 17
 u16 net__cksum(const void *data, int len);
-void ipv4__recv(const void *payload, u16 len);
+void ipv4__recv(const void *payload, u16 len, bool is_loopback);
 void ipv4__send(u32 target_ip, u8 proto, const void *payload, u16 payload_len);
 
 // end
