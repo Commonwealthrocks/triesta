@@ -1,5 +1,5 @@
 // state.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -39,7 +39,7 @@ bool shell__set_path_divisor(const char *val)
     enum cmd_path_divisor parsed = CMD_DIV_HYBRID;
     if (!cmd__parse_path_divisor(val, &parsed))
     {
-        fprintf(stderr, "shell: invalid path_divisor '%s' (expected slash, backslash, or hybrid)\n", val ? val : "");
+        fprintf(stderr, "shell: invalid path_divisor '%s' (expected slash, backslash or hybrid)\n", val ? val : "");
         return false;
     }
     shell_path_div__ = parsed;
@@ -267,9 +267,9 @@ bool shell__is_builtin_name(const char *name)
     static const char *const names[] = {
         ":", ".", "[", "alias", "bg", "break", "call", "cd", "chdir", "clear", "cls",
         "command", "continue", "dirs", "echo", "env", "eval", "exec", "exit", "export",
-        "false", "fg", "history", "jobs", "local", "popd", "poweroff", "printf", "pushd",
-        "quit", "read", "readonly", "reboot", "reload", "return", "set", "shift",
-        "shutdown", "source", "test", "trap", "true", "type", "umask", "unalias",
+        "false", "fg", "getopts", "history", "jobs", "local", "popd", "poweroff", "printf",
+        "pushd", "quit", "read", "readonly", "reboot", "reload", "return", "set", "shift",
+        "shutdown", "source", "test", "trap", "true", "type", "ulimit", "umask", "unalias",
         "unset", "wait"};
     for (usize i = 0; i < sizeof(names) / sizeof(names[0]); i++)
     {
