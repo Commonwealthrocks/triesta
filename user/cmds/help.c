@@ -1,5 +1,5 @@
 // help.c
-// last updated: 25/11/2026
+// last updated: 26/11/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -118,8 +118,10 @@ static void print_overview(void)
     printf("  ipconfig      network interface config      host          DNS hostname lookup\n");
     printf("  fetch         HTTP/HTTPS transfer           shutdown      power off or reboot system\n\n");
     printf("shell builtins and aliases:\n");
-    printf("  cd / pwd      change or print working dir   export / set  manage environment variables\n");
-    printf("  alias         define command aliases        jobs / fg     manage background jobs\n");
+    printf("  cd / pwd      change or print working dir   pushd / popd  navigate directory stack\n");
+    printf("  dirs          show directory stack          export / set  manage environment variables\n");
+    printf("  alias/unalias manage command aliases        source / call run script in current shell\n");
+    printf("  reload        re-read .shellrc defaults     jobs / fg     manage background jobs\n");
     printf("  wait          wait for background jobs      cls (clear)   clear terminal screen\n");
     printf("  echo          print text to stdout          man           alias for help\n");
     printf("  exit          exit current shell session\n\n");
