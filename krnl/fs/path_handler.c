@@ -1,6 +1,7 @@
 // path_handler.c
-// last updated: 17/11/2026
+// last updated: 21/11/2026
 #include "path_handler.h"
+#include "core/lock.h"
 #include "types.h"
 static int path__len(const char *s)
 {
@@ -205,6 +206,78 @@ static bool is_dos_dev_token(const char *token, char *out_canon)
     }
     return false;
 }
+#define MAX_POSIX_ALIASES 24
+struct posix_alias_ent
+{
+    char prefix_[64];
+    int prefix_len_;
+    char target_[128];
+    int target_len_;
+};
+static smp_spinlock_t alias_lock__ = SMP_SPINLOCK_INIT;
+static int dyn_alias_cnt__ = 0;
+static struct posix_alias_ent dyn_aliases__[MAX_POSIX_ALIASES];
+static void path__set_entry(struct posix_alias_ent *e, const char *pfx, const char *tgt)
+{
+    int plen = path__len(pfx);
+    int tlen = path__len(tgt);
+    if (plen >= 64)
+        plen = 63;
+    if (tlen >= 128)
+        tlen = 127;
+    for (int i = 0; i < plen; i++)
+        e->prefix_[i] = pfx[i];
+    e->prefix_[plen] = '\0';
+    e->prefix_len_ = plen;
+    for (int i = 0; i < tlen; i++)
+        e->target_[i] = tgt[i];
+    e->target_[tlen] = '\0';
+    e->target_len_ = tlen;
+}
+void path__set_posix_aliases(const char prefixes[][64], const char targets[][128], int count)
+{
+    struct posix_alias_ent sorted[MAX_POSIX_ALIASES];
+    int n = 0;
+    for (int i = 0; i < count && n < MAX_POSIX_ALIASES; i++)
+    {
+        if (!prefixes[i][0] || !targets[i][0] || prefixes[i][0] != '/' || targets[i][0] != '/')
+            continue;
+        if (path__len(prefixes[i]) == path__len(targets[i]))
+        {
+            bool eq = true;
+            for (int k = 0; prefixes[i][k]; k++)
+            {
+                if (prefixes[i][k] != targets[i][k])
+                {
+                    eq = false;
+                    break;
+                }
+            }
+            if (eq)
+                continue;
+        }
+        path__set_entry(&sorted[n], prefixes[i], targets[i]);
+        n++;
+    }
+    for (int i = 0; i < n; i++)
+    {
+        for (int j = i + 1; j < n; j++)
+        {
+            if (sorted[j].prefix_len_ > sorted[i].prefix_len_)
+            {
+                struct posix_alias_ent tmp = sorted[i];
+                sorted[i] = sorted[j];
+                sorted[j] = tmp;
+            }
+        }
+    }
+    irq_flags_t f;
+    spin_lock_irqsave(&alias_lock__, &f);
+    dyn_alias_cnt__ = n;
+    for (int i = 0; i < n; i++)
+        dyn_aliases__[i] = sorted[i];
+    spin_unlock_irqrestore(&alias_lock__, f);
+}
 static void path__apply_posix_aliases(char *path, int out_sz)
 {
     struct posix_alias
@@ -214,7 +287,7 @@ static void path__apply_posix_aliases(char *path, int out_sz)
         const char *target_;
         int target_len_;
     };
-    static const struct posix_alias aliases[] =
+    static const struct posix_alias defaults[] =
         {
             {"/usr/x86_64-pc-triesta", 22, "/System/POSIX/Target/x86_64-pc-triesta", 38},
             {"/usr/libexec", 12, "/System/POSIX/Libexec", 21},
@@ -225,13 +298,15 @@ static void path__apply_posix_aliases(char *path, int out_sz)
             {"/bin", 4, "/System/Commands", 16},
             {"/lib", 4, "/System/Libraries", 17},
             {"/etc", 4, "/System/Configuration", 21}};
-    for (u32 i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++)
+    irq_flags_t f;
+    spin_lock_irqsave(&alias_lock__, &f);
+    for (int i = 0; i < dyn_alias_cnt__; i++)
     {
-        int plen = aliases[i].prefix_len_;
+        int plen = dyn_aliases__[i].prefix_len_;
         bool is_match = true;
         for (int k = 0; k < plen; k++)
         {
-            if (path[k] != aliases[i].prefix_[k])
+            if (path[k] != dyn_aliases__[i].prefix_[k])
             {
                 is_match = false;
                 break;
@@ -240,12 +315,42 @@ static void path__apply_posix_aliases(char *path, int out_sz)
         if (is_match && (path[plen] == '\0' || path[plen] == '/'))
         {
             char rewritten[512];
-            int tlen = aliases[i].target_len_;
+            int tlen = dyn_aliases__[i].target_len_;
             int tail_len = path__len(path + plen);
             if (tlen + tail_len + 1 <= (int)sizeof(rewritten) && tlen + tail_len + 1 <= out_sz)
             {
                 for (int k = 0; k < tlen; k++)
-                    rewritten[k] = aliases[i].target_[k];
+                    rewritten[k] = dyn_aliases__[i].target_[k];
+                for (int k = 0; k <= tail_len; k++)
+                    rewritten[tlen + k] = path[plen + k];
+                path__copy(path, rewritten, out_sz);
+            }
+            spin_unlock_irqrestore(&alias_lock__, f);
+            return;
+        }
+    }
+    spin_unlock_irqrestore(&alias_lock__, f);
+    for (u32 i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++)
+    {
+        int plen = defaults[i].prefix_len_;
+        bool is_match = true;
+        for (int k = 0; k < plen; k++)
+        {
+            if (path[k] != defaults[i].prefix_[k])
+            {
+                is_match = false;
+                break;
+            }
+        }
+        if (is_match && (path[plen] == '\0' || path[plen] == '/'))
+        {
+            char rewritten[512];
+            int tlen = defaults[i].target_len_;
+            int tail_len = path__len(path + plen);
+            if (tlen + tail_len + 1 <= (int)sizeof(rewritten) && tlen + tail_len + 1 <= out_sz)
+            {
+                for (int k = 0; k < tlen; k++)
+                    rewritten[k] = defaults[i].target_[k];
                 for (int k = 0; k <= tail_len; k++)
                     rewritten[tlen + k] = path[plen + k];
                 path__copy(path, rewritten, out_sz);
