@@ -44,6 +44,7 @@ struct task
     u64 cr3_;
     u64 heap_end_;
     char cmdline_[1024];
+    char exe_path_[256];
     int state_;
     u64 wake_tick_;
     struct vfs_node *fds_[256];
