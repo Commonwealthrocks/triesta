@@ -1,11 +1,11 @@
 // elf_dynamic.h
-// last updated: 27/11/2026
+// last updated: 29/11/2026
 #pragma once
 #include "exec/elf.h"
 #include "mm/vmm.h"
 #define MAX_LOADED_SHARED_LIBS 32
 #define MAX_INIT_FINI_FNS 2048
-#define MAX_DL_OBJS 16
+#define MAX_DL_OBJS 36
 #define MAX_DL_OBJ_PHDRS 16
 struct elf_dl_obj_info
 {
@@ -29,6 +29,12 @@ struct elf_init_fini_info
 struct loaded_shared_lib
 {
     char name_[256];
+    char soname_[256];
+    char dir_[256];
+    char rpath_[512];
+    char runpath_[512];
+    u32 st_dev_;
+    u32 st_ino_;
     u64 base_vaddr_;
     u64 end_vaddr_;
     u64 dt_symtab_;
@@ -49,8 +55,14 @@ struct loaded_shared_lib
     u64 dt_init_arraysz_;
     u64 dt_fini_array_;
     u64 dt_fini_arraysz_;
+    u64 dt_rpath_;
+    u64 dt_runpath_;
+    u64 dt_soname_;
+    bool has_rpath_;
+    bool has_runpath_;
+    bool has_soname_;
 };
 bool is_elf_dynamic(const struct elf64_phdr *phdrs, int phnum);
-int elf__load_dyn_deps(u64 *pml4, int exec_fd, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, struct elf_init_fini_info *out_initfini);
+int elf__load_dyn_deps(u64 *pml4, int exec_fd, const char *exec_path, int envc, char *const envp[], bool is_secure, const struct elf64_ehdr *ehdr, const struct elf64_phdr *phdrs, struct elf_init_fini_info *out_initfini);
 
 // end
