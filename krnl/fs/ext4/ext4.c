@@ -1,5 +1,5 @@
 // ext4.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -1387,7 +1387,7 @@ static int ext4__set_flags(struct vfs_mount *mount, const char *path, u32 new_fl
     kmutex__unlock(lk);
     return 0;
 }
-static int ext4__utime(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime)
+static int ext4__utime(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime, bool is_follow)
 {
     if (!mount || !mount->fs_data_ || !path)
         return -err_inval;
@@ -1398,7 +1398,7 @@ static int ext4__utime(struct vfs_mount *mount, const char *path, u32 atime, u32
     kmutex__lock(lk);
     u32 ino = 0;
     struct ext4_inode in;
-    int rres = ext4__resolve_path(fs, path, true, &ino, &in, 0, 0);
+    int rres = ext4__resolve_path(fs, path, is_follow, &ino, &in, 0, 0);
     if (rres != 0)
     {
         kmutex__unlock(lk);
