@@ -114,14 +114,8 @@ run_qemu_serial() {
         qbin_host="$(to_host_path "$1")"
         shift
         bridge_host="$(to_host_path mk/win_serial_bridge.py)"
-        if [ -t 0 ] && command -v stty >/dev/null 2>&1; then
-            saved_stty="$(stty -g 2>/dev/null || true)"
-            trap '[ -n "$saved_stty" ] && stty "$saved_stty" 2>/dev/null || true' EXIT INT TERM HUP
-            stty raw -echo 2>/dev/null || true
-            "$win_py" "$bridge_host" --tty "$qbin_host" "$@"
-            rc=$?
-            [ -n "$saved_stty" ] && stty "$saved_stty" 2>/dev/null || true
-            exit "$rc"
+        if ! is_windows_env && command -v python3 >/dev/null 2>&1; then
+            exec python3 mk/win_serial_bridge.py --wsl-relay "$win_py" "$bridge_host" "$qbin_host" "$@"
         fi
         exec "$win_py" "$bridge_host" "$qbin_host" "$@"
     fi
