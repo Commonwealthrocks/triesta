@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "pmm.h"
 #include "e820.h"
 #include "arch/smp.h"
@@ -18,7 +18,20 @@ static u64 pmm_used_pages__ = 0;
 static u64 pmm_prot_pages__ = 0x800000ULL / PAGE_SIZE;
 static smp_spinlock_t pmm_lock__ = 0;
 static bool is_pmm_mag_ready__ = false;
+static volatile i32 pmm_in_reclaim__ = 0;
 extern int bcache__shrink(int max_blocks);
+static int pmm__try_reclaim(int pages, u32 alloc_flags, irq_flags_t entry_rflags)
+{
+    if ((alloc_flags & PMM_NO_RECLAIM) != 0)
+        return 0;
+    if ((entry_rflags & 0x200ULL) == 0)
+        return 0;
+    if (__atomic_exchange_n(&pmm_in_reclaim__, 1, __ATOMIC_ACQ_REL) != 0)
+        return 0;
+    int freed = bcache__shrink(pages);
+    __atomic_store_n(&pmm_in_reclaim__, 0, __ATOMIC_RELEASE);
+    return freed;
+}
 void pmm__enable_magazines(void)
 {
     __atomic_store_n(&is_pmm_mag_ready__, true, __ATOMIC_RELEASE);
@@ -240,14 +253,18 @@ static void pmm__push_free_page(u64 page)
     irq_restore(f);
     pmm__bitmap_put_batch(&page, 1);
 }
-void *pmm__malloc_page(void)
+void *pmm__malloc_page_flags(u32 alloc_flags)
 {
-    void *ptr = pmm__malloc_page_raw();
+    void *ptr = pmm__malloc_page_raw_flags(alloc_flags);
     if (ptr)
         memset(ptr, 0, PAGE_SIZE);
     return ptr;
 }
-void *pmm__malloc_page_raw(void)
+void *pmm__malloc_page(void)
+{
+    return pmm__malloc_page_flags(0U);
+}
+void *pmm__malloc_page_raw_flags(u32 alloc_flags)
 {
     if (pmm_total_pages__ == 0 || !pmm_refcnt__)
         return 0;
@@ -274,7 +291,7 @@ void *pmm__malloc_page_raw(void)
             spin_unlock_irqrestore(&pmm_lock__, flags);
             if (got > 0)
                 break;
-            if (attempt == 0 && bcache__shrink(PMM_MAG_BATCH + 16) > 0)
+            if (attempt == 0 && pmm__try_reclaim(PMM_MAG_BATCH + 16, alloc_flags, flags) > 0)
                 continue;
             break;
         }
@@ -303,14 +320,18 @@ void *pmm__malloc_page_raw(void)
         __atomic_add_fetch(&pmm_used_pages__, 1ULL, __ATOMIC_RELAXED);
         return (void *)(ret_page * PAGE_SIZE);
     }
-    return pmm__malloc_pages_raw(1);
+    return pmm__malloc_pages_raw_flags(1, alloc_flags);
 }
-void *pmm__malloc_pages_raw(int count)
+void *pmm__malloc_page_raw(void)
+{
+    return pmm__malloc_page_raw_flags(0U);
+}
+void *pmm__malloc_pages_raw_flags(int count, u32 alloc_flags)
 {
     if (count <= 0 || pmm_total_pages__ == 0 || !pmm_refcnt__)
         return 0;
     if (count == 1 && __atomic_load_n(&is_pmm_mag_ready__, __ATOMIC_ACQUIRE))
-        return pmm__malloc_page_raw();
+        return pmm__malloc_page_raw_flags(alloc_flags);
     for (int attempt = 0; attempt < 2; attempt++)
     {
         irq_flags_t flags;
@@ -326,7 +347,7 @@ void *pmm__malloc_pages_raw(int count)
                 return (void *)(one * PAGE_SIZE);
             }
             spin_unlock_irqrestore(&pmm_lock__, flags);
-            if (attempt == 0 && (pmm__drain_local_mag() > 0 || bcache__shrink(1 + 16) > 0))
+            if (attempt == 0 && (pmm__drain_local_mag() > 0 || pmm__try_reclaim(1 + 16, alloc_flags, flags) > 0))
                 continue;
             break;
         }
@@ -379,18 +400,26 @@ void *pmm__malloc_pages_raw(int count)
             }
         }
         spin_unlock_irqrestore(&pmm_lock__, flags);
-        if (attempt == 0 && (pmm__drain_local_mag() > 0 || bcache__shrink(count + 16) > 0))
+        if (attempt == 0 && (pmm__drain_local_mag() > 0 || pmm__try_reclaim(count + 16, alloc_flags, flags) > 0))
             continue;
         break;
     }
     return 0;
 }
-void *pmm__malloc_pages(int count)
+void *pmm__malloc_pages_raw(int count)
 {
-    void *ptr = pmm__malloc_pages_raw(count);
+    return pmm__malloc_pages_raw_flags(count, 0U);
+}
+void *pmm__malloc_pages_flags(int count, u32 alloc_flags)
+{
+    void *ptr = pmm__malloc_pages_raw_flags(count, alloc_flags);
     if (ptr)
         memset(ptr, 0, (usize)count * PAGE_SIZE);
     return ptr;
+}
+void *pmm__malloc_pages(int count)
+{
+    return pmm__malloc_pages_flags(count, 0U);
 }
 void pmm__mfree_page(void *ptr)
 {
