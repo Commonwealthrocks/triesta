@@ -1,5 +1,5 @@
 // fat32.h
-// last updated: 06/12/2026
+// last updated: 21/12/2026
 #pragma once
 #include "types.h"
 #include "core/lock.h"
@@ -83,10 +83,18 @@ struct fat32_path_cache_ent
     u32 size_;
     bool is_dir_;
 };
+#define FAT32_OPEN_CL_MAX 64
+struct fat32_open_cl
+{
+    u32 start_cl_;
+    int refs_;
+    bool is_unlinked_;
+};
 struct fat32_fs_info
 {
     int drive_;
     smp_spinlock_t lock_;
+    u32 mount_uid_;
     struct fat32_bpb bpb_;
     u32 fat_start_lba_;
     u32 data_start_lba_;
@@ -99,6 +107,7 @@ struct fat32_fs_info
     u32 cached_cl_;
     u8 *cached_buf_;
     struct fat32_path_cache_ent path_cache_[16];
+    struct fat32_open_cl open_cl_[FAT32_OPEN_CL_MAX];
 };
 extern struct vfs_fs_ops fat32_fs_ops__;
 
