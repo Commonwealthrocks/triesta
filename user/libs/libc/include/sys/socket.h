@@ -1,5 +1,5 @@
 // socket.h
-// last updated: 12/12/2026
+// last updated: 20/12/2026
 #pragma once
 #include <stdint.h>
 #include <sys/types.h>
@@ -143,6 +143,7 @@ extern "C"
     int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
     int listen(int sockfd, int backlog);
     int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
+    int accept4(int sockfd, struct sockaddr *addr, socklen_t *addrlen, int flags);
     int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
     long long send(int sockfd, const void *buf, unsigned long len, int flags);
     long long recv(int sockfd, void *buf, unsigned long len, int flags);
