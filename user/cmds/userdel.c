@@ -1,5 +1,6 @@
 // userdel.c
-// last updated: 29/11/2026
+// last updated: 01/12/2026
+#include <errno.h>
 #include <ini.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,38 +22,68 @@ static int rm_recursive(const char *path)
 {
     struct stat st;
     if (lstat(path, &st) != 0)
-        return 0;
+    {
+        if (errno == ENOENT)
+            return 0;
+        cmd__err_errno_line("userdel", errno, "cannot stat '%s'", path);
+        return -1;
+    }
     if ((st.mode & 0170000U) == 0120000U)
-        return unlink(path);
+    {
+        if (unlink(path) != 0)
+        {
+            cmd__err_errno_line("userdel", errno, "failed to delete '%s'", path);
+            return -1;
+        }
+        return 0;
+    }
     if (st.is_dir)
     {
         struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
-        if (entries)
+        if (!entries)
         {
-            for (;;)
-            {
-                int count = triesta_readdir(path, entries, 1024);
-                if (count <= 0)
-                    break;
-                int attempted = 0;
-                int had_err = 0;
-                for (int i = 0; i < count; i++)
-                {
-                    if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
-                        continue;
-                    attempted++;
-                    char subpath[512];
-                    cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
-                    if (rm_recursive(subpath) != 0)
-                        had_err = 1;
-                }
-                if (count < 1024 || attempted == 0 || had_err)
-                    break;
-            }
-            free(entries);
+            cmd__err_errno_line("userdel", ENOMEM, "cannot read directory '%s'", path);
+            return -1;
         }
+        int err = 0;
+        for (;;)
+        {
+            int count = triesta_readdir(path, entries, 1024);
+            if (count < 0)
+            {
+                cmd__err_errno_line("userdel", errno, "cannot read directory '%s'", path);
+                err = -1;
+                break;
+            }
+            if (count == 0)
+                break;
+            int attempted = 0;
+            int had_err = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
+                    continue;
+                attempted++;
+                char subpath[512];
+                cmd__join_path(subpath, sizeof(subpath), path, entries[i].name);
+                if (rm_recursive(subpath) != 0)
+                    had_err = 1;
+            }
+            if (had_err)
+                err = -1;
+            if (count < 1024 || attempted == 0 || had_err)
+                break;
+        }
+        free(entries);
+        if (err != 0)
+            return -1;
     }
-    return unlink(path);
+    if (unlink(path) != 0)
+    {
+        cmd__err_errno_line("userdel", errno, "failed to remove '%s'", path);
+        return -1;
+    }
+    return 0;
 }
 int main(int argc, char **argv)
 {
@@ -113,7 +144,11 @@ int main(int argc, char **argv)
     {
         char home_path[128];
         snprintf(home_path, sizeof(home_path), "/Users/%s", target_user);
-        rm_recursive(home_path);
+        if (rm_recursive(home_path) != 0)
+        {
+            cmd__err("userdel", "failed to remove home directory '%s'", home_path);
+            return 1;
+        }
         cmd__info("userdel", "removed home directory '%s'", home_path);
     }
     else
