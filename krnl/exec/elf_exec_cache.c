@@ -1,5 +1,5 @@
 // elf_exec_cache.c
-// last updated: 13/12/2026
+// last updated: 26/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -514,6 +514,48 @@ void elf__add_exec_cache(const char *path, const struct stat *st, const struct e
     exec_cache_total_pages__ += page_idx;
     rebuild_exec_bloom__();
     spin_unlock_irqrestore(&exec_cache_lock__, flags);
+}
+int elf__exec_cache_shrink(int max_pages)
+{
+    if (max_pages <= 0)
+        return 0;
+    if (__atomic_load_n(&exec_cache_total_pages__, __ATOMIC_RELAXED) <= 0)
+        return 0;
+    int freed = 0;
+    irq_flags_t flags = irq_save();
+    if (!smp__trylock(&exec_cache_lock__))
+    {
+        irq_restore(flags);
+        return 0;
+    }
+    while (freed < max_pages)
+    {
+        int best = -1;
+        u64 oldest = ~0ULL;
+        for (int i = 0; i < MAX_CACHED_EXECS; i++)
+        {
+            struct exec_cache_entry *e = &exec_cache__[i];
+            if (!e->is_valid_ || e->pin_count_ > 0)
+                continue;
+            if (e->last_use_ < oldest)
+            {
+                oldest = e->last_use_;
+                best = i;
+            }
+        }
+        if (best < 0)
+            break;
+        int np = exec_cache__[best].num_pages_ + exec_cache__[best].num_chunks_;
+        rm_exec_cache_entry__(&exec_cache__[best]);
+        freed += (np > 0) ? np : 1;
+    }
+    spin_unlock_irqrestore(&exec_cache_lock__, flags);
+    return freed;
+}
+u64 elf__exec_cache_pages(void)
+{
+    int p = __atomic_load_n(&exec_cache_total_pages__, __ATOMIC_RELAXED);
+    return (p > 0) ? (u64)p : 0ULL;
 }
 
 // end
