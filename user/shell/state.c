@@ -1,9 +1,9 @@
 // state.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
-#define SHELL_MAX_READONLY 128
+#define SHELL_MAX_READONLY 1024
 #define SHELL_MAX_TRAPS 32
 enum cmd_path_display shell_path_disp__ = CMD_DISP_DOS;
 static const char *disp_to_str(enum cmd_path_display disp)
@@ -50,7 +50,7 @@ void shell__fmt_prompt(char *out_buf, usize cap)
     if (!out_buf || cap == 0)
         return;
     bool is_root = (geteuid() == 0);
-    char cwd[256];
+    char cwd[PATH_MAX];
     if (shell__eff_path_display() == CMD_DISP_POSIX)
     {
         if (!getcwd(cwd, sizeof(cwd)) || cwd[0] == '\0')
@@ -66,14 +66,15 @@ void shell__fmt_prompt(char *out_buf, usize cap)
 }
 struct shell_alias_ent
 {
-    char name_[64];
-    char val_[256];
+    char *name_;
+    char *val_;
 };
-static struct shell_alias_ent alias_table__[SHELL_MAX_ALIASES];
+static struct shell_alias_ent *alias_table__ = NULL;
 static int alias_cnt__ = 0;
-#define DIR_STACK_MAX 32
-static char shell_ro_vars__[SHELL_MAX_READONLY][64];
+static int alias_cap__ = 0;
+static char **shell_ro_vars__ = NULL;
 static int shell_ro_cnt__ = 0;
+static int shell_ro_cap__ = 0;
 static char *shell_traps__[SHELL_MAX_TRAPS];
 static bool is_trap_set__[SHELL_MAX_TRAPS];
 static volatile sig_atomic_t shell_trap_pending__[SHELL_MAX_TRAPS];
@@ -95,8 +96,21 @@ void shell__mark_readonly(const char *name)
 {
     if (!name || !name[0] || shell__is_readonly(name))
         return;
-    if (shell_ro_cnt__ < SHELL_MAX_READONLY)
-        snprintf(shell_ro_vars__[shell_ro_cnt__++], sizeof(shell_ro_vars__[0]), "%s", name);
+    if (shell_ro_cnt__ >= SHELL_MAX_READONLY)
+        return;
+    if (shell_ro_cnt__ >= shell_ro_cap__)
+    {
+        int ncap = (shell_ro_cap__ > 0) ? (shell_ro_cap__ * 2) : 32;
+        char **nv = (char **)realloc(shell_ro_vars__, (usize)ncap * sizeof(*nv));
+        if (!nv)
+            return;
+        shell_ro_vars__ = nv;
+        shell_ro_cap__ = ncap;
+    }
+    char *dup = strdup(name);
+    if (!dup)
+        return;
+    shell_ro_vars__[shell_ro_cnt__++] = dup;
 }
 void shell__set_pos_args(int argc, char **argv)
 {
@@ -265,7 +279,7 @@ bool shell__is_builtin_name(const char *name)
 }
 void shell__sync_cwd(void)
 {
-    char cwd[256];
+    char cwd[PATH_MAX];
     if (getcwd(cwd, sizeof(cwd)))
         setenv("PWD", cwd, 1);
 }
@@ -289,14 +303,35 @@ bool alias__set(const char *name, const char *val)
     {
         if (strcmp(alias_table__[i].name_, name) == 0)
         {
-            snprintf(alias_table__[i].val_, sizeof(alias_table__[i].val_), "%s", val);
+            char *nv = strdup(val);
+            if (!nv)
+                return false;
+            free(alias_table__[i].val_);
+            alias_table__[i].val_ = nv;
             return true;
         }
     }
     if (alias_cnt__ >= SHELL_MAX_ALIASES)
         return false;
-    snprintf(alias_table__[alias_cnt__].name_, sizeof(alias_table__[alias_cnt__].name_), "%s", name);
-    snprintf(alias_table__[alias_cnt__].val_, sizeof(alias_table__[alias_cnt__].val_), "%s", val);
+    if (alias_cnt__ >= alias_cap__)
+    {
+        int ncap = (alias_cap__ > 0) ? (alias_cap__ * 2) : 32;
+        struct shell_alias_ent *nt = (struct shell_alias_ent *)realloc(alias_table__, (usize)ncap * sizeof(*nt));
+        if (!nt)
+            return false;
+        alias_table__ = nt;
+        alias_cap__ = ncap;
+    }
+    char *nn = strdup(name);
+    char *nv = strdup(val);
+    if (!nn || !nv)
+    {
+        free(nn);
+        free(nv);
+        return false;
+    }
+    alias_table__[alias_cnt__].name_ = nn;
+    alias_table__[alias_cnt__].val_ = nv;
     alias_cnt__++;
     return true;
 }
@@ -308,6 +343,8 @@ bool alias__unset(const char *name)
     {
         if (strcmp(alias_table__[i].name_, name) == 0)
         {
+            free(alias_table__[i].name_);
+            free(alias_table__[i].val_);
             for (int j = i + 1; j < alias_cnt__; j++)
                 alias_table__[j - 1] = alias_table__[j];
             alias_cnt__--;
@@ -318,6 +355,11 @@ bool alias__unset(const char *name)
 }
 void alias__unset_all(void)
 {
+    for (int i = 0; i < alias_cnt__; i++)
+    {
+        free(alias_table__[i].name_);
+        free(alias_table__[i].val_);
+    }
     alias_cnt__ = 0;
 }
 const char *alias__lookup(const char *name)
@@ -361,7 +403,7 @@ void shell__source_rc(bool is_include_user)
     const char *home = getenv("HOME");
     if (home && home[0])
     {
-        char rc_path[256];
+        char rc_path[PATH_MAX];
         usize hl = strlen(home);
         const char *sep = (hl > 0 && home[hl - 1] == '/') ? "" : "/";
         snprintf(rc_path, sizeof(rc_path), "%s%s.shellrc", home, sep);
