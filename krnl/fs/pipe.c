@@ -1,5 +1,5 @@
 // pipe.c
-// last updated: 20/11/2026
+// last updated: 29/11/2026
 #include "pipe.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -277,6 +277,37 @@ int mk_pipe_nodes(struct vfs_node **out_r, struct vfs_node **out_w)
     *out_r = r_node;
     *out_w = w_node;
     return 0;
+}
+bool is_pipe_node(struct vfs_node *node)
+{
+    if (!node || !node->ptr_)
+        return false;
+    return (node->read_ == pipe__read || node->write_ == pipe__write);
+}
+int pipe__poll_events(struct vfs_node *node, i16 events)
+{
+    if (!node || !node->ptr_)
+        return 0;
+    struct pipe_buf *p = (struct pipe_buf *)node->ptr_;
+    irq_flags_t flags;
+    spin_lock_irqsave(&p->lock__, &flags);
+    int rev = 0;
+    if (node->read_ == pipe__read)
+    {
+        if (p->cnt_ > 0 && (events & 0x0001))
+            rev |= 0x0001;
+        if (p->writers_ == 0)
+            rev |= 0x0010;
+    }
+    if (node->write_ == pipe__write)
+    {
+        if (p->readers_ == 0)
+            rev |= 0x0008;
+        else if (p->cnt_ < PIPE_BUF_SIZE && (events & 0x0004))
+            rev |= 0x0004;
+    }
+    spin_unlock_irqrestore(&p->lock__, flags);
+    return rev;
 }
 bool has_pipe_data(struct vfs_node *node)
 {
