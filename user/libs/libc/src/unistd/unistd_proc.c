@@ -3,6 +3,7 @@
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -215,6 +216,12 @@ unsigned int alarm(unsigned int seconds)
 {
     (void)seconds;
     return 0;
+}
+int pause(void)
+{
+    poll(0, 0, -1);
+    errno = EINTR;
+    return -1;
 }
 void yield(void) { syscall0(SYS_YIELD); }
 int sched_getcpu(void) { return (int)syscall0(SYS_GETCPU); }
