@@ -142,14 +142,14 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     if (stat(path, &st) < 0 || st.is_dir || S_ISDIR(st.st_mode))
         return -err_noent;
     char *arg_buf = (char *)malloc(SHELL_LINE_MAX);
-    char **argv = (char **)malloc(512 * sizeof(char *));
+    char **argv = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
     if (!arg_buf || !argv)
     {
         free(arg_buf);
         free(argv);
         return -err_nomem;
     }
-    int argc = shell__split_argv(input, arg_buf, SHELL_LINE_MAX, argv, 512);
+    int argc = shell__split_argv(input, arg_buf, SHELL_LINE_MAX, argv, SHELL_MAX_ARGS);
     if (argc == 0)
     {
         argv[0] = (char *)path;
@@ -513,10 +513,10 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
         return builtin_exit;
     {
         char *abuf = (char *)malloc(SHELL_LINE_MAX);
-        char **av = (char **)malloc(256 * sizeof(char *));
+        char **av = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
         if (abuf && av)
         {
-            int ac = shell__split_argv(input, abuf, SHELL_LINE_MAX, av, 256);
+            int ac = shell__split_argv(input, abuf, SHELL_LINE_MAX, av, SHELL_MAX_ARGS);
             int fn_rc = 0;
             if (ac > 0 && shell__try_call_func(av[0], ac, av, &fn_rc))
             {
@@ -664,6 +664,29 @@ static int exec__dispatch_expanded(char *input, bool is_bg)
     exec__print_unrecognized(cmd);
     return 127;
 }
+static void exec__trace_cmd(const char *cmd)
+{
+    if (!is_shell_xtrace__ || !cmd || !cmd[0])
+        return;
+    const char *ps4 = getenv("PS4");
+    fputs((ps4 && ps4[0]) ? ps4 : "+ ", stderr);
+    for (int i = 0; cmd[i]; i++)
+    {
+        if (cmd[i] == SHELL_CTL_ESC && cmd[i + 1])
+        {
+            fputc(cmd[++i], stderr);
+            continue;
+        }
+        if (cmd[i] == SHELL_CTL_DELIM)
+        {
+            fputc(' ', stderr);
+            continue;
+        }
+        fputc(cmd[i], stderr);
+    }
+    fputc('\n', stderr);
+    fflush(stderr);
+}
 int shell__exec_one_ex(char *input, bool is_bg)
 {
     if (!input || input[0] == '\0')
@@ -711,8 +734,14 @@ int shell__exec_one_ex(char *input, bool is_bg)
     char ename[SHELL_VARNAME_MAX];
     has_shell_cmdsub__ = false;
     shell_cmdsub_rc__ = 0;
+    has_shell_nounset_err__ = false;
     while (nsaved < 16 && exec__parse_raw_env_prefix(&raw_p, ename, sizeof(ename), env_val, SHELL_LINE_MAX) == 0)
     {
+        if (has_shell_nounset_err__)
+        {
+            has_policy_err = true;
+            break;
+        }
         snprintf(saved[nsaved].name_, sizeof(saved[nsaved].name_), "%s", ename);
         const char *prev = getenv(ename);
         saved[nsaved].has_old_ = (prev != NULL);
@@ -731,19 +760,40 @@ int shell__exec_one_ex(char *input, bool is_bg)
             has_policy_err = true;
         }
         else
+        {
             setenv(ename, env_val, 1);
+            if (strcmp(ename, "OPTIND") == 0)
+                shell__reset_getopts();
+        }
         nsaved++;
     }
+    if (has_shell_nounset_err__)
+        has_policy_err = true;
     int rc = has_policy_err ? 1 : (has_shell_cmdsub__ ? shell_cmdsub_rc__ : 0);
     if (*raw_p != '\0' && !has_policy_err)
     {
         shell__expand_cmdsub(raw_p, cmd_expanded, SHELL_LINE_MAX);
         shell__expand_vars(cmd_expanded, var_expanded, SHELL_LINE_MAX);
-        shell__expand_globs(var_expanded, expanded, SHELL_LINE_MAX);
-        char *p = expanded;
-        while (*p == ' ' || *p == '\t')
-            p++;
-        rc = (*p != '\0') ? exec__dispatch_expanded(p, is_bg) : 0;
+        if (has_shell_nounset_err__)
+        {
+            rc = 1;
+        }
+        else
+        {
+            shell__expand_globs(var_expanded, expanded, SHELL_LINE_MAX);
+            char *p = expanded;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            if (*p != '\0')
+            {
+                exec__trace_cmd(p);
+                rc = exec__dispatch_expanded(p, is_bg);
+            }
+            else
+            {
+                rc = 0;
+            }
+        }
         for (int s = nsaved - 1; s >= 0; s--)
         {
             if (saved[s].has_old_ && saved[s].old_val_)
