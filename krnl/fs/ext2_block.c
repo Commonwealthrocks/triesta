@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -65,15 +65,67 @@ u32 ext2__fetch_unix_time(void)
     spin_unlock_irqrestore(&cmos_time_lock__, flags);
     return res;
 }
+#define EXT2_ICACHE_BUCKETS 1024
+static i16 icache_buckets__[EXT2_ICACHE_BUCKETS];
+static i16 icache_free_head__ = -1;
+static bool is_icache_init__ = false;
+static inline u32 ext2__icache_hash(struct ext2_fs_info *fs, u32 ino)
+{
+    u32 h = (u32)((u64)fs >> 4) ^ (ino * 0x9E3779B9U);
+    return h & (EXT2_ICACHE_BUCKETS - 1U);
+}
+// locked: caller holds ext2_icache_lock__ ->
+static void ext2__icache_init_locked__(void)
+{
+    if (is_icache_init__)
+        return;
+    for (int i = 0; i < EXT2_ICACHE_BUCKETS; i++)
+        icache_buckets__[i] = -1;
+    for (int i = 0; i < EXT2_INCORE_MAX; i++)
+    {
+        ext2_icache__[i].is_used_ = false;
+        ext2_icache__[i].hash_next_ = (i + 1 < EXT2_INCORE_MAX) ? (i16)(i + 1) : -1;
+    }
+    icache_free_head__ = 0;
+    is_icache_init__ = true;
+}
+void ext2__icache_drop_locked__(struct ext2_incore_inode *ic)
+{
+    if (!ic || !ic->is_used_)
+        return;
+    i16 idx = (i16)(ic - &ext2_icache__[0]);
+    if (idx < 0 || idx >= EXT2_INCORE_MAX)
+        return;
+    u32 b = ext2__icache_hash(ic->fs_, ic->ino_);
+    i16 *pp = &icache_buckets__[b];
+    while (*pp >= 0)
+    {
+        if (*pp == idx)
+        {
+            *pp = ic->hash_next_;
+            break;
+        }
+        pp = &ext2_icache__[*pp].hash_next_;
+    }
+    ic->is_used_ = false;
+    ic->hash_next_ = icache_free_head__;
+    icache_free_head__ = idx;
+}
 struct ext2_incore_inode *ext2__find_incore__(struct ext2_fs_info *fs, u32 ino)
 {
     irq_flags_t flags;
     spin_lock_irqsave(&ext2_icache_lock__, &flags);
-    for (int i = 0; i < EXT2_INCORE_MAX; i++)
+    if (!is_icache_init__)
     {
-        if (ext2_icache__[i].is_used_ && ext2_icache__[i].fs_ == fs && ext2_icache__[i].ino_ == ino)
+        spin_unlock_irqrestore(&ext2_icache_lock__, flags);
+        return 0;
+    }
+    u32 b = ext2__icache_hash(fs, ino);
+    for (i16 idx = icache_buckets__[b]; idx >= 0; idx = ext2_icache__[idx].hash_next_)
+    {
+        if (ext2_icache__[idx].is_used_ && ext2_icache__[idx].fs_ == fs && ext2_icache__[idx].ino_ == ino)
         {
-            struct ext2_incore_inode *hit = &ext2_icache__[i];
+            struct ext2_incore_inode *hit = &ext2_icache__[idx];
             spin_unlock_irqrestore(&ext2_icache_lock__, flags);
             return hit;
         }
@@ -85,34 +137,37 @@ struct ext2_incore_inode *ext2__iget__(struct ext2_fs_info *fs, u32 ino, const s
 {
     irq_flags_t flags;
     spin_lock_irqsave(&ext2_icache_lock__, &flags);
-    for (int i = 0; i < EXT2_INCORE_MAX; i++)
+    ext2__icache_init_locked__();
+    u32 b = ext2__icache_hash(fs, ino);
+    for (i16 idx = icache_buckets__[b]; idx >= 0; idx = ext2_icache__[idx].hash_next_)
     {
-        if (ext2_icache__[i].is_used_ && ext2_icache__[i].fs_ == fs && ext2_icache__[i].ino_ == ino)
+        if (ext2_icache__[idx].is_used_ && ext2_icache__[idx].fs_ == fs && ext2_icache__[idx].ino_ == ino)
         {
-            ext2_icache__[i].refcount_++;
-            struct ext2_incore_inode *hit = &ext2_icache__[i];
+            ext2_icache__[idx].refcount_++;
+            struct ext2_incore_inode *hit = &ext2_icache__[idx];
             spin_unlock_irqrestore(&ext2_icache_lock__, flags);
             return hit;
         }
     }
-    for (int i = 0; i < EXT2_INCORE_MAX; i++)
+    if (icache_free_head__ < 0)
     {
-        if (!ext2_icache__[i].is_used_)
-        {
-            ext2_icache__[i].is_used_ = true;
-            ext2_icache__[i].fs_ = fs;
-            ext2_icache__[i].ino_ = ino;
-            ext2_icache__[i].inode_ = *init_inode;
-            ext2_icache__[i].refcount_ = 1;
-            ext2_icache__[i].is_dirty_ = false;
-            ext2_icache__[i].is_unlinked_ = false;
-            struct ext2_incore_inode *slot = &ext2_icache__[i];
-            spin_unlock_irqrestore(&ext2_icache_lock__, flags);
-            return slot;
-        }
+        spin_unlock_irqrestore(&ext2_icache_lock__, flags);
+        return 0;
     }
+    i16 slot_idx = icache_free_head__;
+    struct ext2_incore_inode *slot = &ext2_icache__[slot_idx];
+    icache_free_head__ = slot->hash_next_;
+    slot->is_used_ = true;
+    slot->fs_ = fs;
+    slot->ino_ = ino;
+    slot->inode_ = *init_inode;
+    slot->refcount_ = 1;
+    slot->is_dirty_ = false;
+    slot->is_unlinked_ = false;
+    slot->hash_next_ = icache_buckets__[b];
+    icache_buckets__[b] = slot_idx;
     spin_unlock_irqrestore(&ext2_icache_lock__, flags);
-    return 0;
+    return slot;
 }
 int ext2__read_blk(struct ext2_fs_info *fs, u32 blk_num, u8 *out_buf)
 {
@@ -198,21 +253,9 @@ int ext2__write_inode(struct ext2_fs_info *fs, u32 ino, const struct ext2_inode 
     u32 off = (index * fs->inode_sz_) % fs->blk_sz_;
     if (table_blk == 0 || off + sizeof(struct ext2_inode) > fs->blk_sz_)
         return -err_inval;
-    u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
-    if (!block_buf)
-        return -err_nomem;
-    if (ext2__read_blk(fs, table_blk, block_buf) != 0)
-    {
-        mfree_kern(block_buf);
+    u32 lba = table_blk * fs->sects_per_blk_;
+    if (bcache__write_bytes(fs->drive_, lba, off, sizeof(struct ext2_inode), (const u8 *)in_inode) != 0)
         return -err_io;
-    }
-    memcpy(block_buf + off, in_inode, sizeof(struct ext2_inode));
-    if (ext2__write_blk(fs, table_blk, block_buf) != 0)
-    {
-        mfree_kern(block_buf);
-        return -err_io;
-    }
-    mfree_kern(block_buf);
     return 0;
 }
 u32 ext2__fetch_blk_lba(struct ext2_fs_info *fs, struct ext2_inode *inode, u32 blk_idx)
@@ -270,8 +313,12 @@ u32 ext2__fetch_blk_lba(struct ext2_fs_info *fs, struct ext2_inode *inode, u32 b
     }
     return 0;
 }
-u32 ext2__alloc_blk_ex(struct ext2_fs_info *fs, bool should_zero)
+static u32 ext2__alloc_blk_run(struct ext2_fs_info *fs, u32 max_blks, bool should_zero, u32 *out_cnt)
 {
+    if (out_cnt)
+        *out_cnt = 0;
+    if (max_blks == 0)
+        max_blks = 1;
     u8 *bitmap = (u8 *)malloc_kern(fs->blk_sz_);
     if (!bitmap)
         return 0;
@@ -294,40 +341,69 @@ u32 ext2__alloc_blk_ex(struct ext2_fs_info *fs, bool should_zero)
             blocks_in_grp = fs->blk_sz_ * 8U;
         u32 words = blocks_in_grp / 64U;
         const u64 *wmap = (const u64 *)bitmap;
-        u32 start_i = words * 64U;
+        u32 hit = blocks_in_grp;
         for (u32 w = 0; w < words; w++)
         {
             if (wmap[w] != ~0ULL)
             {
-                start_i = w * 64U;
+                hit = w * 64U + (u32)__builtin_ctzll(~wmap[w]);
                 break;
             }
         }
-        for (u32 i = start_i; i < blocks_in_grp; i++)
+        if (hit >= blocks_in_grp)
         {
-            u32 byte_idx = i / 8;
-            u32 bit_idx = i % 8;
-            if (!(bitmap[byte_idx] & (1U << bit_idx)))
+            for (u32 i = words * 64U; i < blocks_in_grp; i++)
             {
-                bitmap[byte_idx] |= (u8)(1U << bit_idx);
-                ext2__write_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap);
-                fs->bgd_[g].bg_free_blocks_count_--;
-                fs->sb_.s_free_blocks_count_--;
-                fs->last_alloc_grp_ = g;
-                ext2__mark_meta_dirty(fs, g);
-                u32 phys_blk = g * fs->sb_.s_blocks_per_group_ + i + fs->sb_.s_first_data_block_;
-                if (should_zero)
+                if (!(bitmap[i / 8U] & (1U << (i % 8U))))
                 {
-                    memset(bitmap, 0, fs->blk_sz_);
-                    ext2__write_blk(fs, phys_blk, bitmap);
+                    hit = i;
+                    break;
                 }
-                mfree_kern(bitmap);
-                return phys_blk;
             }
+        }
+        if (hit < blocks_in_grp)
+        {
+            u32 cap = max_blks;
+            if (cap > fs->bgd_[g].bg_free_blocks_count_)
+                cap = fs->bgd_[g].bg_free_blocks_count_;
+            if (cap > blocks_in_grp - hit)
+                cap = blocks_in_grp - hit;
+            u32 run = 0;
+            while (run < cap)
+            {
+                u32 idx = hit + run;
+                if (bitmap[idx / 8U] & (1U << (idx % 8U)))
+                    break;
+                bitmap[idx / 8U] |= (u8)(1U << (idx % 8U));
+                run++;
+            }
+            if (run == 0)
+                continue;
+            ext2__write_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap);
+            fs->bgd_[g].bg_free_blocks_count_ = (u16)(fs->bgd_[g].bg_free_blocks_count_ - run);
+            fs->sb_.s_free_blocks_count_ -= run;
+            fs->last_alloc_grp_ = g;
+            ext2__mark_meta_dirty(fs, g);
+            u32 phys_blk = g * fs->sb_.s_blocks_per_group_ + hit + fs->sb_.s_first_data_block_;
+            if (should_zero)
+            {
+                memset(bitmap, 0, fs->blk_sz_);
+                for (u32 r = 0; r < run; r++)
+                    ext2__write_blk(fs, phys_blk + r, bitmap);
+            }
+            mfree_kern(bitmap);
+            if (out_cnt)
+                *out_cnt = run;
+            return phys_blk;
         }
     }
     mfree_kern(bitmap);
     return 0;
+}
+u32 ext2__alloc_blk_ex(struct ext2_fs_info *fs, bool should_zero)
+{
+    u32 got = 0;
+    return ext2__alloc_blk_run(fs, 1U, should_zero, &got);
 }
 u32 ext2__alloc_blk(struct ext2_fs_info *fs)
 {
@@ -896,60 +972,237 @@ int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64
         mfree_kern(l2_buf);
     return (int)bytes_read;
 }
+struct ext2_wr_cache
+{
+    u32 l1_blk_;
+    u32 *l1_buf_;
+    bool is_l1_dirty_;
+    u32 l2_blk_;
+    u32 *l2_buf_;
+    bool is_l2_dirty_;
+};
+static void ext2__wr_flush_l1(struct ext2_fs_info *fs, struct ext2_wr_cache *wc)
+{
+    if (wc->is_l1_dirty_ && wc->l1_blk_ != 0 && wc->l1_buf_)
+    {
+        ext2__write_blk(fs, wc->l1_blk_, (const u8 *)wc->l1_buf_);
+        wc->is_l1_dirty_ = false;
+    }
+}
+static void ext2__wr_flush_l2(struct ext2_fs_info *fs, struct ext2_wr_cache *wc)
+{
+    if (wc->is_l2_dirty_ && wc->l2_blk_ != 0 && wc->l2_buf_)
+    {
+        ext2__write_blk(fs, wc->l2_blk_, (const u8 *)wc->l2_buf_);
+        wc->is_l2_dirty_ = false;
+    }
+}
+static bool ext2__try_wr_load_l1(struct ext2_fs_info *fs, struct ext2_wr_cache *wc, u32 blk)
+{
+    if (!wc->l1_buf_)
+    {
+        wc->l1_buf_ = (u32 *)malloc_kern(fs->blk_sz_);
+        if (!wc->l1_buf_)
+            return false;
+        wc->l1_blk_ = 0;
+        wc->is_l1_dirty_ = false;
+    }
+    if (wc->l1_blk_ == blk)
+        return true;
+    ext2__wr_flush_l1(fs, wc);
+    if (ext2__read_blk(fs, blk, (u8 *)wc->l1_buf_) != 0)
+    {
+        wc->l1_blk_ = 0;
+        return false;
+    }
+    wc->l1_blk_ = blk;
+    return true;
+}
+static bool ext2__try_wr_load_l2(struct ext2_fs_info *fs, struct ext2_wr_cache *wc, u32 blk)
+{
+    if (!wc->l2_buf_)
+    {
+        wc->l2_buf_ = (u32 *)malloc_kern(fs->blk_sz_);
+        if (!wc->l2_buf_)
+            return false;
+        wc->l2_blk_ = 0;
+        wc->is_l2_dirty_ = false;
+    }
+    if (wc->l2_blk_ == blk)
+        return true;
+    ext2__wr_flush_l2(fs, wc);
+    if (ext2__read_blk(fs, blk, (u8 *)wc->l2_buf_) != 0)
+    {
+        wc->l2_blk_ = 0;
+        return false;
+    }
+    wc->l2_blk_ = blk;
+    return true;
+}
+static u32 ext2__wr_map_run(struct ext2_fs_info *fs, struct ext2_inode *inode, struct ext2_wr_cache *wc, u32 blk_idx, u32 max_run, bool should_zero_data, u32 *out_run)
+{
+    *out_run = 0;
+    u32 *ptrs = 0;
+    u32 slot = 0;
+    u32 slot_cap = 0;
+    bool *is_dirty_flag = 0;
+    u32 ptrs_per_blk = fs->blk_sz_ / 4U;
+    if (blk_idx < 12U)
+    {
+        slot = blk_idx;
+        slot_cap = 12U - blk_idx;
+    }
+    else if (blk_idx < 12U + ptrs_per_blk)
+    {
+        if (inode->i_block_[12] == 0)
+        {
+            u32 ind_blk = ext2__alloc_blk_ex(fs, true);
+            if (ind_blk == 0)
+                return 0;
+            inode->i_block_[12] = ind_blk;
+            inode->i_blocks_ += (fs->blk_sz_ / 512U);
+        }
+        if (!ext2__try_wr_load_l1(fs, wc, inode->i_block_[12]))
+            return 0;
+        ptrs = wc->l1_buf_;
+        slot = blk_idx - 12U;
+        slot_cap = ptrs_per_blk - slot;
+        is_dirty_flag = &wc->is_l1_dirty_;
+    }
+    else
+    {
+        u32 d_idx = blk_idx - 12U - ptrs_per_blk;
+        if (d_idx >= ptrs_per_blk * ptrs_per_blk)
+            return 0;
+        if (inode->i_block_[13] == 0)
+        {
+            u32 dbl_blk = ext2__alloc_blk_ex(fs, true);
+            if (dbl_blk == 0)
+                return 0;
+            inode->i_block_[13] = dbl_blk;
+            inode->i_blocks_ += (fs->blk_sz_ / 512U);
+        }
+        if (!ext2__try_wr_load_l1(fs, wc, inode->i_block_[13]))
+            return 0;
+        u32 i1 = d_idx / ptrs_per_blk;
+        u32 i2 = d_idx % ptrs_per_blk;
+        if (wc->l1_buf_[i1] == 0)
+        {
+            u32 sec_blk = ext2__alloc_blk_ex(fs, true);
+            if (sec_blk == 0)
+                return 0;
+            wc->l1_buf_[i1] = sec_blk;
+            wc->is_l1_dirty_ = true;
+            inode->i_blocks_ += (fs->blk_sz_ / 512U);
+        }
+        if (!ext2__try_wr_load_l2(fs, wc, wc->l1_buf_[i1]))
+            return 0;
+        ptrs = wc->l2_buf_;
+        slot = i2;
+        slot_cap = ptrs_per_blk - i2;
+        is_dirty_flag = &wc->is_l2_dirty_;
+    }
+    if (max_run > slot_cap)
+        max_run = slot_cap;
+    u32 cur_val = ptrs ? ptrs[slot] : inode->i_block_[slot];
+    if (cur_val != 0)
+    {
+        u32 run = 1;
+        while (run < max_run && (ptrs ? ptrs[slot + run] : inode->i_block_[slot + run]) == cur_val + run)
+            run++;
+        *out_run = run;
+        return cur_val;
+    }
+    u32 holes = 1;
+    while (holes < max_run && (ptrs ? ptrs[slot + holes] : inode->i_block_[slot + holes]) == 0)
+        holes++;
+    u32 got = 0;
+    u32 first_blk = ext2__alloc_blk_run(fs, holes, should_zero_data, &got);
+    if (first_blk == 0 || got == 0)
+        return 0;
+    for (u32 k = 0; k < got; k++)
+    {
+        if (ptrs)
+            ptrs[slot + k] = first_blk + k;
+        else
+            inode->i_block_[slot + k] = first_blk + k;
+    }
+    inode->i_blocks_ += got * (fs->blk_sz_ / 512U);
+    if (is_dirty_flag)
+        *is_dirty_flag = true;
+    *out_run = got;
+    return first_blk;
+}
 int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u64 off, u32 count, const u8 *buf)
 {
     if (count == 0)
         return 0;
     if (off > 0x7FFFFFFFULL || count > 0x7FFFFFFFU || off + count > 0x7FFFFFFFULL)
         return -err_fbig;
-    u8 *block_buf = 0;
+    struct ext2_wr_cache wc;
+    memset(&wc, 0, sizeof(wc));
     u32 bytes_written = 0;
     u32 block_idx = (u32)(off / fs->blk_sz_);
     u32 block_off = (u32)(off % fs->blk_sz_);
+    u32 max_contig = (fs->sects_per_blk_ > 0) ? (128U / fs->sects_per_blk_) : 1U;
+    if (max_contig == 0)
+        max_contig = 1U;
     while (bytes_written < count)
     {
+        u32 rem = count - bytes_written;
+        if (block_off == 0 && rem >= fs->blk_sz_)
+        {
+            u32 max_run = rem / fs->blk_sz_;
+            if (max_run > max_contig)
+                max_run = max_contig;
+            u32 run_blks = 0;
+            u32 phys_blk = ext2__wr_map_run(fs, inode, &wc, block_idx, max_run, false, &run_blks);
+            if (phys_blk == 0 || run_blks == 0)
+                break;
+            u32 total_sects = run_blks * fs->sects_per_blk_;
+            u32 start_lba = phys_blk * fs->sects_per_blk_;
+            if (bcache__write_sects(fs->drive_, start_lba, (u8)total_sects, buf + bytes_written) != 0)
+            {
+                ext2__wr_flush_l2(fs, &wc);
+                ext2__wr_flush_l1(fs, &wc);
+                if (wc.l1_buf_)
+                    mfree_kern(wc.l1_buf_);
+                if (wc.l2_buf_)
+                    mfree_kern(wc.l2_buf_);
+                return bytes_written > 0 ? (int)bytes_written : -err_io;
+            }
+            bytes_written += run_blks * fs->blk_sz_;
+            block_idx += run_blks;
+            continue;
+        }
         u32 chunk = fs->blk_sz_ - block_off;
-        if (chunk > count - bytes_written)
-            chunk = count - bytes_written;
-        bool is_full_blk = (block_off == 0 && chunk == fs->blk_sz_);
-        u32 phys_blk = ext2__inode_fetch_or_alloc_blk_ex(fs, ino, inode, block_idx, !is_full_blk, false);
+        if (chunk > rem)
+            chunk = rem;
+        u32 run_blks = 0;
+        u32 phys_blk = ext2__wr_map_run(fs, inode, &wc, block_idx, 1U, true, &run_blks);
         if (phys_blk == 0)
-        {
-            if (block_buf)
-                mfree_kern(block_buf);
             break;
-        }
-        if (is_full_blk)
+        u32 lba = phys_blk * fs->sects_per_blk_;
+        if (bcache__write_bytes(fs->drive_, lba, block_off, chunk, buf + bytes_written) != 0)
         {
-            if (ext2__write_blk(fs, phys_blk, buf + bytes_written) != 0)
-            {
-                if (block_buf)
-                    mfree_kern(block_buf);
-                return bytes_written > 0 ? (int)bytes_written : -err_io;
-            }
-        }
-        else
-        {
-            if (!block_buf)
-            {
-                block_buf = (u8 *)malloc_kern(fs->blk_sz_);
-                if (!block_buf)
-                    return bytes_written > 0 ? (int)bytes_written : -err_nomem;
-            }
-            ext2__read_blk(fs, phys_blk, block_buf);
-            memcpy(block_buf + block_off, buf + bytes_written, chunk);
-            if (ext2__write_blk(fs, phys_blk, block_buf) != 0)
-            {
-                mfree_kern(block_buf);
-                return bytes_written > 0 ? (int)bytes_written : -err_io;
-            }
+            ext2__wr_flush_l2(fs, &wc);
+            ext2__wr_flush_l1(fs, &wc);
+            if (wc.l1_buf_)
+                mfree_kern(wc.l1_buf_);
+            if (wc.l2_buf_)
+                mfree_kern(wc.l2_buf_);
+            return bytes_written > 0 ? (int)bytes_written : -err_io;
         }
         bytes_written += chunk;
         block_idx++;
         block_off = 0;
     }
-    if (block_buf)
-        mfree_kern(block_buf);
+    ext2__wr_flush_l2(fs, &wc);
+    ext2__wr_flush_l1(fs, &wc);
+    if (wc.l1_buf_)
+        mfree_kern(wc.l1_buf_);
+    if (wc.l2_buf_)
+        mfree_kern(wc.l2_buf_);
     if (bytes_written == 0)
         return -err_nospc;
     if (off + bytes_written > inode->i_size_)
