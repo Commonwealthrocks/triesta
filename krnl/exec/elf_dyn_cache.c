@@ -1,11 +1,29 @@
 // elf_dyn_cache.c
-// last updated: 29/11/2026
+// last updated: 09/12/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
 static struct shared_lib_cache_entry *shared_lib_cache__[MAX_CACHED_SHARED_LIBS];
 static smp_spinlock_t shared_lib_cache_lock__ = SMP_SPINLOCK_INIT;
 static u64 shared_lib_use_seq__ = 0;
+static u64 dyn_ino_bloom__ = 0;
+static inline u64 dyn_ino_bloom_bit(u32 dev, u64 ino)
+{
+    u32 h = ((u32)ino * 2654435761U) ^ (dev * 2246822519U);
+    return (1ULL << (h & 63U)) | (1ULL << ((h >> 6) & 63U));
+}
+// locked: caller must hold shared_lib_cache_lock__ ->
+static void rebuild_dyn_bloom__(void)
+{
+    u64 mask = 0;
+    for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+    {
+        struct shared_lib_cache_entry *e = shared_lib_cache__[i];
+        if (e && e->is_valid_)
+            mask |= dyn_ino_bloom_bit(e->st_dev_, e->ino_);
+    }
+    __atomic_store_n(&dyn_ino_bloom__, mask, __ATOMIC_RELEASE);
+}
 static void copy_parent_dir(const char *path, char *out_dir, usize cap)
 {
     if (!out_dir || cap < 2)
@@ -556,6 +574,7 @@ struct shared_lib_cache_entry *elf__add_shared_cache(struct shared_lib_cache_ent
         cand->pin_count_ = 1;
         cand->last_use_ = ++shared_lib_use_seq__;
         shared_lib_cache__[slot] = cand;
+        rebuild_dyn_bloom__();
         spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
         if (evicted)
             mfree_shared_cache_entry(evicted);
@@ -591,6 +610,8 @@ void elf__dyn_cache_inval_path(const char *path)
 {
     if (!path || !path[0])
         return;
+    if (__atomic_load_n(&dyn_ino_bloom__, __ATOMIC_ACQUIRE) == 0)
+        return;
     struct shared_lib_cache_entry *to_free[MAX_CACHED_SHARED_LIBS];
     int free_cnt = 0;
     irq_flags_t flags;
@@ -608,6 +629,58 @@ void elf__dyn_cache_inval_path(const char *path)
                 to_free[free_cnt++] = e;
         }
     }
+    rebuild_dyn_bloom__();
+    spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+    for (int i = 0; i < free_cnt; i++)
+        mfree_shared_cache_entry(to_free[i]);
+}
+void elf__dyn_cache_inval_ino(u32 dev, u32 ino)
+{
+    if (ino == 0)
+        return;
+    u64 bit = dyn_ino_bloom_bit(dev, (u64)ino);
+    if ((__atomic_load_n(&dyn_ino_bloom__, __ATOMIC_ACQUIRE) & bit) != bit)
+        return;
+    struct shared_lib_cache_entry *to_free[MAX_CACHED_SHARED_LIBS];
+    int free_cnt = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&shared_lib_cache_lock__, &flags);
+    for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+    {
+        struct shared_lib_cache_entry *e = shared_lib_cache__[i];
+        if (e && e->st_dev_ == dev && e->ino_ == (u64)ino)
+        {
+            e->is_valid_ = false;
+            shared_lib_cache__[i] = 0;
+            if (e->pin_count_ == 0 && free_cnt < MAX_CACHED_SHARED_LIBS)
+                to_free[free_cnt++] = e;
+        }
+    }
+    rebuild_dyn_bloom__();
+    spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+    for (int i = 0; i < free_cnt; i++)
+        mfree_shared_cache_entry(to_free[i]);
+}
+void elf__dyn_cache_inval_dev(u32 dev)
+{
+    if (__atomic_load_n(&dyn_ino_bloom__, __ATOMIC_ACQUIRE) == 0)
+        return;
+    struct shared_lib_cache_entry *to_free[MAX_CACHED_SHARED_LIBS];
+    int free_cnt = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&shared_lib_cache_lock__, &flags);
+    for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+    {
+        struct shared_lib_cache_entry *e = shared_lib_cache__[i];
+        if (e && e->st_dev_ == dev)
+        {
+            e->is_valid_ = false;
+            shared_lib_cache__[i] = 0;
+            if (e->pin_count_ == 0 && free_cnt < MAX_CACHED_SHARED_LIBS)
+                to_free[free_cnt++] = e;
+        }
+    }
+    rebuild_dyn_bloom__();
     spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
     for (int i = 0; i < free_cnt; i++)
         mfree_shared_cache_entry(to_free[i]);
