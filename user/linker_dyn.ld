@@ -1,5 +1,5 @@
 /* linker_dyn.ld */
-/* last updated: 17/11/2026 */
+/* last updated: 20/11/2026 */
 ENTRY(_start)
 SECTIONS
 {
@@ -7,6 +7,7 @@ SECTIONS
 
     .interp : { *(.interp) }
     .note.gnu.build-id : { *(.note.gnu.build-id) }
+    .note.triesta.profile : { KEEP(*(.note.triesta.profile)) }
     .hash : { *(.hash) }
     .gnu.hash : { *(.gnu.hash) }
     .dynsym : { *(.dynsym) }
