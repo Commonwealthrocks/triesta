@@ -1,5 +1,5 @@
 // date.c
-// last updated: 25/11/2026
+// last updated: 02/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -10,7 +10,7 @@ int main(int argc, char **argv)
     bool is_short = false;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "/t") == 0 || strcmp(argv[i], "/T") == 0)
+        if (strcmp(argv[i], "-t") == 0 || cmd__match_slash_ci(argv[i], "t"))
             is_short = true;
         else if (is_help_flag(argv[i]))
         {
