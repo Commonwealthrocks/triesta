@@ -1,123 +1,198 @@
 // pipeline.c
-// last updated: 20/12/2026
+// last updated: 23/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
+static int pipe_skip_quoted_or_subst(const char *s, int i)
+{
+    char c = s[i];
+    if (c == '\\' && s[i + 1])
+        return i + 2;
+    if (c == '\'')
+    {
+        i++;
+        while (s[i] && s[i] != '\'')
+            i++;
+        return s[i] ? (i + 1) : i;
+    }
+    if (c == '"')
+    {
+        int e = shell__skip_double_quote(s, i);
+        return s[e] ? (e + 1) : e;
+    }
+    if (c == '`')
+    {
+        i++;
+        while (s[i] && s[i] != '`')
+        {
+            if (s[i] == '\\' && s[i + 1])
+                i += 2;
+            else
+                i++;
+        }
+        return s[i] ? (i + 1) : i;
+    }
+    if (c == '$' && s[i + 1] == '(' && s[i + 2] == '(')
+    {
+        int e = shell__find_arith_end(s, i + 3);
+        if (e >= 0)
+            return e + 2;
+    }
+    if (c == '$' && s[i + 1] == '(')
+    {
+        int e = shell__find_cmdsub_end(s, i + 2);
+        if (e >= 0)
+            return e + 1;
+    }
+    if (c == '$' && s[i + 1] == '{')
+    {
+        int e = shell__find_brace_end(s, i + 2);
+        if (e >= 0)
+            return e + 1;
+    }
+    return -1;
+}
 static char *pipe__find_pipe_unquoted(char *str)
 {
-    char *start = str;
-    char quote = 0;
-    bool is_in_bt = false;
     int paren_depth = 0;
     int brace_depth = 0;
-    while (*str)
+    bool is_at_cmd = true;
+    for (int i = 0; str[i];)
     {
-        if (*str == '\\' && str[1] &&
-            ((quote == 0 && (is_in_bt || is_shell_escape_char(str[1]))) ||
-             (quote == '"' && (str[1] == '"' || str[1] == '\\' || str[1] == '`'))))
+        int nxt = pipe_skip_quoted_or_subst(str, i);
+        if (nxt >= 0)
         {
-            str += 2;
+            i = nxt;
+            is_at_cmd = false;
             continue;
         }
-        if (quote != '\'' && *str == '`')
+        char c = str[i];
+        if (c == '#' && (i == 0 || str[i - 1] == ' ' || str[i - 1] == '\t' || str[i - 1] == '\n' || str[i - 1] == ';'))
         {
-            is_in_bt = !is_in_bt;
-            str++;
+            while (str[i] && str[i] != '\n')
+                i++;
+            if (str[i])
+                i++;
+            is_at_cmd = true;
             continue;
         }
-        if (is_in_bt)
+        if (c == '[' && str[i + 1] == '[' && is_at_cmd && ctrl__is_kw_delim(str[i + 2]))
         {
-            str++;
-            continue;
-        }
-        if (*str == '"' || *str == '\'')
-        {
-            if (quote == 0)
-                quote = *str;
-            else if (quote == *str)
-                quote = 0;
-        }
-        else if (!quote)
-        {
-            if (*str == '#' && (str == start || str[-1] == ' ' || str[-1] == '\t' || str[-1] == '\n' || str[-1] == ';'))
+            i += 2;
+            while (str[i])
             {
-                while (*str && *str != '\n')
-                    str++;
-                if (!*str)
-                    break;
-                str++;
-                continue;
-            }
-            if (*str == '(')
-                paren_depth++;
-            else if (*str == ')' && paren_depth > 0)
-                paren_depth--;
-            else if (*str == '{')
-                brace_depth++;
-            else if (*str == '}' && brace_depth > 0)
-                brace_depth--;
-            else if (paren_depth == 0 && brace_depth == 0 && *str == '|')
-            {
-                if (str > start && str[-1] == '>')
+                int qn = pipe_skip_quoted_or_subst(str, i);
+                if (qn >= 0)
                 {
-                    str++;
+                    i = qn;
                     continue;
                 }
-                return str;
+                if (str[i] == ']' && str[i + 1] == ']' && ctrl__is_kw_delim(str[i + 2]))
+                {
+                    i += 2;
+                    break;
+                }
+                i++;
             }
+            is_at_cmd = false;
+            continue;
         }
-        str++;
+        if (c == '(' && is_at_cmd)
+        {
+            paren_depth++;
+            is_at_cmd = true;
+            i++;
+            continue;
+        }
+        if (c == ')' && paren_depth > 0)
+        {
+            paren_depth--;
+            is_at_cmd = false;
+            i++;
+            continue;
+        }
+        if (c == '{' && is_at_cmd && ctrl__is_kw_delim(str[i + 1]))
+        {
+            brace_depth++;
+            is_at_cmd = true;
+            i++;
+            continue;
+        }
+        if (c == '}' && is_at_cmd && ctrl__is_kw_delim(str[i + 1]) && brace_depth > 0)
+        {
+            brace_depth--;
+            is_at_cmd = false;
+            i++;
+            continue;
+        }
+        if (paren_depth == 0 && brace_depth == 0 && c == '|')
+        {
+            if (i > 0 && str[i - 1] == '>')
+            {
+                i++;
+                continue;
+            }
+            return str + i;
+        }
+        if (c == ';' || c == '\n' || c == '&' || c == '|')
+            is_at_cmd = true;
+        else if (c != ' ' && c != '\t' && c != '\r')
+            is_at_cmd = false;
+        i++;
     }
     return NULL;
 }
 static char *pipe__find_str_unquoted(char *str, const char *sub)
 {
-    char quote = 0;
-    bool is_in_bt = false;
     int paren_depth = 0;
     int brace_depth = 0;
+    bool is_at_cmd = true;
     usize sub_len = strlen(sub);
-    while (*str)
+    for (int i = 0; str[i];)
     {
-        if (*str == '\\' && str[1] &&
-            ((quote == 0 && (is_in_bt || is_shell_escape_char(str[1]))) ||
-             (quote == '"' && (str[1] == '"' || str[1] == '\\' || str[1] == '`'))))
+        int nxt = pipe_skip_quoted_or_subst(str, i);
+        if (nxt >= 0)
         {
-            str += 2;
+            i = nxt;
+            is_at_cmd = false;
             continue;
         }
-        if (quote != '\'' && *str == '`')
+        char c = str[i];
+        if (c == '(' && is_at_cmd)
         {
-            is_in_bt = !is_in_bt;
-            str++;
+            paren_depth++;
+            is_at_cmd = true;
+            i++;
             continue;
         }
-        if (is_in_bt)
+        if (c == ')' && paren_depth > 0)
         {
-            str++;
+            paren_depth--;
+            is_at_cmd = false;
+            i++;
             continue;
         }
-        if (*str == '"' || *str == '\'')
+        if (c == '{' && is_at_cmd && ctrl__is_kw_delim(str[i + 1]))
         {
-            if (quote == 0)
-                quote = *str;
-            else if (quote == *str)
-                quote = 0;
+            brace_depth++;
+            is_at_cmd = true;
+            i++;
+            continue;
         }
-        else if (!quote)
+        if (c == '}' && is_at_cmd && ctrl__is_kw_delim(str[i + 1]) && brace_depth > 0)
         {
-            if (*str == '(')
-                paren_depth++;
-            else if (*str == ')' && paren_depth > 0)
-                paren_depth--;
-            else if (*str == '{')
-                brace_depth++;
-            else if (*str == '}' && brace_depth > 0)
-                brace_depth--;
-            else if (paren_depth == 0 && brace_depth == 0 && strncmp(str, sub, sub_len) == 0)
-                return str;
+            brace_depth--;
+            is_at_cmd = false;
+            i++;
+            continue;
         }
-        str++;
+        if (paren_depth == 0 && brace_depth == 0 && strncmp(str + i, sub, sub_len) == 0)
+            return str + i;
+        if (c == ';' || c == '\n' || c == '&' || c == '|')
+            is_at_cmd = true;
+        else if (c != ' ' && c != '\t' && c != '\r')
+            is_at_cmd = false;
+        i++;
     }
     return NULL;
 }
@@ -125,54 +200,8 @@ static bool is_enclosing_subshell(const char *input, int len)
 {
     if (len < 2 || input[0] != '(' || input[len - 1] != ')')
         return false;
-    char quote = 0;
-    bool is_in_bt = false;
-    int depth = 0;
-    for (int i = 0; i < len; i++)
-    {
-        if (i + 1 < len && input[i] == '\\' &&
-            ((quote == 0 && (is_in_bt || is_shell_escape_char(input[i + 1]))) ||
-             (quote == '"' &&
-              (input[i + 1] == '"' || input[i + 1] == '\\' || input[i + 1] == '`'))))
-        {
-            i++;
-            continue;
-        }
-        if (quote != '\'' && input[i] == '`')
-        {
-            is_in_bt = !is_in_bt;
-            continue;
-        }
-        if (is_in_bt)
-            continue;
-        if (input[i] == '"' || input[i] == '\'')
-        {
-            if (quote == 0)
-                quote = input[i];
-            else if (quote == input[i])
-                quote = 0;
-        }
-        else if (!quote)
-        {
-            if (input[i] == '#' && (i == 0 || input[i - 1] == ' ' || input[i - 1] == '\t' || input[i - 1] == '\n' || input[i - 1] == ';'))
-            {
-                while (i < len && input[i] != '\n')
-                    i++;
-                continue;
-            }
-            if (input[i] == '(')
-            {
-                depth++;
-            }
-            else if (input[i] == ')')
-            {
-                depth--;
-                if (depth == 0 && i < len - 1)
-                    return false;
-            }
-        }
-    }
-    return depth == 0;
+    int e = shell__find_cmdsub_end(input, 1);
+    return e == len - 1;
 }
 static void pipe__report_open_err(const char *file, const char *mode, int err)
 {
@@ -229,32 +258,51 @@ static char *pipe__scan_redir_word(char *scan, char *out_fn, usize cap)
         scan++;
     char raw[256];
     usize fn = 0;
-    char q = 0;
     bool has_unquoted_or_dq = false;
     while (*scan)
     {
-        if (q == 0)
+        if (*scan == ' ' || *scan == '\t' || *scan == '<' || *scan == '>' || *scan == ';' || *scan == '\n')
+            break;
+        if (*scan == '\'')
         {
-            if (*scan == '"' || *scan == '\'')
+            scan++;
+            while (*scan && *scan != '\'')
             {
-                q = *scan++;
-                if (q == '"')
-                    has_unquoted_or_dq = true;
-                continue;
-            }
-            if (*scan == '\\' && is_shell_escape_char(scan[1]))
-            {
-                scan++;
                 if (fn + 1 < sizeof(raw))
                     raw[fn++] = *scan;
                 scan++;
+            }
+            if (*scan == '\'')
+                scan++;
+            continue;
+        }
+        if (*scan == '"')
+        {
+            has_unquoted_or_dq = true;
+            int e = shell__skip_double_quote(scan, 0);
+            for (int k = 1; k < e; k++)
+            {
+                if (scan[k] == '\\' && (scan[k + 1] == '"' || scan[k + 1] == '\\' || scan[k + 1] == '$' || scan[k + 1] == '`'))
+                    k++;
+                if (fn + 1 < sizeof(raw))
+                    raw[fn++] = scan[k];
+            }
+            scan += (scan[e] ? (e + 1) : e);
+            continue;
+        }
+        if (*scan == '$' && (scan[1] == '(' || scan[1] == '{'))
+        {
+            has_unquoted_or_dq = true;
+            int nxt = pipe_skip_quoted_or_subst(scan, 0);
+            if (nxt > 0)
+            {
+                for (int k = 0; k < nxt && fn + 1 < sizeof(raw); k++)
+                    raw[fn++] = scan[k];
+                scan += nxt;
                 continue;
             }
-            if (*scan == ' ' || *scan == '\t' || *scan == '<' || *scan == '>')
-                break;
-            has_unquoted_or_dq = true;
         }
-        else if (q == '"' && *scan == '\\' && (scan[1] == '"' || scan[1] == '\\' || scan[1] == '$' || scan[1] == '`'))
+        if (*scan == '\\' && is_shell_escape_char(scan[1]))
         {
             scan++;
             if (fn + 1 < sizeof(raw))
@@ -262,12 +310,7 @@ static char *pipe__scan_redir_word(char *scan, char *out_fn, usize cap)
             scan++;
             continue;
         }
-        else if (*scan == q)
-        {
-            q = 0;
-            scan++;
-            continue;
-        }
+        has_unquoted_or_dq = true;
         if (fn + 1 < sizeof(raw))
             raw[fn++] = *scan;
         scan++;
@@ -281,80 +324,84 @@ static char *pipe__scan_redir_word(char *scan, char *out_fn, usize cap)
 }
 static bool pipe__find_next_redir(char *input, struct pipe_redir *out)
 {
-    char *p = input;
-    char quote = 0;
-    bool is_in_bt = false;
     int paren_depth = 0;
     int brace_depth = 0;
-    while (*p)
+    bool is_at_cmd = true;
+    for (int i = 0; input[i];)
     {
-        if (*p == '\\' && p[1] &&
-            ((quote == 0 && (is_in_bt || is_shell_escape_char(p[1]))) ||
-             (quote == '"' && (p[1] == '"' || p[1] == '\\' || p[1] == '`'))))
+        int nxt = pipe_skip_quoted_or_subst(input, i);
+        if (nxt >= 0)
         {
-            p += 2;
+            i = nxt;
+            is_at_cmd = false;
             continue;
         }
-        if (quote != '\'' && *p == '`')
+        char *p = input + i;
+        if (*p == '#' && (i == 0 || p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n' || p[-1] == ';'))
         {
-            is_in_bt = !is_in_bt;
-            p++;
+            while (input[i] && input[i] != '\n')
+                i++;
+            if (input[i])
+                i++;
+            is_at_cmd = true;
             continue;
         }
-        if (is_in_bt)
+        if (*p == '[' && p[1] == '[' && is_at_cmd && ctrl__is_kw_delim(p[2]))
         {
-            p++;
+            i += 2;
+            while (input[i])
+            {
+                int qn = pipe_skip_quoted_or_subst(input, i);
+                if (qn >= 0)
+                {
+                    i = qn;
+                    continue;
+                }
+                if (input[i] == ']' && input[i + 1] == ']' && ctrl__is_kw_delim(input[i + 2]))
+                {
+                    i += 2;
+                    break;
+                }
+                i++;
+            }
+            is_at_cmd = false;
             continue;
         }
-        if (*p == '"' || *p == '\'')
-        {
-            if (quote == 0)
-                quote = *p;
-            else if (quote == *p)
-                quote = 0;
-            p++;
-            continue;
-        }
-        if (quote != 0)
-        {
-            p++;
-            continue;
-        }
-        if (*p == '#' && (p == input || p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n' || p[-1] == ';'))
-        {
-            while (*p && *p != '\n')
-                p++;
-            continue;
-        }
-        if (*p == '(')
+        if (*p == '(' && is_at_cmd)
         {
             paren_depth++;
-            p++;
+            is_at_cmd = true;
+            i++;
             continue;
         }
         if (*p == ')' && paren_depth > 0)
         {
             paren_depth--;
-            p++;
+            is_at_cmd = false;
+            i++;
             continue;
         }
-        if (*p == '{' &&
-            (p == input || p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n' || p[-1] == ';' || p[-1] == '|' || p[-1] == '&' || p[-1] == '(') &&
-            (p[1] == ' ' || p[1] == '\t' || p[1] == '\n' || p[1] == ';'))
+        if (*p == '{' && is_at_cmd && ctrl__is_kw_delim(p[1]))
         {
             brace_depth++;
-            p++;
+            is_at_cmd = true;
+            i++;
             continue;
         }
-        if (*p == '}' && brace_depth > 0)
+        if (*p == '}' && brace_depth > 0 && is_at_cmd && ctrl__is_kw_delim(p[1]))
         {
             brace_depth--;
-            p++;
+            is_at_cmd = false;
+            i++;
             continue;
         }
         if (paren_depth > 0 || brace_depth > 0)
         {
-            p++;
+            if (*p == ';' || *p == '\n' || *p == '|' || *p == '&')
+                is_at_cmd = true;
+            else if (*p != ' ' && *p != '\t')
+                is_at_cmd = false;
+            i++;
             continue;
         }
         if (*p == '&' && p[1] == '>')
@@ -455,7 +502,11 @@ static bool pipe__find_next_redir(char *input, struct pipe_redir *out)
             }
             return true;
         }
-        p++;
+        if (*p == ';' || *p == '\n' || *p == '|' || *p == '&')
+            is_at_cmd = true;
+        else if (*p != ' ' && *p != '\t')
+            is_at_cmd = false;
+        i++;
     }
     return false;
 }
@@ -611,43 +662,21 @@ int shell__apply_tail_redirs(char *tail_str, int saved_fds[16], int target_fds[1
     char *p = tail_str;
     while (*p == ' ' || *p == '\t')
         p++;
-    // find end of redirections before any chain op (; && ||)
-    char *limit = p;
-    char q = 0;
-    bool is_in_bt = false;
-    while (*limit)
+    int li = 0;
+    while (p[li])
     {
-        if (*limit == '\\' && q != '\'' && limit[1])
+        int nxt = pipe_skip_quoted_or_subst(p, li);
+        if (nxt >= 0)
         {
-            limit += 2;
+            li = nxt;
             continue;
         }
-        if (q != '\'' && *limit == '`')
-        {
-            is_in_bt = !is_in_bt;
-            limit++;
-            continue;
-        }
-        if (is_in_bt)
-        {
-            limit++;
-            continue;
-        }
-        if (*limit == '\'' || *limit == '"')
-        {
-            if (q == 0)
-                q = *limit;
-            else if (q == *limit)
-                q = 0;
-        }
-        else if (q == 0)
-        {
-            if (*limit == ';' || (limit[0] == '&' && limit[1] == '&') ||
-                (*limit == '|' && (limit == p || limit[-1] != '>')))
-                break;
-        }
-        limit++;
+        if (p[li] == ';' || (p[li] == '&' && p[li + 1] == '&') ||
+            (p[li] == '|' && (li == 0 || p[li - 1] != '>')))
+            break;
+        li++;
     }
+    char *limit = p + li;
     char saved_ch = *limit;
     *limit = '\0';
     struct pipe_redir r;
@@ -757,7 +786,7 @@ static int pipe__exec_builtin(char *rest)
         free(argv);
         return 1;
     }
-    shell__expand_cmdsub(rest, cmd_exp, SHELL_LINE_MAX);
+    shell__expand_braces(rest, cmd_exp, SHELL_LINE_MAX);
     shell__expand_vars(cmd_exp, var_exp, SHELL_LINE_MAX);
     shell__expand_globs(var_exp, glob_exp, SHELL_LINE_MAX);
     int argc = shell__split_argv(glob_exp, arg_buf, SHELL_LINE_MAX, argv, SHELL_MAX_ARGS);
@@ -771,48 +800,58 @@ static int pipe__exec_builtin(char *rest)
 }
 static void pipe__strip_comment(char *s)
 {
-    char quote = 0;
-    bool is_in_bt = false;
     int paren = 0;
     int brace = 0;
-    for (int i = 0; s[i]; i++)
+    bool is_at_cmd = true;
+    for (int i = 0; s[i];)
     {
-        if (s[i] == '\\' && quote != '\'' && s[i + 1])
+        int nxt = pipe_skip_quoted_or_subst(s, i);
+        if (nxt >= 0)
         {
+            i = nxt;
+            is_at_cmd = false;
+            continue;
+        }
+        char c = s[i];
+        if (c == '(' && is_at_cmd)
+        {
+            paren++;
+            is_at_cmd = true;
             i++;
             continue;
         }
-        if (quote != '\'' && s[i] == '`')
+        if (c == ')' && paren > 0)
         {
-            is_in_bt = !is_in_bt;
+            paren--;
+            is_at_cmd = false;
+            i++;
             continue;
         }
-        if (is_in_bt)
+        if (c == '{' && is_at_cmd && ctrl__is_kw_delim(s[i + 1]))
+        {
+            brace++;
+            is_at_cmd = true;
+            i++;
             continue;
-        if (s[i] == '"' || s[i] == '\'')
-        {
-            if (quote == 0)
-                quote = s[i];
-            else if (quote == s[i])
-                quote = 0;
         }
-        else if (quote == 0)
+        if (c == '}' && is_at_cmd && ctrl__is_kw_delim(s[i + 1]) && brace > 0)
         {
-            if (s[i] == '(')
-                paren++;
-            else if (s[i] == ')' && paren > 0)
-                paren--;
-            else if (s[i] == '{')
-                brace++;
-            else if (s[i] == '}' && brace > 0)
-                brace--;
-            else if (paren == 0 && brace == 0 && s[i] == '#' &&
-                     (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t'))
-            {
-                s[i] = '\0';
-                break;
-            }
+            brace--;
+            is_at_cmd = false;
+            i++;
+            continue;
         }
+        if (paren == 0 && brace == 0 && c == '#' &&
+            (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t'))
+        {
+            s[i] = '\0';
+            break;
+        }
+        if (c == ';' || c == '\n' || c == '&' || c == '|')
+            is_at_cmd = true;
+        else if (c != ' ' && c != '\t' && c != '\r')
+            is_at_cmd = false;
+        i++;
     }
 }
 static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
