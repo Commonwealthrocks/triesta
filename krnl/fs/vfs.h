@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -130,6 +130,8 @@ int vfs__resolve_canon(const char *path, bool follow_last, char *out_safe, int s
 int vfs__open(const char *path, int flags);
 int vfs__read(int fd, u8 *buf, int count);
 int vfs__write(int fd, const u8 *buf, int count);
+int vfs__read_node(struct vfs_node *node, u8 *buf, int count);
+int vfs__write_node(struct vfs_node *node, const u8 *buf, int count);
 int vfs__seek(int fd, int off);
 i64 vfs__seek2(int fd, i64 off, int whence);
 struct vfs_node *vfs__open_node_detached(const char *path, int flags);
