@@ -178,6 +178,8 @@ int main(int argc, char **argv)
     }
     if (targets_cnt == 0)
     {
+        if (is_force)
+            return 0;
         cmd__usage_err("rm", "missing operand");
         return 1;
     }
