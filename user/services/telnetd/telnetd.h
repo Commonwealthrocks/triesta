@@ -1,7 +1,8 @@
 // telnetd.h
-// last updated: 17/11/2026
+// last updated: 22/12/2026
 #pragma once
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,8 @@
 #define TELOPT_NAWS  31
 #define TELNET_DEFAULT_PORT 23
 #define TELNET_MAX_LINE     1024
+#define TELNET_MAX_CLIENTS  16
+#define TELNET_AUTH_TMO_MS  30000
 extern struct winsize session_ws__;
 void telnet__send_iac(int sock, u8 cmd, u8 opt);
 void telnet__init_session(int sock);
