@@ -1,5 +1,5 @@
 // elf_internal.h
-// last updated: 18/11/2026
+// last updated: 20/11/2026
 #pragma once
 #include "exec/elf.h"
 #include "exec/elf_dynamic.h"
@@ -123,5 +123,6 @@ void elf__add_exec_cache(const char *path, const struct stat *st, const struct e
 bool is_elf_unsafe_env(const char *kv);
 void elf__check_setuid(const char *path, const struct task *cred, int *out_euid, int *out_suid, bool *out_secure);
 void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const char *path);
+void elf__refresh_posix_perm(struct task *t);
 
 // end
