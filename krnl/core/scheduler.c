@@ -33,6 +33,7 @@ static void kthreadd_main(void)
     {
         task__reap_dead_threads();
         uacpi_bridge__poll_work();
+        xhci__poll_hotplug();
         task__sleep(25);
     }
 }
