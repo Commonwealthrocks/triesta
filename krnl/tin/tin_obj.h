@@ -73,5 +73,19 @@ u64 sys_tin__net_tcp_connect(u64, u64, u64);
 u64 sys_tin__net_udp_open(u64, u64, u64);
 u64 sys_tin__net_udp_sendto(u64, u64, u64);
 u64 sys_tin__net_udp_recvfrom(u64, u64, u64);
+u64 sys_tin__mem_map(u64, u64, u64);
+u64 sys_tin__mem_unmap(u64, u64, u64);
+u64 sys_tin__mem_protect(u64, u64, u64);
+u64 sys_tin__shm_create(u64, u64, u64);
+u64 sys_tin__shm_seal(u64, u64, u64);
+u64 sys_tin__futex_wait(u64, u64, u64);
+u64 sys_tin__futex_wake(u64, u64, u64);
+u64 sys_tin__sys_info(u64, u64, u64);
+void tin_mem__release_vm(struct task_vm *vm);
+void tin_mem__clone_vm(struct task_vm *dst, struct task_vm *src);
+void tin_mem__on_munmap(struct task_vm *vm, u64 addr, u64 len);
+int tin_mem__check_mprotect(struct task_vm *vm, u64 addr, u64 len, bool allow_write, bool allow_exec);
+void tin_mem__update_mprotect(struct task_vm *vm, u64 addr, u64 len, bool allow_write, bool allow_exec);
+u64 sys_time__fetch_boot_epoch_secs(void);
 
 // end
