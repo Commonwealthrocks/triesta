@@ -1,5 +1,5 @@
 // sock_inet.c
-// last updated: 21/12/2026
+// last updated: 22/12/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -87,7 +87,7 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
                 goto cleanup;
             }
         }
-        else if (is_tcp_port_busy(port))
+        else if (is_tcp_port_busy_ip(sin.sin_addr_, port))
         {
             rc = (u64)-err_addrinuse;
             goto cleanup;
@@ -99,7 +99,7 @@ u64 sys_bind_handler(u64 arg1, u64 arg2, u64 arg3)
             rc = (u64)-err_inval;
             goto cleanup;
         }
-        ks->local_ip_ = sin.sin_addr_ ? sin.sin_addr_ : net__fetch_ip();
+        ks->local_ip_ = sin.sin_addr_;
         ks->local_port_ = port;
         ks->is_bound_ = true;
         spin_unlock_irqrestore(&ks->lock__, kflags);
