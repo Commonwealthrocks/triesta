@@ -1,5 +1,5 @@
 // useradd.c
-// last updated: 17/11/2026
+// last updated: 24/11/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -11,12 +11,13 @@
 #define USERS_CONF "/System/Configuration/users.ini"
 static void print_help(void)
 {
-    printf("Usage: useradd [options] <username>\n");
-    printf("Create a new user account on TriestaOS.\n\n");
-    printf("Options:\n");
-    printf("  -u, /u <UID>     Specify numerical user ID (default: auto)\n");
-    printf("  -r, /r <role>    Specify user role: 'user' or 'admin' (default: user)\n");
-    printf("  -h, /?           Display this help information\n\n");
+    static const char *const usage[] = {"useradd [options] <username>"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-u, /u <UID>", "specify numerical user ID (default: auto)"},
+        {"-r, /r <role>", "specify user role ('user' or 'admin')"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"useradd", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static int grp_next_uid(void)
 {
@@ -46,17 +47,17 @@ int main(int argc, char **argv)
 {
     if (argc < 2)
     {
-        print_help();
+        cmd__usage_err("useradd", "missing username operand");
         return 1;
     }
-    if (strcmp(argv[1], "/?") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)
+    if (is_help_flag(argv[1]))
     {
         print_help();
         return 0;
     }
     if (getuid() != 0)
     {
-        printf("useradd: permission denied; root privileges required (try 'krnl useradd').\n\n");
+        cmd__err("useradd", "permission denied; root privileges required (try 'krnl useradd')");
         return 1;
     }
     const char *username = NULL;
@@ -64,6 +65,11 @@ int main(int argc, char **argv)
     const char *role = "user";
     for (int i = 1; i < argc; i++)
     {
+        if (is_help_flag(argv[i]))
+        {
+            print_help();
+            return 0;
+        }
         if ((strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "/u") == 0) && i + 1 < argc)
             custom_uid = atoi(argv[++i]);
         else if ((strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "/r") == 0) && i + 1 < argc)
@@ -73,13 +79,13 @@ int main(int argc, char **argv)
     }
     if (!username || username[0] == '\0')
     {
-        printf("useradd: username must be specified.\n\n");
+        cmd__err("useradd", "username must be specified");
         return 1;
     }
     usize ulen = strlen(username);
     if (ulen > 30)
     {
-        printf("useradd: username too long (max 30 characters).\n\n");
+        cmd__err("useradd", "username too long (max 30 characters)");
         return 1;
     }
     for (usize i = 0; i < ulen; i++)
@@ -87,24 +93,24 @@ int main(int argc, char **argv)
         char c = username[i];
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
         {
-            printf("useradd: invalid character '%c' in username.\n\n", c);
+            cmd__err("useradd", "invalid character '%c' in username", c);
             return 1;
         }
     }
     if (ini_get_int(USERS_CONF, username, "uid", -1, 0, 65535) >= 0)
     {
-        printf("useradd: user '%s' already exists.\n", username);
+        cmd__err("useradd", "user '%s' already exists", username);
         return 1;
     }
     int uid = (custom_uid >= 0) ? custom_uid : grp_next_uid();
-    printf("Enter password for '%s' (press ENTER for no password): ", username);
+    printf("enter password for '%s' (press ENTER for no password): ", username);
     char pass[128] = {0};
     if (cmd__read_password(pass, sizeof(pass)) != 0)
         return 130;
     char pass_encoded[ARGON2ID_ENCODED_LEN] = {0};
     if (pass[0] != '\0')
     {
-        printf("Retype password: ");
+        printf("retype password: ");
         char confirm[128] = {0};
         if (cmd__read_password(confirm, sizeof(confirm)) != 0)
         {
@@ -116,14 +122,14 @@ int main(int argc, char **argv)
         if (!is_match)
         {
             explicit_bzero(pass, sizeof(pass));
-            printf("useradd: passwords do not match.\n\n");
+            cmd__err("useradd", "passwords do not match");
             return 1;
         }
         u8 salt[ARGON2ID_SALTLEN];
         if (getentropy(salt, ARGON2ID_SALTLEN) != 0)
         {
             explicit_bzero(pass, sizeof(pass));
-            printf("useradd: CSPRNG failure gathering salt.\n\n");
+            cmd__err("useradd", "CSPRNG failure gathering salt");
             return 1;
         }
         u8 hash[ARGON2ID_HASHLEN];
@@ -133,7 +139,7 @@ int main(int argc, char **argv)
         {
             explicit_bzero(hash, sizeof(hash));
             explicit_bzero(salt, sizeof(salt));
-            printf("useradd: cryptographic error in Argon2id\n\n");
+            cmd__err("useradd", "cryptographic error in Argon2id");
             return 1;
         }
         argon2id_encode(hash, ARGON2ID_HASHLEN, salt, ARGON2ID_SALTLEN, pass_encoded);
@@ -144,7 +150,7 @@ int main(int argc, char **argv)
     snprintf(uid_str, sizeof(uid_str), "%d", uid);
     if (ini_set_string(USERS_CONF, username, "uid", uid_str) != 0 || ini_set_string(USERS_CONF, username, "role", role) != 0 || ini_set_string(USERS_CONF, username, "password", pass_encoded) != 0)
     {
-        printf("useradd: failed to write record to %s\n\n", USERS_CONF);
+        cmd__err("useradd", "failed to write record to %s", USERS_CONF);
         return 1;
     }
     char home_dir[128];
@@ -155,7 +161,7 @@ int main(int argc, char **argv)
     snprintf(desktop_dir, sizeof(desktop_dir), "/Users/%s/Desktop", username);
     mkdir(desktop_dir, 0755);
     chown(desktop_dir, (u32)uid, (u32)uid);
-    printf("useradd: user '%s' (UID %d, role '%s') created successfully.\n\n", username, uid, role);
+    cmd__info("useradd", "user '%s' (UID %d, role '%s') created successfully", username, uid, role);
     return 0;
 }
 
