@@ -1,5 +1,5 @@
 // sys_misc.c
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -26,8 +26,13 @@ u64 sys_print_handler(u64 arg1, u64 arg2, u64 arg3)
     if (!user_str)
         return (u64)-err_fault;
     char kbuf[512];
-    if (uaccess__str_from_user(kbuf, user_str, sizeof(kbuf)) < 0)
-        return (u64)-err_fault;
+    isize slen = uaccess__str_from_user(kbuf, user_str, sizeof(kbuf));
+    if (slen < 0)
+        return (u64)slen;
+    int bg_rc = console__check_bg_write();
+    if (bg_rc < 0)
+        return (u64)bg_rc;
+    console__wait_unpaused();
     term__print(kbuf);
     return 0;
 }
@@ -82,7 +87,10 @@ u64 sys_sysinfo_handler(u64 arg1, u64 arg2, u64 arg3)
     u32 kinfo[5];
     kinfo[0] = (u32)(timer_ticks__ * 4ULL);
     kinfo[1] = (u32)(pmm__fetch_total_mem() / 1024ULL / 1024ULL);
-    kinfo[2] = (u32)((pmm__fetch_total_pages() - pmm__fetch_used_pages()) * 4096ULL / 1024ULL / 1024ULL);
+    u64 tot_pg = pmm__fetch_total_pages();
+    u64 used_pg = pmm__fetch_used_pages();
+    u64 free_pg = (tot_pg > used_pg) ? (tot_pg - used_pg) : 0ULL;
+    kinfo[2] = (u32)(free_pg * 4096ULL / 1024ULL / 1024ULL);
     kinfo[3] = 0;
     struct vfs_mount *root = vfs__fetch_root_mount();
     if (root && root->ops_ && root->ops_->name_)
@@ -247,6 +255,8 @@ static int parse_mount_spec(const char *spec, char *out_fstype, usize fs_cap, u3
     usize fl = 0;
     while (*p && *p != ',' && fl + 1 < fs_cap)
         out_fstype[fl++] = *p++;
+    if (*p != '\0' && *p != ',')
+        return -err_inval;
     out_fstype[fl] = '\0';
     while (*p == ',')
     {
@@ -255,6 +265,8 @@ static int parse_mount_spec(const char *spec, char *out_fstype, usize fs_cap, u3
         usize tl = 0;
         while (*p && *p != ',' && tl + 1 < sizeof(tok))
             tok[tl++] = *p++;
+        if (*p != '\0' && *p != ',')
+            return -err_inval;
         tok[tl] = '\0';
         if (!tok[0])
             continue;
