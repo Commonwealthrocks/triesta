@@ -1,5 +1,5 @@
 // line_editor.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -320,16 +320,18 @@ void shell__redraw_line(char *buf, int len, int cursor, const char *cwd_buf)
     if (heap_out)
         free(heap_out);
 }
-static void editor__hist_step(char *buf, int max_len, int *out_len, int *out_cursor, int *out_hist_idx, bool is_up, char *draft_buf, int *draft_len, const char *cwd_buf)
+static void editor__hist_step(char *buf, int max_len, int *out_len, int *out_cursor, int *out_hist_idx, bool is_up, char *draft_buf, int draft_cap, int *draft_len, const char *cwd_buf)
 {
     if (is_up)
     {
         if (*out_hist_idx <= 0 ||
             (shell_history_cnt__ - *out_hist_idx >= HISTORY_MAX))
             return;
-        if (*out_hist_idx == shell_history_cnt__ && draft_buf && draft_len)
+        if (*out_hist_idx == shell_history_cnt__ && draft_buf && draft_len && draft_cap > 0)
         {
             int dlen = (*out_len < max_len) ? *out_len : (max_len - 1);
+            if (dlen >= draft_cap)
+                dlen = draft_cap - 1;
             memcpy(draft_buf, buf, (usize)dlen);
             draft_buf[dlen] = '\0';
             *draft_len = dlen;
@@ -347,6 +349,8 @@ static void editor__hist_step(char *buf, int max_len, int *out_len, int *out_cur
         int dlen = (draft_buf && draft_len) ? *draft_len : 0;
         if (dlen >= max_len)
             dlen = max_len - 1;
+        if (draft_cap > 0 && dlen >= draft_cap)
+            dlen = draft_cap - 1;
         if (dlen > 0)
             memcpy(buf, draft_buf, (usize)dlen);
         buf[dlen] = '\0';
@@ -367,19 +371,23 @@ static void editor__hist_step(char *buf, int max_len, int *out_len, int *out_cur
     }
     shell__redraw_line(buf, *out_len, *out_cursor, cwd_buf);
 }
-static void editor__hist_prefix_step(char *buf, int max_len, int *out_len, int *out_cursor, int *out_hist_idx, int prefix_len, bool is_up, char *draft_buf, int *draft_len, const char *cwd_buf)
+static void editor__hist_prefix_step(char *buf, int max_len, int *out_len, int *out_cursor, int *out_hist_idx, int prefix_len, bool is_up, char *draft_buf, int draft_cap, int *draft_len, const char *cwd_buf)
 {
     if (prefix_len <= 0)
     {
-        editor__hist_step(buf, max_len, out_len, out_cursor, out_hist_idx, is_up, draft_buf, draft_len, cwd_buf);
+        editor__hist_step(buf, max_len, out_len, out_cursor, out_hist_idx, is_up, draft_buf, draft_cap, draft_len, cwd_buf);
         return;
     }
     int lowest = (shell_history_cnt__ > HISTORY_MAX) ? (shell_history_cnt__ - HISTORY_MAX) : 0;
+    if (draft_cap > 0 && prefix_len >= draft_cap)
+        prefix_len = draft_cap - 1;
     if (is_up)
     {
-        if (*out_hist_idx == shell_history_cnt__ && draft_buf && draft_len)
+        if (*out_hist_idx == shell_history_cnt__ && draft_buf && draft_len && draft_cap > 0)
         {
             int dlen = (*out_len < max_len) ? *out_len : (max_len - 1);
+            if (dlen >= draft_cap)
+                dlen = draft_cap - 1;
             memcpy(draft_buf, buf, (usize)dlen);
             draft_buf[dlen] = '\0';
             *draft_len = dlen;
@@ -814,11 +822,11 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
                 }
                 else if (ss3 == 'A')
                 {
-                    editor__hist_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, true, draft_buf, &draft_len, cwd_buf);
+                    editor__hist_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, true, draft_buf, (int)sizeof(draft_buf), &draft_len, cwd_buf);
                 }
                 else if (ss3 == 'B')
                 {
-                    editor__hist_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, false, draft_buf, &draft_len, cwd_buf);
+                    editor__hist_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, false, draft_buf, (int)sizeof(draft_buf), &draft_len, cwd_buf);
                 }
                 else if (ss3 == 'D' && cursor > 0)
                 {
@@ -867,11 +875,11 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
                 bool has_mod = strstr(params, ";5") != NULL || strcmp(params, "5") == 0 || strstr(params, ";3") != NULL || strcmp(params, "3") == 0;
                 if (term == 'A')
                 {
-                    editor__hist_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, true, draft_buf, &draft_len, cwd_buf);
+                    editor__hist_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, true, draft_buf, (int)sizeof(draft_buf), &draft_len, cwd_buf);
                 }
                 else if (term == 'B')
                 {
-                    editor__hist_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, false, draft_buf, &draft_len, cwd_buf);
+                    editor__hist_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, false, draft_buf, (int)sizeof(draft_buf), &draft_len, cwd_buf);
                 }
                 else if (term == 'D')
                 {
@@ -921,7 +929,7 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
                     {
                         if (prefix_search_len < 0)
                             prefix_search_len = len;
-                        editor__hist_prefix_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, prefix_search_len, params[0] == '5', draft_buf, &draft_len, cwd_buf);
+                        editor__hist_prefix_step(out_buf, max_len, &len, &cursor, &cur_hist_idx, prefix_search_len, params[0] == '5', draft_buf, (int)sizeof(draft_buf), &draft_len, cwd_buf);
                     }
                     else if (strcmp(params, "3") == 0 && cursor < len)
                     {
