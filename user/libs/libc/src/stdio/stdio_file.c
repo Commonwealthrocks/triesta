@@ -1,5 +1,5 @@
 // stdio_file.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "stdio_internal.h"
 #include <stdlib.h>
 #include <string.h>
@@ -7,20 +7,19 @@
 #include <errno.h>
 #include <triesta_types.h>
 #include <unistd.h>
-static struct _FILE std_files__[3] = {
-    {0, _F_READ | _F_STATIC, -1, 0, 0, _OP_NONE, {0}},
-    {1, _F_WRITE | _F_STATIC, -1, 0, 0, _OP_NONE, {0}},
-    {2, _F_WRITE | _F_STATIC | _F_UNBUF, -1, 0, 0, _OP_NONE, {0}}};
+struct _FILE __stdio_stdin = {0, _F_READ | _F_STATIC, -1, 0, 0, _OP_NONE, {0}};
+struct _FILE __stdio_stdout = {1, _F_WRITE | _F_STATIC, -1, 0, 0, _OP_NONE, {0}};
+struct _FILE __stdio_stderr = {2, _F_WRITE | _F_STATIC | _F_UNBUF, -1, 0, 0, _OP_NONE, {0}};
 #define MAX_STREAM_TRACK 64
 static struct _FILE *open_streams__[MAX_STREAM_TRACK];
 struct _FILE *__stdio_resolve_file(FILE *stream)
 {
-    if (stream == stdin)
-        return &std_files__[0];
-    if (stream == stdout)
-        return &std_files__[1];
-    if (stream == stderr)
-        return &std_files__[2];
+    if (stream == &__stdio_stdin || stream == (FILE *)0)
+        return &__stdio_stdin;
+    if (stream == &__stdio_stdout || stream == (FILE *)1)
+        return &__stdio_stdout;
+    if (stream == &__stdio_stderr || stream == (FILE *)2)
+        return &__stdio_stderr;
     return (struct _FILE *)stream;
 }
 static void track_stream(struct _FILE *f)
@@ -71,8 +70,8 @@ int fflush(FILE *stream)
 {
     if (!stream)
     {
-        flush_write_buf(&std_files__[1]);
-        flush_write_buf(&std_files__[2]);
+        flush_write_buf(&__stdio_stdout);
+        flush_write_buf(&__stdio_stderr);
         for (int i = 0; i < MAX_STREAM_TRACK; i++)
         {
             if (open_streams__[i])
@@ -80,11 +79,11 @@ int fflush(FILE *stream)
         }
         return 0;
     }
-    if (stream == stdout)
-        return flush_write_buf(&std_files__[1]);
-    if (stream == stderr)
-        return flush_write_buf(&std_files__[2]);
-    if (stream == stdin)
+    if (stream == &__stdio_stdout || stream == (FILE *)1)
+        return flush_write_buf(&__stdio_stdout);
+    if (stream == &__stdio_stderr || stream == (FILE *)2)
+        return flush_write_buf(&__stdio_stderr);
+    if (stream == &__stdio_stdin || stream == (FILE *)0)
         return 0;
     return flush_write_buf(__stdio_resolve_file(stream));
 }
@@ -193,7 +192,7 @@ FILE *freopen(const char *pathname, const char *mode, FILE *stream)
             close(fd);
         }
         f->flags_ = file_flags | _F_STATIC;
-        if (f == &std_files__[2])
+        if (f == &__stdio_stderr)
             f->flags_ |= _F_UNBUF;
     }
     else
@@ -331,7 +330,7 @@ int fputc(int c, FILE *stream)
             return EOF;
     }
     f->buf_[f->buf_pos_++] = ch;
-    if ((f == &std_files__[1] && ch == '\n') || f->buf_pos_ >= (int)sizeof(f->buf_))
+    if ((f == &__stdio_stdout && ch == '\n') || f->buf_pos_ >= (int)sizeof(f->buf_))
     {
         if (flush_write_buf(f) == EOF)
             return EOF;
@@ -472,7 +471,7 @@ size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
         f->buf_pos_ += (int)chunk;
         done += chunk;
     }
-    if (f == &std_files__[1] && flush_write_buf(f) == EOF)
+    if (f == &__stdio_stdout && flush_write_buf(f) == EOF)
         return 0;
     return done / size;
 }
