@@ -1,7 +1,8 @@
 // unistd_cred.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
+#include <string.h>
 #include <sys/syscall.h>
 uid_t getuid(void)
 {
@@ -106,6 +107,19 @@ char *getlogin(void)
     static char login_buf__[64];
     if (getusername(login_buf__, (int)sizeof(login_buf__)) == 0 && login_buf__[0])
         return login_buf__;
+    return 0;
+}
+int getlogin_r(char *buf, size_t bufsize)
+{
+    if (!buf || bufsize == 0)
+        return ERANGE;
+    char tmp[64];
+    if (getusername(tmp, (int)sizeof(tmp)) != 0 || !tmp[0])
+        return ENOENT;
+    size_t len = strlen(tmp);
+    if (len + 1 > bufsize)
+        return ERANGE;
+    memcpy(buf, tmp, len + 1);
     return 0;
 }
 char *crypt(const char *phrase, const char *setting)
