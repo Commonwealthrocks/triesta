@@ -112,6 +112,7 @@ extern "C"
     int setuser(int uid, const char *username);
     int getusername(char *buf, int size);
     char *getlogin(void);
+    int getlogin_r(char *buf, size_t bufsize);
     void _exit(int status) __attribute__((__noreturn__));
     int getpid(void);
     int getppid(void);
@@ -156,7 +157,12 @@ extern "C"
 #define W_OK 2
 #define X_OK 1
 #define F_OK 0
+#define F_ULOCK 0
+#define F_LOCK 1
+#define F_TLOCK 2
+#define F_TEST 3
     int access(const char *pathname, int mode);
+    int lockf(int fd, int cmd, off_t len);
     struct tin_dirent
     {
         char name[256];
