@@ -1,10 +1,11 @@
 // host.c
-// last updated: 25/11/2026
+// last updated: 05/12/2026
 #include <netdb.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <triesta_types.h>
+#define CMD_NO_FS_PROBE 1
 #include "cmd_common.h"
 int main(int argc, char **argv)
 {
@@ -12,8 +13,7 @@ int main(int argc, char **argv)
     {
         static const char *const usage[] = {"host <domain>"};
         static const struct cmd_opt_doc opts[] = {
-            {"-h, --help, /?, /h", "display this help and exit"}
-        };
+            {"-h, --help, /?, /h", "display this help and exit"}};
         static const struct cmd_help_spec spec = {"host", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
         cmd__print_help(&spec);
         return 0;
