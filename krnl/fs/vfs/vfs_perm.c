@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -9,10 +9,22 @@ static bool is_dev_public_writable(const char *dev_name)
         return false;
     if (vfs__strncasecmp(dev_name, "pts/", 4) == 0)
         return true;
-    static const char *const pub_devs[] = {"null", "nul", "zero", "random", "urandom", "csprng", "sound", "audio", "dsp", "tty", "ptmx", "console", "con"};
+    static const char *const pub_devs[] = {"null", "nul", "zero", "random", "urandom", "csprng", "sound", "audio", "dsp", "tty", "ptmx"};
     for (u32 i = 0; i < sizeof(pub_devs) / sizeof(pub_devs[0]); i++)
     {
         if (vfs__strcasecmp(dev_name, pub_devs[i]) == 0)
+            return true;
+    }
+    return false;
+}
+static bool is_dev_root_only_read(const char *dev_name)
+{
+    if (!dev_name || !dev_name[0])
+        return false;
+    static const char *const priv_devs[] = {"console", "con", "com1", "aux", "ttys0", "kmsg", "log", "prn", "lpt1", "printer", "lp0"};
+    for (u32 i = 0; i < sizeof(priv_devs) / sizeof(priv_devs[0]); i++)
+    {
+        if (vfs__strcasecmp(dev_name, priv_devs[i]) == 0)
             return true;
     }
     return false;
@@ -75,6 +87,10 @@ int vfs__check_dac_read(const char *safe_path)
         return 0;
     if (vfs__strcasecmp(safe_path, "/System/Configuration/users.ini") == 0)
         return -err_acces;
+    if (vfs__strncasecmp(safe_path, "/dev/", 5) == 0 && is_dev_root_only_read(safe_path + 5))
+        return -err_acces;
+    if (vfs__strncasecmp(safe_path, "/System/Drivers/", 16) == 0 && is_dev_root_only_read(safe_path + 16))
+        return -err_acces;
     if (vfs__strncasecmp(safe_path, "/Users/", 7) == 0)
         return check_users_home_perm(safe_path + 7, 4, 1);
     return 0;
@@ -87,6 +103,8 @@ int vfs__check_dac_write(const char *safe_path)
         return 0;
     if (vfs__strcasecmp(safe_path, "/System/Configuration/users.ini") == 0 ||
         vfs__strncasecmp(safe_path, "/System/IPC/asi.", 16) == 0 ||
+        vfs__strncasecmp(safe_path, "/System/Runtime/", 16) == 0 ||
+        vfs__strcasecmp(safe_path, "/System/Runtime") == 0 ||
         vfs__strncasecmp(safe_path, "/tmp/asi.", 9) == 0 ||
         vfs__strncasecmp(safe_path, "/tmp/services.status", 20) == 0)
         return -err_acces;
