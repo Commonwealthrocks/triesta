@@ -1,5 +1,5 @@
 // ctrl_flow.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -588,7 +588,7 @@ int ctrl__exec_case(const char *s)
                         break;
                     ps[--plen] = '\0';
                 }
-                char pat[512];
+                char pat[4096];
                 shell__expand_word(ps, pat, (int)sizeof(pat));
                 if (is_glob_match(pat, word))
                 {
