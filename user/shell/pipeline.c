@@ -121,100 +121,6 @@ static char *pipe__find_str_unquoted(char *str, const char *sub)
     }
     return NULL;
 }
-static char *pipe__find_chain_op(char *str, int *out_op)
-{
-    char *start = str;
-    char quote = 0;
-    bool is_in_bt = false;
-    int paren_depth = 0;
-    int brace_depth = 0;
-    while (*str)
-    {
-        if (*str == '\\' && str[1] &&
-            ((quote == 0 && (is_in_bt || is_shell_escape_char(str[1]))) ||
-             (quote == '"' && (str[1] == '"' || str[1] == '\\' || str[1] == '`'))))
-        {
-            str += 2;
-            continue;
-        }
-        if (quote != '\'' && *str == '`')
-        {
-            is_in_bt = !is_in_bt;
-            str++;
-            continue;
-        }
-        if (is_in_bt)
-        {
-            str++;
-            continue;
-        }
-        if (*str == '"' || *str == '\'')
-        {
-            if (quote == 0)
-                quote = *str;
-            else if (quote == *str)
-                quote = 0;
-        }
-        else if (!quote)
-        {
-            if (*str == '#' && (str == start || str[-1] == ' ' || str[-1] == '\t' || str[-1] == '\n' || str[-1] == ';'))
-            {
-                while (*str && *str != '\n')
-                    str++;
-                if (!*str)
-                    break;
-                str++;
-                continue;
-            }
-            if (*str == '(')
-            {
-                paren_depth++;
-            }
-            else if (*str == ')' && paren_depth > 0)
-            {
-                paren_depth--;
-            }
-            else if (*str == '{')
-            {
-                brace_depth++;
-            }
-            else if (*str == '}' && brace_depth > 0)
-            {
-                brace_depth--;
-            }
-            else if (paren_depth == 0 && brace_depth == 0)
-            {
-                if (strncmp(str, "&&", 2) == 0)
-                {
-                    *out_op = 2;
-                    return str;
-                }
-                if (strncmp(str, "||", 2) == 0)
-                {
-                    *out_op = 3;
-                    return str;
-                }
-                if (*str == ';')
-                {
-                    *out_op = 1;
-                    return str;
-                }
-                if (*str == '&')
-                {
-                    if ((str > start && (str[-1] == '>' || str[-1] == '<')) || str[1] == '>')
-                    {
-                        str++;
-                        continue;
-                    }
-                    *out_op = 4;
-                    return str;
-                }
-            }
-        }
-        str++;
-    }
-    return NULL;
-}
 static bool is_enclosing_subshell(const char *input, int len)
 {
     if (len < 2 || input[0] != '(' || input[len - 1] != ')')
@@ -909,7 +815,7 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
     if (!*input)
         return 0;
     int op = 0;
-    char *op_ptr = pipe__find_chain_op(input, &op);
+    char *op_ptr = shell__find_chain_op(input, &op);
     if (op_ptr)
     {
         *op_ptr = '\0';
