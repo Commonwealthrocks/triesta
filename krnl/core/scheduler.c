@@ -1,0 +1,515 @@
+// scheduler.c
+// last updated: 17/11/2026
+#include "core/task_internal.h"
+#include "arch/apic.h"
+#include "arch/cpu.h"
+#include "core/gdt.h"
+#include "core/io.h"
+#include "core/serial.h"
+#include "crypto/random.h"
+#include "drivers/keyboard.h"
+#include "dlib/string.h"
+#include "mm/heap.h"
+#include "mm/vmm.h"
+static struct task main_task__;
+static struct task ap_idle_tasks__[MAX_CPUS];
+volatile int is_sched_ready__ = 0;
+volatile u64 timer_ticks__ = 0;
+static void kthreadd_main(void)
+{
+    while (1)
+        task__sleep(1000);
+}
+static void sched__deliver_signals(struct task *task)
+{
+    if (!task || !task->is_ring3_)
+        return;
+    if (!(task->pending_signals_ & ~task->blocked_signals_))
+        return;
+    u64 *reg_stack = (u64 *)task->rsp_;
+    if (!reg_stack || (reg_stack[16] & 3) == 0)
+        return;
+    for (int s = 1; s < 32; s++)
+    {
+        if ((task->pending_signals_ & (1U << s)) && !(task->blocked_signals_ & (1U << s)))
+        {
+            void (*handler)(int) = task->sig_handlers_[s];
+            u64 h_addr = (u64)handler;
+            if (h_addr >= 0x400000000ULL && h_addr < 0x0000800000000000ULL)
+            {
+                task->pending_signals_ &= ~(1U << s);
+                sig__deliver_frame(task, reg_stack, 1, s, handler);
+                break;
+            }
+            if (handler == (void (*)(int))1)
+                task->pending_signals_ &= ~(1U << s);
+        }
+    }
+}
+void sched__finish(void)
+{
+    struct per_cpu *my_cpu = smp__fetch_cur_cpu();
+    if (my_cpu && my_cpu->has_pend_qlock__)
+    {
+        irq_flags_t f = my_cpu->pend_qlock_flags__;
+        my_cpu->has_pend_qlock__ = 0;
+        spin_unlock_irqrestore(&my_cpu->queue_lock__, f);
+    }
+}
+static u64 sched__common(u64 current_rsp, bool is_timer_tick)
+{
+    lapic__eoi();
+    int cpu_id = smp__fetch_cpu_id();
+    struct per_cpu *my_cpu = smp__fetch_cur_cpu();
+    if (is_timer_tick && cpu_id == 0)
+    {
+        outb(0x20, 0x20);
+        timer_ticks__++;
+        if ((timer_ticks__ & 15ULL) == 0)
+            csprng__add_entropy_u64(timer_ticks__);
+        console__poll_serial();
+    }
+    if (!is_sched_ready__ || !cur_task || !my_cpu)
+        return current_rsp;
+    if (is_timer_tick && cpu_id == 0)
+    {
+        if ((timer_ticks__ % 5) == 0)
+        {
+            extern void net__poll_try(void);
+            net__poll_try();
+        }
+        if ((timer_ticks__ % 4) == 0)
+        {
+            extern void video__flush(void);
+            video__flush();
+        }
+    }
+    if (cur_task)
+    {
+        if ((u64)cur_task & 1)
+        {
+            serial__puts("CRITICAL ERROR: current_task has odd ptr: ");
+            serial__put_hex((u64)cur_task);
+            serial__puts("\n");
+        }
+        cur_task->rsp_ = current_rsp;
+    }
+    if (is_timer_tick && cpu_id == 0)
+    {
+        irq_flags_t gflags;
+        spin_lock_irqsave(&global_task_lock__, &gflags);
+        if (task_queue__)
+        {
+            struct task *curr = task_queue__;
+            do
+            {
+                if (curr->state_ == _task_sleeping && timer_ticks__ >= curr->wake_tick_)
+                {
+                    curr->state_ = _task_running;
+                    if (curr->assigned_cpu_ != 0)
+                        smp__send_ipi(curr->assigned_cpu_, IPI_RESCHEDULE);
+                }
+                curr = curr->global_next_;
+            } while (curr && curr != task_queue__);
+        }
+        spin_unlock_irqrestore(&global_task_lock__, gflags);
+    }
+    struct task *next = 0;
+    irq_flags_t qlock_flags;
+    spin_lock_irqsave(&my_cpu->queue_lock__, &qlock_flags);
+    int total_online = smp__fetch_online_cpus();
+    if (my_cpu->run_queue_)
+    {
+        struct task *start = my_cpu->run_queue_;
+        if (cur_task && cur_task != my_cpu->idle_task_ && cur_task->next_)
+        {
+            struct task *check = my_cpu->run_queue_;
+            do
+            {
+                if (check == cur_task)
+                {
+                    start = cur_task->next_;
+                    break;
+                }
+                check = check->next_;
+            } while (check && check != my_cpu->run_queue_);
+        }
+        struct task *curr = start;
+        do
+        {
+            if (!curr || ((u64)curr & 1) || (u64)curr < 0x1000)
+                break;
+            if (curr->state_ == _task_running)
+            {
+                bool is_running_remote = false;
+                for (int c = 0; c < total_online; c++)
+                {
+                    if (c == cpu_id)
+                        continue;
+                    struct per_cpu *other = smp__fetch_cpu(c);
+                    if (other && other->run_task_ == curr)
+                    {
+                        is_running_remote = true;
+                        break;
+                    }
+                }
+                if (!is_running_remote)
+                {
+                    next = curr;
+                    break;
+                }
+            }
+            curr = curr->next_;
+        } while (curr && curr != start);
+    }
+    if (!next)
+    {
+        for (int step = 1; step < total_online; step++)
+        {
+            int target_cpu = (cpu_id + step) % total_online;
+            struct per_cpu *other_cpu = smp__fetch_cpu(target_cpu);
+            if (!other_cpu || !other_cpu->is_online_ || other_cpu->task_cnt_ <= 1)
+                continue;
+            if (smp__trylock(&other_cpu->queue_lock__))
+            {
+                struct task *victim = 0;
+                if (other_cpu->run_queue_)
+                {
+                    struct task *cand = other_cpu->run_queue_;
+                    struct task *start_cand = cand;
+                    do
+                    {
+                        if (!cand || ((u64)cand & 1) || (u64)cand < 0x1000)
+                            break;
+                        if (cand->state_ == _task_running && cand != other_cpu->idle_task_)
+                        {
+                            if (cand->pid_ <= 2 || cand->is_ring3_ == 0)
+                            {
+                                cand = cand->next_;
+                                continue;
+                            }
+                            bool is_running_anywhere = false;
+                            for (int c = 0; c < total_online; c++)
+                            {
+                                struct per_cpu *cpu = smp__fetch_cpu(c);
+                                if (cpu && cpu->run_task_ == cand)
+                                {
+                                    is_running_anywhere = true;
+                                    break;
+                                }
+                            }
+                            if (!is_running_anywhere)
+                            {
+                                victim = cand;
+                                break;
+                            }
+                        }
+                        cand = cand->next_;
+                    } while (cand && cand != start_cand);
+                }
+                if (victim && !((u64)victim & 1) && (u64)victim >= 0x1000)
+                {
+                    if (victim == victim->next_)
+                    {
+                        other_cpu->run_queue_ = 0;
+                    }
+                    else
+                    {
+                        struct task *prev = other_cpu->run_queue_;
+                        while (prev->next_ != victim)
+                        {
+                            prev = prev->next_;
+                            if (prev == other_cpu->run_queue_)
+                                break;
+                        }
+                        if (prev->next_ == victim)
+                        {
+                            prev->next_ = victim->next_;
+                            if (other_cpu->run_queue_ == victim)
+                                other_cpu->run_queue_ = victim->next_;
+                        }
+                    }
+                    other_cpu->task_cnt_--;
+                    smp__unlock(&other_cpu->queue_lock__);
+                    victim->assigned_cpu_ = cpu_id;
+                    if (!my_cpu->run_queue_)
+                    {
+                        my_cpu->run_queue_ = victim;
+                        victim->next_ = victim;
+                    }
+                    else
+                    {
+                        struct task *last = my_cpu->run_queue_;
+                        while (last->next_ != my_cpu->run_queue_)
+                            last = last->next_;
+                        last->next_ = victim;
+                        victim->next_ = my_cpu->run_queue_;
+                    }
+                    my_cpu->task_cnt_++;
+                    next = victim;
+                    break;
+                }
+                else
+                {
+                    smp__unlock(&other_cpu->queue_lock__);
+                }
+            }
+        }
+    }
+    if (!next)
+        next = my_cpu->idle_task_;
+    struct task *prev_task = cur_task;
+    if (next == prev_task)
+    {
+        spin_unlock_irqrestore(&my_cpu->queue_lock__, qlock_flags);
+        sched__deliver_signals(prev_task);
+        return current_rsp;
+    }
+    // claim next on my_cpu before queue_lock__ release in schedule_finish
+    if ((u64)next & 1)
+    {
+        serial__puts("FATAL ERROR: next has odd ptr: ");
+        serial__put_hex((u64)next);
+        serial__puts("\n");
+    }
+    my_cpu->run_task_ = next;
+    if (prev_task)
+    {
+        fpu__save(prev_task->fpu_state_);
+        u32 lo, hi;
+        __asm__ __volatile__("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000100U));
+        prev_task->user_fs_base_ = ((u64)hi << 32) | lo;
+        __asm__ __volatile__("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000102U));
+        prev_task->user_gs_base_ = ((u64)hi << 32) | lo;
+    }
+    fpu__restore(next->fpu_state_);
+    {
+        u32 lo = (u32)(next->user_fs_base_ & 0xFFFFFFFFU);
+        u32 hi = (u32)(next->user_fs_base_ >> 32);
+        __asm__ __volatile__("wrmsr" : : "c"(0xC0000100U), "a"(lo), "d"(hi));
+        lo = (u32)(next->user_gs_base_ & 0xFFFFFFFFU);
+        hi = (u32)(next->user_gs_base_ >> 32);
+        __asm__ __volatile__("wrmsr" : : "c"(0xC0000102U), "a"(lo), "d"(hi));
+    }
+    if (next->is_ring3_)
+        tss__set_rsp0(next->kernel_stack_);
+    my_cpu->kern_stack_ = next->kernel_stack_;
+    cur_kern_stack__ = next->kernel_stack_;
+    if (next->cr3_)
+    {
+        u64 current_cr3;
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(current_cr3));
+        if (current_cr3 != next->cr3_)
+            __asm__ __volatile__("mov %0, %%cr3" : : "r"(next->cr3_));
+    }
+    sched__deliver_signals(next);
+    my_cpu->pend_qlock_flags__ = qlock_flags;
+    my_cpu->has_pend_qlock__ = 1;
+    return next->rsp_;
+}
+u64 sched__tick(u64 current_rsp)
+{
+    return sched__common(current_rsp, true);
+}
+u64 sched__ipi(u64 current_rsp)
+{
+    return sched__common(current_rsp, false);
+}
+static void ap_idle_thread(void)
+{
+    while (1)
+        __asm__ __volatile__("sti\n\thlt");
+}
+void sched__init(void)
+{
+    main_task__.pid_ = 0;
+    main_task__.ppid_ = 0;
+    main_task__.uid_ = 0;
+    main_task__.gid_ = 0;
+    main_task__.euid_ = 0;
+    strcpy(main_task__.username_, "root");
+    strcpy(main_task__.cmdline_, "[swapper]");
+    main_task__.is_posix_allowed_ = 1;
+    main_task__.state_ = _task_running;
+    main_task__.entry_ = 0;
+    main_task__.assigned_cpu_ = 0;
+    u64 kernel_cr3;
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(kernel_cr3));
+    main_task__.cr3_ = kernel_cr3;
+    memset(main_task__.fds_, 0, sizeof(main_task__.fds_));
+    strncpy(main_task__.cwd_, "/", 255);
+    main_task__.cwd_[255] = '\0';
+    u64 main_kstack = (u64)malloc_kern(16384);
+    main_task__.stack_base_ = main_kstack;
+    main_task__.kernel_stack_ = main_kstack + 16384;
+    fpu__init_task(main_task__.fpu_state_);
+    struct per_cpu *bsp_cpu = smp__fetch_cpu(0);
+    if (bsp_cpu)
+    {
+        bsp_cpu->idle_task_ = &main_task__;
+        if (!bsp_cpu->run_task_)
+            bsp_cpu->run_task_ = &main_task__;
+    }
+    cur_task = &main_task__;
+    irq_flags_t gflags;
+    spin_lock_irqsave(&global_task_lock__, &gflags);
+    if (!task_queue__)
+    {
+        task_queue__ = &main_task__;
+        main_task__.global_next_ = &main_task__;
+    }
+    else
+    {
+        struct task *last = task_queue__;
+        while (last->global_next_ != task_queue__)
+            last = last->global_next_;
+        last->global_next_ = &main_task__;
+        main_task__.global_next_ = task_queue__;
+    }
+    spin_unlock_irqrestore(&global_task_lock__, gflags);
+    int total_cpus = smp__fetch_total_cpus();
+    for (int i = 1; i < total_cpus && i < MAX_CPUS; i++)
+    {
+        memset(&ap_idle_tasks__[i], 0, sizeof(struct task));
+        ap_idle_tasks__[i].pid_ = -i;
+        ap_idle_tasks__[i].ppid_ = 0;
+        ap_idle_tasks__[i].uid_ = 0;
+        ap_idle_tasks__[i].gid_ = 0;
+        ap_idle_tasks__[i].euid_ = 0;
+        strcpy(ap_idle_tasks__[i].username_, "root");
+        strcpy(ap_idle_tasks__[i].cmdline_, "[idle]");
+        ap_idle_tasks__[i].state_ = _task_running;
+        ap_idle_tasks__[i].is_ring3_ = 0;
+        ap_idle_tasks__[i].is_posix_allowed_ = 1;
+        ap_idle_tasks__[i].cr3_ = kernel_cr3;
+        ap_idle_tasks__[i].assigned_cpu_ = i;
+        fpu__init_task(ap_idle_tasks__[i].fpu_state_);
+        u64 idle_kstack = (u64)malloc_kern(16384);
+        ap_idle_tasks__[i].stack_base_ = idle_kstack;
+        ap_idle_tasks__[i].kernel_stack_ = idle_kstack + 16384;
+        u64 *sp = (u64 *)(idle_kstack + 16384);
+        sp = (u64 *)((u64)sp & ~0xFULL);
+        *(--sp) = 0x10;
+        *(--sp) = (u64)(idle_kstack + 16384);
+        *(--sp) = 0x202;
+        *(--sp) = 0x08;
+        *(--sp) = (u64)ap_idle_thread;
+        for (int r = 0; r < 15; r++)
+            *(--sp) = 0;
+        ap_idle_tasks__[i].rsp_ = (u64)sp;
+        struct per_cpu *ap_cpu = smp__fetch_cpu(i);
+        if (ap_cpu)
+        {
+            ap_cpu->idle_task_ = &ap_idle_tasks__[i];
+            if (!ap_cpu->run_task_)
+                ap_cpu->run_task_ = &ap_idle_tasks__[i];
+        }
+        spin_lock_irqsave(&global_task_lock__, &gflags);
+        struct task *last = task_queue__;
+        while (last->global_next_ != task_queue__)
+            last = last->global_next_;
+        last->global_next_ = &ap_idle_tasks__[i];
+        ap_idle_tasks__[i].global_next_ = task_queue__;
+        spin_unlock_irqrestore(&global_task_lock__, gflags);
+    }
+    mk_kthread(kthreadd_main, "[kthreadd]");
+    if (!is_apic_enabled())
+    {
+        int divisor = 1193180 / 250;
+        outb(0x43, 0x36);
+        outb(0x40, (u8)(divisor & 0xFF));
+        outb(0x40, (u8)((divisor >> 8) & 0xFF));
+        u8 mask = inb(0x21);
+        mask &= ~0x01;
+        outb(0x21, mask);
+    }
+    is_sched_ready__ = 1;
+    serial__puts("kernel: SMP work-stealing scheduler is here!\n");
+}
+void task__block(void)
+{
+    if (!cur_task)
+        return;
+    if (cur_task->state_ == _task_dead)
+    {
+        while (1)
+            __asm__ __volatile__("sti\n\thlt\n\tcli");
+    }
+    if (cur_task->state_ == _task_running)
+        cur_task->state_ = _task_blocked;
+    smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
+    while (cur_task->state_ == _task_blocked)
+        __asm__ __volatile__("sti\n\thlt\n\tcli");
+    if (cur_task->state_ == _task_dead)
+    {
+        while (1)
+            __asm__ __volatile__("sti\n\thlt\n\tcli");
+    }
+}
+void task__sleep(u32 ms)
+{
+    if (!cur_task)
+        return;
+    if (cur_task->state_ == _task_dead)
+    {
+        while (1)
+            __asm__ __volatile__("sti\n\thlt\n\tcli");
+    }
+    irq_flags_t flags = irq_save();
+    if (cur_task->state_ == _task_dead)
+    {
+        irq_restore(flags);
+        while (1)
+            __asm__ __volatile__("sti\n\thlt\n\tcli");
+    }
+    // 250Hz tick = 4ms
+    // this'll be important later i swear
+    u32 ticks = (ms + 3) / 4;
+    cur_task->wake_tick_ = timer_ticks__ + (ticks ? ticks : 1);
+    cur_task->state_ = _task_sleeping;
+    irq_restore(flags);
+    smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
+    while (cur_task->state_ == _task_sleeping)
+        __asm__ __volatile__("sti\n\thlt\n\tcli");
+    if (cur_task->state_ == _task_dead)
+    {
+        while (1)
+            __asm__ __volatile__("sti\n\thlt\n\tcli");
+    }
+}
+void task__yield(void)
+{
+    if (!cur_task)
+        return;
+    if (cur_task->state_ == _task_dead)
+    {
+        while (1)
+            __asm__ __volatile__("sti\n\thlt\n\tcli");
+    }
+    smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
+    __asm__ __volatile__("sti\n\thlt\n\tcli");
+}
+void task__unblock_all(void)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    if (task_queue__)
+    {
+        struct task *t = task_queue__;
+        do
+        {
+            if (t->state_ == _task_blocked)
+            {
+                t->state_ = _task_running;
+                if (t->assigned_cpu_ != smp__fetch_cpu_id())
+                    smp__send_ipi(t->assigned_cpu_, IPI_RESCHEDULE);
+            }
+            t = t->global_next_;
+        } while (t && t != task_queue__);
+    }
+    if (main_task__.state_ == _task_blocked)
+        main_task__.state_ = _task_running;
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+}
+
+// end
