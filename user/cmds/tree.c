@@ -1,5 +1,5 @@
 // tree.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -129,15 +129,15 @@ int main(int argc, char **argv)
     const char *target_path = NULL;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "/a") == 0 || strcmp(argv[i], "/A") == 0)
+        if (strcmp(argv[i], "-a") == 0 || cmd__match_slash_ci(argv[i], "a"))
             opts.is_show_all_ = true;
-        else if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "/d") == 0 || strcmp(argv[i], "/D") == 0)
+        else if (strcmp(argv[i], "-d") == 0 || cmd__match_slash_ci(argv[i], "d"))
             opts.is_dirs_only_ = true;
-        else if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "/s") == 0 || strcmp(argv[i], "/S") == 0)
+        else if (strcmp(argv[i], "-s") == 0 || cmd__match_slash_ci(argv[i], "s"))
             opts.is_show_size_ = true;
-        else if (strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "/f") == 0 || strcmp(argv[i], "/F") == 0)
+        else if (strcmp(argv[i], "-f") == 0 || cmd__match_slash_ci(argv[i], "f"))
             opts.is_full_path_ = true;
-        else if ((strcmp(argv[i], "-L") == 0 || strcmp(argv[i], "/L") == 0 || strcmp(argv[i], "/l") == 0) && i + 1 < argc)
+        else if ((strcmp(argv[i], "-L") == 0 || cmd__match_slash_ci(argv[i], "l")) && i + 1 < argc)
         {
             opts.max_level_ = atoi(argv[++i]);
             if (opts.max_level_ < 1)
@@ -179,7 +179,7 @@ int main(int argc, char **argv)
     char cwd_buf[256];
     if (!target_path)
     {
-        if (!__triesta_getcwd_win(cwd_buf, sizeof(cwd_buf)))
+        if (!cmd__fmt_cwd(cwd_buf, sizeof(cwd_buf)))
             strcpy(cwd_buf, ".");
         target_path = cwd_buf;
     }
