@@ -1,5 +1,5 @@
 // tin_fs.c
-// last updated: 20/11/2026
+// last updated: 25/11/2026
 #include "tin/tin_obj.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -226,6 +226,11 @@ static int tin_vfs__resolve_beneath(const struct tin_vfs_obj *dir, tin_rights di
         out_path[cap - 1] = '\0';
         return 0;
     }
+    for (const char *bp = rel_in; *bp; bp++)
+    {
+        if (*bp == '\\')
+            return -err_acces;
+    }
     if ((rel_in[0] == '/' || path__parse_drive_prefix(rel_in, 0, 0, 0, 0, 0)) && !base_is_root)
         return -err_acces;
     char rem[TIN_ABI_PATH_MAX];
@@ -355,10 +360,18 @@ static int tin_vfs__resolve_beneath(const struct tin_vfs_obj *dir, tin_rights di
             }
         }
     }
-    int fmc = check_mount_boundary(dir, dir_rights, cur);
+    char norm_cur[TIN_ABI_PATH_MAX];
+    path__norm_full(cur, "/", norm_cur, (int)sizeof(norm_cur));
+    if (!base_is_root)
+    {
+        int nd = 0;
+        if (count_depth_under(norm_cur, base, &nd) != 0)
+            return -err_acces;
+    }
+    int fmc = check_mount_boundary(dir, dir_rights, norm_cur);
     if (fmc != 0)
         return fmc;
-    strncpy(out_path, cur, cap - 1);
+    strncpy(out_path, norm_cur, cap - 1);
     out_path[cap - 1] = '\0';
     return 0;
 }
@@ -670,6 +683,10 @@ static u64 handle_io_rw(u64 arg1, bool is_write, bool is_pos)
     else if (!v->node_)
     {
         io_err = -err_badf;
+    }
+    else if (is_pos && (req.off_ > 0x7FFFFFFFULL || req.len_ > 0x7FFFFFFFU || req.off_ + req.len_ > 0x7FFFFFFFULL))
+    {
+        io_err = -err_fbig;
     }
     else
     {
