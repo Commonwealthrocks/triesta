@@ -1,5 +1,5 @@
 // posix_ctrl.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -180,7 +180,7 @@ static int ctrl_skip_quoted_or_subst(const char *s, int i)
 static int ctrl__scan_kw(const char *s, int pos, const char *const *targets, int ntargets, int *out_which, int chain_mode, int *out_op)
 {
     int brace = 0;
-    u8 blk_stack[64];
+    u8 blk_stack[512];
     int blk_top = 0;
     int last_andor = -1;
     int last_andor_op = 0;
@@ -259,7 +259,7 @@ static int ctrl__scan_kw(const char *s, int pos, const char *const *targets, int
         }
         if (c == '[' && s[i + 1] == '[' && is_at_cmd && ctrl__is_kw_delim(s[i + 2]))
         {
-            if (blk_top < 64)
+            if (blk_top < 512)
                 blk_stack[blk_top++] = 6;
             i += 2;
             is_at_cmd = false;
@@ -267,7 +267,7 @@ static int ctrl__scan_kw(const char *s, int pos, const char *const *targets, int
         }
         if (c == '(' && is_at_cmd)
         {
-            if (blk_top < 64)
+            if (blk_top < 512)
                 blk_stack[blk_top++] = 5;
             is_at_cmd = true;
             i++;
@@ -429,7 +429,7 @@ static int ctrl__scan_kw(const char *s, int pos, const char *const *targets, int
                 int klen = ctrl__is_kw_at(s, i, "if") ? 2 : 5;
                 if (s[i + klen] != ')')
                 {
-                    if (blk_top < 64)
+                    if (blk_top < 512)
                         blk_stack[blk_top++] = 1;
                     i += klen;
                     is_at_cmd = true;
@@ -440,7 +440,7 @@ static int ctrl__scan_kw(const char *s, int pos, const char *const *targets, int
             {
                 if (s[i + 3] != ')')
                 {
-                    if (blk_top < 64)
+                    if (blk_top < 512)
                         blk_stack[blk_top++] = 1;
                     i += 3;
                     is_at_cmd = false;
@@ -451,7 +451,7 @@ static int ctrl__scan_kw(const char *s, int pos, const char *const *targets, int
             {
                 if (s[i + 4] != ')')
                 {
-                    if (blk_top < 64)
+                    if (blk_top < 512)
                         blk_stack[blk_top++] = 2;
                     i += 4;
                     is_at_cmd = false;
@@ -659,8 +659,8 @@ static int ctrl__exec_compound_tail(char *input, int cend)
             close(pipefd[0]);
             dup2(pipefd[1], 1);
             close(pipefd[1]);
-            int saved_fds[16];
-            int target_fds[16];
+            int saved_fds[SHELL_MAX_TAIL_REDIRS];
+            int target_fds[SHELL_MAX_TAIL_REDIRS];
             int redir_cnt = 0;
             char *dummy_rest = input + tail;
             if (input[tail] != '\0')
@@ -698,8 +698,8 @@ static int ctrl__exec_compound_tail(char *input, int cend)
         shell_last_exit__ = rc;
         return rc;
     }
-    int saved_fds[16];
-    int target_fds[16];
+    int saved_fds[SHELL_MAX_TAIL_REDIRS];
+    int target_fds[SHELL_MAX_TAIL_REDIRS];
     int redir_cnt = 0;
     char *after_redirs = input + tail;
     if (input[tail] != '\0' && input[tail] != ';' && !(input[tail] == '&' && input[tail + 1] == '&') && !(input[tail] == '|' && input[tail + 1] == '|'))
@@ -840,7 +840,7 @@ bool shell__try_posix_ctrl(char *input, int *out_rc)
         return true;
     }
     {
-        char fn_name[64];
+        char fn_name[256];
         int bs = 0, be = 0;
         if (ctrl__parse_func_def(input, fn_name, sizeof(fn_name), &bs, &be))
         {
@@ -957,7 +957,7 @@ int shell__exec_posix_block(const char *src)
         }
         int stmt_start = i;
         int stmt_lineno = shell_lineno__;
-        u8 blk_stack[64];
+        u8 blk_stack[512];
         int blk_top = 0;
         int brace = 0;
         bool is_at_cmd = true;
@@ -1028,7 +1028,7 @@ int shell__exec_posix_block(const char *src)
             }
             if (c == '[' && clean[i + 1] == '[' && is_at_cmd && ctrl__is_kw_delim(clean[i + 2]))
             {
-                if (blk_top < 64)
+                if (blk_top < 512)
                     blk_stack[blk_top++] = 6;
                 is_at_cmd = false;
                 i += 2;
@@ -1036,7 +1036,7 @@ int shell__exec_posix_block(const char *src)
             }
             if (c == '(' && is_at_cmd)
             {
-                if (blk_top < 64)
+                if (blk_top < 512)
                     blk_stack[blk_top++] = 5;
                 is_at_cmd = true;
                 i++;
@@ -1150,7 +1150,7 @@ int shell__exec_posix_block(const char *src)
                     int klen = ctrl__is_kw_at(clean, i, "if") ? 2 : 5;
                     if (clean[i + klen] != ')')
                     {
-                        if (blk_top < 64)
+                        if (blk_top < 512)
                             blk_stack[blk_top++] = 1;
                         i += klen;
                         is_at_cmd = true;
@@ -1161,7 +1161,7 @@ int shell__exec_posix_block(const char *src)
                 {
                     if (clean[i + 3] != ')')
                     {
-                        if (blk_top < 64)
+                        if (blk_top < 512)
                             blk_stack[blk_top++] = 1;
                         i += 3;
                         is_at_cmd = false;
@@ -1172,7 +1172,7 @@ int shell__exec_posix_block(const char *src)
                 {
                     if (clean[i + 4] != ')')
                     {
-                        if (blk_top < 64)
+                        if (blk_top < 512)
                             blk_stack[blk_top++] = 2;
                         i += 4;
                         is_at_cmd = false;
@@ -1214,7 +1214,7 @@ int shell__exec_posix_block(const char *src)
         shell_lineno__ = stmt_lineno;
         if (stmt && stmt[0])
         {
-            char fn_name[64];
+            char fn_name[256];
             int bs = 0, be = 0;
             if (ctrl__parse_func_def(stmt, fn_name, sizeof(fn_name), &bs, &be))
             {
