@@ -1,5 +1,5 @@
 // pmm.h
-// last updated: 14/12/2026
+// last updated: 16/12/2026
 #pragma once
 #include "types.h"
 #define PAGE_SIZE 4096
@@ -26,5 +26,7 @@ u32 pmm__fetch_ref(u64 paddr);
 u64 pmm__fetch_total_mem(void);
 u64 pmm__fetch_total_pages(void);
 u64 pmm__fetch_used_pages(void);
+u64 pmm__fetch_free_pages(void);
+int pmm__reclaim_now(int pages);
 
 // end
