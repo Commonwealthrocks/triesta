@@ -1,5 +1,5 @@
 // grep.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -379,39 +379,19 @@ int main(int argc, char **argv)
         }
         if (!end_opts)
         {
-            if (cmd__match_slash_ci(argv[i], "i"))
-            {
-                is_nocase = true;
-                continue;
-            }
-            if (cmd__match_slash_ci(argv[i], "n"))
-            {
-                show_line_num = true;
-                continue;
-            }
-            if (cmd__match_slash_ci(argv[i], "v"))
-            {
-                is_invert = true;
-                continue;
-            }
-            if (cmd__match_slash_ci(argv[i], "c"))
-            {
-                is_count_only = true;
-                continue;
-            }
-            if (strcmp(argv[i], "--help") == 0 || cmd__match_slash(argv[i], "?") || cmd__match_slash_ci(argv[i], "h"))
+            if (strcmp(argv[i], "--help") == 0)
             {
                 static const char *const usage[] = {"grep [options] <pattern> [files...]"};
                 static const struct cmd_opt_doc opts[] = {
-                    {"-i, /i", "ignore case distinctions in pattern"},
-                    {"-n, /n", "prefix each output line with 1-based line number"},
-                    {"-v, /v", "invert match to select non-matching lines"},
-                    {"-c, /c", "print only count of matching lines per file"},
+                    {"-i", "ignore case distinctions in pattern"},
+                    {"-n", "prefix each output line with 1-based line number"},
+                    {"-v", "invert match to select non-matching lines"},
+                    {"-c", "print only count of matching lines per file"},
                     {"-q", "quiet; exit immediately with 0 if any match is found"},
                     {"-l", "print only names of files with selected lines"},
                     {"-h, -H", "suppress or force filename prefix"},
                     {"-e <pat>", "use pattern for matching"},
-                    {"--help, /?", "display this help and exit"}};
+                    {"--help", "display this help and exit"}};
                 static const struct cmd_help_spec spec = {"grep", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
                 cmd__print_help(&spec);
                 return 0;
