@@ -1,0 +1,5 @@
+NAME
+    rev - reverse lines characterwise
+
+SYNOPSIS
+    rev [file...]
