@@ -82,6 +82,7 @@ LIBDLTEST_SO = $(OBJ_DIR)/tests/libdltest.so
 include mk/pkgs.mk
 BASE_FS_FILES = \
 	$(wildcard base_fs/system/configuration/*) \
+	$(wildcard base_fs/system/fonts/*) \
 	$(wildcard base_fs/system/help/*) \
 	$(wildcard base_fs/system/tin32b/*) \
 	$(wildcard base_fs/system/server/ssh/*) \
