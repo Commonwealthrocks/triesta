@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 05/12/2026
+// last updated: 06/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -1097,6 +1097,9 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         return -err_inval;
     if (argc <= 0 || !argv || !argv[0])
         return -err_inval;
+    char orig_safe[256];
+    if (vfs__resolve_canon(path, true, orig_safe, (int)sizeof(orig_safe)) == 0 && is_vfs_path_noexec(orig_safe))
+        return -err_acces;
     char sb_interp[256];
     char sb_arg[256];
     char **sb_argv = 0;
@@ -1108,6 +1111,9 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         int uerr = -err_acces;
         if (!is_unveil_canon_ok(cur_task, sb_interp, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
             return uerr;
+        char interp_safe[256];
+        if (vfs__resolve_canon(sb_interp, true, interp_safe, (int)sizeof(interp_safe)) == 0 && is_vfs_path_noexec(interp_safe))
+            return -err_acces;
         int extra = sb_arg[0] ? 2 : 1;
         int new_argc = extra + argc;
         sb_argv = (char **)malloc_kern((usize)(new_argc + 1) * sizeof(char *));
