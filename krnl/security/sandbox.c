@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 21/11/2026
+// last updated: 24/11/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -9,8 +9,10 @@
 #include "mm/heap.h"
 #include "posix/errno.h"
 extern void path__norm_full(const char *in_path, const char *cwd, char *out_path, int out_sz);
-static u32 parse_pledge_str(const char *promises)
+static int parse_pledge_str(const char *promises, u32 *out_flags)
 {
+    if (!promises || !out_flags)
+        return -err_inval;
     u32 flags = 0;
     char buf[256];
     strncpy(buf, promises, sizeof(buf) - 1);
@@ -43,11 +45,14 @@ static u32 parse_pledge_str(const char *promises)
             flags |= PLEDGE_PROC;
         else if (strcmp(tok, "config") == 0)
             flags |= PLEDGE_CONFIG;
+        else
+            return -err_inval;
         if (save)
             *nxt = save;
         tok = nxt;
     }
-    return flags;
+    *out_flags = flags;
+    return 0;
 }
 static void sandbox__norm_path(const char *src, const char *cwd, char *out_dst, int max_len)
 {
@@ -98,7 +103,10 @@ u64 sys_pledge_handler(u64 arg1, u64 arg2, u64 arg3)
     extern struct task *cur_task;
     if (!cur_task)
         return (u64)-err_perm;
-    u32 new_flags = parse_pledge_str(promises);
+    u32 new_flags = 0;
+    int rc = parse_pledge_str(promises, &new_flags);
+    if (rc != 0)
+        return (u64)rc;
     if (!cur_task->is_pledge_active_)
     {
         cur_task->is_pledge_active_ = 1;
