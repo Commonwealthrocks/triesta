@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #pragma once
 #define SYS_PRINT 1
 #define SYS_EXIT 2
@@ -48,7 +48,6 @@
 #define SYS_SETUID 52
 #define SYS_GETEUID 53
 #define SYS_GETUSER 54
-// Shared Memory Syscalls for IPC / Window Server
 #define SYS_SHM_CREATE 55
 #define SYS_SHM_MAP 56
 #define SYS_SHM_DESTROY 57
@@ -123,6 +122,8 @@ struct sys_mmap_args
 #define SYS_GETPGID 117
 #define SYS_SENDMSG 118
 #define SYS_RECVMSG 119
+#define SYS_MOUNT 120
+#define SYS_UMOUNT 121
 struct sys_socketpair_args
 {
     int domain;
