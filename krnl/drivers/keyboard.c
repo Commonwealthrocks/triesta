@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 12/12/2026
+// last updated: 14/12/2026
 #include "keyboard.h"
 #include "arch/acpi.h"
 #include "arch/apic.h"
@@ -239,13 +239,21 @@ void kbd__init(void)
     while (timeout-- && (inb(0x64) & 2))
         ;
     outb(0x64, 0xAE);
-    outb(0x3F8 + 1, 0x01);
-    outb(0x21, inb(0x21) & ~((1 << 1) | (1 << 4)));
+    if (has_serial_uart__)
+    {
+        outb(0x3F8 + 1, 0x01);
+        outb(0x21, inb(0x21) & ~((1 << 1) | (1 << 4)));
+    }
+    else
+    {
+        outb(0x21, inb(0x21) & ~(1 << 1));
+    }
     if (is_ioapic_ready())
     {
         u8 bsp_apic = is_apic_enabled() ? (u8)((lapic__fetch(LAPIC_ID) >> 24) & 0xFFU) : 0;
         ioapic__route_irq((u8)acpi__map_isa_irq(1), 33, bsp_apic, false);
-        ioapic__route_irq((u8)acpi__map_isa_irq(4), 36, bsp_apic, false);
+        if (has_serial_uart__)
+            ioapic__route_irq((u8)acpi__map_isa_irq(4), 36, bsp_apic, false);
     }
 }
 void kbd__handle_hid_boot(const u8 report[8])
@@ -458,6 +466,8 @@ void kbd__irq(void)
 }
 void console__poll_serial(void)
 {
+    if (!has_serial_uart__)
+        return;
     static bool last_ser_cr__ = false;
     static u64 last_ser_cr_tick__ = 0;
     irq_flags_t rx_flags;
