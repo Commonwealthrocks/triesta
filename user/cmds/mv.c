@@ -1,5 +1,5 @@
 // mv.c
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -29,9 +29,7 @@ static bool is_subpath_of(const char *parent, const char *child)
     usize clen = strlen(cbuf);
     while (clen > 1 && is_path_sep(cbuf[clen - 1]))
         cbuf[--clen] = '\0';
-    char *slash = strrchr(cbuf, '/');
-    char *bslash = strrchr(cbuf, '\\');
-    char *sep = (bslash && (!slash || bslash > slash)) ? bslash : slash;
+    char *sep = strrchr(cbuf, '/');
     if (sep && sep != cbuf)
         *sep = '\0';
     else if (sep == cbuf)
@@ -187,19 +185,19 @@ int main(int argc, char **argv)
             {
                 static const char *const usage[] = {"mv [options] <source...> <destination>"};
                 static const struct cmd_opt_doc opts[] = {
-                    {"-f, -y, --force, /f, /y", "force overwrite destination files"},
-                    {"-v, --verbose, /v, /V", "explain what is being done"},
-                    {"-h, --help, /?, /h", "display this help and exit"}};
+                    {"-f, -y, --force", "force overwrite destination files"},
+                    {"-v, --verbose", "explain what is being done"},
+                    {"-h, --help", "display this help and exit"}};
                 static const struct cmd_help_spec spec = {"mv", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
                 cmd__print_help(&spec);
                 return 0;
             }
-            if (strcmp(a, "--force") == 0 || cmd__match_slash_ci(a, "f") || cmd__match_slash_ci(a, "y"))
+            if (strcmp(a, "--force") == 0)
             {
                 is_force = true;
                 continue;
             }
-            if (strcmp(a, "--verbose") == 0 || cmd__match_slash_ci(a, "v"))
+            if (strcmp(a, "--verbose") == 0)
             {
                 is_verbose = true;
                 continue;
