@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 01/12/2026
+// last updated: 06/12/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -31,8 +31,11 @@
 #define TRIESTA_FL_READONLY 0x00040000U
 #define CHFLAGS_GET 0
 #define CHFLAGS_SET 1
-#define MNT_NOSUID 0x01
-#define MNT_NODEV 0x02
+#define MNT_NOSUID 0x01U
+#define MNT_NODEV 0x02U
+#define MNT_RDONLY 0x04U
+#define MNT_NOEXEC 0x08U
+#define MNT_REMOUNT 0x10U
 struct vfs_node;
 struct vfs_mount;
 typedef int (*vfs_read_fn)(struct vfs_node *node, u64 off, u32 sz, u8 *buf);
@@ -107,6 +110,7 @@ struct vfs_fs_ops
     int (*symlink_)(struct vfs_mount *mount, const char *target, const char *link_path);
     int (*readlink_)(struct vfs_mount *mount, const char *path, char *out_buf, int max_len);
     int (*lstat_)(struct vfs_mount *mount, const char *path, struct stat *out_st);
+    int (*statvfs_)(struct vfs_mount *mount, u64 *out_bsize, u64 *out_blocks, u64 *out_bfree, u64 *out_bavail, u64 *out_files, u64 *out_ffree);
 };
 struct vfs_mount
 {
@@ -146,6 +150,10 @@ int vfs__chdir(const char *path);
 const char *vfs__getcwd(void);
 void vfs__norm_task_path(const char *in_path, const char *cwd, char *out_path, int out_sz);
 struct vfs_mount *vfs__resolve_mount(const char *path, const char **out_rel_path);
+struct vfs_mount *vfs__resolve_mount_ref(const char *path, const char **out_rel_path);
+void vfs__mount_dec_ref(struct vfs_mount *m);
+bool is_vfs_path_noexec(const char *safe_path);
+bool has_vfs_nested_mount(const char *safe_path);
 char *vfs__fetch_cur_cwd(void);
 struct vfs_node **vfs__fetch_cur_fds(void);
 void vfs__getcwd_win(char *out_buf, int buf_sz);
@@ -171,6 +179,7 @@ int vfs__readlink(const char *path, char *out_buf, int max_len);
 int vfs__fstat(int fd, struct stat *out_st);
 int vfs__mount(const char *mount_point, int drive, struct vfs_fs_ops *ops);
 int vfs__mount_blkdev(const char *dev_name, const char *mount_point, const char *fs_type);
+int vfs__mount_blkdev_ex(const char *dev_name, const char *mount_point, const char *fs_type, u32 mnt_flags);
 int vfs__unmount(const char *mount_point);
 struct vfs_mount *vfs__fetch_root_mount(void);
 struct vfs_mount *vfs__fetch_mount_by_path(const char *path);
