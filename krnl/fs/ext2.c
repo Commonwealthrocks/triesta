@@ -1,5 +1,5 @@
 // ext2.c
-// last updated: 03/12/2026
+// last updated: 04/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -84,9 +84,7 @@ static int ext2__node_truncate(struct vfs_node *node, u32 new_sz)
     }
     else if (new_sz < ic->inode_.i_size_)
     {
-        ic->inode_.i_size_ = new_sz;
-        ic->inode_.i_mtime_ = ext2__fetch_unix_time();
-        ext2__write_inode(fh->fs_, fh->ino_, &ic->inode_);
+        ext2__inode_trunc_to(fh->fs_, fh->ino_, &ic->inode_, new_sz);
     }
     else if (new_sz > ic->inode_.i_size_)
     {
@@ -152,11 +150,11 @@ static int ext2__mount(int drive, struct vfs_mount *mount)
     if (bcache__read_sects(drive, 2, 2, sb_buf) != 0)
         return -err_io;
     struct ext2_superblock *sb = (struct ext2_superblock *)sb_buf;
-    if (sb->s_magic_ != EXT2_MAGIC || sb->s_log_block_size_ > 6 ||
-        sb->s_blocks_per_group_ == 0 || sb->s_inodes_per_group_ == 0 ||
-        sb->s_blocks_count_ == 0)
+    if (sb->s_magic_ != EXT2_MAGIC || sb->s_log_block_size_ > 6 || sb->s_blocks_per_group_ == 0 || sb->s_inodes_per_group_ == 0 || sb->s_blocks_count_ == 0)
         return -err_inval;
     u32 blk_sz = 1024U << sb->s_log_block_size_;
+    if (sb->s_blocks_per_group_ > blk_sz * 8U || sb->s_inodes_per_group_ > blk_sz * 8U || sb->s_first_data_block_ >= sb->s_blocks_count_)
+        return -err_inval;
     u16 inode_sz = (sb->s_rev_level_ >= 1 && sb->s_inode_size_ > 0) ? sb->s_inode_size_ : 128U;
     if (inode_sz < sizeof(struct ext2_inode) || inode_sz > blk_sz)
         return -err_inval;
@@ -669,11 +667,26 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
     }
     u32 dest_ino = 0;
     u8 dest_type = 0;
+    bool is_overwrite = false;
+    struct ext2_inode dest_inode;
+    memset(&dest_inode, 0, sizeof(dest_inode));
     if (ext2__grp_dir(fs, &p_new_inode, new_name, &dest_ino, &dest_type) == 0)
     {
         if (p_old_ino == p_new_ino && dest_ino == target_ino)
         {
-            if (strcmp(old_name, new_name) == 0)
+            bool is_case_only = (strlen(old_name) == strlen(new_name));
+            for (usize k = 0; is_case_only && old_name[k]; k++)
+            {
+                char c1 = old_name[k];
+                char c2 = new_name[k];
+                if (c1 >= 'A' && c1 <= 'Z')
+                    c1 += 32;
+                if (c2 >= 'A' && c2 <= 'Z')
+                    c2 += 32;
+                if (c1 != c2)
+                    is_case_only = false;
+            }
+            if (strcmp(old_name, new_name) == 0 || !is_case_only)
                 return 0;
             ext2__dir_rm_entry(fs, p_old_ino, &p_old_inode, old_name);
             ext2__read_inode(fs, p_new_ino, &p_new_inode);
@@ -687,16 +700,65 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
             return -err_notdir;
         if (target_type != EXT2_FT_DIR && dest_type == EXT2_FT_DIR)
             return -err_isdir;
-        int ures = ext2__unlink__(mount, new_path);
-        if (ures < 0)
-            return ures;
-        ext2__read_inode(fs, p_new_ino, &p_new_inode);
+        if (ext2__read_inode(fs, dest_ino, &dest_inode) != 0)
+            return -err_io;
+        if (dest_inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
+            return -err_perm;
+        if ((p_new_inode.i_mode_ & 01000) && cur_task && cur_task->is_ring3_ &&
+            cur_task->euid_ != 0)
+        {
+            if (cur_task->euid_ != p_new_inode.i_uid_ &&
+                cur_task->euid_ != dest_inode.i_uid_)
+                return -err_acces;
+        }
+        if (dest_type == EXT2_FT_DIR && !is_ext2_dir_empty(fs, &dest_inode))
+            return -err_notempty;
+        if (ext2__dir_replace_entry(fs, &p_new_inode, new_name, target_ino, target_type) != 0)
+            return -err_io;
+        is_overwrite = true;
     }
-    if (ext2__dir_add_entry(fs, p_new_ino, &p_new_inode, new_name, target_ino, target_type) != 0)
+    if (!is_overwrite && ext2__dir_add_entry(fs, p_new_ino, &p_new_inode, new_name, target_ino, target_type) != 0)
         return -err_nospc;
     if (p_old_ino == p_new_ino)
         ext2__read_inode(fs, p_old_ino, &p_old_inode);
     ext2__dir_rm_entry(fs, p_old_ino, &p_old_inode, old_name);
+    if (is_overwrite)
+    {
+        struct ext2_incore_inode *dic = ext2__find_incore__(fs, dest_ino);
+        struct ext2_inode *din = dic ? &dic->inode_ : &dest_inode;
+        if (dest_type == EXT2_FT_DIR)
+        {
+            din->i_links_count_ = 0;
+            if (p_new_inode.i_links_count_ > 2)
+                p_new_inode.i_links_count_--;
+            ext2__write_inode(fs, p_new_ino, &p_new_inode);
+            custody__update_ino(fs, p_new_ino, &p_new_inode);
+        }
+        else if (din->i_links_count_ > 0)
+        {
+            din->i_links_count_--;
+        }
+        if (din->i_links_count_ == 0)
+        {
+            if (dic && dic->refcount_ > 0)
+            {
+                dic->is_unlinked_ = true;
+                dic->is_dirty_ = true;
+                ext2__write_inode(fs, dest_ino, din);
+            }
+            else
+            {
+                ext2__inode_trunc(fs, dest_ino, din);
+                ext2__free_inode(fs, dest_ino, dest_type == EXT2_FT_DIR);
+            }
+        }
+        else
+        {
+            if (dic)
+                dic->is_dirty_ = true;
+            ext2__write_inode(fs, dest_ino, din);
+        }
+    }
     if (target_type == EXT2_FT_DIR && p_old_ino != p_new_ino)
     {
         struct ext2_inode dir_ino_data;
