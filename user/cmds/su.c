@@ -1,5 +1,5 @@
 // su.c
-// last updated: 25/11/2026
+// last updated: 01/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -85,28 +85,36 @@ int main(int argc, char **argv)
     }
     if (ruid != 0)
     {
+        char role[32] = {0};
+        ini_get_string(USERS_CONF, target_user, "role", role, sizeof(role), "user");
         char stored_hash[160] = {0};
         ini_get_string(USERS_CONF, target_user, "password", stored_hash, sizeof(stored_hash), "");
         if (stored_hash[0] == '\0')
         {
             explicit_bzero(stored_hash, sizeof(stored_hash));
-            cmd__err("su", "authentication failure (no password configured)");
-            return 1;
+            if (target_uid == 0 || strcmp(role, "admin") == 0)
+            {
+                cmd__err("su", "authentication failure (no password configured)");
+                return 1;
+            }
         }
-        printf("password: ");
-        char pass[128] = {0};
-        if (cmd__read_password(pass, sizeof(pass)) != 0)
+        else
         {
+            printf("password: ");
+            char pass[128] = {0};
+            if (cmd__read_password(pass, sizeof(pass)) != 0)
+            {
+                explicit_bzero(stored_hash, sizeof(stored_hash));
+                return 130;
+            }
+            bool is_ok = (argon2id_verify_encoded(pass, stored_hash) == 0);
+            explicit_bzero(pass, sizeof(pass));
             explicit_bzero(stored_hash, sizeof(stored_hash));
-            return 130;
-        }
-        bool is_ok = (argon2id_verify_encoded(pass, stored_hash) == 0);
-        explicit_bzero(pass, sizeof(pass));
-        explicit_bzero(stored_hash, sizeof(stored_hash));
-        if (!is_ok)
-        {
-            cmd__err("su", "authentication failure");
-            return 1;
+            if (!is_ok)
+            {
+                cmd__err("su", "authentication failure");
+                return 1;
+            }
         }
     }
     gid_t g = (gid_t)target_gid;
