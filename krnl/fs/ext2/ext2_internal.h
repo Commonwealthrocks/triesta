@@ -1,5 +1,5 @@
 // ext2_internal.h
-// last updated: 14/12/2026
+// last updated: 21/12/2026
 #pragma once
 #include "fs/ext2.h"
 #include "core/task.h"
@@ -50,6 +50,7 @@ u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2
 int ext2__inode_read_data(struct ext2_fs_info *fs, struct ext2_inode *inode, u64 off, u32 count, u8 *out_buf);
 int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u64 off, u32 count, const u8 *buf);
 int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const char *name, u32 *out_ino, u8 *out_type);
+bool is_ext2_custody_ancestors_ok(struct ext2_fs_info *fs, const char *path);
 int ext2__resolve_path(struct ext2_fs_info *fs, const char *path, u32 *out_ino, struct ext2_inode *out_inode);
 int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow_last, int depth, u32 *out_ino, struct ext2_inode *out_inode, char *out_resolved, int resolved_cap);
 int ext2__read_symlink_target(struct ext2_fs_info *fs, struct ext2_inode *inode, char *out_buf, int buf_cap);
