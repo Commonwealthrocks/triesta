@@ -1,5 +1,5 @@
 // tin_proc.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "crypto/random.h"
@@ -248,7 +248,7 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
             }
             raw_root[opts.root_dir_len_] = '\0';
             vfs__norm_task_path(raw_root, vfs__fetch_cur_cwd(), cred.root_dir_, (int)sizeof(cred.root_dir_));
-            if (!is_unveil_ok(cur_task, cred.root_dir_, UNVEIL_READ))
+            if (!is_unveil_ok(cur_task, raw_root, UNVEIL_READ))
                 return (u64)-err_acces;
             struct stat rst;
             if (vfs__stat(cred.root_dir_, &rst) != 0)
@@ -297,7 +297,7 @@ u64 sys_tin__proc_spawn(u64 arg1, u64 arg2, u64 arg3)
             else
             {
                 vfs__norm_task_path(raw_cwd, vfs__fetch_cur_cwd(), cred.cwd_, (int)sizeof(cred.cwd_));
-                if (!is_unveil_ok(cur_task, cred.cwd_, UNVEIL_READ))
+                if (!is_unveil_ok(cur_task, raw_cwd, UNVEIL_READ))
                     return (u64)-err_acces;
                 struct stat cst;
                 if (vfs__stat(cred.cwd_, &cst) != 0)
@@ -843,6 +843,9 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
     if (entry < 0x400000000ULL || entry >= 0x8000000000ULL ||
         sp < 0x400000000ULL || sp >= 0x8000000000ULL)
         return (u64)-err_fault;
+    if (req.tls_base_ != 0 &&
+        (req.tls_base_ < 0x400000000ULL || req.tls_base_ >= 0x8000000000ULL))
+        return (u64)-err_inval;
     struct hnd_table *tbl = tin_hnd__ensure_cur_table();
     if (!tbl)
         return (u64)-err_nomem;
@@ -869,6 +872,8 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
     memset(child, 0, sizeof(struct task));
     child->pid_ = task__alloc_pid();
     child->tgid_ = cur_task->tgid_;
+    child->pgid_ = cur_task->pgid_;
+    child->sid_ = cur_task->sid_;
     child->is_thread_ = 1;
     child->ppid_ = cur_task->pid_;
     child->state_ = _task_running;
@@ -890,6 +895,9 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
     child->egid_ = cur_task->egid_;
     child->suid_ = cur_task->suid_;
     child->sgid_ = cur_task->sgid_;
+    child->ngroups_ = cur_task->ngroups_;
+    for (int i = 0; i < 16; i++)
+        child->groups_[i] = cur_task->groups_[i];
     child->umask_ = cur_task->umask_;
     child->is_posix_allowed_ = cur_task->is_posix_allowed_;
     child->is_posix_oz_ = cur_task->is_posix_oz_;
@@ -900,6 +908,34 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
     child->unveil_count_ = cur_task->unveil_count_;
     for (int i = 0; i < 16; i++)
         child->unveil_perms_[i] = cur_task->unveil_perms_[i];
+    if (cur_task->is_unveil_active_ && cur_task->unveil_paths_)
+    {
+        child->unveil_paths_ = (char (*)[256])malloc_kern(16 * 256);
+        if (!child->unveil_paths_)
+        {
+            tin_kobj__unref(&th->base_);
+            task_vm__release(child);
+            mfree_kern((void *)child_kstack);
+            mfree_kern(child);
+            return (u64)-err_nomem;
+        }
+        for (int i = 0; i < 16; i++)
+        {
+            strncpy(child->unveil_paths_[i], cur_task->unveil_paths_[i], 255);
+            child->unveil_paths_[i][255] = '\0';
+        }
+    }
+    for (int i = 0; i < 32; i++)
+    {
+        child->sig_handlers_[i] = cur_task->sig_handlers_[i];
+        child->sig_restorers_[i] = cur_task->sig_restorers_[i];
+    }
+    // i know i can't stay by your side
+    // forever?
+    // but i know!
+    // i won't forget!
+    // your beauty!
+    // my black diamond!
     child->user_fs_base_ = req.tls_base_;
     memcpy(child->fpu_state_, cur_task->fpu_state_, sizeof(child->fpu_state_));
     u64 *ksp = (u64 *)child->kernel_stack_;
