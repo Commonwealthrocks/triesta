@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -114,6 +114,7 @@ int vfs__write(int fd, const u8 *buf, int count);
 int vfs__seek(int fd, int off);
 i64 vfs__seek2(int fd, i64 off, int whence);
 struct vfs_node *vfs__open_node_detached(const char *path, int flags);
+struct vfs_node *vfs__get_fd(int fd);
 void vfs__rel_node(struct vfs_node *node);
 void vfs__close(int fd);
 int vfs__create(const char *path);
@@ -149,6 +150,8 @@ void vfs__sync(void);
 int vfs__stat(const char *path, struct stat *out_st);
 int vfs__fstat(int fd, struct stat *out_st);
 int vfs__mount(const char *mount_point, int drive, struct vfs_fs_ops *ops);
+int vfs__mount_blkdev(const char *dev_name, const char *mount_point, const char *fs_type);
+int vfs__unmount(const char *mount_point);
 struct vfs_mount *vfs__fetch_root_mount(void);
 struct vfs_mount *vfs__fetch_mount_by_path(const char *path);
 int vfs__fetch_mounts(struct vfs_mount **out_mounts, int max_count);
