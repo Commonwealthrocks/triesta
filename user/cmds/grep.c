@@ -31,12 +31,260 @@ static char *grp_casestr(const char *haystack, const char *needle)
     }
     return NULL;
 }
-static int grep_fd(int fd, const char *filename, const char *const *terms, int num_terms, bool is_nocase, bool show_line_num, bool is_invert, bool is_count_only, bool is_quiet, bool is_files_only, bool show_filename)
+static bool is_re_atom(const char *p, char ch, bool is_nocase, int *out_step)
+{
+    if (ch == '\0')
+        return false;
+    if (p[0] == '.')
+    {
+        *out_step = 1;
+        return true;
+    }
+    if (p[0] == '\\' && p[1])
+    {
+        *out_step = 2;
+        char c = p[1];
+        if (is_nocase)
+            return tolower((u8)c) == tolower((u8)ch);
+        return c == ch;
+    }
+    if (p[0] == '[')
+    {
+        int i = 1;
+        bool is_neg = false;
+        if (p[i] == '^')
+        {
+            is_neg = true;
+            i++;
+        }
+        bool is_hit = false;
+        u8 uc = is_nocase ? (u8)tolower((u8)ch) : (u8)ch;
+        if (p[i] == ']')
+        {
+            if (uc == (u8)']')
+                is_hit = true;
+            i++;
+        }
+        while (p[i] && p[i] != ']')
+        {
+            if (p[i] == '[' && p[i + 1] == ':')
+            {
+                const char *e = strstr(p + i + 2, ":]");
+                if (e)
+                {
+                    char cls[16];
+                    usize cl = (usize)(e - (p + i + 2));
+                    if (cl >= sizeof(cls))
+                        cl = sizeof(cls) - 1;
+                    memcpy(cls, p + i + 2, cl);
+                    cls[cl] = '\0';
+                    if (strcmp(cls, "space") == 0 && isspace((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "digit") == 0 && isdigit((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "alpha") == 0 && isalpha((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "alnum") == 0 && isalnum((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "lower") == 0 && islower((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "upper") == 0 && isupper((u8)ch))
+                        is_hit = true;
+                    else if (strcmp(cls, "blank") == 0 && (ch == ' ' || ch == '\t'))
+                        is_hit = true;
+                    i = (int)((e + 2) - p);
+                    continue;
+                }
+            }
+            u8 lo = is_nocase ? (u8)tolower((u8)p[i]) : (u8)p[i];
+            if (p[i + 1] == '-' && p[i + 2] && p[i + 2] != ']')
+            {
+                u8 hi = is_nocase ? (u8)tolower((u8)p[i + 2]) : (u8)p[i + 2];
+                if (uc >= lo && uc <= hi)
+                    is_hit = true;
+                i += 3;
+            }
+            else
+            {
+                if (uc == lo)
+                    is_hit = true;
+                i++;
+            }
+        }
+        if (p[i] == ']')
+        {
+            *out_step = i + 1;
+            return is_neg ? !is_hit : is_hit;
+        }
+    }
+    *out_step = 1;
+    if (is_nocase)
+        return tolower((u8)p[0]) == tolower((u8)ch);
+    return p[0] == ch;
+}
+static int grp_re_atom_len(const char *p)
+{
+    if (p[0] == '\\' && p[1])
+        return 2;
+    if (p[0] == '[')
+    {
+        int i = 1;
+        if (p[i] == '^')
+            i++;
+        if (p[i] == ']')
+            i++;
+        while (p[i] && p[i] != ']')
+        {
+            if (p[i] == '[' && p[i + 1] == ':')
+            {
+                const char *e = strstr(p + i + 2, ":]");
+                if (e)
+                {
+                    i = (int)((e + 2) - p);
+                    continue;
+                }
+            }
+            i++;
+        }
+        if (p[i] == ']')
+            return i + 1;
+    }
+    return 1;
+}
+static const char *grp_re_here(const char *pat, const char *s, bool is_nocase, bool is_ere)
+{
+    if (pat[0] == '\0')
+        return s;
+    if (pat[0] == '$' && pat[1] == '\0')
+        return (*s == '\0') ? s : NULL;
+    if (is_ere && (pat[0] == '(' || pat[0] == ')'))
+        return grp_re_here(pat + 1, s, is_nocase, is_ere);
+    if (!is_ere && pat[0] == '\\' && (pat[1] == '(' || pat[1] == ')'))
+        return grp_re_here(pat + 2, s, is_nocase, is_ere);
+    int alen = grp_re_atom_len(pat);
+    char q = pat[alen];
+    bool is_q = (q == '*') || (is_ere && (q == '+' || q == '?'));
+    bool is_bq = (!is_ere && pat[alen] == '\\' && (pat[alen + 1] == '+' || pat[alen + 1] == '?'));
+    if (is_q || is_bq)
+    {
+        char kind = is_q ? q : pat[alen + 1];
+        const char *rest = pat + alen + (is_q ? 1 : 2);
+        if (kind == '?')
+        {
+            int st = 0;
+            if (*s && is_re_atom(pat, *s, is_nocase, &st))
+            {
+                const char *r = grp_re_here(rest, s + 1, is_nocase, is_ere);
+                if (r)
+                    return r;
+            }
+            return grp_re_here(rest, s, is_nocase, is_ere);
+        }
+        int min_cnt = (kind == '+') ? 1 : 0;
+        const char *cur = s;
+        int cnt = 0;
+        int st = 0;
+        while (*cur && is_re_atom(pat, *cur, is_nocase, &st))
+        {
+            cur++;
+            cnt++;
+        }
+        while (cnt >= min_cnt)
+        {
+            const char *r = grp_re_here(rest, cur, is_nocase, is_ere);
+            if (r)
+                return r;
+            if (cnt == 0)
+                break;
+            cur--;
+            cnt--;
+        }
+        return NULL;
+    }
+    int step = 0;
+    if (!*s || !is_re_atom(pat, *s, is_nocase, &step))
+        return NULL;
+    return grp_re_here(pat + step, s + 1, is_nocase, is_ere);
+}
+static char *grp_re_branch(const char *pat, const char *line, bool is_nocase, bool is_ere, int *out_len)
+{
+    if (pat[0] == '^')
+    {
+        const char *end = grp_re_here(pat + 1, line, is_nocase, is_ere);
+        if (end)
+        {
+            *out_len = (int)(end - line);
+            return (char *)line;
+        }
+        return NULL;
+    }
+    for (const char *s = line;; s++)
+    {
+        const char *end = grp_re_here(pat, s, is_nocase, is_ere);
+        if (end)
+        {
+            *out_len = (int)(end - s);
+            return (char *)s;
+        }
+        if (*s == '\0')
+            break;
+    }
+    return NULL;
+}
+static char *grp_re_match(const char *pat, const char *line, bool is_nocase, bool is_ere, int *out_len)
+{
+    const char *p = pat;
+    char branch[1024];
+    for (;;)
+    {
+        usize bi = 0;
+        bool is_in_cls = false;
+        while (*p)
+        {
+            if (!is_in_cls && *p == '\\' && p[1])
+            {
+                if (!is_ere && p[1] == '|')
+                {
+                    p += 2;
+                    break;
+                }
+                if (bi + 2 < sizeof(branch))
+                {
+                    branch[bi++] = *p++;
+                    branch[bi++] = *p++;
+                }
+                else
+                    p += 2;
+                continue;
+            }
+            if (*p == '[' && !is_in_cls)
+                is_in_cls = true;
+            else if (*p == ']' && is_in_cls)
+                is_in_cls = false;
+            else if (!is_in_cls && is_ere && *p == '|')
+            {
+                p++;
+                break;
+            }
+            if (bi + 1 < sizeof(branch))
+                branch[bi++] = *p;
+            p++;
+        }
+        branch[bi] = '\0';
+        char *m = grp_re_branch(branch, line, is_nocase, is_ere, out_len);
+        if (m)
+            return m;
+        if (*p == '\0')
+            break;
+    }
+    return NULL;
+}
+static int grep_fd(int fd, const char *filename, const char *const *terms, int num_terms, bool is_nocase, bool is_fixed, bool is_ere, bool should_show_ln, bool is_invert, bool is_count_only, bool is_quiet, bool is_files_only, bool should_show_fn)
 {
     FILE *fp = (fd == 0) ? stdin : fdopen(fd, "r");
     if (!fp)
         return 0;
-    bool use_color = (isatty(1) != 0);
+    bool is_color = (isatty(1) != 0);
     char *line = NULL;
     size_t cap = 0;
     ssize_t len;
@@ -52,11 +300,20 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
         int match_len = 0;
         for (int t = 0; t < num_terms; t++)
         {
-            char *m = is_nocase ? grp_casestr(line, terms[t]) : strstr(line, terms[t]);
+            char *m = NULL;
+            if (is_fixed)
+            {
+                m = is_nocase ? grp_casestr(line, terms[t]) : strstr(line, terms[t]);
+                if (m)
+                    match_len = (int)strlen(terms[t]);
+            }
+            else
+            {
+                m = grp_re_match(terms[t], line, is_nocase, is_ere, &match_len);
+            }
             if (m)
             {
                 match = m;
-                match_len = (int)strlen(terms[t]);
                 break;
             }
         }
@@ -75,11 +332,11 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
             }
             if (!is_count_only)
             {
-                if (show_filename && filename)
-                    printf(use_color ? "\033[35m%s\033[0m:" : "%s:", filename);
-                if (show_line_num)
-                    printf(use_color ? "\033[36m%d:\033[0m" : "%d:", line_num);
-                if (use_color && !is_invert && match && match_len > 0)
+                if (should_show_fn && filename)
+                    printf(is_color ? "\033[35m%s\033[0m:" : "%s:", filename);
+                if (should_show_ln)
+                    printf(is_color ? "\033[36m%d:\033[0m" : "%d:", line_num);
+                if (is_color && !is_invert && match && match_len > 0)
                 {
                     fwrite(line, 1, (usize)(match - line), stdout);
                     printf("\033[31m");
@@ -100,6 +357,8 @@ static int grep_fd(int fd, const char *filename, const char *const *terms, int n
 int main(int argc, char **argv)
 {
     bool is_nocase = false;
+    bool is_fixed = false;
+    bool is_ere = false;
     bool show_line_num = false;
     bool is_invert = false;
     bool is_count_only = false;
@@ -198,6 +457,10 @@ int main(int argc, char **argv)
                             force_filename = -1;
                         else if (c == 'H')
                             force_filename = 1;
+                        else if (c == 'F')
+                            is_fixed = true;
+                        else if (c == 'E')
+                            is_ere = true;
                         else if (c == 'e')
                         {
                             if (argv[i][j + 1])
@@ -231,7 +494,7 @@ int main(int argc, char **argv)
     bool had_err = false;
     if (num_files == 0)
     {
-        total_matches = grep_fd(0, NULL, terms, num_terms, is_nocase, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, false);
+        total_matches = grep_fd(0, NULL, terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, false);
         if (is_count_only && !is_quiet && !is_files_only)
             printf("%d\n", total_matches);
     }
@@ -257,7 +520,7 @@ int main(int argc, char **argv)
                 close(fd);
                 continue;
             }
-            int m = grep_fd(fd, filenames[i], terms, num_terms, is_nocase, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, show_fn);
+            int m = grep_fd(fd, filenames[i], terms, num_terms, is_nocase, is_fixed, is_ere, show_line_num, is_invert, is_count_only, is_quiet, is_files_only, show_fn);
             total_matches += m;
             if (is_count_only && !is_quiet && !is_files_only)
             {
