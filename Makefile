@@ -1,5 +1,5 @@
 ## Makefile
-## last updated: 30/11/2026
+## last updated: 15/12/2026
 .PHONY: all kernel user pkgs images uefi tests sysroot \
 	fuzz fuzz-start fuzz-status fuzz-stop fuzz-repro \
 	run run-only run-noaccel run-only-noaccel run-uefi run-uefi-noaccel \
@@ -16,13 +16,15 @@ GCC_INC := $(shell $(CC) -print-file-name=include)
 OPTFLAGS = -O2 -fno-strict-aliasing -fno-builtin -fno-tree-loop-distribute-patterns
 DEPFLAGS = -MMD -MP
 COMMON_FLAGS = -std=gnu17 -m64 -mabi=sysv $(OPTFLAGS) $(DEPFLAGS) -ffreestanding -nostdlib -mno-red-zone -mno-stack-arg-probe
-KRNL_CFLAGS = $(COMMON_FLAGS) -mgeneral-regs-only -fno-pie -I$(KRNL_DIR)
+KRNL_CFLAGS = $(COMMON_FLAGS) -mgeneral-regs-only -fno-pie -I$(KRNL_DIR) -Ipkgs/uacpi/include -DUACPI_USE_BUILTIN_STRING
 USER_INC_FLAGS = -Iuser/libs/libc/include -Iuser/libs/libtin32b/include -Iuser/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
 USER_CFLAGS = $(COMMON_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(USER_INC_FLAGS)
 USER_PIC_CFLAGS = $(COMMON_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(USER_INC_FLAGS)
 rwildcard = $(shell find $(1) -type f -name '$(2)')
 KRNL_SRCS = $(call rwildcard,$(KRNL_DIR),*.c)
 KRNL_OBJS = $(patsubst $(KRNL_DIR)/%.c,$(OBJ_DIR)/%.o,$(KRNL_SRCS))
+UACPI_SRCS = $(wildcard pkgs/uacpi/source/*.c)
+UACPI_OBJS = $(patsubst pkgs/uacpi/source/%.c,$(OBJ_DIR)/uacpi/%.o,$(UACPI_SRCS))
 BOOT_OBJS = $(OBJ_DIR)/isr.o
 LIBC_SRCS = $(call rwildcard,user/libs/libc/src,*.c)
 LIBC_OBJS = $(patsubst user/libs/libc/src/%.c,$(OBJ_DIR)/libc/%.o,$(LIBC_SRCS))
@@ -130,8 +132,11 @@ $(OBJ_DIR)/arch/smp.o: $(KRNL_DIR)/arch/trampoline_data.h
 $(OBJ_DIR)/%.o: $(KRNL_DIR)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(KRNL_CFLAGS) -c $< -o $@
-$(OBJ_DIR)/kernel.tmp: $(BOOT_OBJS) $(KRNL_OBJS) $(BOOT_DIR)/linker.ld
-	$(LD) -m i386pep -T $(BOOT_DIR)/linker.ld --image-base 0 -Map=$(OBJ_DIR)/kernel.map -e kernel_main $(BOOT_OBJS) $(KRNL_OBJS) -o $@
+$(OBJ_DIR)/uacpi/%.o: pkgs/uacpi/source/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KRNL_CFLAGS) -Wno-unused-parameter -c $< -o $@
+$(OBJ_DIR)/kernel.tmp: $(BOOT_OBJS) $(KRNL_OBJS) $(UACPI_OBJS) $(BOOT_DIR)/linker.ld
+	$(LD) -m i386pep -T $(BOOT_DIR)/linker.ld --image-base 0 -Map=$(OBJ_DIR)/kernel.map -e kernel_main $(BOOT_OBJS) $(KRNL_OBJS) $(UACPI_OBJS) -o $@
 $(OBJ_DIR)/kernel.bin: $(OBJ_DIR)/kernel.tmp
 	objcopy -O binary $< $@
 os.bin: $(OBJ_DIR)/boot.bin $(OBJ_DIR)/kernel.bin
@@ -295,7 +300,7 @@ clean-os:
 		$(OBJ_DIR)/exec $(OBJ_DIR)/fs $(OBJ_DIR)/mm $(OBJ_DIR)/net \
 		$(OBJ_DIR)/posix $(OBJ_DIR)/security $(OBJ_DIR)/syscalls $(OBJ_DIR)/tin \
 		$(OBJ_DIR)/libc $(OBJ_DIR)/libc_pic $(OBJ_DIR)/libtin32b $(OBJ_DIR)/libcrypto $(OBJ_DIR)/libcrypto_pic \
-		$(OBJ_DIR)/shell $(OBJ_DIR)/services $(OBJ_DIR)/tests \
+		$(OBJ_DIR)/shell $(OBJ_DIR)/services $(OBJ_DIR)/tests $(OBJ_DIR)/uacpi \
 		$(OBJ_DIR)/cmds/*.o $(OBJ_DIR)/cmds/*.d \
 		$(CMD_ELFS) $(OBJ_DIR)/user_asi.* \
 		$(OBJ_DIR)/boot.bin $(OBJ_DIR)/efi_boot.o $(OBJ_DIR)/BOOTX64.EFI $(OBJ_DIR)/isr.* $(OBJ_DIR)/trampoline.bin \
