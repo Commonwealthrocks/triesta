@@ -1,0 +1,5 @@
+NAME
+    yes - output a string repeatedly until killed
+
+SYNOPSIS
+    yes [string...]
