@@ -1,5 +1,5 @@
 // heap.c
-// last updated: 17/11/2026
+// last updated: 27/12/2026
 #include "heap.h"
 #include "slab.h"
 void heap__init(void)
@@ -9,6 +9,10 @@ void heap__init(void)
 void *malloc_kern(u64 size)
 {
     return malloc_slab(size);
+}
+void *malloc_kern_raw(u64 size)
+{
+    return malloc_slab_raw(size);
 }
 void mfree_kern(void *ptr)
 {
