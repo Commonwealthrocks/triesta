@@ -1,5 +1,5 @@
 // ext2_dir.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "fs/custody.h"
@@ -11,8 +11,8 @@ static bool is_ext2_in_group(u32 gid, const struct task *task)
     if (task->egid_ >= 0 && (u32)task->egid_ == gid)
         return true;
     int ng = task->ngroups_;
-    if (ng > 16)
-        ng = 16;
+    if (ng > TASK_MAX_GROUPS)
+        ng = TASK_MAX_GROUPS;
     for (int i = 0; i < ng; i++)
     {
         if (task->groups_[i] == gid)
@@ -130,10 +130,15 @@ int ext2__read_symlink_target(struct ext2_fs_info *fs, struct ext2_inode *inode,
 }
 static int ext2__norm_symlink_path(const char *raw_path, char *out_buf, int cap)
 {
-    char norm[256];
-    int nrc = path__norm_full(raw_path, "/", norm, sizeof(norm));
+    char *norm = vfs__path_alloc();
+    if (!norm)
+        return -err_nomem;
+    int nrc = path__norm_full(raw_path, "/", norm, VFS_PATH_MAX);
     if (nrc < 0)
+    {
+        vfs__path_free(norm);
         return nrc;
+    }
     if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
     {
         usize rlen = strlen(cur_task->root_dir_);
@@ -142,18 +147,20 @@ static int ext2__norm_symlink_path(const char *raw_path, char *out_buf, int cap)
         {
             strncpy(out_buf, cur_task->root_dir_, (usize)(cap - 1));
             out_buf[cap - 1] = '\0';
+            vfs__path_free(norm);
             return 0;
         }
     }
     strncpy(out_buf, norm, (usize)(cap - 1));
     out_buf[cap - 1] = '\0';
+    vfs__path_free(norm);
     return 0;
 }
 bool is_ext2_custody_ancestors_ok(struct ext2_fs_info *fs, const char *path)
 {
     if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
         return true;
-    if (!path || path[0] != '/')
+    if (!path || path[0] != '/' || strlen(path) >= 256)
         return false;
     struct ext2_inode root_inode;
     if (ext2__read_inode(fs, EXT2_ROOT_INO, &root_inode) != 0)
@@ -221,7 +228,9 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
     struct ext2_inode curr_inode;
     if (ext2__read_inode(fs, curr_ino, &curr_inode) != 0)
         return -err_io;
-    char cur_dir[256];
+    char *cur_dir = vfs__path_alloc();
+    if (!cur_dir)
+        return -err_nomem;
     cur_dir[0] = '/';
     cur_dir[1] = '\0';
     if (!path || path[0] == '\0' || (path[0] == '/' && path[1] == '\0'))
@@ -235,6 +244,7 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
         }
         if (out_resolved && resolved_cap > 1)
             strcpy(out_resolved, "/");
+        vfs__path_free(cur_dir);
         return 0;
     }
     const char *p = path;
@@ -249,43 +259,75 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
         while (*p && *p != '/' && tlen < 255)
             token[tlen++] = *p++;
         if (*p && *p != '/')
+        {
+            vfs__path_free(cur_dir);
             return -err_nametoolong;
+        }
         token[tlen] = '\0';
         const char *rem = p;
         while (*rem == '/')
             rem++;
         bool is_last = (*rem == '\0');
         if ((curr_inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR)
+        {
+            vfs__path_free(cur_dir);
             return -err_notdir;
+        }
         if (ext2__check_dir_exec(&curr_inode, cur_task) != 0)
+        {
+            vfs__path_free(cur_dir);
             return -err_acces;
+        }
         u32 next_ino = 0;
         u8 type = 0;
         if (ext2__grp_dir(fs, &curr_inode, token, &next_ino, &type) != 0)
         {
             if (depth == 0 && path && path[0] == '/')
                 custody__insert_neg(fs, path);
+            vfs__path_free(cur_dir);
             return -err_noent;
         }
         struct ext2_inode next_inode;
         if (ext2__read_inode(fs, next_ino, &next_inode) != 0)
+        {
+            vfs__path_free(cur_dir);
             return -err_io;
+        }
         if ((next_inode.i_mode_ & EXT2_S_IFMT) == EXT2_S_IFLNK && (!is_last || follow_last))
         {
             if (depth >= EXT2_MAX_SYMLINK_DEPTH)
+            {
+                vfs__path_free(cur_dir);
                 return -err_loop;
-            char link_target[256];
-            int lt = ext2__read_symlink_target(fs, &next_inode, link_target, sizeof(link_target));
+            }
+            char *sbuf = (char *)malloc_kern((usize)VFS_PATH_MAX * 4U);
+            if (!sbuf)
+            {
+                vfs__path_free(cur_dir);
+                return -err_nomem;
+            }
+            char *link_target = sbuf;
+            char *combined = sbuf + VFS_PATH_MAX;
+            char *next_path = sbuf + (VFS_PATH_MAX * 3);
+            int lt = ext2__read_symlink_target(fs, &next_inode, link_target, VFS_PATH_MAX);
             if (lt < 0)
+            {
+                mfree_kern(sbuf);
+                vfs__path_free(cur_dir);
                 return lt;
-            char combined[512];
+            }
+            usize comb_cap = (usize)VFS_PATH_MAX * 2U;
             if (link_target[0] == '/')
             {
                 if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
                 {
                     usize rlen = strlen(cur_task->root_dir_);
-                    if (rlen + (usize)lt + 2 >= sizeof(combined))
+                    if (rlen + (usize)lt + 2 >= comb_cap)
+                    {
+                        mfree_kern(sbuf);
+                        vfs__path_free(cur_dir);
                         return -err_nametoolong;
+                    }
                     strcpy(combined, cur_task->root_dir_);
                     strcat(combined, link_target);
                 }
@@ -297,8 +339,12 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
             else
             {
                 usize clen = strlen(cur_dir);
-                if (clen + (usize)lt + 2 >= sizeof(combined))
+                if (clen + (usize)lt + 2 >= comb_cap)
+                {
+                    mfree_kern(sbuf);
+                    vfs__path_free(cur_dir);
                     return -err_nametoolong;
+                }
                 strcpy(combined, cur_dir);
                 if (clen > 1 || cur_dir[0] != '/')
                     strcat(combined, "/");
@@ -306,16 +352,25 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
             }
             if (!is_last)
             {
-                if (strlen(combined) + strlen(rem) + 2 >= sizeof(combined))
+                if (strlen(combined) + strlen(rem) + 2 >= comb_cap)
+                {
+                    mfree_kern(sbuf);
+                    vfs__path_free(cur_dir);
                     return -err_nametoolong;
+                }
                 strcat(combined, "/");
                 strcat(combined, rem);
             }
-            char next_path[256];
-            int snrc = ext2__norm_symlink_path(combined, next_path, sizeof(next_path));
+            int snrc = ext2__norm_symlink_path(combined, next_path, VFS_PATH_MAX);
+            vfs__path_free(cur_dir);
             if (snrc < 0)
+            {
+                mfree_kern(sbuf);
                 return snrc;
-            return ext2__resolve_path_ex(fs, next_path, follow_last, depth + 1, out_ino, out_inode, out_resolved, resolved_cap);
+            }
+            int rrc = ext2__resolve_path_ex(fs, next_path, follow_last, depth + 1, out_ino, out_inode, out_resolved, resolved_cap);
+            mfree_kern(sbuf);
+            return rrc;
         }
         curr_ino = next_ino;
         curr_inode = next_inode;
@@ -331,7 +386,7 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
         else if (strcmp(token, ".") != 0)
         {
             usize cl = strlen(cur_dir);
-            if (cl + strlen(token) + 2 < sizeof(cur_dir))
+            if (cl + strlen(token) + 2 < (usize)VFS_PATH_MAX)
             {
                 if (cl > 1 || cur_dir[0] != '/')
                     strcat(cur_dir, "/");
@@ -353,6 +408,7 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
         strncpy(out_resolved, cur_dir, (usize)(resolved_cap - 1));
         out_resolved[resolved_cap - 1] = '\0';
     }
+    vfs__path_free(cur_dir);
     if (depth == 0 && path && path[0] == '/' && strstr(path, "/.") == 0)
         custody__insert(fs, path, curr_ino, &curr_inode);
     return 0;
