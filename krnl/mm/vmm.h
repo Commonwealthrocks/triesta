@@ -32,5 +32,9 @@ bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write);
 int vmm__mprotect_pages(u64 *pml4, u64 addr, u64 num_pages, bool allow_write, bool allow_exec);
 int vmm__mprotect_pages_ex(u64 *pml4, u64 addr, u64 num_pages, bool allow_user, bool allow_write, bool allow_exec);
 void *vmm__map_mmio(u64 phys_addr, u64 size);
+struct task_vm;
+void mmap__flush_vm_range(struct task_vm *vm, u64 *pml4, u64 addr, u64 len, bool clear_regions);
+void mmap__clone_shared_regions(struct task_vm *dst_vm, struct task_vm *src_vm);
+void mmap__release_shared_regions(struct task_vm *vm);
 
 // end
