@@ -1,7 +1,7 @@
 // autocomplete.c
-// last updated: 26/11/2026
+// last updated: 29/11/2026
 #include "shell.h"
-#define AC_MAX_MATCHES 256
+#define AC_MAX_MATCHES 1024
 static int last_tab_pos__ = -1;
 static int tab_match_idx__ = -1;
 static struct tin_dirent tab_matches__[AC_MAX_MATCHES];
@@ -158,6 +158,9 @@ static void ac__scan_path_cmds(const char *match_prefix)
         path_env = "/System/Commands;/usr/bin;/bin";
     char pbuf[512];
     snprintf(pbuf, sizeof(pbuf), "%s", path_env);
+    struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * AC_MAX_MATCHES);
+    if (!entries)
+        return;
     char *dir = pbuf;
     while (*dir)
     {
@@ -166,12 +169,19 @@ static void ac__scan_path_cmds(const char *match_prefix)
         if (!*dir)
             break;
         char *next = dir;
-        while (*next && *next != ';' && *next != ':')
+        while (*next && *next != ';')
+        {
+            if (*next == ':')
+            {
+                bool is_drv = (next == dir + 1) && (((dir[0] >= 'a' && dir[0] <= 'z') || (dir[0] >= 'A' && dir[0] <= 'Z'))) && (next[1] == '\\' || next[1] == '/');
+                if (!is_drv)
+                    break;
+            }
             next++;
+        }
         char save = *next;
         *next = '\0';
-        struct tin_dirent entries[256];
-        int cnt = triesta_readdir(dir, entries, 256);
+        int cnt = triesta_readdir(dir, entries, AC_MAX_MATCHES);
         for (int i = 0; i < cnt; i++)
         {
             if (entries[i].is_dir)
@@ -188,6 +198,7 @@ static void ac__scan_path_cmds(const char *match_prefix)
             break;
         dir = next + 1;
     }
+    free(entries);
 }
 void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_reverse, const char *cwd_buf)
 {
@@ -327,8 +338,8 @@ void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_r
         }
         snprintf(match_prefix, sizeof(match_prefix), "%s", prefix + last_slash + 1);
     }
-    struct tin_dirent all_entries[AC_MAX_MATCHES];
-    int count = triesta_readdir(dir_to_search, all_entries, AC_MAX_MATCHES);
+    struct tin_dirent *all_entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * AC_MAX_MATCHES);
+    int count = all_entries ? triesta_readdir(dir_to_search, all_entries, AC_MAX_MATCHES) : 0;
     tab_match_cnt__ = 0;
     if (count > 0)
     {
@@ -344,6 +355,8 @@ void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_r
                 ac__add_match(all_entries[i].name, all_entries[i].is_dir != 0, all_entries[i].size);
         }
     }
+    if (all_entries)
+        free(all_entries);
     if (is_cmd_pos && match_prefix[0] != '\0')
         ac__scan_path_cmds(match_prefix);
     if (tab_match_cnt__ > 0)
