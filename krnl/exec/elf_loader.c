@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -191,7 +191,13 @@ static int load_elf_image_ex(const char *safe_path, struct vfs_node *node_opt, i
     if (out_node)
         *out_node = 0;
     if (out_initfini)
-        memset(out_initfini, 0, sizeof(struct elf_init_fini_info));
+    {
+        out_initfini->num_inits_ = 0;
+        out_initfini->num_finis_ = 0;
+        out_initfini->num_dl_objs_ = 0;
+        out_initfini->has_note_profile_ = false;
+        out_initfini->note_profile_ = 0;
+    }
     struct vfs_node *node = 0;
     bool is_owned_node = false;
     if (node_opt)
@@ -858,7 +864,7 @@ struct task *elf__load_exec(const char *path, const char *args)
     u64 fs_base = 0;
     u64 stack_top = ELF_USER_STACK_TOP;
     struct elf_init_fini_info *initfini =
-        (struct elf_init_fini_info *)malloc_kern(sizeof(struct elf_init_fini_info));
+        (struct elf_init_fini_info *)malloc_kern_raw(sizeof(struct elf_init_fini_info));
     if (!initfini)
         return 0;
     struct stat exec_st;
@@ -948,7 +954,7 @@ int elf__load_exec_from_node_ex(struct vfs_node *exe_node, const char *label, in
     u64 fs_base = 0;
     u64 stack_top = ELF_USER_STACK_TOP;
     struct elf_init_fini_info *initfini =
-        (struct elf_init_fini_info *)malloc_kern(sizeof(struct elf_init_fini_info));
+        (struct elf_init_fini_info *)malloc_kern_raw(sizeof(struct elf_init_fini_info));
     if (!initfini)
         return -err_nomem;
     const char *eff_label = (label && label[0]) ? label : "/System/Commands/tin";
@@ -1265,7 +1271,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     u64 fs_base = 0;
     u64 stack_top = ELF_USER_STACK_TOP;
     struct elf_init_fini_info *initfini =
-        (struct elf_init_fini_info *)malloc_kern(sizeof(struct elf_init_fini_info));
+        (struct elf_init_fini_info *)malloc_kern_raw(sizeof(struct elf_init_fini_info));
     if (!initfini)
     {
         for (int k = 0; k < sb_str_cnt; k++)
