@@ -238,7 +238,11 @@ extern "C"
     int tin_file_read_all(const char *path, void **out_buf, size_t *out_size);
     int tin_file_write_all(const char *path, const void *data, size_t size);
     int tin_file_append(const char *path, const void *data, size_t size);
-    int tin_path_resolve(const char *in_path, char *out_canonical, size_t max_len);
+    int tin_legacy_path_resolve(const char *in_path, char *out_canonical, size_t max_len);
+    static inline int tin_path_resolve(const char *in_path, char *out_canonical, size_t max_len)
+    {
+        return tin_legacy_path_resolve(in_path, out_canonical, max_len);
+    }
     int tin_sandbox_apply(int profile_id, const char **allowed_paths, int path_count);
     int tin_tcp_connect_stream(const char *host_or_ip, u16 port);
     int tin_tcp_send_all(int fd, const void *buf, size_t len);
