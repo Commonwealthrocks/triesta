@@ -1,5 +1,5 @@
 // elf_internal.h
-// last updated: 13/12/2026
+// last updated: 21/12/2026
 #pragma once
 #include "exec/elf.h"
 #include "exec/elf_dynamic.h"
@@ -139,7 +139,7 @@ bool is_elf_ancestors_trusted(const char *safe_path);
 bool is_elf_trusted_sys_bin(const char *safe_exec_path, struct stat *out_st);
 bool can_elf_honor_setuid(const struct task *cred, const char *safe_exec_path, const struct stat *st);
 void elf__check_setuid_stat(const char *path, const struct stat *st, bool has_stat, const struct task *cred, int *out_euid, int *out_suid, bool *out_secure);
-void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, const char *path, const struct stat *st, bool has_stat);
+void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, const char *path, struct vfs_node *exe_node, const struct stat *st, bool has_stat);
 void elf__refresh_posix_perm(struct task *t);
 
 // end
