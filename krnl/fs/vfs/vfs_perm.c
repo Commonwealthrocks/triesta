@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -9,9 +9,7 @@ static bool is_dev_public_writable(const char *dev_name)
         return false;
     if (vfs__strncasecmp(dev_name, "pts/", 4) == 0)
         return true;
-    static const char *const pub_devs[] = {
-        "null", "nul", "zero", "random", "urandom", "csprng",
-        "sound", "audio", "dsp", "tty", "ptmx", "console", "con"};
+    static const char *const pub_devs[] = {"null", "nul", "zero", "random", "urandom", "csprng", "sound", "audio", "dsp", "tty", "ptmx", "console", "con"};
     for (u32 i = 0; i < sizeof(pub_devs) / sizeof(pub_devs[0]); i++)
     {
         if (vfs__strcasecmp(dev_name, pub_devs[i]) == 0)
@@ -104,9 +102,7 @@ int vfs__check_dac_write(const char *safe_path)
     {
         bool is_ro = (m->flags_ & MNT_RDONLY) != 0;
         const char *fsname = (m->ops_ && m->ops_->name_) ? m->ops_->name_ : 0;
-        bool is_writable_fs = fsname &&
-                              (strcmp(fsname, "ext2") == 0 || strcmp(fsname, "ramfs") == 0 ||
-                               strcmp(fsname, "devpts") == 0 || strcmp(fsname, "fat32") == 0);
+        bool is_writable_fs = fsname && (strcmp(fsname, "ext2") == 0 || strcmp(fsname, "ramfs") == 0 || strcmp(fsname, "devpts") == 0 || strcmp(fsname, "fat32") == 0);
         vfs__mount_dec_ref(m);
         if (is_ro)
             return -err_rofs;
@@ -119,27 +115,31 @@ int vfs__access(const char *path, int mode)
 {
     if (!path)
         return -err_inval;
+    char safe_path[256];
+    int cres = vfs__resolve_canon(path, true, safe_path, (int)sizeof(safe_path));
+    if (cres < 0)
+        return cres;
+    const char *rel = 0;
+    struct vfs_mount *m = vfs__resolve_mount_ref(safe_path, &rel);
+    if (!m || !m->ops_ || !m->ops_->stat_)
+    {
+        if (m)
+            vfs__mount_dec_ref(m);
+        return -err_noent;
+    }
     struct stat st;
-    int res = vfs__stat(path, &st);
+    memset(&st, 0, sizeof(st));
+    u32 mflags = m->flags_;
+    int res = m->ops_->stat_(m, rel, &st);
+    vfs__mount_dec_ref(m);
     if (res != 0)
         return res;
     if (mode == 0)
         return 0;
-    char safe_path[256];
-    if (vfs__resolve_canon(path, true, safe_path, (int)sizeof(safe_path)) == 0)
-    {
-        const char *rel = 0;
-        struct vfs_mount *m = vfs__resolve_mount_ref(safe_path, &rel);
-        if (m)
-        {
-            u32 mflags = m->flags_;
-            vfs__mount_dec_ref(m);
-            if ((mode & 2) && (mflags & MNT_RDONLY))
-                return -err_rofs;
-            if ((mode & 1) && !st.is_dir_ && (mflags & MNT_NOEXEC))
-                return -err_acces;
-        }
-    }
+    if ((mode & 2) && (mflags & MNT_RDONLY))
+        return -err_rofs;
+    if ((mode & 1) && !st.is_dir_ && (mflags & MNT_NOEXEC))
+        return -err_acces;
     if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
     {
         if ((mode & 1) && !st.is_dir_ && !(st.mode_ & 0111))
