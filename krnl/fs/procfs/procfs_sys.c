@@ -4,9 +4,13 @@
 #include "arch/cpu.h"
 #include "dlib/string.h"
 #include "drivers/blkdev.h"
+#include "drivers/bcache.h"
 #include "drivers/terminal.h"
+#include "exec/elf.h"
 #include "mm/heap.h"
+#include "mm/page_cache.h"
 #include "mm/pmm.h"
+#include "mm/slab.h"
 #include "version.h"
 static void proc__append(char *dst, int *pos, int cap, const char *s)
 {
@@ -16,13 +20,21 @@ static void proc__append(char *dst, int *pos, int cap, const char *s)
 }
 char *proc__gen_meminfo(u32 *out_len)
 {
-    char *buf = (char *)malloc_kern(1024);
+    char *buf = (char *)malloc_kern(2048);
     if (!buf)
         return 0;
     u64 total_bytes = pmm__fetch_total_mem();
     u64 total_pages = pmm__fetch_total_pages();
     u64 used_pages = pmm__fetch_used_pages();
     u64 free_pages = total_pages > used_pages ? (total_pages - used_pages) : 0;
+    u64 pc_pages = (u64)page_cache__count();
+    u64 bc_pages = (u64)bcache__block_count();
+    u64 elf_pages = elf__exec_cache_pages() + elf__dyn_cache_pages();
+    u64 slab_empty = slab__empty_pages();
+    u64 reclaimable = pc_pages + bc_pages + elf_pages + slab_empty;
+    u64 low_wm = pmm__fetch_low_watermark();
+    u64 reclaimed = pmm__fetch_reclaimed_pages();
+    u64 oom_kills = task__oom_kill_count();
     u32 total_mb = (u32)(total_bytes / 1024 / 1024);
     u32 free_mb = (u32)(free_pages * 4096 / 1024 / 1024);
     u32 used_mb = total_mb > free_mb ? (total_mb - free_mb) : 0;
@@ -51,6 +63,56 @@ char *proc__gen_meminfo(u32 *out_len)
     proc__itoa((u32)free_pages, num, 10);
     strcat(buf, num);
     strcat(buf, " pages)\n");
+    proc__itoa(pc_pages * 4ULL, num, 10);
+    strcat(buf, "PageCache:   ");
+    strcat(buf, num);
+    strcat(buf, " KB (");
+    proc__itoa(pc_pages, num, 10);
+    strcat(buf, num);
+    strcat(buf, " pages)\n");
+    proc__itoa(bc_pages * 4ULL, num, 10);
+    strcat(buf, "BlockCache:  ");
+    strcat(buf, num);
+    strcat(buf, " KB (");
+    proc__itoa(bc_pages, num, 10);
+    strcat(buf, num);
+    strcat(buf, " pages)\n");
+    proc__itoa(elf_pages * 4ULL, num, 10);
+    strcat(buf, "ElfCache:    ");
+    strcat(buf, num);
+    strcat(buf, " KB (");
+    proc__itoa(elf_pages, num, 10);
+    strcat(buf, num);
+    strcat(buf, " pages)\n");
+    proc__itoa(slab_empty * 4ULL, num, 10);
+    strcat(buf, "SlabEmpty:   ");
+    strcat(buf, num);
+    strcat(buf, " KB (");
+    proc__itoa(slab_empty, num, 10);
+    strcat(buf, num);
+    strcat(buf, " pages)\n");
+    proc__itoa(reclaimable * 4ULL, num, 10);
+    strcat(buf, "Reclaimable: ");
+    strcat(buf, num);
+    strcat(buf, " KB (");
+    proc__itoa(reclaimable, num, 10);
+    strcat(buf, num);
+    strcat(buf, " pages)\n");
+    proc__itoa(low_wm * 4ULL, num, 10);
+    strcat(buf, "LowWater:    ");
+    strcat(buf, num);
+    strcat(buf, " KB (");
+    proc__itoa(low_wm, num, 10);
+    strcat(buf, num);
+    strcat(buf, " pages)\n");
+    proc__itoa(reclaimed, num, 10);
+    strcat(buf, "Reclaimed:   ");
+    strcat(buf, num);
+    strcat(buf, " pages\n");
+    proc__itoa(oom_kills, num, 10);
+    strcat(buf, "OOMKills:    ");
+    strcat(buf, num);
+    strcat(buf, "\n");
     strcat(buf, "Page size:   4096 byte(s)\n");
     strcat(buf, "Architecture: x86-64 long mode with 4-lvl paging (PML4)\n");
     *out_len = (u32)strlen(buf);
