@@ -1,5 +1,5 @@
 // ext2_dir.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "fs/custody.h"
@@ -52,7 +52,7 @@ int ext2__check_perm(const struct ext2_inode *inode, int flags, struct task *tas
 int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const char *name, u32 *out_ino, u8 *out_type)
 {
     u32 dir_sz = dir_inode->i_size_;
-    u32 off = 0;
+    u64 off = 0;
     usize target_len = strlen(name);
     bool is_owned_buf = false;
     u8 *block_buf = fs->dir_scratch_;
@@ -63,9 +63,9 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
             return -err_nomem;
         is_owned_buf = true;
     }
-    while (off < dir_sz)
+    while (off < (u64)dir_sz)
     {
-        u32 block_idx = off / fs->blk_sz_;
+        u32 block_idx = (u32)(off / (u64)fs->blk_sz_);
         u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, block_idx);
         if (phys_blk == 0)
         {
@@ -79,7 +79,7 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
             return -err_io;
         }
         u32 in_block_off = 0;
-        while (in_block_off + 8 <= fs->blk_sz_ && (off + in_block_off) < dir_sz)
+        while (in_block_off + 8 <= fs->blk_sz_ && (off + (u64)in_block_off) < (u64)dir_sz)
         {
             struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block_off);
             if (entry->rec_len_ < 8 || in_block_off + entry->rec_len_ > fs->blk_sz_)
