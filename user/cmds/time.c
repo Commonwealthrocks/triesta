@@ -1,24 +1,64 @@
 // time.c
-// last updated: 17/11/2026
+// last updated: 21/11/2026
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <triesta_types.h>
 #include <unistd.h>
+static bool parse_strict_tz_offset(const char *s, int *out_val)
+{
+    if (!s || !s[0])
+        return false;
+    int sign = 1;
+    usize i = 0;
+    if (s[i] == '+')
+        i++;
+    else if (s[i] == '-')
+    {
+        sign = -1;
+        i++;
+    }
+    if (s[i] < '0' || s[i] > '9')
+        return false;
+    int val = 0;
+    while (s[i] >= '0' && s[i] <= '9')
+    {
+        val = val * 10 + (s[i] - '0');
+        if (val > 24)
+            return false;
+        i++;
+    }
+    if (s[i] != '\0')
+        return false;
+    val *= sign;
+    if (val < -12 || val > 14)
+        return false;
+    *out_val = val;
+    return true;
+}
 int main(int argc, char **argv)
 {
     if (argc >= 2 && (strcmp(argv[1], "/?") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0))
     {
         printf("Usage:\n");
         printf("  time [-t | /t]               - display current local time\n");
-        printf("  time -s | /s <offset>        - set timezone offset (e.g. +2, -5)\n");
+        printf("  time -s | /s <offset>        - set timezone offset (-12..+14)\n");
         printf("  time <command> [args...]     - benchmark execution time of command\n\n");
         return 0;
     }
     if (argc >= 3 && (strcmp(argv[1], "-s") == 0 || strcmp(argv[1], "/s") == 0 || strcmp(argv[1], "/S") == 0 || strcmp(argv[1], "--set") == 0))
     {
-        int fd = open("/System/Drivers/rtc", 1);
+        int tz_val = 0;
+        if (!parse_strict_tz_offset(argv[2], &tz_val))
+        {
+            printf("\033[31mtime:\033[0m invalid timezone offset '%s' (expected integer -12..+14).\n", argv[2]);
+            return 1;
+        }
+        int fd = open("/System/Drivers/rtc", O_WRONLY);
         if (fd < 0)
         {
             printf("\033[31mtime:\033[0m could not open /System/Drivers/rtc\n");
@@ -26,17 +66,19 @@ int main(int argc, char **argv)
         }
         write(fd, argv[2], strlen(argv[2]));
         close(fd);
-        int cfd = open("/System/Configuration/timezone.conf", 1);
+        int cfd = open("/System/Configuration/timezone.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (cfd >= 0)
         {
             char conf_str[64];
-            strcpy(conf_str, "offset=");
-            strcat(conf_str, argv[2]);
-            strcat(conf_str, "\nzone=UTC\n");
+            snprintf(conf_str, sizeof(conf_str), "offset=%d\nzone=UTC\n", tz_val);
             write(cfd, conf_str, strlen(conf_str));
             close(cfd);
         }
-        printf("\033[32mtime:\033[0m system timezone offset set to `%s`.\n", argv[2]);
+        struct sys_posix_ctrl_res res;
+        memset(&res, 0, sizeof(res));
+        res.size_ = sizeof(res);
+        syscall3(SYS_POSIX_CTRL, POSIX_CTRL_TZ_RELOAD, (long long)&res, 0);
+        printf("\033[32mtime:\033[0m system timezone offset set to `%d`.\n", tz_val);
         struct rtc_time t;
         if (getdate(&t))
             printf("Updated local time: %02d:%02d:%02d\n", t.hour, t.minute, t.second);
