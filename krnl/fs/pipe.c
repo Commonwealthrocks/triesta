@@ -1,5 +1,5 @@
 // pipe.c
-// last updated: 12/12/2026
+// last updated: 20/12/2026
 #include "pipe.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -188,10 +188,14 @@ static void pipe__write_close(struct vfs_node *node)
     wq__wake_all(&p->read_wait_);
     pipe_put_locked(p, flags);
 }
-int mk_pipe(int out_fds[2])
+int mk_pipe_flags(int out_fds[2], int pipe_flags)
 {
     if (!out_fds)
         return -err_inval;
+    if ((pipe_flags & ~(O_CLOEXEC | O_NONBLOCK)) != 0)
+        return -err_inval;
+    u32 nb_flag = (pipe_flags & O_NONBLOCK) ? (u32)O_NONBLOCK : 0U;
+    u8 cloexec_flag = (pipe_flags & O_CLOEXEC) ? (u8)FD_CLOEXEC : 0;
     struct pipe_buf *p = (struct pipe_buf *)malloc_kern(sizeof(struct pipe_buf));
     if (!p)
         return -err_nomem;
@@ -210,7 +214,7 @@ int mk_pipe(int out_fds[2])
     }
     memset(r_node, 0, sizeof(struct vfs_node));
     strcpy(r_node->name_, "pipe:[read]");
-    r_node->flags_ = O_RDONLY;
+    r_node->flags_ = O_RDONLY | nb_flag;
     r_node->mode_ = 0010600;
     r_node->read_ = pipe__read;
     r_node->write_ = 0;
@@ -225,13 +229,13 @@ int mk_pipe(int out_fds[2])
     }
     memset(w_node, 0, sizeof(struct vfs_node));
     strcpy(w_node->name_, "pipe:[write]");
-    w_node->flags_ = O_WRONLY;
+    w_node->flags_ = O_WRONLY | nb_flag;
     w_node->mode_ = 0010600;
     w_node->read_ = 0;
     w_node->write_ = pipe__write;
     w_node->close_ = pipe__write_close;
     w_node->ptr_ = p;
-    int r_fd = vfs__alloc_fd(r_node);
+    int r_fd = vfs__install_fd(r_node, cloexec_flag);
     if (r_fd < 0)
     {
         mfree_kern(w_node);
@@ -239,7 +243,7 @@ int mk_pipe(int out_fds[2])
         mfree_kern(p);
         return r_fd;
     }
-    int w_fd = vfs__alloc_fd(w_node);
+    int w_fd = vfs__install_fd(w_node, cloexec_flag);
     if (w_fd < 0)
     {
         pipe__write_close(w_node);
@@ -250,6 +254,10 @@ int mk_pipe(int out_fds[2])
     out_fds[0] = r_fd;
     out_fds[1] = w_fd;
     return 0;
+}
+int mk_pipe(int out_fds[2])
+{
+    return mk_pipe_flags(out_fds, 0);
 }
 int mk_pipe_nodes(struct vfs_node **out_r, struct vfs_node **out_w)
 {
