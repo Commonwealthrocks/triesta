@@ -29,13 +29,6 @@ static struct
     u8 pool_[ENTROPY_POOL_SIZE];
     u32 pool_pos_;
 } csprng__;
-struct sha256_ctx
-{
-    u32 state_[8];
-    u64 bitlen_;
-    u8 buf_[64];
-    u32 buf_len_;
-};
 static const u32 sha256_k__[64] = {
     0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
     0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
@@ -108,7 +101,7 @@ static void sha256__transform(struct sha256_ctx *ctx, const u8 block[64])
     ctx->state_[7] += h;
     memzero_sec(w, sizeof(w));
 }
-static void sha256__init(struct sha256_ctx *ctx)
+void sha256__init(struct sha256_ctx *ctx)
 {
     ctx->state_[0] = 0x6a09e667U;
     ctx->state_[1] = 0xbb67ae85U;
@@ -121,7 +114,7 @@ static void sha256__init(struct sha256_ctx *ctx)
     ctx->bitlen_ = 0;
     ctx->buf_len_ = 0;
 }
-static void sha256__update(struct sha256_ctx *ctx, const void *data, u32 len)
+void sha256__update(struct sha256_ctx *ctx, const void *data, u32 len)
 {
     const u8 *p = (const u8 *)data;
     ctx->bitlen_ += (u64)len * 8ULL;
@@ -142,7 +135,7 @@ static void sha256__update(struct sha256_ctx *ctx, const void *data, u32 len)
         }
     }
 }
-static void sha256__final(struct sha256_ctx *ctx, u8 out_digest[32])
+void sha256__final(struct sha256_ctx *ctx, u8 out_digest[32])
 {
     ctx->buf_[ctx->buf_len_++] = 0x80;
     if (ctx->buf_len_ > 56U)
