@@ -1,5 +1,5 @@
 // glob.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "shell.h"
 static char glob_lower(char c)
 {
@@ -281,7 +281,11 @@ void shell__expand_globs(const char *input, char *out_buf, int max_out)
     }
     int out_pos = 0;
     out_buf[0] = '\0';
-    char *token = (char *)malloc(SHELL_LINE_MAX);
+    usize in_len = input ? strlen(input) : 0;
+    usize tok_cap = in_len + 16;
+    if (tok_cap > SHELL_LINE_MAX)
+        tok_cap = SHELL_LINE_MAX;
+    char *token = (char *)malloc(tok_cap);
     if (!token)
     {
         snprintf(out_buf, (usize)max_out, "%s", input ? input : "");
@@ -322,7 +326,7 @@ void shell__expand_globs(const char *input, char *out_buf, int max_out)
             continue;
         }
         int t = 0;
-        while (input[i] && input[i] != ' ' && input[i] != '\t' && input[i] != '\n' && input[i] != SHELL_CTL_DELIM && input[i] != '"' && input[i] != '\'' && t < SHELL_LINE_MAX - 2)
+        while (input[i] && input[i] != ' ' && input[i] != '\t' && input[i] != '\n' && input[i] != SHELL_CTL_DELIM && input[i] != '"' && input[i] != '\'' && t < (int)tok_cap - 2)
         {
             if (input[i] == SHELL_CTL_ESC && input[i + 1])
             {
