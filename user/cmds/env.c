@@ -1,5 +1,5 @@
 // env.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,8 +10,8 @@ static void print_help(void)
 {
     static const char *const usage[] = {"env [options] [NAME=VALUE...] [command [args...]]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-u, /u, /unset <name>", "remove variable from the environment"},
-        {"-h, --help, /?, /h", "display this help and exit"}};
+        {"-u <name>", "remove variable from the environment"},
+        {"-h, --help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"env", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -26,7 +26,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if ((strcmp(arg, "-u") == 0 || cmd__match_slash_ci(arg, "u") || cmd__match_slash_ci(arg, "unset")) && i + 1 < argc)
+        if (strcmp(arg, "-u") == 0 && i + 1 < argc)
             unsetenv(argv[++i]);
         else if (strchr(arg, '='))
         {
