@@ -214,8 +214,6 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
             term__print(temp);
             written += chunk;
         }
-        if (!(is_serial_console() && is_console_raw()))
-            video__flush();
         return (u64)count;
     }
     int total = 0;
