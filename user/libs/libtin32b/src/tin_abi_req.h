@@ -194,5 +194,15 @@ struct tin_net_dgram_req
     usize *out_n_;
     u32 flags_;
 };
+struct tin_mem_map_req
+{
+    usize size_;
+    u64 len_;
+    u32 prot_;
+    u32 flags_;
+    tin_handle shm_h_;
+    u64 off_;
+    void **out_addr_;
+};
 
 // end
