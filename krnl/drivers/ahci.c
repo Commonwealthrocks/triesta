@@ -1,5 +1,5 @@
 // ahci.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "ahci.h"
 #include "blkdev.h"
 #include "pci.h"
@@ -64,6 +64,7 @@ struct ahci_port_ctx
     u64 sectors_;
     smp_spinlock_t lock_;
     int port_idx_;
+    bool has_64a_;
 };
 static struct ahci_port_ctx ahci_ports__[AHCI_MAX_PORTS];
 static int ahci_port_cnt__ = 0;
@@ -170,6 +171,7 @@ static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
         return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ctx->lock_, &flags);
+    u64 dma_limit = ctx->has_64a_ ? 0x1000000000ULL : 0x100000000ULL;
     u32 done = 0;
     while (done < cnt)
     {
@@ -178,7 +180,8 @@ static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
             chunk = 128U;
         u32 bytes = chunk * 512U;
         u8 *dst = buf + (usize)done * 512U;
-        bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst < 0x1000000000ULL);
+        bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) &&
+                          ((u64)dst + (u64)bytes <= dma_limit);
         u64 dma_phys = can_direct ? (u64)dst : (u64)ctx->dma_buf_;
         int rc = ahci_exec_cmd__(ctx, 0x25, lba + done, (u16)chunk, false, true, dma_phys, bytes);
         if (rc != 0)
@@ -193,13 +196,14 @@ static int ahci__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
     spin_unlock_irqrestore(&ctx->lock_, flags);
     return 0;
 }
-static int ahci__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf)
+static int ahci__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf, bool is_contig)
 {
     struct ahci_port_ctx *ctx = (struct ahci_port_ctx *)ctx_ptr;
     if (!ctx || !buf)
         return -err_inval;
     irq_flags_t flags;
     spin_lock_irqsave(&ctx->lock_, &flags);
+    u64 dma_limit = ctx->has_64a_ ? 0x1000000000ULL : 0x100000000ULL;
     u32 done = 0;
     while (done < cnt)
     {
@@ -207,8 +211,12 @@ static int ahci__blk_write(void *ctx_ptr, u64 lba, u32 cnt, const u8 *buf)
         if (chunk > 128U)
             chunk = 128U;
         u32 bytes = chunk * 512U;
-        memcpy(ctx->dma_buf_, buf + (usize)done * 512U, bytes);
-        int rc = ahci_exec_cmd__(ctx, 0x35, lba + done, (u16)chunk, true, true, (u64)ctx->dma_buf_, bytes);
+        const u8 *src = buf + (usize)done * 512U;
+        bool can_direct = is_contig && (((u64)src & 0xFFFULL) == 0) && ((u64)src + (u64)bytes <= dma_limit);
+        u64 dma_phys = can_direct ? (u64)src : (u64)ctx->dma_buf_;
+        if (!can_direct)
+            memcpy(ctx->dma_buf_, src, bytes);
+        int rc = ahci_exec_cmd__(ctx, 0x35, lba + done, (u16)chunk, true, true, dma_phys, bytes);
         if (rc != 0)
         {
             spin_unlock_irqrestore(&ctx->lock_, flags);
@@ -258,9 +266,7 @@ void ahci__init_dev(u8 bus, u8 slot, u8 func)
         u8 *fb = (u8 *)pmm__malloc_page();
         u8 *ctba = (u8 *)pmm__malloc_page();
         u8 *dma_buf = (u8 *)pmm__malloc_pages_raw(16);
-        if (!clb || !fb || !ctba || !dma_buf ||
-            (!has_64a && ((u64)clb >= 0x100000000ULL || (u64)fb >= 0x100000000ULL ||
-                          (u64)ctba >= 0x100000000ULL || (u64)dma_buf + 65536ULL > 0x100000000ULL)))
+        if (!clb || !fb || !ctba || !dma_buf || (!has_64a && ((u64)clb >= 0x100000000ULL || (u64)fb >= 0x100000000ULL || (u64)ctba >= 0x100000000ULL || (u64)dma_buf + 65536ULL > 0x100000000ULL)))
         {
             if (clb)
                 pmm__mfree_page(clb);
@@ -288,6 +294,7 @@ void ahci__init_dev(u8 bus, u8 slot, u8 func)
         ctx->ctba_ = ctba;
         ctx->dma_buf_ = dma_buf;
         ctx->port_idx_ = p;
+        ctx->has_64a_ = has_64a;
         ctx->lock_ = SMP_SPINLOCK_INIT;
         if (ahci_exec_cmd__(ctx, 0xEC, 0, 0, false, false, (u64)dma_buf, 512) != 0)
         {
