@@ -1,5 +1,5 @@
 // exception.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "core/panic.h"
 #include "fonts/tt.h"
 #include "drivers/video.h"
@@ -71,19 +71,8 @@ void exception_handler(struct exc_regs *regs)
         bool is_heap = (cur_task->heap_end_ > 0x800000000ULL && cr2 >= 0x800000000ULL && cr2 < cur_task->heap_end_);
         if ((is_stack || is_heap) && (regs->err_code_ & 1) == 0)
         {
-            void *phys = pmm__malloc_page();
-            if (phys)
-            {
-                u64 fault_page = cr2 & ~4095ULL;
-                if (!vmm__map_page((u64 *)cur_task->cr3_, fault_page, (u64)phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
-                {
-                    pmm__mfree_page(phys);
-                }
-                else
-                {
-                    return;
-                }
-            }
+            if (vmm__alloc_demand_page((u64 *)cur_task->cr3_, cr2))
+                return;
         }
     }
     // in a ring3 fault; you'd want to kill the process running while
