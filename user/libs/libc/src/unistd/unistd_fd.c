@@ -288,6 +288,10 @@ int open(const char *path, int flags, ...)
     int fd = (int)__syscall_ret(syscall3(SYS_OPEN, (i64)path, flags, mode));
     return fd;
 }
+int creat(const char *path, mode_t mode)
+{
+    return open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+}
 int openat(int dirfd, const char *pathname, int flags, ...)
 {
     int mode = 0644;
