@@ -1,5 +1,5 @@
 // ext4_internal.h
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #pragma once
 #include "fs/ext4.h"
 #include "core/task.h"
@@ -102,12 +102,38 @@ static inline void ext4__inode_set_gid(struct ext4_inode *in, u32 gid)
     in->i_gid_ = (u16)(gid & 0xFFFFU);
     in->i_gid_high_ = (u16)((gid >> 16) & 0xFFFFU);
 }
+static inline bool is_ext4_fast_symlink(const struct ext4_inode *in)
+{
+    if ((in->i_mode_ & EXT4_S_IFMT) != EXT4_S_IFLNK)
+        return false;
+    if (in->i_flags_ & EXT4_FL_EXTENTS)
+        return false;
+    if (ext4__inode_size(in) > 60ULL)
+        return false;
+    if (in->i_blocks_lo_ == 0 && in->i_blocks_high_ == 0)
+        return true;
+    return (in->i_file_acl_lo_ != 0 || in->i_file_acl_high_ != 0) &&
+           in->i_blocks_high_ == 0 && in->i_blocks_lo_ <= 8U;
+}
+static inline u32 ext4__dir_num_blks(const struct ext4_fs_info *fs, const struct ext4_inode *dir_in)
+{
+    u64 sz = ext4__inode_size(dir_in);
+    u64 blks = (sz / (u64)fs->blk_sz_) + ((sz % (u64)fs->blk_sz_) ? 1ULL : 0ULL);
+    if (blks > fs->blocks_count_)
+        blks = fs->blocks_count_;
+    if (blks > 4096ULL)
+        blks = 4096ULL;
+    return (u32)blks;
+}
 u32 ext4__crc32c_raw(u32 crc, const void *buf, usize len);
 u32 ext4__crc32c_ino_seed(const struct ext4_fs_info *fs, u32 ino, u32 gen);
 u32 ext4__sb_csum(const struct ext4_superblock *sb);
 u16 ext4__bgd_csum(const struct ext4_fs_info *fs, u32 grp, const u8 *bgd_bytes);
 u32 ext4__bitmap_csum(const struct ext4_fs_info *fs, const u8 *bmp, u32 bytes);
+bool is_ext4_bmp_csum_ok(struct ext4_fs_info *fs, u32 grp, bool is_ino, const u8 *bmp, u32 bytes);
 u32 ext4__inode_csum(const struct ext4_fs_info *fs, u32 ino, const u8 *raw, u32 raw_len);
+bool is_ext4_inode_csum_ok(const struct ext4_fs_info *fs, u32 ino, const u8 *raw, u32 raw_len);
+bool is_ext4_sb_valid(const struct ext4_superblock *sb, u64 *out_tot, u64 *out_free, u32 *out_blk_sz, u32 *out_ino_sz, u32 *out_desc_sz, u32 *out_ng, u32 *out_bgd_blks);
 void ext4__extent_blk_csum_set(const struct ext4_fs_info *fs, u32 ino, u32 gen, u8 *blk);
 bool is_ext4_extent_blk_csum_ok(const struct ext4_fs_info *fs, u32 ino, u32 gen, const u8 *blk);
 void ext4__dir_blk_csum_set(const struct ext4_fs_info *fs, u32 ino, u32 gen, u8 *blk);
