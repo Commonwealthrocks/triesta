@@ -1,5 +1,5 @@
 // slab.c
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #include "slab.h"
 #include "pmm.h"
 #include "vmm.h"
@@ -100,7 +100,7 @@ void slab__init(void)
     }
     serial__puts("kernel: O(1) slab allocator initialized (32B - 2048B caches).\n");
 }
-void *malloc_slab(u64 size)
+static void *malloc_slab_ex(u64 size, bool is_raw)
 {
     if (size == 0)
         return 0;
@@ -114,7 +114,16 @@ void *malloc_slab(u64 size)
         u64 magic = LARGE_PAGE_MAGIC;
         if (pages == 1)
         {
-            page = pmm__malloc_page();
+            page = is_raw ? pmm__malloc_page_raw() : pmm__malloc_page();
+        }
+        else if (pages <= 128)
+        {
+            page = is_raw ? pmm__malloc_pages_raw(pages) : pmm__malloc_pages(pages);
+            if (!page && is_vmm_vmalloc_ready())
+            {
+                page = vmm__vmalloc((u64)pages);
+                magic = VMALLOC_PAGE_MAGIC;
+            }
         }
         else if (is_vmm_vmalloc_ready())
         {
@@ -123,7 +132,7 @@ void *malloc_slab(u64 size)
         }
         else
         {
-            page = pmm__malloc_pages(pages);
+            page = is_raw ? pmm__malloc_pages_raw(pages) : pmm__malloc_pages(pages);
         }
         if (!page)
             return 0;
@@ -212,6 +221,14 @@ void *malloc_slab(u64 size)
     }
     spin_unlock_irqrestore(&cache->lock__, flags);
     return obj;
+}
+void *malloc_slab(u64 size)
+{
+    return malloc_slab_ex(size, false);
+}
+void *malloc_slab_raw(u64 size)
+{
+    return malloc_slab_ex(size, true);
 }
 void mfree_slab(void *ptr)
 {
