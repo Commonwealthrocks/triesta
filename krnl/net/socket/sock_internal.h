@@ -1,5 +1,5 @@
 // sock_internal.h
-// last updated: 15/12/2026
+// last updated: 20/12/2026
 #pragma once
 #include "net/socket.h"
 #include "posix/errno.h"
@@ -15,6 +15,7 @@
 #define POLLERR_BIT 0x008
 #define POLLHUP_BIT 0x010
 #define POLLNVAL_BIT 0x020
+#define POLLRDHUP_BIT 0x2000
 #define UNIX_SOCK_BUF_SIZE 16384
 #define UNIX_MAX_PASS_FDS 16
 #define UNIX_MAX_FD_MSGS 16
@@ -61,6 +62,7 @@ struct unix_listener
     int q_tail_;
     int q_cnt_;
     struct wait_queue accept_wq_;
+    struct wait_queue connect_wq_;
     struct unix_listener *next_;
 };
 struct krnl_socket
@@ -100,7 +102,7 @@ static inline int sock__snap_tcp(struct krnl_socket *ks, u32 *out_gen)
 }
 void sock__raise_sigpipe(void);
 int sock__alloc_fd(struct krnl_socket *ks, int sock_type_flags, int *out_fd);
-struct krnl_socket *sock__fetch_by_fd(int fd, struct vfs_node **out_node);
+struct krnl_socket *sock__fetch_by_fd(int fd, struct vfs_node **out_node, int *out_err);
 int sock__recv_core(struct vfs_node *node, u8 *kbuf, int count, int msg_flags, u32 *out_src_ip, u16 *out_src_port);
 int sock__send_core(struct vfs_node *node, const u8 *kbuf, int count, int msg_flags, bool has_dest, u32 dest_ip, u16 dest_port);
 int unix__buf_used__(const struct unix_buf *b);
