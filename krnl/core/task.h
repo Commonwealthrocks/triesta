@@ -1,5 +1,5 @@
 // task.h
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #pragma once
 #include "types.h"
 #include "arch/smp.h"
@@ -66,6 +66,7 @@ struct task
     u64 user_fs_base_;
     u64 user_gs_base_;
     int assigned_cpu_;
+    bool is_posix_oz_;
     struct task *next_;
     struct task *global_next_;
 };
