@@ -12,7 +12,7 @@ mk_rootfs() {
     trap 'rm -rf "$stg"' EXIT
     for d in \
         tmp System/Commands System/Process System/Drivers System/Hardware System/Drives System/Server/ssh \
-        System/Server/ssh-empty System/IPC System/Runtime System/Configuration System/Help \
+        System/Server/ssh-empty System/IPC System/Runtime System/Configuration System/Fonts System/Help \
         System/Libraries/tin32b/docs System/Libraries/tin32b/include System/Libraries/tin32b/lib System/Libraries/tin32b/src/crt \
         System/Libraries/libc/include System/Libraries/libc/lib \
         System/Libraries/cryptography/include/mbedtls System/Libraries/cryptography/include/psa \
@@ -31,6 +31,9 @@ mk_rootfs() {
     chmod 1777 "$stg/tmp"
     chmod 0755 "$stg/System/Runtime"
     cp -r base_fs/system/configuration/* "$stg/System/Configuration/"
+    if [ -d base_fs/system/fonts ]; then
+        cp -r base_fs/system/fonts/* "$stg/System/Fonts/"
+    fi
     ln -sf /proc/mounts "$stg/System/Configuration/mtab"
     cp -r base_fs/system/help/* "$stg/System/Help/"
     cp -r base_fs/system/tin32b/* "$stg/System/Libraries/tin32b/docs/"
@@ -369,7 +372,7 @@ mk_fat32() {
     for d in \
         System System/Commands System/Process System/Reserved System/Drivers \
         System/Server System/Server/ssh System/Server/ssh-empty System/IPC System/Runtime \
-        System/Configuration System/Help System/Libraries \
+        System/Configuration System/Fonts System/Help System/Libraries \
         System/Libraries/tin32b System/Libraries/tin32b/docs \
         System/Libraries/tin32b/include System/Libraries/tin32b/include/triesta \
         System/Libraries/tin32b/lib System/Libraries/tin32b/src System/Libraries/tin32b/src/crt \
@@ -399,6 +402,9 @@ mk_fat32() {
     mcopy -o -i "$fat32_img" user/libs/libtin32b/crt/* ::/System/Libraries/tin32b/src/crt/
     mcopy -o -i "$fat32_img" "$LIBTIN32B_A" "$obj_dir/tin_crt0.o" ::/System/Libraries/libc/lib/
     mcopy -i "$fat32_img" base_fs/system/configuration/* ::/System/Configuration/
+    if [ -d base_fs/system/fonts ]; then
+        mcopy -i "$fat32_img" base_fs/system/fonts/* ::/System/Fonts/
+    fi
     mcopy -i "$fat32_img" base_fs/system/help/*.txt ::/System/Help/
     mcopy -i "$fat32_img" "$LIBC_SO" ::/System/Libraries/libc/lib/libc.so
     mcopy -i "$fat32_img" "$LIBC_SO" "$LIBCRYPTO_SO" $CRYPTO_PKG_SO "$LIBZ_SO" "$LIBCURL_SO" ::/System/Libraries/
