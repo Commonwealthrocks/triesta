@@ -1,5 +1,5 @@
 // termios.h
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #pragma once
 #include "types.h"
 typedef u8 cc_t;
@@ -69,6 +69,7 @@ struct winsize
 #define TCSETS 0x5402
 #define TCSETSW 0x5403
 #define TCSETSF 0x5404
+#define TCXONC 0x540A
 #define TCFLSH 0x540B
 #define TIOCSCTTY 0x540E
 #define TIOCGPGRP 0x540F
