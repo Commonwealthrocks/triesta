@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 17/11/2026
+// last updated: 20/11/2026
 #pragma once
 #include "types.h"
 #include "core/task.h"
@@ -118,6 +118,23 @@
 #define SYS_RECVMSG 119
 #define SYS_MOUNT 120
 #define SYS_UMOUNT 121
+#define SYS_THREAD_CREATE 122
+#define SYS_THREAD_EXIT 123
+#define SYS_FUTEX 124
+#define SYS_GETTID 125
+#define SYS_SET_TLS 126
+#define SYS_LINK 127
+#define SYS_SYMLINK 128
+#define SYS_READLINK 129
+#define SYS_LSTAT 130
+struct sys_thread_args
+{
+    u64 entry_;
+    u64 arg_;
+    u64 stack_top_;
+    u64 tls_base_;
+    int *tid_futex_;
+};
 struct sys_socketpair_args
 {
     i32 domain_;
