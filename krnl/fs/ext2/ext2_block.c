@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -224,16 +224,19 @@ u32 ext2__fetch_blk_lba(struct ext2_fs_info *fs, struct ext2_inode *inode, u32 b
     {
         if (inode->i_block_[12] == 0)
             return 0;
-        u32 *ind_buf = (u32 *)malloc_kern(fs->blk_sz_);
+        bool is_ind_heap = (fs->ind_scratch_ == 0);
+        u32 *ind_buf = is_ind_heap ? (u32 *)malloc_kern(fs->blk_sz_) : (u32 *)fs->ind_scratch_;
         if (!ind_buf)
             return 0;
         if (ext2__read_blk(fs, inode->i_block_[12], (u8 *)ind_buf) != 0)
         {
-            mfree_kern(ind_buf);
+            if (is_ind_heap)
+                mfree_kern(ind_buf);
             return 0;
         }
         u32 phys_blk = ind_buf[blk_idx];
-        mfree_kern(ind_buf);
+        if (is_ind_heap)
+            mfree_kern(ind_buf);
         return phys_blk;
     }
     blk_idx -= ptrs_per_blk;
@@ -243,28 +246,26 @@ u32 ext2__fetch_blk_lba(struct ext2_fs_info *fs, struct ext2_inode *inode, u32 b
             return 0;
         u32 dbl_ind1 = blk_idx / ptrs_per_blk;
         u32 dbl_ind2 = blk_idx % ptrs_per_blk;
-        u32 *ind_buf1 = (u32 *)malloc_kern(fs->blk_sz_);
-        if (!ind_buf1)
+        bool is_ind_heap = (fs->ind_scratch_ == 0);
+        u32 *ind_buf = is_ind_heap ? (u32 *)malloc_kern(fs->blk_sz_) : (u32 *)fs->ind_scratch_;
+        if (!ind_buf)
             return 0;
-        if (ext2__read_blk(fs, inode->i_block_[13], (u8 *)ind_buf1) != 0)
+        if (ext2__read_blk(fs, inode->i_block_[13], (u8 *)ind_buf) != 0)
         {
-            mfree_kern(ind_buf1);
+            if (is_ind_heap)
+                mfree_kern(ind_buf);
             return 0;
         }
-        u32 sec_lvl_blk = ind_buf1[dbl_ind1];
-        mfree_kern(ind_buf1);
-        if (sec_lvl_blk == 0)
-            return 0;
-        u32 *ind_buf2 = (u32 *)malloc_kern(fs->blk_sz_);
-        if (!ind_buf2)
-            return 0;
-        if (ext2__read_blk(fs, sec_lvl_blk, (u8 *)ind_buf2) != 0)
+        u32 sec_lvl_blk = ind_buf[dbl_ind1];
+        if (sec_lvl_blk == 0 || ext2__read_blk(fs, sec_lvl_blk, (u8 *)ind_buf) != 0)
         {
-            mfree_kern(ind_buf2);
+            if (is_ind_heap)
+                mfree_kern(ind_buf);
             return 0;
         }
-        u32 phys_blk = ind_buf2[dbl_ind2];
-        mfree_kern(ind_buf2);
+        u32 phys_blk = ind_buf[dbl_ind2];
+        if (is_ind_heap)
+            mfree_kern(ind_buf);
         return phys_blk;
     }
     return 0;
@@ -275,7 +276,8 @@ static u32 ext2__alloc_blk_run(struct ext2_fs_info *fs, u32 max_blks, bool shoul
         *out_cnt = 0;
     if (max_blks == 0)
         max_blks = 1;
-    u8 *bitmap = (u8 *)malloc_kern(fs->blk_sz_);
+    bool is_bmp_heap = (fs->bmp_scratch_ == 0);
+    u8 *bitmap = is_bmp_heap ? (u8 *)malloc_kern(fs->blk_sz_) : fs->bmp_scratch_;
     if (!bitmap)
         return 0;
     u32 start_g = (fs->num_groups_ > 0) ? (fs->last_alloc_grp_ % fs->num_groups_) : 0;
@@ -347,13 +349,15 @@ static u32 ext2__alloc_blk_run(struct ext2_fs_info *fs, u32 max_blks, bool shoul
                 for (u32 r = 0; r < run; r++)
                     ext2__write_blk(fs, phys_blk + r, bitmap);
             }
-            mfree_kern(bitmap);
+            if (is_bmp_heap)
+                mfree_kern(bitmap);
             if (out_cnt)
                 *out_cnt = run;
             return phys_blk;
         }
     }
-    mfree_kern(bitmap);
+    if (is_bmp_heap)
+        mfree_kern(bitmap);
     return 0;
 }
 u32 ext2__alloc_blk_ex(struct ext2_fs_info *fs, bool should_zero)
@@ -374,7 +378,8 @@ void ext2__free_blk(struct ext2_fs_info *fs, u32 blk_num)
     u32 i = adj % fs->sb_.s_blocks_per_group_;
     if (g >= fs->num_groups_)
         return;
-    u8 *bitmap = (u8 *)malloc_kern(fs->blk_sz_);
+    bool is_bmp_heap = (fs->bmp_scratch_ == 0);
+    u8 *bitmap = is_bmp_heap ? (u8 *)malloc_kern(fs->blk_sz_) : fs->bmp_scratch_;
     if (!bitmap)
         return;
     if (ext2__read_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap) == 0 &&
@@ -388,11 +393,13 @@ void ext2__free_blk(struct ext2_fs_info *fs, u32 blk_num)
             ext2__mark_meta_dirty(fs, g);
         }
     }
-    mfree_kern(bitmap);
+    if (is_bmp_heap)
+        mfree_kern(bitmap);
 }
 u32 ext2__alloc_inode(struct ext2_fs_info *fs, bool is_dir)
 {
-    u8 *bitmap = (u8 *)malloc_kern(fs->blk_sz_);
+    bool is_bmp_heap = (fs->bmp_scratch_ == 0);
+    u8 *bitmap = is_bmp_heap ? (u8 *)malloc_kern(fs->blk_sz_) : fs->bmp_scratch_;
     if (!bitmap)
         return 0;
     for (u32 g = 0; g < fs->num_groups_; g++)
@@ -424,12 +431,14 @@ u32 ext2__alloc_inode(struct ext2_fs_info *fs, bool is_dir)
                     fs->bgd_[g].bg_used_dirs_count_++;
                 fs->sb_.s_free_inodes_count_--;
                 ext2__mark_meta_dirty(fs, g);
-                mfree_kern(bitmap);
+                if (is_bmp_heap)
+                    mfree_kern(bitmap);
                 return ino;
             }
         }
     }
-    mfree_kern(bitmap);
+    if (is_bmp_heap)
+        mfree_kern(bitmap);
     return 0;
 }
 void ext2__free_inode(struct ext2_fs_info *fs, u32 ino, bool is_dir)
@@ -440,7 +449,8 @@ void ext2__free_inode(struct ext2_fs_info *fs, u32 ino, bool is_dir)
     u32 i = (ino - 1) % fs->sb_.s_inodes_per_group_;
     if (g >= fs->num_groups_)
         return;
-    u8 *bitmap = (u8 *)malloc_kern(fs->blk_sz_);
+    bool is_bmp_heap = (fs->bmp_scratch_ == 0);
+    u8 *bitmap = is_bmp_heap ? (u8 *)malloc_kern(fs->blk_sz_) : fs->bmp_scratch_;
     if (!bitmap)
         return;
     if (ext2__read_blk(fs, fs->bgd_[g].bg_inode_bitmap_, bitmap) == 0 &&
@@ -456,7 +466,8 @@ void ext2__free_inode(struct ext2_fs_info *fs, u32 ino, bool is_dir)
             ext2__mark_meta_dirty(fs, g);
         }
     }
-    mfree_kern(bitmap);
+    if (is_bmp_heap)
+        mfree_kern(bitmap);
 }
 static void ext2__free_indir_tree(struct ext2_fs_info *fs, u32 blk, int level, u32 *io_freed)
 {
