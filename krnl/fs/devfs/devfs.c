@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 23/12/2026
+// last updated: 25/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -24,6 +24,10 @@ enum dev_type
     _dev_nul = 0,
     _dev_zero,
     _dev_con,
+    _dev_tty1,
+    _dev_tty2,
+    _dev_tty3,
+    _dev_tty4,
     _dev_com1,
     _dev_csprng,
     _dev_audio,
@@ -386,6 +390,10 @@ static int dev__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
         csprng__fetch_bytes(buf, sz);
         return (int)sz;
     case _dev_con:
+    case _dev_tty1:
+    case _dev_tty2:
+    case _dev_tty3:
+    case _dev_tty4:
         return console__tty_read(buf, sz, (node->flags_ & O_NONBLOCK) != 0);
     case _dev_com1:
     {
@@ -518,7 +526,12 @@ static int dev__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf
         return (int)sz;
     }
     case _dev_con:
+    case _dev_tty1:
+    case _dev_tty2:
+    case _dev_tty3:
+    case _dev_tty4:
     {
+        int target_vt = (type == _dev_con) ? -1 : (int)(type - _dev_tty1);
         char temp[256];
         u32 written = 0;
         while (written < sz)
@@ -544,7 +557,12 @@ static int dev__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf
             }
             temp[out] = '\0';
             if (out > 0)
-                term__print(temp);
+            {
+                if (target_vt >= 0)
+                    term__print_vt(target_vt, temp);
+                else
+                    term__print(temp);
+            }
             written += chunk;
         }
         return (int)sz;
@@ -627,8 +645,34 @@ static int dev__node_ioctl(struct vfs_node *node, u64 req, void *arg)
     if (!node)
         return -err_inval;
     enum dev_type type = (enum dev_type)(u64)node->ptr_;
-    if (type != _dev_con)
+    bool is_con_tty = (type == _dev_con || (type >= _dev_tty1 && type <= _dev_tty4));
+    if (!is_con_tty)
         return -err_notty;
+    if (req == TIOCGCONSOLE)
+    {
+        if (!arg)
+            return -err_fault;
+        term__format_info((char *)arg, 512);
+        return 0;
+    }
+    if (req == TIOCSCONSOLE)
+    {
+        if (!arg)
+            return -err_fault;
+        struct console_ctl_req req_copy;
+        memcpy(&req_copy, arg, sizeof(req_copy));
+        req_copy.key_[sizeof(req_copy.key_) - 1] = '\0';
+        req_copy.val_[sizeof(req_copy.val_) - 1] = '\0';
+        if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        {
+            bool is_allowed_reload = (devfs__strcasecmp(req_copy.key_, "reload") == 0 && (req_copy.val_[0] == '\0' || strcmp(req_copy.val_, "/System/Configuration/console.ini") == 0));
+            if (!is_allowed_reload && req_copy.val_[0] == '/' && strncmp(req_copy.val_, "/System/Fonts/", 14) != 0)
+                return -err_perm;
+            if (strstr(req_copy.val_, "..") != 0)
+                return -err_perm;
+        }
+        return (term__apply_setting(req_copy.key_, req_copy.val_) == 0) ? 0 : -err_inval;
+    }
     if (req == TIOCGWINSZ)
         return console__fetch_winsize((struct winsize *)arg);
     if (req == TIOCSWINSZ)
@@ -707,7 +751,8 @@ bool dev__is_tty(const struct vfs_node *node)
 {
     if (!node || node->read_ != dev__node_read)
         return false;
-    return (enum dev_type)(u64)node->ptr_ == _dev_con;
+    enum dev_type t = (enum dev_type)(u64)node->ptr_;
+    return t == _dev_con || (t >= _dev_tty1 && t <= _dev_tty4);
 }
 struct vfs_node *dev__mk_console_node(int std_fd)
 {
@@ -734,7 +779,7 @@ static bool match_char_dev(const char *name, enum dev_type *out_type)
         const char *alias_;
         enum dev_type type_;
     } map[] = {
-        {"nul", _dev_nul}, {"null", _dev_nul}, {"zero", _dev_zero}, {"con", _dev_con}, {"console", _dev_con}, {"com1", _dev_com1}, {"aux", _dev_com1}, {"ttys0", _dev_com1}, {"csprng", _dev_csprng}, {"random", _dev_csprng}, {"urandom", _dev_csprng}, {"audio", _dev_audio}, {"snd", _dev_audio}, {"sound", _dev_audio}, {"speaker", _dev_audio}, {"dsp", _dev_audio}, {"clock$", _dev_clock}, {"clock", _dev_clock}, {"rtc", _dev_rtc}, {"prn", _dev_prn}, {"lpt1", _dev_prn}, {"printer", _dev_prn}, {"lp0", _dev_prn}, {"log", _dev_log}, {"kmsg", _dev_log}, {"storage", _dev_storage}, {"screen", _dev_screen}};
+        {"nul", _dev_nul}, {"null", _dev_nul}, {"zero", _dev_zero}, {"con", _dev_con}, {"console", _dev_con}, {"tty1", _dev_tty1}, {"tty2", _dev_tty2}, {"tty3", _dev_tty3}, {"tty4", _dev_tty4}, {"com1", _dev_com1}, {"aux", _dev_com1}, {"ttys0", _dev_com1}, {"csprng", _dev_csprng}, {"random", _dev_csprng}, {"urandom", _dev_csprng}, {"audio", _dev_audio}, {"snd", _dev_audio}, {"sound", _dev_audio}, {"speaker", _dev_audio}, {"dsp", _dev_audio}, {"clock$", _dev_clock}, {"clock", _dev_clock}, {"rtc", _dev_rtc}, {"prn", _dev_prn}, {"lpt1", _dev_prn}, {"printer", _dev_prn}, {"lp0", _dev_prn}, {"log", _dev_log}, {"kmsg", _dev_log}, {"storage", _dev_storage}, {"screen", _dev_screen}};
     for (u32 i = 0; i < sizeof(map) / sizeof(map[0]); i++)
     {
         if (devfs__strcasecmp(name, map[i].alias_) == 0)
@@ -834,9 +879,9 @@ static int dev__readdir(struct vfs_mount *mount, const char *path, struct vfs_di
     if (name[0] != '\0')
         return -err_notdir;
     static const char *const names[] = {
-        ".", "..", "null", "zero", "console", "tty", "ptmx", "pts", "fb0",
-        "ttyS0", "lp0", "clock", "rtc", "audio", "sound", "storage", "screen",
-        "urandom", "random", "kmsg"};
+        ".", "..", "null", "zero", "console", "tty", "tty1", "tty2", "tty3", "tty4",
+        "ptmx", "pts", "fb0", "ttyS0", "lp0", "clock", "rtc", "audio", "sound",
+        "storage", "screen", "urandom", "random", "kmsg"};
     int count = 0;
     for (u32 i = 0; i < sizeof(names) / sizeof(names[0]) && count < max_entries; i++)
     {
