@@ -1,5 +1,5 @@
 // malloc.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <sched.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -208,7 +208,7 @@ static void *malloc__(usize size)
     if (size == 0)
         return 0;
     // 16-byte alignment for SysV SSE/AVX ABI
-    if (size > (~(usize)0 - 15UL - HEADER_SIZE))
+    if (size > (~(usize)0 - 4096UL - HEADER_SIZE))
         return 0;
     size = (size + 15UL) & ~15UL;
     if (size >= MMAP_THRESHOLD)
