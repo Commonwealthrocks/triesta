@@ -1,5 +1,5 @@
 // ext4_jbd2.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "core/serial.h"
@@ -19,7 +19,11 @@
 #define JBD2_INCOMPAT_64BIT 0x02U
 #define JBD2_INCOMPAT_CSUM_V2 0x08U
 #define JBD2_INCOMPAT_CSUM_V3 0x10U
-#define JBD2_MAX_REVOKES 512
+#define JBD2_INCOMPAT_FAST_COMMIT 0x20U
+#define JBD2_INCOMPAT_SUPPORTED (JBD2_INCOMPAT_REVOKE | JBD2_INCOMPAT_64BIT | JBD2_INCOMPAT_CSUM_V2 | JBD2_INCOMPAT_CSUM_V3)
+#define JBD2_SB_CSUM_LEN 1024U
+#define JBD2_REV_INIT_CAP 256
+#define JBD2_REV_MAX_CAP 16384
 struct jbd2_header
 {
     u32 h_magic_;
@@ -87,6 +91,44 @@ static bool is_jbd_revoked(u64 blk, const u64 *rev_blks, const u32 *rev_seqs, in
     }
     return false;
 }
+static bool jbd_push_revoke(u64 **blks_p, u32 **seqs_p, int *cnt_p, int *cap_p, u64 blk, u32 seq)
+{
+    if (*cnt_p >= *cap_p)
+    {
+        int ncap = (*cap_p) * 2;
+        if (ncap > JBD2_REV_MAX_CAP)
+            return false;
+        u64 *nb = (u64 *)malloc_kern((usize)ncap * sizeof(u64));
+        u32 *ns = (u32 *)malloc_kern((usize)ncap * sizeof(u32));
+        if (!nb || !ns)
+        {
+            if (nb)
+                mfree_kern(nb);
+            if (ns)
+                mfree_kern(ns);
+            return false;
+        }
+        memcpy(nb, *blks_p, (usize)(*cnt_p) * sizeof(u64));
+        memcpy(ns, *seqs_p, (usize)(*cnt_p) * sizeof(u32));
+        mfree_kern(*blks_p);
+        mfree_kern(*seqs_p);
+        *blks_p = nb;
+        *seqs_p = ns;
+        *cap_p = ncap;
+    }
+    (*blks_p)[*cnt_p] = blk;
+    (*seqs_p)[*cnt_p] = seq;
+    (*cnt_p)++;
+    return true;
+}
+static u32 jbd_sb_csum(const u8 *sb_blk)
+{
+    u8 copy[JBD2_SB_CSUM_LEN];
+    memcpy(copy, sb_blk, JBD2_SB_CSUM_LEN);
+    struct jbd2_superblock *jsb = (struct jbd2_superblock *)copy;
+    jsb->s_checksum_ = 0;
+    return ext4__crc32c_raw(~0U, copy, JBD2_SB_CSUM_LEN);
+}
 static u32 jbd_tag_size(u32 incompat)
 {
     if (incompat & JBD2_INCOMPAT_CSUM_V3)
@@ -136,11 +178,15 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
     struct ext4_inode jin;
     if (ext4__read_inode(fs, jino, &jin) != 0)
         return -err_io;
+    u64 j_ino_blks = ext4__inode_size(&jin) / (u64)fs->blk_sz_;
+    if (j_ino_blks < 2ULL)
+        return -err_inval;
     u8 *sb_blk = (u8 *)malloc_kern(fs->blk_sz_);
     u8 *cur_blk = (u8 *)malloc_kern(fs->blk_sz_);
     u8 *data_blk = (u8 *)malloc_kern(fs->blk_sz_);
-    u64 *rev_blks = (u64 *)malloc_kern(sizeof(u64) * JBD2_MAX_REVOKES);
-    u32 *rev_seqs = (u32 *)malloc_kern(sizeof(u32) * JBD2_MAX_REVOKES);
+    int rev_cap = JBD2_REV_INIT_CAP;
+    u64 *rev_blks = (u64 *)malloc_kern((usize)rev_cap * sizeof(u64));
+    u32 *rev_seqs = (u32 *)malloc_kern((usize)rev_cap * sizeof(u32));
     if (!sb_blk || !cur_blk || !data_blk || !rev_blks || !rev_seqs)
     {
         if (sb_blk)
@@ -167,13 +213,38 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
         rc = -err_inval;
         goto done;
     }
+    u32 sb_type = jbd_be32(jsb->s_header_.h_blocktype_);
+    if (sb_type != JBD2_BLK_SB_V1 && sb_type != JBD2_BLK_SB_V2)
+    {
+        rc = -err_inval;
+        goto done;
+    }
     u32 j_blk_sz = jbd_be32(jsb->s_blocksize_);
     u32 j_maxlen = jbd_be32(jsb->s_maxlen_);
     u32 j_first = jbd_be32(jsb->s_first_);
     u32 j_seq = jbd_be32(jsb->s_sequence_);
     u32 j_start = jbd_be32(jsb->s_start_);
-    u32 j_incompat = jbd_be32(jsb->s_feature_incompat_);
-    if (j_blk_sz != fs->blk_sz_ || j_first == 0 || j_first >= j_maxlen)
+    u32 j_incompat = (sb_type == JBD2_BLK_SB_V2) ? jbd_be32(jsb->s_feature_incompat_) : 0U;
+    if (j_incompat & ~JBD2_INCOMPAT_SUPPORTED)
+    {
+        rc = -err_opnotsupp;
+        goto done;
+    }
+    if (j_incompat & (JBD2_INCOMPAT_CSUM_V2 | JBD2_INCOMPAT_CSUM_V3))
+    {
+        if (jbd_be32(jsb->s_checksum_) != jbd_sb_csum(sb_blk))
+        {
+            rc = -err_inval;
+            goto done;
+        }
+    }
+    if (j_blk_sz != fs->blk_sz_ || j_first == 0 || j_first >= j_maxlen ||
+        (u64)j_maxlen > j_ino_blks || j_maxlen > 65536U)
+    {
+        rc = -err_inval;
+        goto done;
+    }
+    if (j_start != 0 && (j_start < j_first || j_start >= j_maxlen))
     {
         rc = -err_inval;
         goto done;
@@ -208,7 +279,7 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
         if (btype == JBD2_BLK_DESC)
         {
             u32 off = sizeof(struct jbd2_header);
-            while (off + tag_sz <= fs->blk_sz_ - tail_reserve)
+            while (off + tag_sz <= fs->blk_sz_ - tail_reserve && visited < j_maxlen)
             {
                 u64 target_blk = 0;
                 u32 tflags = 0;
@@ -227,10 +298,10 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
             u32 rcount = 0;
             memcpy(&rcount, cur_blk + 12, 4);
             rcount = jbd_be32(rcount);
-            if (rcount > fs->blk_sz_)
-                rcount = fs->blk_sz_;
+            if (rcount > fs->blk_sz_ - tail_reserve)
+                rcount = fs->blk_sz_ - tail_reserve;
             u32 ent_sz = (j_incompat & JBD2_INCOMPAT_64BIT) ? 8U : 4U;
-            for (u32 ro = 16U; ro + ent_sz <= rcount && rev_cnt < JBD2_MAX_REVOKES; ro += ent_sz)
+            for (u32 ro = 16U; ro + ent_sz <= rcount; ro += ent_sz)
             {
                 u64 rb = 0;
                 if (ent_sz == 8U)
@@ -245,9 +316,11 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
                     memcpy(&raw32, cur_blk + ro, 4);
                     rb = (u64)jbd_be32(raw32);
                 }
-                rev_blks[rev_cnt] = rb;
-                rev_seqs[rev_cnt] = bseq;
-                rev_cnt++;
+                if (!jbd_push_revoke(&rev_blks, &rev_seqs, &rev_cnt, &rev_cap, rb, bseq))
+                {
+                    rc = -err_nomem;
+                    goto done;
+                }
             }
         }
         else if (btype == JBD2_BLK_COMMIT)
@@ -283,7 +356,7 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
             if (btype == JBD2_BLK_DESC)
             {
                 u32 off = sizeof(struct jbd2_header);
-                while (off + tag_sz <= fs->blk_sz_ - tail_reserve)
+                while (off + tag_sz <= fs->blk_sz_ - tail_reserve && visited < j_maxlen)
                 {
                     u64 target_blk = 0;
                     u32 tflags = 0;
@@ -316,21 +389,34 @@ int ext4__jbd2_recover(struct ext4_fs_info *fs)
         }
     }
     bcache__flush_drive(fs->drive_);
+    // verify reloaded superblock before clearing journal
+    u8 new_sb_buf[1024];
+    if (bcache__read_sects(fs->drive_, 2, 2, new_sb_buf) != 0)
+    {
+        rc = -err_io;
+        goto done;
+    }
+    const struct ext4_superblock *nsb = (const struct ext4_superblock *)new_sb_buf;
+    u64 ntot = 0, nfree = 0;
+    u32 nblk_sz = 0, nino_sz = 0, ndesc_sz = 0, nng = 0, nbgd = 0;
+    if (!is_ext4_sb_valid(nsb, &ntot, &nfree, &nblk_sz, &nino_sz, &ndesc_sz, &nng, &nbgd) ||
+        nblk_sz != fs->blk_sz_ || nino_sz != fs->inode_sz_ ||
+        ndesc_sz != fs->desc_sz_ || nng != fs->num_groups_ || nbgd != fs->bgd_blocks_cnt_)
+    {
+        rc = -err_inval;
+        goto done;
+    }
     jsb->s_start_ = 0;
     jsb->s_sequence_ = jbd_be32(has_committed ? (last_good_seq + 1U) : j_seq);
     if (j_incompat & (JBD2_INCOMPAT_CSUM_V2 | JBD2_INCOMPAT_CSUM_V3))
-    {
-        jsb->s_checksum_ = 0;
-        u32 jcsum = ext4__crc32c_raw(~0U, sb_blk, fs->blk_sz_);
-        jsb->s_checksum_ = jbd_be32(jcsum);
-    }
+        jsb->s_checksum_ = jbd_be32(jbd_sb_csum(sb_blk));
     u64 jsb_pblk = 0;
     bool is_unw = false;
     if (ext4__map_blk_ro(fs, jino, &jin, 0, &jsb_pblk, &is_unw) == 0 && jsb_pblk != 0)
         ext4__write_blk(fs, jsb_pblk, sb_blk);
-    u8 new_sb[1024];
-    if (bcache__read_sects(fs->drive_, 2, 2, new_sb) == 0)
-        memcpy(&fs->sb_, new_sb, sizeof(struct ext4_superblock));
+    memcpy(&fs->sb_, nsb, sizeof(struct ext4_superblock));
+    fs->blocks_count_ = ntot;
+    fs->free_blocks_count_ = nfree;
     fs->sb_.s_feature_incompat_ &= ~EXT4_INCOMPAT_RECOVER;
     fs->is_sb_dirty_ = true;
     serial__puts("ext4: jbd2 recovered ");
