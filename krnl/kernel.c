@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 24/11/2026
+// last updated: 28/11/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "fs/fat32.h"
@@ -19,7 +19,7 @@
 #include "net/net.h"
 extern void idt__init(void);
 smp_spinlock_t serial_lock__ = 0;
-__attribute__((section(".text.entry"))) void kernel_main(void)
+__attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(void)
 {
     extern u8 bss_start;
     extern u8 bss_end;
@@ -45,6 +45,15 @@ __attribute__((section(".text.entry"))) void kernel_main(void)
     tsc__init();
     extern void csprng__init(void);
     csprng__init();
+    {
+        extern u64 __stack_chk_guard;
+        extern void csprng__fetch_bytes(void *buf, u64 len);
+        u64 canary = 0;
+        csprng__fetch_bytes(&canary, sizeof(canary));
+        canary &= ~0xFFULL;
+        if (canary != 0)
+            __stack_chk_guard = canary;
+    }
     term__print("kernel: OK\n");
     syscall__init();
     video__init();
