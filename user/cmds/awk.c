@@ -1,5 +1,5 @@
 // awk.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
@@ -7,12 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cmd_common.h"
-#define AWK_MAX_RULES 64
+#define AWK_MAX_RULES 512
 #define AWK_VAR_INIT_BUCKETS 4096
-#define AWK_MAX_FIELDS 256
-#define AWK_MAX_FUNCS 32
-#define AWK_MAX_FUNC_PARAMS 16
-#define AWK_MAX_IO 64
+#define AWK_MAX_FIELDS 4096
+#define AWK_MAX_FUNCS 256
+#define AWK_MAX_FUNC_PARAMS 64
+#define AWK_MAX_IO 256
 struct awk_val
 {
     bool is_num_;
@@ -56,10 +56,11 @@ struct awk_vm
     int nfuncs_;
     struct awk_io ios_[AWK_MAX_IO];
     FILE *cur_in_;
-    char fs_[32];
-    char ofs_[32];
-    char ors_[32];
-    char line_[8192];
+    char fs_[128];
+    char ofs_[128];
+    char ors_[128];
+    char *line_;
+    usize line_cap_;
     char *fields_[AWK_MAX_FIELDS];
     int nf_;
     int nr_;
@@ -315,7 +316,7 @@ static void set_var(struct awk_vm *vm, const char *name, const char *key, struct
     val_free(&v->val_);
     v->val_ = nv;
 }
-#define AWK_RE_MAX_STEPS 200000U
+#define AWK_RE_MAX_STEPS 2000000U
 static const char *ere_match_alt(const char *p, const char *pend, const char *s, u32 *steps);
 static int ere_atom_len(const char *p, const char *pend)
 {
@@ -833,7 +834,25 @@ static void split_fields(struct awk_vm *vm, const char *line)
         vm->fields_[i] = NULL;
     }
     vm->nf_ = 0;
-    snprintf(vm->line_, sizeof(vm->line_), "%s", line);
+    usize llen = strlen(line);
+    if (llen + 1 > vm->line_cap_)
+    {
+        usize ncap = llen + 1;
+        if (ncap < 256)
+            ncap = 256;
+        char *nb = (char *)realloc(vm->line_, ncap);
+        if (nb)
+        {
+            vm->line_ = nb;
+            vm->line_cap_ = ncap;
+        }
+    }
+    if (vm->line_ && vm->line_cap_ > 0)
+    {
+        usize clen = (llen < vm->line_cap_) ? llen : (vm->line_cap_ - 1);
+        memcpy(vm->line_, line, clen);
+        vm->line_[clen] = '\0';
+    }
     const char *p = line;
     if (strcmp(vm->fs_, " ") == 0)
     {
@@ -1111,19 +1130,23 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
                 free(tkey);
                 return val_num(0.0);
             }
-            char lbuf[8192];
-            if (!fgets(lbuf, (int)sizeof(lbuf), gfp))
+            char *lbuf = NULL;
+            size_t lcap = 0;
+            ssize_t lrd = getline(&lbuf, &lcap, gfp);
+            if (lrd < 0)
             {
+                free(lbuf);
                 free(tkey);
                 return val_num(0.0);
             }
-            usize llen = strlen(lbuf);
+            usize llen = (usize)lrd;
             while (llen > 0 && (lbuf[llen - 1] == '\n' || lbuf[llen - 1] == '\r'))
                 lbuf[--llen] = '\0';
             if (tvar[0])
                 set_var(vm, tvar, tkey, val_str(lbuf));
             else
                 split_fields(vm, lbuf);
+            free(lbuf);
             free(tkey);
             return val_num(1.0);
         }
@@ -1288,10 +1311,10 @@ static struct awk_val eval_primary(struct awk_vm *vm, const char **p)
                 val_free(&sv);
                 return val_num((double)count);
             }
-            struct awk_val args[8];
+            struct awk_val args[64];
             int nargs = 0;
             skip_ws(p);
-            while (**p && **p != ')' && nargs < 8)
+            while (**p && **p != ')' && nargs < 64)
             {
                 const char *ab = *p;
                 args[nargs++] = eval_expr(vm, p);
@@ -1905,10 +1928,10 @@ static void exec_stmt(struct awk_vm *vm, const char **p)
         (*p) += 6;
         struct awk_val fmtv = eval_expr(vm, p);
         const char *fmt = val_as_str(&fmtv);
-        struct awk_val args[8];
+        struct awk_val args[64];
         int nargs = 0;
         skip_horiz_ws(p);
-        while (**p == ',' && nargs < 8)
+        while (**p == ',' && nargs < 64)
         {
             (*p)++;
             skip_ws(p);
@@ -2423,6 +2446,8 @@ int main(int argc, char **argv)
     strcpy(vm->fs_, " ");
     strcpy(vm->ofs_, " ");
     strcpy(vm->ors_, "\n");
+    vm->line_ = (char *)calloc(1, 256);
+    vm->line_cap_ = vm->line_ ? 256 : 0;
     char *prog_text = NULL;
     int argi = 1;
     for (; argi < argc; argi++)
@@ -2484,7 +2509,14 @@ int main(int argc, char **argv)
         }
         prog_text = strdup(argv[argi++]);
     }
-    struct awk_rule rules[AWK_MAX_RULES];
+    struct awk_rule *rules = (struct awk_rule *)calloc(AWK_MAX_RULES, sizeof(*rules));
+    if (!rules)
+    {
+        free(vm->line_);
+        free(prog_text);
+        free(vm);
+        return 1;
+    }
     int nrules = parse_program(vm, prog_text ? prog_text : "", rules);
     run_rules_pass(vm, rules, nrules, 1);
     bool need_records = false;
@@ -2494,6 +2526,8 @@ int main(int argc, char **argv)
     if (need_records && !vm->exiting_)
     {
         int nfiles = argc - argi;
+        char *line = NULL;
+        size_t lcap = 0;
         for (int f = 0; f < (nfiles > 0 ? nfiles : 1) && !vm->exiting_; f++)
         {
             const char *fname = (nfiles > 0) ? argv[argi + f] : "-";
@@ -2502,10 +2536,10 @@ int main(int argc, char **argv)
                 continue;
             vm->cur_in_ = in;
             vm->filename_ = fname;
-            char line[8192];
-            while (fgets(line, (int)sizeof(line), in) && !vm->exiting_)
+            ssize_t lrd;
+            while ((lrd = getline(&line, &lcap, in)) >= 0 && !vm->exiting_)
             {
-                usize len = strlen(line);
+                usize len = (usize)lrd;
                 while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
                     line[--len] = '\0';
                 vm->nr_++;
@@ -2517,6 +2551,7 @@ int main(int argc, char **argv)
             if (in != stdin)
                 fclose(in);
         }
+        free(line);
     }
     vm->exiting_ = false;
     run_rules_pass(vm, rules, nrules, 2);
@@ -2530,9 +2565,11 @@ int main(int argc, char **argv)
         free(rules[i].pat_);
         free(rules[i].body_);
     }
+    free(rules);
     for (int i = 0; i < vm->nf_; i++)
         free(vm->fields_[i]);
     awk_var_free_all(vm);
+    free(vm->line_);
     free(prog_text);
     free(vm);
     return rc;
