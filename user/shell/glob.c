@@ -1,5 +1,5 @@
 // glob.c
-// last updated: 02/12/2026
+// last updated: 03/12/2026
 #include "shell.h"
 static char glob_lower(char c)
 {
@@ -155,6 +155,11 @@ static void glob__expand_token(const char *token, char *out_buf, int *out_pos, i
     bool has_wildcard = false;
     for (const char *p = token; *p; p++)
     {
+        if (*p == SHELL_CTL_ESC && p[1])
+        {
+            p++;
+            continue;
+        }
         if (*p == '\\' && (p[1] == '*' || p[1] == '?' || p[1] == '[' || p[1] == '\\'))
         {
             p++;
@@ -274,7 +279,7 @@ void shell__expand_globs(const char *input, char *out_buf, int max_out)
     int i = 0;
     while (input[i] && out_pos < max_out - 1)
     {
-        if (input[i] == ' ' || input[i] == '\t' || input[i] == '\n')
+        if (input[i] == ' ' || input[i] == '\t' || input[i] == '\n' || input[i] == SHELL_CTL_DELIM)
         {
             out_buf[out_pos++] = input[i++];
             out_buf[out_pos] = '\0';
@@ -286,6 +291,12 @@ void shell__expand_globs(const char *input, char *out_buf, int max_out)
             out_buf[out_pos++] = quote;
             while (input[i] && input[i] != quote && out_pos < max_out - 3)
             {
+                if (input[i] == SHELL_CTL_ESC && input[i + 1])
+                {
+                    out_buf[out_pos++] = input[i++];
+                    out_buf[out_pos++] = input[i++];
+                    continue;
+                }
                 if (quote == '"' && input[i] == '\\' && input[i + 1])
                 {
                     out_buf[out_pos++] = input[i++];
@@ -301,9 +312,14 @@ void shell__expand_globs(const char *input, char *out_buf, int max_out)
         }
         char token[1024];
         int t = 0;
-        while (input[i] && input[i] != ' ' && input[i] != '\t' && input[i] != '\n' &&
-               input[i] != '"' && input[i] != '\'' && t < (int)sizeof(token) - 2)
+        while (input[i] && input[i] != ' ' && input[i] != '\t' && input[i] != '\n' && input[i] != SHELL_CTL_DELIM && input[i] != '"' && input[i] != '\'' && t < (int)sizeof(token) - 2)
         {
+            if (input[i] == SHELL_CTL_ESC && input[i + 1])
+            {
+                token[t++] = input[i++];
+                token[t++] = input[i++];
+                continue;
+            }
             if (input[i] == '\\' && input[i + 1])
             {
                 token[t++] = input[i++];
