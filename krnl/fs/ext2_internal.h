@@ -1,5 +1,5 @@
 // ext2_internal.h
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #pragma once
 #include "ext2.h"
 #include "core/task.h"
@@ -15,6 +15,7 @@ struct ext2_incore_inode
     bool is_dirty_;
     bool is_unlinked_;
     bool is_used_;
+    i16 hash_next_;
 };
 struct ext2_file_handle
 {
@@ -30,6 +31,7 @@ u32 ext2__fetch_unix_time(void);
 int ext2__check_perm(const struct ext2_inode *inode, int flags, struct task *task);
 struct ext2_incore_inode *ext2__find_incore__(struct ext2_fs_info *fs, u32 ino);
 struct ext2_incore_inode *ext2__iget__(struct ext2_fs_info *fs, u32 ino, const struct ext2_inode *init_inode);
+void ext2__icache_drop_locked__(struct ext2_incore_inode *ic);
 int ext2__read_blk(struct ext2_fs_info *fs, u32 blk_num, u8 *out_buf);
 int ext2__write_blk(struct ext2_fs_info *fs, u32 blk_num, const u8 *buf);
 int ext2__read_inode(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *out_inode);
