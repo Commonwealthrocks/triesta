@@ -71,6 +71,31 @@ diff -ruN a/Source/cmGlobalUnixMakefileGenerator3.h b/Source/cmGlobalUnixMakefil
 +  static std::string GetActualName() { return "Triesta Makefiles"; }
 +  static cmDocumentationEntry GetDocumentation();
 +};
+diff -ruN a/Source/cmSystemTools.cxx b/Source/cmSystemTools.cxx
+--- a/Source/cmSystemTools.cxx	2026-11-27 21:38:07.911464096 +0100
++++ b/Source/cmSystemTools.cxx	2026-12-01 22:28:00.000000000 +0100
+@@ -3376,5 +3376,21 @@
+   if (!found) {
+     FindCMakeResourcesInBuildTree(exe_dir);
+   }
++#ifdef __triesta__
++  if (!found &&
++      !cmSystemTools::FileExists(
++        cmStrCat(cmSystemToolsCMakeRoot, "/Modules/CMake.cmake"))) {
++    std::string const triesta_roots[] = {
++      cmStrCat("/System/Libraries/cmake", CMAKE_DATA_DIR),
++      cmStrCat("/System/POSIX/Share", std::string(CMAKE_DATA_DIR).substr(6)),
++    };
++    for (std::string const& root : triesta_roots) {
++      if (cmSystemTools::FileExists(cmStrCat(root, "/Modules/CMake.cmake"))) {
++        cmSystemToolsCMakeRoot = root;
++        break;
++      }
++    }
++  }
++#endif
+   cmSystemToolsCMakeCommand =
+     cmStrCat(exe_dir, "/cmake", cmSystemTools::GetExecutableExtension());
 diff -ruN a/Utilities/cmlibuv/CMakeLists.txt b/Utilities/cmlibuv/CMakeLists.txt
 --- a/Utilities/cmlibuv/CMakeLists.txt	2026-11-27 21:38:07.910626996 +0100
 +++ b/Utilities/cmlibuv/CMakeLists.txt	2026-11-27 21:38:07.911843296 +0100
