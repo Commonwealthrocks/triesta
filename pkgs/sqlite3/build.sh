@@ -40,13 +40,14 @@ done
         --enable-threadsafe \
         --enable-fts5 \
         --enable-rtree \
-        --disable-readline \
+        --enable-readline \
         --disable-editline \
         CC="x86_64-pc-triesta-gcc --sysroot=$SYSROOT" \
         AR="x86_64-pc-triesta-ar" \
         RANLIB="x86_64-pc-triesta-ranlib" \
         CFLAGS="-O2 -DSQLITE_ENABLE_COLUMN_METADATA=1 -DSQLITE_ENABLE_DBSTAT_VTAB=1 -DSQLITE_MAX_MMAP_SIZE=0" \
         LDFLAGS="--sysroot=$SYSROOT" \
+        READLINE_LIBS="-lreadline -lncursesw" \
         LIBS="-lpthread -lm"
     PATH="$TC_CROSS:$PATH" make -j"$(nproc)"
     PATH="$TC_CROSS:$PATH" make DESTDIR="$OUT_DIR" install
