@@ -1,5 +1,5 @@
 // unistd_sys.c
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <string.h>
@@ -79,9 +79,9 @@ long sysconf(int name)
     case _SC_PAGESIZE:
         return 4096L;
     case _SC_OPEN_MAX:
-        return 64L;
+        return 256L;
     case _SC_ARG_MAX:
-        return 65536L;
+        return 262144L;
     case _SC_CHILD_MAX:
         return 256L;
     case _SC_CLK_TCK:
@@ -110,7 +110,7 @@ long fpathconf(int fd, int name)
     case _PC_NAME_MAX:
         return 255L;
     case _PC_PATH_MAX:
-        return 4096L;
+        return 1024L;
     case _PC_PIPE_BUF:
         return 4096L;
     default:
