@@ -1,5 +1,5 @@
 // stdio_file.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "stdio_internal.h"
 #include "../tcb.h"
 #include <errno.h>
@@ -82,7 +82,7 @@ static bool is_stdout_linebuf(void)
         stdout_buf_mode__ = isatty(__stdio_stdout.fd_) ? _IOLBF : _IOFBF;
     return stdout_buf_mode__ == _IOLBF;
 }
-#define MAX_STREAM_TRACK 64
+#define MAX_STREAM_TRACK 1024
 static struct _FILE *open_streams__[MAX_STREAM_TRACK];
 static volatile int streams_lock__ = 0;
 static inline void lock_streams(void)
