@@ -1,5 +1,5 @@
 // rm.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include "cmd_common.h"
 #define RM_READDIR_BATCH 1024
+static struct cmd_dir_guard rm_guard__;
 static int rm_target(const char *path, bool is_recursive, bool is_force, bool is_verbose)
 {
     if (path[0] == '.' && (path[1] == '\0' || (path[1] == '.' && path[2] == '\0')))
@@ -32,9 +33,12 @@ static int rm_target(const char *path, bool is_recursive, bool is_force, bool is
             cmd__err_line("rm", "cannot remove '%s': is a directory (use -r or /s)", path);
             return 1;
         }
+        if (cmd__is_drives_root_dir(path) || !cmd__walk_enter(&rm_guard__, path, false))
+            return 1;
         struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * RM_READDIR_BATCH);
         if (!entries)
         {
+            cmd__walk_leave(&rm_guard__);
             cmd__err_errno_line("rm", ENOMEM, "failed to allocate directory buffer for '%s'", path);
             return 1;
         }
@@ -62,6 +66,7 @@ static int rm_target(const char *path, bool is_recursive, bool is_force, bool is
                 break;
         }
         free(entries);
+        cmd__walk_leave(&rm_guard__);
         if (unlink(path) != 0)
         {
             if (!is_force || child_err)
