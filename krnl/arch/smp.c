@@ -1,5 +1,5 @@
 // smp.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "smp.h"
 #include "apic.h"
 #include "acpi.h"
@@ -302,8 +302,7 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
     }
     if (target_mask != 0)
     {
-        irq_flags_t tflags;
-        spin_lock_irqsave(&tlb_lock__, &tflags);
+        smp__lock(&tlb_lock__);
         __atomic_store_n(&tlb_pending_mask__, target_mask, __ATOMIC_SEQ_CST);
         for (int c = 0; c < smp_total_cores__ && c < 32; c++)
         {
@@ -317,7 +316,7 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
             __asm__ __volatile__("pause");
         }
         __atomic_store_n(&tlb_pending_mask__, 0, __ATOMIC_RELEASE);
-        spin_unlock_irqrestore(&tlb_lock__, tflags);
+        smp__unlock(&tlb_lock__);
     }
 }
 void smp__broadcast_tlb(u64 vaddr)
