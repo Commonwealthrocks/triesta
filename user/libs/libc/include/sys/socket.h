@@ -1,9 +1,8 @@
 // socket.h
-// last updated: 28/11/2026
+// last updated: 12/12/2026
 #pragma once
 #include <stdint.h>
 #include <sys/types.h>
-// TCP socket states (mirrors kernel tcp_state enum)
 #define TCP_STATE_CLOSED 0
 #define TCP_STATE_SYN_SENT 1
 #define TCP_STATE_ESTABLISHED 2
@@ -31,9 +30,11 @@
 #define SOCK_CLOEXEC 0x80000
 #define MSG_DONTWAIT 0x1
 #define MSG_PEEK 0x2
+#define MSG_CTRUNC 0x8
 #define MSG_TRUNC 0x20
 #define MSG_WAITALL 0x100
 #define MSG_NOSIGNAL 0x4000
+#define MSG_CMSG_CLOEXEC 0x40000000
 #define SHUT_RD 0
 #define SHUT_WR 1
 #define SHUT_RDWR 2
@@ -137,7 +138,6 @@ typedef uint32_t socklen_t;
 extern "C"
 {
 #endif
-    // Standard POSIX socket API
     int socket(int domain, int type, int protocol);
     int socketpair(int domain, int type, int protocol, int sv[2]);
     int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
@@ -156,13 +156,11 @@ extern "C"
     int getsockname(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
     int getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
     int close(int sockfd);
-    // Network byte order conversion & address parsing
     uint32_t htonl(uint32_t hostlong);
     uint16_t htons(uint16_t hostshort);
     uint32_t ntohl(uint32_t netlong);
     uint16_t ntohs(uint16_t netshort);
     in_addr_t inet_addr(const char *cp);
-    // Low-level Triesta API
     struct sys_udp_recv_args
     {
         long long sock_idx;
@@ -191,7 +189,6 @@ extern "C"
     long long udp_recv(long long sock_idx, void *buf, unsigned short max_len, unsigned int *src_ip, unsigned short *src_port);
     void udp_close(long long sock_idx);
     long long udp_send(unsigned int dest_ip, unsigned short dest_port, unsigned short src_port, const void *buf, unsigned short len);
-    // Drive the kernel network stack
     void net_poll(void);
 #ifdef __cplusplus
 }
