@@ -1,5 +1,5 @@
 // df.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -197,28 +197,28 @@ int main(int argc, char **argv)
     const char *filter_target = NULL;
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "/h") == 0 || strcmp(argv[i], "/H") == 0)
+        if (strcmp(argv[i], "-h") == 0 || cmd__match_slash_ci(argv[i], "h"))
         {
             is_human = true;
             block_size_kb = 0;
         }
-        else if (strcmp(argv[i], "-k") == 0 || strcmp(argv[i], "/k") == 0 || strcmp(argv[i], "/K") == 0)
+        else if (strcmp(argv[i], "-k") == 0 || cmd__match_slash_ci(argv[i], "k"))
         {
             is_human = false;
             block_size_kb = 1;
         }
-        else if (strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "/m") == 0 || strcmp(argv[i], "/M") == 0)
+        else if (strcmp(argv[i], "-m") == 0 || cmd__match_slash_ci(argv[i], "m"))
         {
             is_human = false;
             block_size_kb = 1024;
         }
-        else if (strcmp(argv[i], "-i") == 0 || strcmp(argv[i], "/i") == 0 || strcmp(argv[i], "/I") == 0)
+        else if (strcmp(argv[i], "-i") == 0 || cmd__match_slash_ci(argv[i], "i"))
             is_inodes = true;
-        else if (strcmp(argv[i], "-T") == 0 || strcmp(argv[i], "/t") == 0 || strcmp(argv[i], "/T") == 0)
+        else if (strcmp(argv[i], "-T") == 0 || cmd__match_slash_ci(argv[i], "t"))
             show_type = true;
-        else if (strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "/a") == 0 || strcmp(argv[i], "--all") == 0)
+        else if (strcmp(argv[i], "-a") == 0 || cmd__match_slash_ci(argv[i], "a") || strcmp(argv[i], "--all") == 0)
             is_show_all = true;
-        else if (strcmp(argv[i], "/?") == 0 || strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "/help") == 0)
+        else if (cmd__match_slash(argv[i], "?") || strcmp(argv[i], "--help") == 0 || cmd__match_slash_ci(argv[i], "help"))
         {
             static const char *const usage[] = {"df [options] [target]"};
             static const struct cmd_opt_doc opts[] = {
