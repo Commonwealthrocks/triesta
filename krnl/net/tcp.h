@@ -1,5 +1,5 @@
 // tcp.h
-// last updated: 15/12/2026
+// last updated: 20/12/2026
 #pragma once
 #include "types.h"
 #include "net/ipv4.h"
@@ -42,6 +42,8 @@ i64 tcp__sys_status(i64 sock);
 i64 tcp__sys_rx_avail(i64 sock);
 int tcp__sock_connect(u32 dest_ip, u16 dest_port, u16 local_port, u32 *out_gen);
 int tcp__sock_listen(u16 port, u32 *out_gen);
+int tcp__sock_listen_ip(u32 local_ip, u16 port, u32 *out_gen);
+u16 tcp__reserve_ephem_port(void);
 int tcp__sock_accept_nb(int listen_idx, u32 listen_gen, u32 *out_client_ip, u16 *out_client_port, u32 *out_gen);
 int tcp__sock_send_nb(int idx, u32 gen, const void *data, u16 len, bool is_nonblock);
 int tcp__sock_recv_nb(int idx, u32 gen, void *out_buf, u16 max_len, bool is_peek);
