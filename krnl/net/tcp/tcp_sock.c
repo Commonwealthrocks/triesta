@@ -1,5 +1,5 @@
 // tcp_sock.c
-// last updated: 15/12/2026
+// last updated: 17/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 bool is_tcp_port_busy(u16 port)
@@ -355,9 +355,19 @@ void tcp__sock_close(int idx, u32 expected_gen)
     }
     if (sock->state_ == _tcp_listen)
         tcp__abort_listen_children_locked(idx);
-    else if (sock->state_ == _tcp_established && !sock->is_shut_wr_)
-        tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
-    else if (sock->state_ == _tcp_close_wait && !sock->is_shut_wr_)
+    else if ((sock->state_ == _tcp_established || sock->state_ == _tcp_close_wait) && sock->tx_head_ != sock->tx_tail_)
+    {
+        sock->is_shut_rd_ = true;
+        sock->is_shut_wr_ = true;
+        sock->has_fin_pending_ = true;
+        sock->is_orphaned_ = true;
+        sock->parent_listener_ = -1;
+        sock->is_accepted_ = true;
+        tcp__poll_sock__(sock);
+        net__unlock(flags);
+        return;
+    }
+    else if ((sock->state_ == _tcp_established || sock->state_ == _tcp_close_wait) && !sock->is_shut_wr_)
         tcp__send_seg(sock, TCP_FIN | TCP_ACK, 0, 0);
     sock->is_in_use_ = false;
     sock->state_ = _tcp_closed;
