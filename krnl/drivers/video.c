@@ -1,5 +1,5 @@
 // video.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "drivers/video.h"
 #include "core/lock.h"
 #include "dlib/string.h"
