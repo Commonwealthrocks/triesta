@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 13/12/2026
+// last updated: 20/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -353,7 +353,9 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_BRK:
     case SYS_DUP:
     case SYS_DUP2:
+    case SYS_DUP3:
     case SYS_PIPE:
+    case SYS_PIPE2:
     case SYS_FCNTL:
     case SYS_LSEEK:
     case SYS_FSTAT:
