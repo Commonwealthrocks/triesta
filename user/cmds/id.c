@@ -1,5 +1,5 @@
 // id.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <ini.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,14 +10,15 @@
 #define USERS_CONF "/System/Configuration/users.ini"
 static void print_help(void)
 {
-    printf("Usage: id [options] [username]\n");
-    printf("Print user and group information for the current session or specified user.\n\n");
-    printf("Options:\n");
-    printf("  -u, /u       Print effective user ID\n");
-    printf("  -g, /g       Print effective group ID\n");
-    printf("  -n, /n       Print name instead of numeric ID (with -u or -g)\n");
-    printf("  -r, /r       Print real ID instead of effective ID (with -u)\n");
-    printf("  -h, /?, --help  Display this help and exit\n\n");
+    static const char *const usage[] = {"id [options] [username]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-u, /u", "print effective user ID"},
+        {"-g, /g", "print effective group ID"},
+        {"-n, /n", "print name instead of numeric ID (with -u or -g)"},
+        {"-r, /r", "print real ID instead of effective ID (with -u)"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"id", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 int main(int argc, char **argv)
 {
@@ -63,7 +64,7 @@ int main(int argc, char **argv)
     {
         if (cmd__grp_uid(target, &uid) != 0)
         {
-            printf("id: '%s': no such user\n\n", target);
+            cmd__err("id", "'%s': no such user", target);
             return 1;
         }
         euid = uid;
@@ -90,6 +91,7 @@ int main(int argc, char **argv)
             printf("%s\n", is_real_id ? uname : euname);
         else
             printf("%u\n", v);
+        cmd__tty_gap();
         return 0;
     }
     if (is_only_g)
@@ -98,12 +100,14 @@ int main(int argc, char **argv)
             printf("%s\n", gname);
         else
             printf("%u\n", gid);
+        cmd__tty_gap();
         return 0;
     }
     if (euid != uid)
         printf("uid=%u(%s) gid=%u(%s) euid=%u(%s) role=%s\n", uid, uname, gid, gname, euid, euname, role);
     else
-        printf("uid=%u(%s) gid=%u(%s) role=%s\n\n", uid, uname, gid, gname, role);
+        printf("uid=%u(%s) gid=%u(%s) role=%s\n", uid, uname, gid, gname, role);
+    cmd__tty_gap();
     return 0;
 }
 
