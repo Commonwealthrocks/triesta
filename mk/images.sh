@@ -41,6 +41,8 @@ mk_ext2() {
     cp -r user/libs/libc/include/* "$stg/System/Libraries/libc/include/"
     cp -r user/libs/libtin32b/include/* "$stg/System/Libraries/libc/include/"
     cp -r user/libs/libtin32b/include/* "$stg/System/Tin32b/"
+    cp user/libs/libtin32b/tin.ld "$stg/System/Tin32b/tin.ld"
+    cp "$obj_dir/tin_crt0.o" "$stg/System/Libraries/libc/lib/tin_crt0.o"
     cp "$LIBC_SO" "$LIBC_A" "$LIBM_A" "$LIBDL_A" "$LIBPTHREAD_A" "$LIBTIN32B_A" \
        "$obj_dir/libc/crt0.o" "$obj_dir/libc/crti.o" "$obj_dir/libc/crtn.o" \
        "$stg/System/Libraries/libc/lib/"
