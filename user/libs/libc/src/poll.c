@@ -1,7 +1,9 @@
 // poll.c
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
+#include <stddef.h>
 #include <sys/select.h>
 #include <sys/syscall.h>
 #include <triesta_types.h>
@@ -85,6 +87,56 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struc
         }
     }
     return total_bits;
+}
+int ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *tmo_p, const sigset_t *sigmask)
+{
+    int timeout_ms = -1;
+    if (tmo_p)
+    {
+        if (tmo_p->tv_sec < 0 || tmo_p->tv_nsec < 0 || tmo_p->tv_nsec >= 1000000000L)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        i64 total = (i64)tmo_p->tv_sec * 1000LL + (i64)(tmo_p->tv_nsec + 999999L) / 1000000LL;
+        if (total > 2147483647LL)
+            total = 2147483647LL;
+        timeout_ms = (int)total;
+    }
+    sigset_t orig;
+    if (sigmask)
+        sigprocmask(SIG_SETMASK, sigmask, &orig);
+    int rc = poll(fds, nfds, timeout_ms);
+    int saved = errno;
+    if (sigmask)
+        sigprocmask(SIG_SETMASK, &orig, NULL);
+    errno = saved;
+    return rc;
+}
+int pselect(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, const struct timespec *timeout, const sigset_t *sigmask)
+{
+    struct timeval tv;
+    struct timeval *tvp = NULL;
+    if (timeout)
+    {
+        if (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000L)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        tv.tv_sec = timeout->tv_sec;
+        tv.tv_usec = (suseconds_t)((timeout->tv_nsec + 999L) / 1000L);
+        tvp = &tv;
+    }
+    sigset_t orig;
+    if (sigmask)
+        sigprocmask(SIG_SETMASK, sigmask, &orig);
+    int rc = select(nfds, readfds, writefds, exceptfds, tvp);
+    int saved = errno;
+    if (sigmask)
+        sigprocmask(SIG_SETMASK, &orig, NULL);
+    errno = saved;
+    return rc;
 }
 
 // end
