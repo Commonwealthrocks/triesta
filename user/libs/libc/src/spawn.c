@@ -103,14 +103,14 @@ int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *fa)
     fa->cap_ = 0;
     return 0;
 }
-static int spawn__add_act(posix_spawn_file_actions_t *fa, const struct __spawn_action *act)
+static int spawn__add_act(posix_spawn_file_actions_t *fa, const struct __triesta_spawn_action *act)
 {
     if (!fa)
         return EINVAL;
     if (fa->count_ >= fa->cap_)
     {
         int ncap = fa->cap_ ? (fa->cap_ * 2) : 16;
-        struct __spawn_action *na = (struct __spawn_action *)realloc(fa->acts_, (size_t)ncap * sizeof(struct __spawn_action));
+        struct __triesta_spawn_action *na = (struct __triesta_spawn_action *)realloc(fa->acts_, (size_t)ncap * sizeof(struct __triesta_spawn_action));
         if (!na)
             return ENOMEM;
         fa->acts_ = na;
@@ -128,7 +128,7 @@ int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *fa, int fildes,
     if (!pdup)
         return ENOMEM;
     memcpy(pdup, path, plen);
-    struct __spawn_action a;
+    struct __triesta_spawn_action a;
     memset(&a, 0, sizeof(a));
     a.type_ = _act_open;
     a.fd_ = fildes;
@@ -144,7 +144,7 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fa, int fildes
 {
     if (!fa || fildes < 0)
         return EINVAL;
-    struct __spawn_action a;
+    struct __triesta_spawn_action a;
     memset(&a, 0, sizeof(a));
     a.type_ = _act_close;
     a.fd_ = fildes;
@@ -154,7 +154,7 @@ int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fa, int fildes,
 {
     if (!fa || fildes < 0 || newfildes < 0)
         return EINVAL;
-    struct __spawn_action a;
+    struct __triesta_spawn_action a;
     memset(&a, 0, sizeof(a));
     a.type_ = _act_dup2;
     a.fd_ = fildes;
@@ -170,7 +170,7 @@ int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *fa, const c
     if (!pdup)
         return ENOMEM;
     memcpy(pdup, path, plen);
-    struct __spawn_action a;
+    struct __triesta_spawn_action a;
     memset(&a, 0, sizeof(a));
     a.type_ = _act_chdir;
     a.path_ = pdup;
@@ -231,7 +231,7 @@ static int spawn_common(pid_t *pid, const char *path, const posix_spawn_file_act
         {
             for (int i = 0; i < fa->count_; i++)
             {
-                const struct __spawn_action *a = &fa->acts_[i];
+                const struct __triesta_spawn_action *a = &fa->acts_[i];
                 if (a->type_ == _act_open)
                 {
                     int ofd = open(a->path_, a->oflag_, a->mode_);
