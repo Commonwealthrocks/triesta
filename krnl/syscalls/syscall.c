@@ -152,6 +152,8 @@ extern u64 sys_epoll_ctl_handler(u64, u64, u64);
 extern u64 sys_epoll_wait_handler(u64, u64, u64);
 extern u64 sys_dup3_handler(u64, u64, u64);
 extern u64 sys_pipe2_handler(u64, u64, u64);
+extern u64 sys_setitimer_handler(u64, u64, u64);
+extern u64 sys_getitimer_handler(u64, u64, u64);
 void syscall__reg(int num, syscall_fn handler)
 {
     if (num >= 0 && num < 256)
@@ -297,6 +299,8 @@ void syscall__init(void)
     syscall__reg(SYS_DUP3, sys_dup3_handler);
     syscall__reg(SYS_PIPE2, sys_pipe2_handler);
     syscall__reg(SYS_ACCEPT4, sys_accept4_handler);
+    syscall__reg(SYS_SETITIMER, sys_setitimer_handler);
+    syscall__reg(SYS_GETITIMER, sys_getitimer_handler);
     syscall__reg(SYS_TIN_HANDLE_CLOSE, sys_tin__handle_close);
     syscall__reg(SYS_TIN_HANDLE_DUP, sys_tin__handle_dup);
     syscall__reg(SYS_TIN_HANDLE_INFO, sys_tin__handle_info);
