@@ -1,5 +1,5 @@
 // expand.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -173,7 +173,6 @@ static void expand__append_val_n(char *out_buf, int *out_o, int max_out, const c
 {
     if (!s || slen <= 0)
         return;
-    bool is_posix = (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH);
     const char *raw_ifs = getenv("IFS");
     const char *eff_ifs = raw_ifs ? raw_ifs : " \t\n";
     for (int k = 0; k < slen && *out_o < max_out - 1; k++)
@@ -190,8 +189,7 @@ static void expand__append_val_n(char *out_buf, int *out_o, int max_out, const c
         }
         if (is_in_double)
         {
-            if ((c == '"' || c == '\\' || c == '\'' || c == '$' || c == '`' ||
-                 (!shell_posix_mode__ && c == '%')) &&
+            if ((c == '"' || c == '\\' || c == '\'' || c == '$' || c == '`') &&
                 *out_o < max_out - 2)
                 out_buf[(*out_o)++] = SHELL_CTL_ESC;
             if (*out_o < max_out - 1)
@@ -207,9 +205,7 @@ static void expand__append_val_n(char *out_buf, int *out_o, int max_out, const c
             continue;
         }
         bool should_esc = (c == '\\' || c == '"' || c == '\'' || c == '$' || c == '`' ||
-                           (!shell_posix_mode__ && c == '%'));
-        if (!should_esc && (is_posix || raw_ifs) && (c == ' ' || c == '\t' || c == '\n'))
-            should_esc = true;
+                           c == ' ' || c == '\t' || c == '\n');
         if (should_esc && *out_o < max_out - 2)
             out_buf[(*out_o)++] = SHELL_CTL_ESC;
         if (*out_o < max_out - 1)
@@ -368,7 +364,7 @@ static void expand__brace_expr(const char *expr, char *out_buf, int *out_o, int 
             if (is_unset)
             {
                 fprintf(stderr, "sh: %s: %s\n", varname, word_exp[0] ? word_exp : "parameter null or not set");
-                if (shell_posix_mode__)
+                if (!is_shell_interactive__)
                 {
                     has_shell_exit__ = true;
                     shell_exit_code__ = 1;
@@ -698,7 +694,7 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
         }
         if (!is_in_single && !is_in_double && in[i] == '\\' && in[i + 1] && is_shell_escape_char(in[i + 1]))
         {
-            if (in[i + 1] == '$' || (!shell_posix_mode__ && in[i + 1] == '%'))
+            if (in[i + 1] == '$')
             {
                 out_buf[o++] = in[i + 1];
                 i += 2;
@@ -710,10 +706,9 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             continue;
         }
         if (is_in_double && in[i] == '\\' &&
-            (in[i + 1] == '"' || in[i + 1] == '\\' || in[i + 1] == '$' || in[i + 1] == '`' ||
-             (!shell_posix_mode__ && in[i + 1] == '%')))
+            (in[i + 1] == '"' || in[i + 1] == '\\' || in[i + 1] == '$' || in[i + 1] == '`'))
         {
-            if (in[i + 1] == '$' || (!shell_posix_mode__ && in[i + 1] == '%'))
+            if (in[i + 1] == '$')
             {
                 out_buf[o++] = in[i + 1];
                 i += 2;
@@ -772,11 +767,6 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
         {
             expand__append_int(out_buf, &o, max_out, shell_last_exit__);
             i += 2;
-        }
-        else if (!shell_posix_mode__ && in[i] == '%' && strncmp(&in[i], "%ERRORLEVEL%", 12) == 0)
-        {
-            expand__append_int(out_buf, &o, max_out, shell_last_exit__);
-            i += 12;
         }
         else if (in[i] == '$' && in[i + 1] == '$')
         {
@@ -874,29 +864,6 @@ void shell__expand_vars(const char *in, char *out_buf, int max_out)
             expand__check_nounset(varname, val);
             expand__append_val(out_buf, &o, max_out, val, is_in_double);
             i = end;
-        }
-        else if (!shell_posix_mode__ && in[i] == '%' && is_ident_start(in[i + 1]))
-        {
-            int start = i + 1;
-            int end = start;
-            while (is_ident_char(in[end]))
-                end++;
-            if (in[end] == '%')
-            {
-                char varname[SHELL_VARNAME_MAX];
-                int vlen = end - start;
-                if (vlen >= SHELL_VARNAME_MAX)
-                    vlen = SHELL_VARNAME_MAX - 1;
-                strncpy(varname, &in[start], (usize)vlen);
-                varname[vlen] = '\0';
-                char lnbuf[32];
-                expand__append_str(out_buf, &o, max_out, expand__lookup_var(varname, lnbuf));
-                i = end + 1;
-            }
-            else
-            {
-                out_buf[o++] = in[i++];
-            }
         }
         else
         {
