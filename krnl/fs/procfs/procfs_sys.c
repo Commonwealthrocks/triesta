@@ -1,8 +1,9 @@
 // procfs_sys.c
-// last updated: 29/11/2026
+// last updated: 06/12/2026
 #include "procfs_internal.h"
 #include "arch/cpu.h"
 #include "dlib/string.h"
+#include "drivers/blkdev.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "version.h"
@@ -364,10 +365,10 @@ char *proc__gen_uptime(u32 *out_len)
 }
 char *proc__gen_mounts(u32 *out_len)
 {
-    struct vfs_mount *mounts[16];
-    int n = vfs__fetch_mounts(mounts, 16);
+    struct vfs_mount *mounts[64];
+    int n = vfs__fetch_mounts(mounts, 64);
     struct proc_buf pb = {0, 0, 0};
-    if (proc__buf_ensure(&pb, 256) != 0)
+    if (proc__buf_ensure(&pb, 512) != 0)
         return 0;
     for (int i = 0; i < n; i++)
     {
@@ -375,14 +376,25 @@ char *proc__gen_mounts(u32 *out_len)
         if (!m)
             continue;
         const char *fsname = (m->ops_ && m->ops_->name_) ? m->ops_->name_ : "unknown";
-        proc__buf_append(&pb, fsname);
+        const struct blk_dev *bd = (m->drive_ >= 0) ? blk__fetch_dev(m->drive_) : 0;
+        if (bd && bd->name_[0])
+        {
+            proc__buf_append(&pb, "/dev/");
+            proc__buf_append(&pb, bd->name_);
+        }
+        else
+        {
+            proc__buf_append(&pb, fsname);
+        }
         proc__buf_append(&pb, " ");
         proc__buf_append(&pb, m->mount_point_[0] ? m->mount_point_ : "/");
         proc__buf_append(&pb, " ");
         proc__buf_append(&pb, fsname);
-        proc__buf_append(&pb, " rw");
+        proc__buf_append(&pb, (m->flags_ & MNT_RDONLY) ? " ro" : " rw");
         if (m->flags_ & MNT_NOSUID)
             proc__buf_append(&pb, ",nosuid");
+        if (m->flags_ & MNT_NOEXEC)
+            proc__buf_append(&pb, ",noexec");
         if (m->flags_ & MNT_NODEV)
             proc__buf_append(&pb, ",nodev");
         proc__buf_append(&pb, " 0 0\n");
