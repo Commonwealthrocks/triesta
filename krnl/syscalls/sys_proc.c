@@ -1,5 +1,5 @@
 // sys_proc.c
-// last updated: 30/11/2026
+// last updated: 02/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -178,8 +178,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
     int options = (int)arg3;
     if (!cur_task)
         return (u64)-err_child;
-    if (user_status && (!is_user_ptr_valid(user_status, sizeof(int)) ||
-                        (cur_task->is_ring3_ && !is_user_mem_ok((u64 *)cur_task->cr3_, (u64)user_status, sizeof(int), true))))
+    if (user_status && (!is_user_ptr_valid(user_status, sizeof(int)) || (cur_task->is_ring3_ && !is_user_mem_ok((u64 *)cur_task->cr3_, (u64)user_status, sizeof(int), true))))
         return (u64)-err_fault;
     struct task *prev_fg = fg_task__;
     bool is_took_fg = false;
@@ -188,6 +187,7 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
         bool has_match = false;
         struct task *dead_child = 0;
         struct task *stopped_child = 0;
+        struct task *cont_child = 0;
         struct task *live_target = 0;
         bool nocldwait = (cur_task->sig_handlers_[17] == (void (*)(int))1) || ((cur_task->sig_action_flags_[17] & 0x00000002) != 0);
         irq_flags_t flags;
@@ -225,6 +225,11 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
                         stopped_child = curr;
                         break;
                     }
+                    if ((options & 8) && !curr->is_stopped_ && curr->is_cont_pending_)
+                    {
+                        cont_child = curr;
+                        break;
+                    }
                     if (target_pid > 0)
                         live_target = curr;
                 }
@@ -239,6 +244,16 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
             spin_unlock_irqrestore(&global_task_lock__, flags);
             if (is_took_fg)
                 fg_task__ = (prev_fg && prev_fg != stopped_child) ? prev_fg : 0;
+            if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
+                return (u64)-err_fault;
+            return (u64)child_pid;
+        }
+        if (cont_child)
+        {
+            cont_child->is_cont_pending_ = false;
+            int child_pid = cont_child->pid_;
+            int st_val = 0xffff;
+            spin_unlock_irqrestore(&global_task_lock__, flags);
             if (user_status && uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
                 return (u64)-err_fault;
             return (u64)child_pid;
