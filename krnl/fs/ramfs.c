@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -214,7 +214,7 @@ static u8 *ramfs__fetch_page__(struct ramfs_inode *e, u32 pg_idx, bool is_alloc,
                 *out_err = -err_nospc;
             return 0;
         }
-        u8 *pg = (u8 *)pmm__malloc_page();
+        u8 *pg = (u8 *)pmm__malloc_page_flags(PMM_NO_RECLAIM);
         if (!pg)
         {
             if (out_err)
