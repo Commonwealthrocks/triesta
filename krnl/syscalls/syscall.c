@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 21/11/2026
+// last updated: 24/11/2026
 #include "syscalls/syscall.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
@@ -340,6 +340,7 @@ void syscall__init(void)
     syscall__reg(SYS_TIN_FUTEX_WAIT, sys_tin__futex_wait);
     syscall__reg(SYS_TIN_FUTEX_WAKE, sys_tin__futex_wake);
     syscall__reg(SYS_TIN_SYS_INFO, sys_tin__sys_info);
+    syscall__reg(SYS_TIN_PROC_SIGNAL, sys_tin__proc_signal);
     syscall__init_core();
 }
 u64 sys_getppid_handler(u64 arg1, u64 arg2, u64 arg3)
