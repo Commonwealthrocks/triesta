@@ -1,5 +1,5 @@
 // grp.c
-// last updated: 17/11/2026
+// last updated: 27/11/2026
 #include <errno.h>
 #include <grp.h>
 #include <pwd.h>
@@ -77,6 +77,38 @@ struct group *getgrent(void)
 }
 void endgrent(void)
 {
+}
+static int copy_group_r(const struct group *src, struct group *grp, char *buf, size_t buflen, struct group **result)
+{
+    if (!result)
+        return EINVAL;
+    *result = NULL;
+    if (!src)
+        return 0;
+    if (!grp || !buf)
+        return EINVAL;
+    usize n_len = strlen(src->gr_name ? src->gr_name : "") + 1;
+    usize p_len = strlen(src->gr_passwd ? src->gr_passwd : "") + 1;
+    usize ptr_off = (n_len + p_len + sizeof(char *) - 1) & ~(sizeof(char *) - 1);
+    if (ptr_off + sizeof(char *) > buflen)
+        return ERANGE;
+    memcpy(buf, src->gr_name ? src->gr_name : "", n_len);
+    grp->gr_name = buf;
+    memcpy(buf + n_len, src->gr_passwd ? src->gr_passwd : "", p_len);
+    grp->gr_passwd = buf + n_len;
+    grp->gr_gid = src->gr_gid;
+    grp->gr_mem = (char **)(buf + ptr_off);
+    grp->gr_mem[0] = NULL;
+    *result = grp;
+    return 0;
+}
+int getgrnam_r(const char *name, struct group *grp, char *buf, size_t buflen, struct group **result)
+{
+    return copy_group_r(getgrnam(name), grp, buf, buflen, result);
+}
+int getgrgid_r(gid_t gid, struct group *grp, char *buf, size_t buflen, struct group **result)
+{
+    return copy_group_r(getgrgid(gid), grp, buf, buflen, result);
 }
 
 // end
