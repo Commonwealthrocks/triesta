@@ -39,6 +39,7 @@ void ac__reset(void);
 void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_reverse, const char *cwd_buf);
 void shell__restore_termios(void);
 void shell__probe_winsize(void);
+int shell__has_cpr_terminal(void);
 void shell__redraw_line(char *buf, int len, int cursor, const char *cwd_buf);
 void shell__readline(char *out_buf, int max_len, const char *cwd_buf);
 void shell__expand_vars(const char *in, char *out_buf, int max_out);
