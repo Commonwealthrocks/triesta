@@ -1,5 +1,5 @@
 // stdio_popen.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -8,7 +8,7 @@
 #include <sys/wait.h>
 #include <triesta_types.h>
 #include <unistd.h>
-#define MAX_POPEN_PROCS 64
+#define MAX_POPEN_PROCS 512
 static pthread_mutex_t popen_lock__ = PTHREAD_MUTEX_INITIALIZER;
 static struct
 {
