@@ -344,18 +344,20 @@ static char *ctrl__dup_slice(const char *s, int start, int end)
     out[len] = '\0';
     return out;
 }
-// scan forward from pos to find matching keyword at nesting depth 0
+// scan forward from pos for target keywords or top-level chain ops
 // blk_stack codes: 1=if/for/while/until, 2=case-word, 3=case-pat,
 // 4=case-body, 5=subshell/paren
-static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int ntargets, int *out_which)
+static int ctrl__scan_kw(const char *s, int pos, const char *const *targets, int ntargets, int *out_which, bool is_chain, int *out_op)
 {
     char q = 0;
     bool is_in_bt = false;
     int brace = 0;
     u8 blk_stack[64];
     int blk_top = 0;
-    bool is_case_scan = (ntargets == 1 && strcmp(targets[0], "esac") == 0);
-    bool is_paren_scan = (ntargets == 1 && strcmp(targets[0], ")") == 0);
+    int last_andor = -1;
+    int last_andor_op = 0;
+    bool is_case_scan = (!is_chain && ntargets == 1 && strcmp(targets[0], "esac") == 0);
+    bool is_paren_scan = (!is_chain && ntargets == 1 && strcmp(targets[0], ")") == 0);
     if (is_case_scan)
         blk_stack[blk_top++] = 3;
     else if (is_paren_scan)
@@ -485,6 +487,39 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
         }
         if (c == ';' || c == '\n' || c == '|' || c == '&')
         {
+            if (is_chain && blk_top == 0 && brace == 0)
+            {
+                if (c == ';')
+                {
+                    *out_op = 1;
+                    return i;
+                }
+                if (c == '&' && s[i + 1] == '&')
+                {
+                    last_andor = i;
+                    last_andor_op = 2;
+                    i++;
+                    is_at_cmd = true;
+                    continue;
+                }
+                if (c == '&')
+                {
+                    if ((i > pos && (s[i - 1] == '>' || s[i - 1] == '<')) || s[i + 1] == '>')
+                        continue;
+                    *out_op = 4;
+                    return i;
+                }
+                if (c == '|' && s[i + 1] == '|')
+                {
+                    last_andor = i;
+                    last_andor_op = 3;
+                    i++;
+                    is_at_cmd = true;
+                    continue;
+                }
+                if (c == '|' && i > pos && s[i - 1] == '>')
+                    continue;
+            }
             is_at_cmd = true;
             continue;
         }
@@ -505,7 +540,7 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
                     *out_which = 0;
                 return i;
             }
-            if (blk_top == 0 && brace == 0)
+            if (!is_chain && blk_top == 0 && brace == 0)
             {
                 for (int t = 0; t < ntargets; t++)
                 {
@@ -578,7 +613,23 @@ static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int
         }
         is_at_cmd = false;
     }
+    if (is_chain && last_andor >= 0)
+    {
+        *out_op = last_andor_op;
+        return last_andor;
+    }
     return -1;
+}
+static int ctrl__find_kw(const char *s, int pos, const char *const *targets, int ntargets, int *out_which)
+{
+    return ctrl__scan_kw(s, pos, targets, ntargets, out_which, false, NULL);
+}
+char *shell__find_chain_op(char *str, int *out_op)
+{
+    if (!str || !out_op)
+        return NULL;
+    int idx = ctrl__scan_kw(str, 0, NULL, 0, NULL, true, out_op);
+    return (idx >= 0) ? (str + idx) : NULL;
 }
 static int ctrl__exec_if(const char *s)
 {
@@ -658,12 +709,19 @@ int shell__split_ifs(const char *input, char *out_buf, usize cap, char **out_arg
             break;
         out_argv[argc++] = out_buf + spos;
         char q = 0;
+        bool is_nonws_delim = false;
         while (*p)
         {
+            if (*p == SHELL_CTL_ESC && p[1])
+            {
+                p++;
+                if (spos + 1 < cap)
+                    out_buf[spos++] = *p;
+                p++;
+                continue;
+            }
             if (q == 0)
             {
-                if (*p == ' ' || *p == '\t' || *p == '\n' || (ifs[0] && strchr(ifs, *p) != NULL))
-                    break;
                 if (*p == '"' || *p == '\'')
                 {
                     q = *p++;
@@ -676,6 +734,13 @@ int shell__split_ifs(const char *input, char *out_buf, usize cap, char **out_arg
                         out_buf[spos++] = *p;
                     p++;
                     continue;
+                }
+                if (*p == ' ' || *p == '\t' || *p == '\n')
+                    break;
+                if (*p == SHELL_CTL_DELIM || (ifs[0] && strchr(ifs, *p) != NULL))
+                {
+                    is_nonws_delim = true;
+                    break;
                 }
             }
             else if (q == '"' && *p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$' || p[1] == '`'))
@@ -700,8 +765,28 @@ int shell__split_ifs(const char *input, char *out_buf, usize cap, char **out_arg
             out_buf[spos++] = '\0';
         else
             out_buf[cap - 1] = '\0';
-        if (*p && ifs[0] && strchr(ifs, *p) != NULL && *p != ' ' && *p != '\t' && *p != '\n')
+        if (is_nonws_delim)
+        {
             p++;
+            while (*p && ctrl__is_ifs_ws(*p, ifs))
+                p++;
+        }
+        else
+        {
+            bool has_ifs_ws = false;
+            while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || ctrl__is_ifs_ws(*p, ifs)))
+            {
+                if (ctrl__is_ifs_ws(*p, ifs))
+                    has_ifs_ws = true;
+                p++;
+            }
+            if (has_ifs_ws && *p == SHELL_CTL_DELIM)
+            {
+                p++;
+                while (*p && ctrl__is_ifs_ws(*p, ifs))
+                    p++;
+            }
+        }
     }
     out_argv[argc] = NULL;
     return argc;
@@ -711,9 +796,9 @@ static int ctrl__exec_for(const char *s)
     int pos = 3;
     while (s[pos] == ' ' || s[pos] == '\t')
         pos++;
-    char varname[64];
+    char varname[SHELL_VARNAME_MAX];
     int vn = 0;
-    while (s[pos] && !is_kw_delim(s[pos]) && vn < 63)
+    while (s[pos] && !is_kw_delim(s[pos]) && vn < SHELL_VARNAME_MAX - 1)
         varname[vn++] = s[pos++];
     varname[vn] = '\0';
     if (vn == 0)
@@ -918,8 +1003,13 @@ static int ctrl__exec_case(const char *s)
     if (esac_pos < 0)
         return 2;
     char *word_raw = ctrl__dup_slice(s, word_start, word_end);
-    char word[1024];
-    shell__expand_word(word_raw ? word_raw : "", word, (int)sizeof(word));
+    char *word = (char *)malloc(SHELL_LINE_MAX);
+    if (!word)
+    {
+        free(word_raw);
+        return 1;
+    }
+    shell__expand_word(word_raw ? word_raw : "", word, SHELL_LINE_MAX);
     free(word_raw);
     int cur = in_pos + 2;
     while (cur < esac_pos)
@@ -1144,9 +1234,11 @@ static int ctrl__exec_case(const char *s)
             char *body = ctrl__dup_slice(s, body_start, body_end);
             int rc = body ? shell__exec_posix_block(body) : 0;
             free(body);
+            free(word);
             return rc;
         }
     }
+    free(word);
     return 0;
 }
 #define SHELL_MAX_FUNCS 512
