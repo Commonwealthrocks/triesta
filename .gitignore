@@ -1,11 +1,12 @@
 ## .gitignore
-## last updated: 17/11/2026
+## last updated: 18/11/2026
 *.img
 *.ext2
 *.bin
+notes.txt
 offset
 /host_tools
-/tests
+/user/tests
 /binary_files
 
 ## end
