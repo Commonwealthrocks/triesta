@@ -1,9 +1,16 @@
 // session.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include "telnetd.h"
+#include <ini.h>
 void telnet__run_session(int client_sock, const char *username, int uid)
 {
-    setuser(uid, username);
+    int gid = ini_get_int("/System/Configuration/users.ini", username, "gid", uid, 0, 65535);
+    gid_t g = (gid_t)gid;
+    if (setgroups(1, &g) != 0 || setgid((gid_t)gid) != 0 || setuser(uid, username) != 0)
+    {
+        telnet__send_str(client_sock, "telnetd: failed to drop privileges\r\n");
+        return;
+    }
     char home_dir[128];
     if (uid == 0)
         strcpy(home_dir, "/");
@@ -11,10 +18,10 @@ void telnet__run_session(int client_sock, const char *username, int uid)
         snprintf(home_dir, sizeof(home_dir), "/Users/%s", username);
     chdir(home_dir);
     telnet__send_str(client_sock, "\r\n");
-    telnet__send_str(client_sock, "=====================================================\r\n");
-    telnet__send_str(client_sock, "  TriestaOS [Version 0.1.0] (Headless Edition)\r\n");
-    telnet__send_str(client_sock, "  Connected to remote terminal daemon (telnetd)\r\n");
-    telnet__send_str(client_sock, "=====================================================\r\n\r\n");
+    telnet__send_str(client_sock, "--\r\n");
+    telnet__send_str(client_sock, "  v0.2.0\r\n");
+    telnet__send_str(client_sock, "  connected to remote terminal daemon (telnetd)\r\n");
+    telnet__send_str(client_sock, "--\r\n\r\n");
     int master_fd = -1;
     int slave_fd = -1;
     struct winsize ws = session_ws__;
@@ -27,6 +34,7 @@ void telnet__run_session(int client_sock, const char *username, int uid)
         telnet__send_str(client_sock, "telnetd: failed to allocate PTY\r\n");
         return;
     }
+    fcntl(master_fd, F_SETFD, FD_CLOEXEC);
     dup2(slave_fd, 0);
     dup2(slave_fd, 1);
     dup2(slave_fd, 2);
