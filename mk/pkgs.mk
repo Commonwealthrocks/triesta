@@ -313,6 +313,7 @@ GZIP_STAMP = $(OBJ_DIR)/pkgs/gzip.stamp
 NINJA_STAMP = $(OBJ_DIR)/pkgs/ninja.stamp
 CMAKE_STAMP = $(OBJ_DIR)/pkgs/cmake.stamp
 PERL_STAMP = $(OBJ_DIR)/pkgs/perl.stamp
+GIT_STAMP = $(OBJ_DIR)/pkgs/git.stamp
 $(MAKE_STAMP): pkgs/make/VERSION pkgs/make/build.sh
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/make/build.sh
@@ -344,6 +345,10 @@ $(CMAKE_STAMP): pkgs/cmake/VERSION pkgs/cmake/SHA256 pkgs/cmake/build.sh \
 $(PERL_STAMP): pkgs/perl/VERSION pkgs/perl/SHA256 pkgs/perl/build.sh | $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/perl/build.sh
+	@touch $@
+$(GIT_STAMP): pkgs/git/VERSION pkgs/git/SHA256 pkgs/git/build.sh | $(LIBZ_SO) $(LIBCURL_SO) $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/git/build.sh
 	@touch $@
 
 ## end
