@@ -1,5 +1,5 @@
 // errno.h
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #pragma once
 #ifdef __cplusplus
 extern "C"
@@ -77,5 +77,27 @@ extern "C"
 #define EHOSTUNREACH 113
 #define EALREADY 114
 #define EINPROGRESS 115
+#define ENOTBLK 15
+#define ETXTBSY 26
+#define EIDRM 43
+#define ENOSTR 60
+#define ENODATA 61
+#define ETIME 62
+#define ENOSR 63
+#define ENOLINK 67
+#define EPROTO 71
+#define EMULTIHOP 72
+#define EBADMSG 74
+#define ESOCKTNOSUPPORT 94
+#define ESHUTDOWN 108
+#define ETOOMANYREFS 109
+#define EHOSTDOWN 112
+#define ESTALE 116
+#define EREMOTEIO 121
+#define EDQUOT 122
+#define ENOMEDIUM 123
+#define ECANCELED 125
+#define EOWNERDEAD 130
+#define ENOTRECOVERABLE 131
 
 // end
