@@ -1,5 +1,5 @@
 // wc.c
-// last updated: 29/11/2026
+// last updated: 02/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -82,18 +82,18 @@ int main(int argc, char **argv)
             end_opts = true;
             continue;
         }
-        if (!end_opts && (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/help") == 0))
+        if (!end_opts && is_help_flag(arg))
         {
             print_help();
             return 0;
         }
-        if (!end_opts && (strcmp(arg, "/l") == 0 || strcmp(arg, "/lines") == 0 || strcmp(arg, "--lines") == 0))
+        if (!end_opts && (cmd__match_slash_ci(arg, "l") || cmd__match_slash_ci(arg, "lines") || strcmp(arg, "--lines") == 0))
             show_l = true;
-        else if (!end_opts && (strcmp(arg, "/w") == 0 || strcmp(arg, "/words") == 0 || strcmp(arg, "--words") == 0))
+        else if (!end_opts && (cmd__match_slash_ci(arg, "w") || cmd__match_slash_ci(arg, "words") || strcmp(arg, "--words") == 0))
             show_w = true;
-        else if (!end_opts && (strcmp(arg, "/c") == 0 || strcmp(arg, "/bytes") == 0 || strcmp(arg, "--bytes") == 0 || strcmp(arg, "/m") == 0 || strcmp(arg, "/chars") == 0 || strcmp(arg, "--chars") == 0))
+        else if (!end_opts && (cmd__match_slash_ci(arg, "c") || cmd__match_slash_ci(arg, "bytes") || strcmp(arg, "--bytes") == 0 || cmd__match_slash_ci(arg, "m") || cmd__match_slash_ci(arg, "chars") || strcmp(arg, "--chars") == 0))
             show_c = true;
-        else if (!end_opts && strcmp(arg, "/lwc") == 0)
+        else if (!end_opts && cmd__match_slash_ci(arg, "lwc"))
             show_l = show_w = show_c = true;
         else if (!end_opts && arg[0] == '-' && arg[1] != '\0' && arg[1] != '-')
         {
