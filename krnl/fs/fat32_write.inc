@@ -1,5 +1,5 @@
 // fat32_write.inc
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 // locked fat32_lock__ ->
 static u32 fat32__alloc_cluster__(struct fat32_fs_info *fs)
 {
@@ -921,7 +921,7 @@ static int fat32__vfs_readdir(struct vfs_mount *mount, const char *path, struct 
         for (int i = 0; i < count; i++)
         {
             int k = 0;
-            while (fat_entries[i].name_[k] && k < 63)
+            while (fat_entries[i].name_[k] && k < 255)
             {
                 entries[i].name_[k] = fat_entries[i].name_[k];
                 k++;
