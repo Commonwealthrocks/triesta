@@ -1,5 +1,5 @@
 // realpath.c
-// last updated: 29/11/2026
+// last updated: 26/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +11,9 @@ int main(int argc, char **argv)
 {
     bool quiet = false;
     bool end_opts = false;
-    const char *paths[128];
+    const char **paths = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!paths)
+        return 1;
     int npaths = 0;
     for (int i = 1; i < argc; i++)
     {
@@ -38,18 +40,18 @@ int main(int argc, char **argv)
             }
             continue;
         }
-        if (npaths < 128)
-            paths[npaths++] = a;
+        paths[npaths++] = a;
     }
     if (npaths == 0)
     {
+        free(paths);
         cmd__usage_err("realpath", "missing operand");
         return 1;
     }
     int ret = 0;
     for (int i = 0; i < npaths; i++)
     {
-        char out[1024];
+        char out[PATH_MAX];
         if (!realpath(paths[i], out))
         {
             if (!quiet)
@@ -59,6 +61,7 @@ int main(int argc, char **argv)
         }
         printf("%s\n", out);
     }
+    free(paths);
     return ret;
 }
 
