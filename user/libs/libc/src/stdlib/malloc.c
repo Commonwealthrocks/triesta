@@ -1,5 +1,5 @@
 // malloc.c
-// last updated: 29/11/2026
+// last updated: 09/12/2026
 #include <errno.h>
 #include <malloc.h>
 #include <sched.h>
@@ -419,6 +419,18 @@ void *aligned_alloc(size_t alignment, size_t size)
     if (posix_memalign(&p, alignment, size) != 0)
         return 0;
     return p;
+}
+void __libc_malloc_atfork_prepare(void)
+{
+    acquire_heap_lock();
+}
+void __libc_malloc_atfork_parent(void)
+{
+    release_heap_lock();
+}
+void __libc_malloc_atfork_child(void)
+{
+    __atomic_store_n(&heap_lock__, 0, __ATOMIC_RELAXED);
 }
 
 // end
