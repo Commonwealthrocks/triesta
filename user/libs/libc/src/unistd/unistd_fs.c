@@ -1,5 +1,5 @@
 // unistd_fs.c
-// last updated: 28/11/2026
+// last updated: 20/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -205,7 +205,12 @@ ssize_t readlink(const char *pathname, char *buf, size_t bufsiz)
 }
 int truncate(const char *path, off_t length)
 {
-    if (!path || length < 0)
+    if (!path)
+    {
+        errno = EFAULT;
+        return -1;
+    }
+    if (length < 0)
     {
         errno = EINVAL;
         return -1;
