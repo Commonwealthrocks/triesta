@@ -1,5 +1,5 @@
 // time.c
-// last updated: 29/11/2026
+// last updated: 16/12/2026
 #include "errno.h"
 #include "stdio.h"
 #include "sys/syscall.h"
@@ -180,20 +180,28 @@ time_t mktime(struct tm *tm)
     gmtime_r(&t, tm);
     return t;
 }
-char *asctime(const struct tm *tm)
+char *asctime_r(const struct tm *tm, char *buf)
 {
-    static char buf__[32];
-    static const char *wdays__[] = {"Sun", "Mon", "Tue", "Wed", "Thu",
-                                    "Fri", "Sat"};
-    static const char *mons__[] = {"Jan", "Feb", "Mar", "Apr", "May",
-                                   "Jun", "Jul", "Aug", "Sep", "Oct",
-                                   "Nov", "Dec"};
-    if (!tm)
+    static const char *wdays__[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *mons__[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    if (!tm || !buf)
         return NULL;
     int w = (tm->tm_wday >= 0 && tm->tm_wday < 7) ? tm->tm_wday : 0;
     int m = (tm->tm_mon >= 0 && tm->tm_mon < 12) ? tm->tm_mon : 0;
-    snprintf(buf__, sizeof(buf__), "%s %s %2d %02d:%02d:%02d %d\n", wdays__[w], mons__[m], tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec, tm->tm_year + 1900);
-    return buf__;
+    snprintf(buf, 26, "%s %s %2d %02d:%02d:%02d %d\n", wdays__[w], mons__[m], tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec, tm->tm_year + 1900);
+    return buf;
+}
+char *asctime(const struct tm *tm)
+{
+    static char buf__[32];
+    return asctime_r(tm, buf__);
+}
+char *ctime_r(const time_t *timep, char *buf)
+{
+    struct tm tm_res;
+    if (!timep || !buf || !localtime_r(timep, &tm_res))
+        return NULL;
+    return asctime_r(&tm_res, buf);
 }
 char *ctime(const time_t *timep)
 {
@@ -204,16 +212,10 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm)
 {
     if (!s || !format || !tm || max == 0)
         return 0;
-    static const char *wdays_s__[] = {"Sun", "Mon", "Tue", "Wed",
-                                      "Thu", "Fri", "Sat"};
-    static const char *wdays_f__[] = {"Sunday", "Monday", "Tuesday", "Wednesday",
-                                      "Thursday", "Friday", "Saturday"};
-    static const char *mons_s__[] = {"Jan", "Feb", "Mar", "Apr", "May",
-                                     "Jun", "Jul", "Aug", "Sep", "Oct",
-                                     "Nov", "Dec"};
-    static const char *mons_f__[] = {"January", "February", "March", "April",
-                                     "May", "June", "July", "August",
-                                     "September", "October", "November", "December"};
+    static const char *wdays_s__[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *wdays_f__[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    static const char *mons_s__[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    static const char *mons_f__[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
     int wd = (tm->tm_wday >= 0 && tm->tm_wday < 7) ? tm->tm_wday : 0;
     int mo = (tm->tm_mon >= 0 && tm->tm_mon < 12) ? tm->tm_mon : 0;
     usize out = 0;
