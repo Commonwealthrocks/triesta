@@ -1,0 +1,6 @@
+NAME
+    chkdsk - verify filesystem integrity and allocation stats
+
+SYNOPSIS
+    chkdsk [drive:] [-f | /f] [-v | /v] [-r | /r]
+
