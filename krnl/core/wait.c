@@ -1,5 +1,5 @@
 // wait.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "wait.h"
 #include "core/lock.h"
 extern volatile u64 timer_ticks__;
@@ -39,12 +39,11 @@ static void wq__sleep_common(struct wait_queue *wq, smp_spinlock_t *ext_lock, ir
     }
     int wait_state = has_timeout ? _task_sleeping : _task_waiting;
     if (has_timeout)
-    {
         cur_task->wake_tick_ = wake_tick;
-        sched__arm_sleep_tick(wake_tick);
-    }
     cur_task->state_ = wait_state;
     __asm__ __volatile__("mfence" ::: "memory");
+    if (has_timeout)
+        sched__arm_sleep_tick(wake_tick);
     if (task__pending_unblocked(cur_task) != 0 ||
         (has_timeout && timer_ticks__ >= wake_tick))
         cur_task->state_ = _task_running;
