@@ -1,7 +1,7 @@
 // tin_proc.c
 // last updated: 20/11/2026
-#include <sys/mman.h>
 #include <sys/syscall.h>
+#include <triesta/mem.h>
 #include <triesta/proc.h>
 #include <triesta/raw.h>
 #include <triesta/sys.h>
@@ -66,6 +66,7 @@ tin_status tin_proc_list(tin_proc_info *out_buf, usize max_count, usize *out_n)
 }
 struct tin_thread_slot
 {
+    u64 tcb_[8];
     void (*fn_)(void *);
     void *arg_;
     void *map_base_;
@@ -73,6 +74,7 @@ struct tin_thread_slot
     volatile int done_;
     struct tin_thread_slot *next_;
 };
+__attribute__((weak)) extern usize __stack_chk_guard;
 static volatile int reap_lock__ = 0;
 static struct tin_thread_slot *reap_head__ = (struct tin_thread_slot *)0;
 static void lock_acquire(volatile int *lk)
@@ -102,7 +104,7 @@ static void reap_finished_threads(void)
             usize len = cur->map_len_;
             cur = nxt;
             if (base && len > 0)
-                munmap(base, (unsigned long long)len);
+                tin_mem_unmap(base, len);
         }
         else
         {
@@ -132,17 +134,23 @@ tin_status tin_thread_create(void (*fn)(void *), void *arg, tin_handle *out_h)
     *out_h = TIN_HANDLE_INVALID;
     reap_finished_threads();
     usize total = (usize)(TIN_THREAD_GUARD + TIN_THREAD_STACK);
-    void *map = mmap((void *)0, (unsigned long long)total, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-    if (map == MAP_FAILED)
-        return -err_nomem;
-    if (mprotect(map, (unsigned long long)TIN_THREAD_GUARD, PROT_NONE) != 0)
+    void *map = (void *)0;
+    tin_status mrc = tin_mem_map(total, TIN_PROT_READ | TIN_PROT_WRITE, TIN_MEM_PRIVATE, TIN_HANDLE_INVALID, 0, &map);
+    if (mrc != 0 || !map)
+        return (mrc != 0) ? mrc : -err_nomem;
+    if (tin_mem_protect(map, (usize)TIN_THREAD_GUARD, TIN_PROT_NONE) != 0)
     {
-        munmap(map, (unsigned long long)total);
+        tin_mem_unmap(map, total);
         return -err_nomem;
     }
     u8 *top = (u8 *)map + total;
     u64 slot_addr = ((u64)(usize)top - sizeof(struct tin_thread_slot)) & ~15ULL;
     struct tin_thread_slot *slot = (struct tin_thread_slot *)(usize)slot_addr;
+    for (int i = 0; i < 8; i++)
+        slot->tcb_[i] = 0ULL;
+    u64 canary = &__stack_chk_guard ? (u64)__stack_chk_guard : 0x595E9FB7A3D14200ULL;
+    slot->tcb_[0] = (u64)(usize)slot->tcb_;
+    slot->tcb_[5] = canary;
     slot->fn_ = fn;
     slot->arg_ = arg;
     slot->map_base_ = map;
@@ -159,7 +167,7 @@ tin_status tin_thread_create(void (*fn)(void *), void *arg, tin_handle *out_h)
     req.fn_ = tin_thread_trampoline;
     req.arg_ = slot;
     req.stack_top_ = sp;
-    req.tls_base_ = 0ULL;
+    req.tls_base_ = (u64)(usize)slot->tcb_;
     req.out_h_ = out_h;
     tin_status rc = (tin_status)tin_raw_call1(SYS_TIN_THREAD_CREATE, (i64)&req);
     if (rc != 0)
@@ -181,7 +189,7 @@ tin_status tin_thread_create(void (*fn)(void *), void *arg, tin_handle *out_h)
             c = c->next_;
         }
         lock_release(&reap_lock__);
-        munmap(map, (unsigned long long)total);
+        tin_mem_unmap(map, total);
     }
     return rc;
 }
