@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -282,6 +282,7 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_CLOCK_GETTIME:
     case SYS_NANOSLEEP:
     case SYS_MPROTECT:
+    case SYS_MSYNC:
     case SYS_UNAME:
     case SYS_SIGPROCMASK:
     case SYS_SIGACTION:
