@@ -118,6 +118,13 @@ u64 sys_brk_handler(u64 arg1, u64 arg2, u64 arg3)
         return cur_task->heap_end_;
     if (new_brk < USER_HEAP_BASE || new_brk > USER_MAX_HEAP)
         return cur_task->heap_end_;
+    if (new_brk < cur_task->heap_end_ && cur_task->cr3_)
+    {
+        u64 old_top = (cur_task->heap_end_ + 4095ULL) & ~4095ULL;
+        u64 new_top = (new_brk + 4095ULL) & ~4095ULL;
+        for (u64 pg = new_top; pg < old_top; pg += 4096ULL)
+            vmm__unmap_page((u64 *)cur_task->cr3_, pg);
+    }
     cur_task->heap_end_ = new_brk;
     return new_brk;
 }
@@ -169,38 +176,19 @@ u64 sys_waitpid_handler(u64 arg1, u64 arg2, u64 arg3)
         }
         if (dead_child)
         {
+            task__unlink_locked(dead_child);
             spin_unlock_irqrestore(&global_task_lock__, flags);
-            bool is_still_running = false;
-            int total_cpus = smp__fetch_total_cpus();
-            for (int c = 0; c < total_cpus; c++)
-            {
-                struct per_cpu *cpu = smp__fetch_cpu(c);
-                if (cpu && cpu->run_task_ == dead_child)
-                {
-                    is_still_running = true;
-                    break;
-                }
-            }
-            if (is_still_running)
-            {
-                smp__send_ipi(dead_child->assigned_cpu_, IPI_RESCHEDULE);
-                task__sleep(1);
-                continue;
-            }
             if (is_took_fg)
                 fg_task__ = (prev_fg && prev_fg != dead_child) ? prev_fg : 0;
             int child_pid = dead_child->pid_;
             int child_exit_code = dead_child->exit_code_ & 0xFF;
+            int st_val = dead_child->exit_signal_ ? (dead_child->exit_signal_ & 0x7F) : (child_exit_code << 8);
+            rm_task_unlinked(dead_child);
             if (user_status)
             {
-                int st_val = dead_child->exit_signal_ ? (dead_child->exit_signal_ & 0x7F) : (child_exit_code << 8);
                 if (uaccess__to_user(user_status, &st_val, sizeof(int)) != 0)
-                {
-                    rm_task(dead_child);
                     return (u64)-err_fault;
-                }
             }
-            rm_task(dead_child);
             return (u64)child_pid;
         }
         if (!has_match)
@@ -350,6 +338,20 @@ u64 sys_fork_handler(u64 arg1, u64 arg2, u64 arg3)
     u64 user_rsp = parent_kstack[-1];
     u64 user_rflags = parent_kstack[-2];
     u64 user_rip = parent_kstack[-3];
+    if (user_rip >= 0x8000000000ULL || user_rsp > 0x8000000000ULL)
+    {
+        for (int i = 0; i < MAX_FD; i++)
+        {
+            if (child->fds_[i])
+                __sync_sub_and_fetch(&child->fds_[i]->refcount_, 1);
+        }
+        rm_pml4((u64 *)child->cr3_);
+        mfree_kern((void *)child_kstack_mem);
+        if (child->unveil_paths_)
+            mfree_kern(child->unveil_paths_);
+        mfree_kern(child);
+        return (u64)-err_fault;
+    }
     u64 saved_rbx = parent_kstack[-5];
     u64 saved_rdx = parent_kstack[-6];
     u64 saved_rsi = parent_kstack[-7];
