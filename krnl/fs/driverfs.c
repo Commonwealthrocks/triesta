@@ -1,13 +1,18 @@
 // driverfs.c
-// last updated: 19/11/2026
+// last updated: 26/11/2026
 #include "driverfs.h"
 #include "posix/errno.h"
+#include "posix/termios.h"
 #include "crypto/random.h"
 #include "dlib/string.h"
 #include "drivers/blkdev.h"
+#include "drivers/keyboard.h"
 #include "drivers/netdev.h"
+#include "drivers/pci.h"
 #include "drivers/sound.h"
+#include "drivers/terminal.h"
 #include "drivers/video.h"
+#include "drivers/xhci.h"
 #include "ext2.h"
 #include "fat32.h"
 #include "mm/heap.h"
@@ -38,9 +43,9 @@ struct drv_buf
 };
 static const char *const drv_nodes__[] =
 {
-    "rtc", "screen", "storage", "sound", "net", "zero", "null", "random"
+    "rtc", "screen", "storage", "sound", "net", "keyboard", "terminal", "pci", "usb", "zero", "null", "random"
 };
-#define DRV_NODE_CNT 8
+#define DRV_NODE_CNT 12
 static int drv__buf_ensure(struct drv_buf *db, u32 extra)
 {
     u32 needed = db->len_ + extra + 1;
@@ -324,6 +329,121 @@ static char *drv__gen_net(u32 *out_len)
     *out_len = db.len_;
     return db.data_;
 }
+static char *drv__gen_keyboard(u32 *out_len)
+{
+    struct kbd_info ki;
+    kbd__fetch_info(&ki);
+    struct drv_buf db = {0, 0, 0};
+    drv__append(&db, "driver: i8042 ps/2 + usb hid boot keyboard\n");
+    drv__append(&db, "input:  ");
+    drv__append(&db, ki.serial_active_ ? "serial_com1 + kbd\n" : "ps2 / hid\n");
+    drv__append(&db, "mods:   shift=");
+    drv__append(&db, ki.shift_ ? "1" : "0");
+    drv__append(&db, " ctrl=");
+    drv__append(&db, ki.ctrl_ ? "1" : "0");
+    drv__append(&db, " alt=");
+    drv__append(&db, ki.alt_ ? "1" : "0");
+    drv__append(&db, " caps=");
+    drv__append(&db, ki.caps_ ? "1\n" : "0\n");
+    drv__append(&db, "rx_buf: ");
+    drv__append_u64(&db, ki.buf_used_, 10, 0, false);
+    drv__append(&db, " / ");
+    drv__append_u64(&db, ki.buf_cap_, 10, 0, false);
+    drv__append(&db, " bytes\n");
+    *out_len = db.len_;
+    return db.data_;
+}
+static char *drv__gen_terminal(u32 *out_len)
+{
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    console__fetch_winsize(&ws);
+    struct termios ti;
+    memset(&ti, 0, sizeof(ti));
+    console__tcgets(&ti);
+    struct drv_buf db = {0, 0, 0};
+    drv__append(&db, "driver: triesta vt/serial tty console\n");
+    drv__append(&db, "mode:   ");
+    drv__append(&db, is_serial_console() ? "serial_com1\n" : ((FB_ADDR && FB_WIDTH && FB_HEIGHT) ? "framebuffer\n" : "headless\n"));
+    drv__append(&db, "size:   ");
+    drv__append_u64(&db, ws.ws_col, 10, 0, false);
+    drv__append(&db, "x");
+    drv__append_u64(&db, ws.ws_row, 10, 0, false);
+    drv__append(&db, "\nflags:  icanon=");
+    drv__append(&db, (ti.c_lflag & ICANON) ? "1" : "0");
+    drv__append(&db, " echo=");
+    drv__append(&db, (ti.c_lflag & ECHO) ? "1" : "0");
+    drv__append(&db, " isig=");
+    drv__append(&db, (ti.c_lflag & ISIG) ? "1" : "0");
+    drv__append(&db, " icrnl=");
+    drv__append(&db, (ti.c_iflag & ICRNL) ? "1" : "0");
+    drv__append(&db, " onlcr=");
+    drv__append(&db, (ti.c_oflag & ONLCR) ? "1\n" : "0\n");
+    *out_len = db.len_;
+    return db.data_;
+}
+static char *drv__gen_pci(u32 *out_len)
+{
+    struct pci_dev_info devs[64];
+    int n = pci__fetch_devs(devs, 64);
+    struct drv_buf db = {0, 0, 0};
+    drv__append(&db, "driver: pci host bus scanner (cf8/cfc)\n");
+    drv__append_kv_u64(&db, "count:  ", (u64)n);
+    for (int i = 0; i < n; i++)
+    {
+        drv__append_u64(&db, devs[i].bus_, 16, 2, false);
+        drv__append(&db, ":");
+        drv__append_u64(&db, devs[i].slot_, 16, 2, false);
+        drv__append(&db, ".");
+        drv__append_u64(&db, devs[i].func_, 16, 1, false);
+        drv__append(&db, " ");
+        drv__append_u64(&db, devs[i].vendor_, 16, 4, false);
+        drv__append(&db, ":");
+        drv__append_u64(&db, devs[i].device_, 16, 4, false);
+        drv__append(&db, " class=");
+        drv__append_u64(&db, devs[i].base_class_, 16, 2, false);
+        drv__append(&db, ":");
+        drv__append_u64(&db, devs[i].sub_class_, 16, 2, false);
+        drv__append(&db, ":");
+        drv__append_u64(&db, devs[i].prog_if_, 16, 2, false);
+        drv__append(&db, " drv=");
+        drv__append(&db, devs[i].driver_ ? devs[i].driver_ : "none");
+        drv__append(&db, "\n");
+    }
+    *out_len = db.len_;
+    return db.data_;
+}
+static char *drv__gen_usb(u32 *out_len)
+{
+    int ctrl_cnt = 0;
+    struct xhci_dev_summary devs[32];
+    int n = xhci__fetch_info(&ctrl_cnt, devs, 32);
+    struct drv_buf db = {0, 0, 0};
+    drv__append(&db, "driver: xhci usb host controller\n");
+    drv__append_kv_u64(&db, "ctrls:  ", (u64)ctrl_cnt);
+    drv__append_kv_u64(&db, "devs:   ", (u64)n);
+    for (int i = 0; i < n; i++)
+    {
+        drv__append(&db, "ctrl=");
+        drv__append_u64(&db, devs[i].ctrl_idx_, 10, 0, false);
+        drv__append(&db, " port=");
+        drv__append_u64(&db, devs[i].port_, 10, 0, false);
+        drv__append(&db, " slot=");
+        drv__append_u64(&db, devs[i].slot_id_, 10, 0, false);
+        drv__append(&db, " speed=");
+        drv__append_u64(&db, devs[i].speed_, 10, 0, false);
+        drv__append(&db, " class=");
+        drv__append(&db, devs[i].is_kbd_ ? "hid-kbd" : (devs[i].is_msc_ ? "mass-storage" : "other"));
+        if (devs[i].is_msc_)
+        {
+            drv__append(&db, " mb=");
+            drv__append_u64(&db, (devs[i].sectors_ * (u64)devs[i].sect_sz_) / (1024ULL * 1024ULL), 10, 0, false);
+        }
+        drv__append(&db, "\n");
+    }
+    *out_len = db.len_;
+    return db.data_;
+}
 static int drv__write_rtc(u32 sz, const u8 *buf)
 {
     int sign = 1;
@@ -483,6 +603,14 @@ static int drv__open_node(struct vfs_mount *mount, const char *path, int flags, 
     }
     else if (strcmp(name, "net") == 0)
         content = drv__gen_net(&len);
+    else if (strcmp(name, "keyboard") == 0)
+        content = drv__gen_keyboard(&len);
+    else if (strcmp(name, "terminal") == 0)
+        content = drv__gen_terminal(&len);
+    else if (strcmp(name, "pci") == 0)
+        content = drv__gen_pci(&len);
+    else if (strcmp(name, "usb") == 0)
+        content = drv__gen_usb(&len);
     else if (strcmp(name, "zero") == 0)
         kind = _drv_zero;
     else if (strcmp(name, "null") == 0)
@@ -514,7 +642,12 @@ static int drv__open_node(struct vfs_mount *mount, const char *path, int flags, 
     data->kind_ = kind;
     strncpy(node->name_, name, 255);
     node->size_ = len;
-    node->mode_ = (kind == _drv_text) ? 0444 : 0644;
+    if (kind == _drv_zero || kind == _drv_null || kind == _drv_random)
+        node->mode_ = 0666;
+    else if (kind == _drv_text)
+        node->mode_ = 0444;
+    else
+        node->mode_ = 0644;
     node->refcount_ = 1;
     node->read_ = drv__node_read;
     node->write_ = drv__node_write;
@@ -563,7 +696,12 @@ static int drv__stat(struct vfs_mount *mount, const char *path, struct stat *out
         if (strcmp(name, drv_nodes__[i]) == 0)
         {
             out_st->is_dir_ = 0;
-            out_st->mode_ = 0444;
+            if (strcmp(name, "zero") == 0 || strcmp(name, "null") == 0 || strcmp(name, "random") == 0)
+                out_st->mode_ = 0666;
+            else if (strcmp(name, "rtc") == 0 || strcmp(name, "sound") == 0)
+                out_st->mode_ = 0644;
+            else
+                out_st->mode_ = 0444;
             return 0;
         }
     }
