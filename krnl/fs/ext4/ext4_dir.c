@@ -1,5 +1,5 @@
 // ext4_dir.c
-// last updated: 15/12/2026
+// last updated: 16/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -56,21 +56,6 @@ static inline u16 dir_entry_min_len(u8 name_len)
 {
     return (u16)(((u32)name_len + 8U + 3U) & ~3U);
 }
-static bool is_name_case_eq(const char *a, const char *b, usize len)
-{
-    for (usize i = 0; i < len; i++)
-    {
-        char c1 = a[i];
-        char c2 = b[i];
-        if (c1 >= 'A' && c1 <= 'Z')
-            c1 = (char)(c1 + 32);
-        if (c2 >= 'A' && c2 <= 'Z')
-            c2 = (char)(c2 + 32);
-        if (c1 != c2)
-            return false;
-    }
-    return true;
-}
 static bool is_dir_blk_valid(const struct ext4_fs_info *fs, u32 dir_ino, const struct ext4_inode *dir_in, const u8 *blk)
 {
     if (!fs->has_csum_ || (dir_in->i_flags_ & EXT4_FL_INDEX))
@@ -94,8 +79,6 @@ u32 ext4__dir_lookup(struct ext4_fs_info *fs, u32 dir_ino, const struct ext4_ino
             return 0;
         is_owned = true;
     }
-    u32 ci_ino = 0;
-    u8 ci_ft = 0;
     for (u32 b = 0; b < num_blks; b++)
     {
         u64 pblk = 0;
@@ -110,31 +93,22 @@ u32 ext4__dir_lookup(struct ext4_fs_info *fs, u32 dir_ino, const struct ext4_ino
             struct ext4_dir_entry *de = (struct ext4_dir_entry *)(blk + off);
             if (de->rec_len_ < 8U || (de->rec_len_ & 3U) != 0 || off + (u32)de->rec_len_ > fs->blk_sz_)
                 break;
-            if (de->inode_ != 0 && de->name_len_ == nlen && (u32)de->name_len_ + 8U <= (u32)de->rec_len_)
+            if (de->inode_ != 0 && de->name_len_ == nlen && (u32)de->name_len_ + 8U <= (u32)de->rec_len_ &&
+                memcmp(de->name_, name, nlen) == 0)
             {
-                if (memcmp(de->name_, name, nlen) == 0)
-                {
-                    u32 found = de->inode_;
-                    if (out_ft)
-                        *out_ft = de->file_type_;
-                    if (is_owned)
-                        mfree_kern(blk);
-                    return found;
-                }
-                if (ci_ino == 0 && is_name_case_eq(de->name_, name, nlen))
-                {
-                    ci_ino = de->inode_;
-                    ci_ft = de->file_type_;
-                }
+                u32 found = de->inode_;
+                if (out_ft)
+                    *out_ft = de->file_type_;
+                if (is_owned)
+                    mfree_kern(blk);
+                return found;
             }
             off += de->rec_len_;
         }
     }
     if (is_owned)
         mfree_kern(blk);
-    if (ci_ino != 0 && out_ft)
-        *out_ft = ci_ft;
-    return ci_ino;
+    return 0;
 }
 int ext4__init_dir_block(struct ext4_fs_info *fs, u32 dir_ino, u32 dir_gen, u32 parent_ino, u8 *blk)
 {
@@ -285,47 +259,42 @@ int ext4__dir_rm_entry(struct ext4_fs_info *fs, u32 dir_ino, struct ext4_inode *
         return -err_nomem;
     u32 num_blks = ext4__dir_num_blks(fs, dir_in);
     u32 usable = dir_usable_sz(fs);
-    for (int pass = 0; pass < 2; pass++)
+    for (u32 b = 0; b < num_blks; b++)
     {
-        for (u32 b = 0; b < num_blks; b++)
+        u64 pblk = 0;
+        bool is_unw = false;
+        if (ext4__map_blk_ro(fs, dir_ino, dir_in, b, &pblk, &is_unw) != 0 || pblk == 0 || is_unw)
+            continue;
+        if (ext4__read_blk(fs, pblk, blk) != 0 || !is_dir_blk_valid(fs, dir_ino, dir_in, blk))
+            continue;
+        u32 off = 0;
+        struct ext4_dir_entry *prev = 0;
+        while (off + 8U <= usable)
         {
-            u64 pblk = 0;
-            bool is_unw = false;
-            if (ext4__map_blk_ro(fs, dir_ino, dir_in, b, &pblk, &is_unw) != 0 || pblk == 0 || is_unw)
-                continue;
-            if (ext4__read_blk(fs, pblk, blk) != 0 || !is_dir_blk_valid(fs, dir_ino, dir_in, blk))
-                continue;
-            u32 off = 0;
-            struct ext4_dir_entry *prev = 0;
-            while (off + 8U <= usable)
+            struct ext4_dir_entry *de = (struct ext4_dir_entry *)(blk + off);
+            if (de->rec_len_ < 8U || (de->rec_len_ & 3U) != 0 || off + (u32)de->rec_len_ > fs->blk_sz_)
+                break;
+            if (de->inode_ != 0 && de->name_len_ == nlen && (u32)de->name_len_ + 8U <= (u32)de->rec_len_ &&
+                memcmp(de->name_, name, nlen) == 0)
             {
-                struct ext4_dir_entry *de = (struct ext4_dir_entry *)(blk + off);
-                if (de->rec_len_ < 8U || (de->rec_len_ & 3U) != 0 || off + (u32)de->rec_len_ > fs->blk_sz_)
-                    break;
-                bool is_hit = false;
-                if (de->inode_ != 0 && de->name_len_ == nlen && (u32)de->name_len_ + 8U <= (u32)de->rec_len_)
-                    is_hit = (pass == 0) ? (memcmp(de->name_, name, nlen) == 0) : is_name_case_eq(de->name_, name, nlen);
-                if (is_hit)
-                {
-                    if (prev && (u32)prev->rec_len_ + (u32)de->rec_len_ <= usable)
-                        prev->rec_len_ = (u16)(prev->rec_len_ + de->rec_len_);
-                    else
-                        de->inode_ = 0;
-                    if (dir_in->i_flags_ & EXT4_FL_INDEX)
-                        dir_in->i_flags_ &= ~EXT4_FL_INDEX;
-                    if (fs->has_csum_)
-                        ext4__dir_blk_csum_set(fs, dir_ino, dir_in->i_generation_, blk);
-                    int wrc = ext4__write_blk(fs, pblk, blk);
-                    mfree_kern(blk);
-                    if (wrc != 0)
-                        return -err_io;
-                    dir_in->i_mtime_ = vfs__fetch_unix_time();
-                    dir_in->i_ctime_ = dir_in->i_mtime_;
-                    return ext4__write_inode(fs, dir_ino, dir_in);
-                }
-                prev = de;
-                off += de->rec_len_;
+                if (prev && (u32)prev->rec_len_ + (u32)de->rec_len_ <= usable)
+                    prev->rec_len_ = (u16)(prev->rec_len_ + de->rec_len_);
+                else
+                    de->inode_ = 0;
+                if (dir_in->i_flags_ & EXT4_FL_INDEX)
+                    dir_in->i_flags_ &= ~EXT4_FL_INDEX;
+                if (fs->has_csum_)
+                    ext4__dir_blk_csum_set(fs, dir_ino, dir_in->i_generation_, blk);
+                int wrc = ext4__write_blk(fs, pblk, blk);
+                mfree_kern(blk);
+                if (wrc != 0)
+                    return -err_io;
+                dir_in->i_mtime_ = vfs__fetch_unix_time();
+                dir_in->i_ctime_ = dir_in->i_mtime_;
+                return ext4__write_inode(fs, dir_ino, dir_in);
             }
+            prev = de;
+            off += de->rec_len_;
         }
     }
     mfree_kern(blk);
@@ -343,41 +312,36 @@ int ext4__dir_replace_entry(struct ext4_fs_info *fs, u32 dir_ino, struct ext4_in
         return -err_nomem;
     u32 num_blks = ext4__dir_num_blks(fs, dir_in);
     u32 usable = dir_usable_sz(fs);
-    for (int pass = 0; pass < 2; pass++)
+    for (u32 b = 0; b < num_blks; b++)
     {
-        for (u32 b = 0; b < num_blks; b++)
+        u64 pblk = 0;
+        bool is_unw = false;
+        if (ext4__map_blk_ro(fs, dir_ino, dir_in, b, &pblk, &is_unw) != 0 || pblk == 0 || is_unw)
+            continue;
+        if (ext4__read_blk(fs, pblk, blk) != 0 || !is_dir_blk_valid(fs, dir_ino, dir_in, blk))
+            continue;
+        u32 off = 0;
+        while (off + 8U <= usable)
         {
-            u64 pblk = 0;
-            bool is_unw = false;
-            if (ext4__map_blk_ro(fs, dir_ino, dir_in, b, &pblk, &is_unw) != 0 || pblk == 0 || is_unw)
-                continue;
-            if (ext4__read_blk(fs, pblk, blk) != 0 || !is_dir_blk_valid(fs, dir_ino, dir_in, blk))
-                continue;
-            u32 off = 0;
-            while (off + 8U <= usable)
+            struct ext4_dir_entry *de = (struct ext4_dir_entry *)(blk + off);
+            if (de->rec_len_ < 8U || (de->rec_len_ & 3U) != 0 || off + (u32)de->rec_len_ > fs->blk_sz_)
+                break;
+            if (de->inode_ != 0 && de->name_len_ == nlen && (u32)de->name_len_ + 8U <= (u32)de->rec_len_ &&
+                memcmp(de->name_, name, nlen) == 0)
             {
-                struct ext4_dir_entry *de = (struct ext4_dir_entry *)(blk + off);
-                if (de->rec_len_ < 8U || (de->rec_len_ & 3U) != 0 || off + (u32)de->rec_len_ > fs->blk_sz_)
-                    break;
-                bool is_hit = false;
-                if (de->inode_ != 0 && de->name_len_ == nlen && (u32)de->name_len_ + 8U <= (u32)de->rec_len_)
-                    is_hit = (pass == 0) ? (memcmp(de->name_, name, nlen) == 0) : is_name_case_eq(de->name_, name, nlen);
-                if (is_hit)
-                {
-                    de->inode_ = new_ino;
-                    de->file_type_ = new_ft;
-                    if (fs->has_csum_)
-                        ext4__dir_blk_csum_set(fs, dir_ino, dir_in->i_generation_, blk);
-                    int wrc = ext4__write_blk(fs, pblk, blk);
-                    mfree_kern(blk);
-                    if (wrc != 0)
-                        return -err_io;
-                    dir_in->i_mtime_ = vfs__fetch_unix_time();
-                    dir_in->i_ctime_ = dir_in->i_mtime_;
-                    return ext4__write_inode(fs, dir_ino, dir_in);
-                }
-                off += de->rec_len_;
+                de->inode_ = new_ino;
+                de->file_type_ = new_ft;
+                if (fs->has_csum_)
+                    ext4__dir_blk_csum_set(fs, dir_ino, dir_in->i_generation_, blk);
+                int wrc = ext4__write_blk(fs, pblk, blk);
+                mfree_kern(blk);
+                if (wrc != 0)
+                    return -err_io;
+                dir_in->i_mtime_ = vfs__fetch_unix_time();
+                dir_in->i_ctime_ = dir_in->i_mtime_;
+                return ext4__write_inode(fs, dir_ino, dir_in);
             }
+            off += de->rec_len_;
         }
     }
     mfree_kern(blk);
