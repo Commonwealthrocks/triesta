@@ -1,0 +1,5 @@
+NAME
+    base64 - encode or decode data using base64
+
+SYNOPSIS
+    base64 [-d] [-i] [-w COLS] [file]
