@@ -292,10 +292,44 @@ void free(void *ptr)
     mfree__(ptr);
     release_heap_lock();
 }
+// locked: caller must hold heap_lock__ ->
+static int posix_memalign__(void **memptr, size_t alignment, size_t size)
+{
+    if (!memptr || alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0)
+        return 22;
+    if (alignment <= 16)
+    {
+        void *p = malloc__(size ? size : 1);
+        if (!p)
+            return 12;
+        *memptr = p;
+        return 0;
+    }
+    usize req_size = size ? size : 1;
+    if (req_size > (~(usize)0) - alignment - HEADER_SIZE)
+        return 12;
+    void *raw = malloc__(req_size + alignment + HEADER_SIZE);
+    if (!raw)
+        return 12;
+    uintptr_t aligned = ((uintptr_t)raw + HEADER_SIZE + alignment - 1) & ~(uintptr_t)(alignment - 1);
+    struct blk_hdr *hdr = (struct blk_hdr *)(aligned - HEADER_SIZE);
+    hdr->size_ = req_size;
+    hdr->next_ = (struct blk_hdr *)(uintptr_t)alignment;
+    hdr->prev_ = (struct blk_hdr *)raw;
+    hdr->is_free_ = 0;
+    hdr->magic_ = ALIGNED_MAGIC;
+    *memptr = (void *)aligned;
+    return 0;
+}
 void *calloc(unsigned long nmemb, unsigned long size)
 {
     if (nmemb == 0 || size == 0)
-        return malloc(16);
+    {
+        void *p = malloc(16);
+        if (p)
+            memset(p, 0, 16);
+        return p;
+    }
     if (size > (~0UL) / nmemb)
         return 0;
     usize total = nmemb * size;
@@ -313,12 +347,20 @@ void *realloc(void *ptr, unsigned long size)
         free(ptr);
         return 0;
     }
+    acquire_heap_lock();
     struct blk_hdr *block = (struct blk_hdr *)((char *)ptr - HEADER_SIZE);
     u32 magic = block->magic_;
-    if (magic != BLOCK_MAGIC && magic != MMAP_MAGIC && magic != ALIGNED_MAGIC)
+    if ((magic != BLOCK_MAGIC && magic != MMAP_MAGIC && magic != ALIGNED_MAGIC) ||
+        block->is_free_)
+    {
+        release_heap_lock();
         return 0;
+    }
     if (block->size_ >= size)
+    {
+        release_heap_lock();
         return ptr;
+    }
     usize old_size = block->size_;
     void *new_ptr = 0;
     if (magic == ALIGNED_MAGIC)
@@ -326,47 +368,25 @@ void *realloc(void *ptr, unsigned long size)
         usize align = (usize)(uintptr_t)block->next_;
         if (align < sizeof(void *) || (align & (align - 1)) != 0)
             align = 16UL;
-        if (posix_memalign(&new_ptr, align, size) != 0)
+        if (posix_memalign__(&new_ptr, align, size) != 0)
             new_ptr = 0;
     }
     else
-        new_ptr = malloc(size);
+        new_ptr = malloc__(size);
     if (new_ptr)
     {
         memcpy(new_ptr, ptr, old_size);
-        free(ptr);
+        mfree__(ptr);
     }
+    release_heap_lock();
     return new_ptr;
 }
 int posix_memalign(void **memptr, size_t alignment, size_t size)
 {
-    if (!memptr || alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0)
-        return 22;
-    if (alignment <= 16)
-    {
-        void *p = malloc(size ? size : 1);
-        if (!p)
-            return 12;
-        *memptr = p;
-        return 0;
-    }
-    // allocate space for alignment and a synthetic header referencing
-    // the raw base pointer so free() can recover it
-    usize req_size = size ? size : 1;
-    if (req_size > (~(usize)0) - alignment - HEADER_SIZE)
-        return 12;
-    void *raw = malloc(req_size + alignment + HEADER_SIZE);
-    if (!raw)
-        return 12;
-    uintptr_t aligned = ((uintptr_t)raw + HEADER_SIZE + alignment - 1) & ~(uintptr_t)(alignment - 1);
-    struct blk_hdr *hdr = (struct blk_hdr *)(aligned - HEADER_SIZE);
-    hdr->size_ = req_size;
-    hdr->next_ = (struct blk_hdr *)(uintptr_t)alignment;
-    hdr->prev_ = (struct blk_hdr *)raw;
-    hdr->is_free_ = 0;
-    hdr->magic_ = ALIGNED_MAGIC;
-    *memptr = (void *)aligned;
-    return 0;
+    acquire_heap_lock();
+    int rc = posix_memalign__(memptr, alignment, size);
+    release_heap_lock();
+    return rc;
 }
 void *aligned_alloc(size_t alignment, size_t size)
 {
