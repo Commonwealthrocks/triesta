@@ -1,7 +1,8 @@
 // socket.c
-// last updated: 25/11/2026
+// last updated: 27/11/2026
 #include <arpa/inet.h>
 #include <errno.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <stdio.h>
@@ -618,6 +619,21 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
     ai->ai_addr = (struct sockaddr *)sin;
     *res = ai;
     return 0;
+}
+const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
+int getifaddrs(struct ifaddrs **ifap)
+{
+    if (!ifap)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    *ifap = NULL;
+    return 0;
+}
+void freeifaddrs(struct ifaddrs *ifa)
+{
+    (void)ifa;
 }
 
 // end
