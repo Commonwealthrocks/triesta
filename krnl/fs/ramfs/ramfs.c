@@ -349,6 +349,7 @@ static void ramfs__dentry_link__(int den)
     {
         d->sib_next_ = ramfs_inodes__[d->parent_ino_].child_head_;
         ramfs_inodes__[d->parent_ino_].child_head_ = (i32)den;
+        ramfs_inodes__[d->parent_ino_].mtime_ = vfs__fetch_unix_time();
     }
 }
 static void ramfs__dentry_unlink__(int den)
@@ -377,6 +378,7 @@ static void ramfs__dentry_unlink__(int den)
             }
             sp = &ramfs_dentries__[*sp].sib_next_;
         }
+        ramfs_inodes__[d->parent_ino_].mtime_ = vfs__fetch_unix_time();
     }
     d->hash_next_ = -1;
     d->sib_next_ = -1;
