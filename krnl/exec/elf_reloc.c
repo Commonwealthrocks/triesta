@@ -1,5 +1,5 @@
 // elf_reloc.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -18,6 +18,11 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *
     {
         u64 val = obj_base + (u64)rela->r_addend_;
         return elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
+    }
+    if (type == R_X86_64_DTPMOD64)
+    {
+        u64 mod_id = 1ULL;
+        return elf__write_vmm_virt(pml4, dest_vaddr, &mod_id, 8);
     }
     struct elf64_sym sym;
     memset(&sym, 0, sizeof(sym));
@@ -119,6 +124,19 @@ static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *
         {
             i32 val = (i32)s_plus_a;
             return elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
+        }
+        else if (type == R_X86_64_DTPOFF64)
+        {
+            i64 tls_off = (i64)sym.st_value_ + rela->r_addend_;
+            u64 val = (u64)tls_off;
+            return elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
+        }
+        else if (type == R_X86_64_TPOFF64)
+        {
+            u64 blk_sz = (all_libs && num_libs > 0) ? all_libs[0].tls_block_sz_ : 0ULL;
+            i64 tp_off = (i64)sym.st_value_ + rela->r_addend_ - (i64)blk_sz;
+            u64 val = (u64)tp_off;
+            return elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
         }
     }
     return 0;
