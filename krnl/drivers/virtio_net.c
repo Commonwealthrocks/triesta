@@ -1,0 +1,239 @@
+// virtio_net.c
+// last updated: 19/11/2026
+#include "virtio_net.h"
+#include "netdev.h"
+#include "pci.h"
+#include "core/io.h"
+#include "core/lock.h"
+#include "crypto/random.h"
+#include "dlib/string.h"
+#include "mm/pmm.h"
+#include "posix/errno.h"
+#define VIO_REG_DEV_FEAT 0x00
+#define VIO_REG_GST_FEAT 0x04
+#define VIO_REG_Q_ADDR 0x08
+#define VIO_REG_Q_SIZE 0x0C
+#define VIO_REG_Q_SEL 0x0E
+#define VIO_REG_Q_NOTIFY 0x10
+#define VIO_REG_STATUS 0x12
+#define VIO_REG_MAC 0x14
+#define VIO_NET_F_MAC (1U << 5)
+#define VRING_DESC_F_WRITE 2U
+#define VNET_MAX_Q 64
+struct vring_desc
+{
+    u64 addr_;
+    u32 len_;
+    u16 flags_;
+    u16 next_;
+} __attribute__((packed));
+struct vring_avail
+{
+    volatile u16 flags_;
+    volatile u16 idx_;
+    volatile u16 ring_[VNET_MAX_Q];
+} __attribute__((packed));
+struct vring_used_elem
+{
+    u32 id_;
+    u32 len_;
+} __attribute__((packed));
+struct vring_used
+{
+    volatile u16 flags_;
+    volatile u16 idx_;
+    volatile struct vring_used_elem ring_[VNET_MAX_Q];
+} __attribute__((packed));
+struct vnet_hdr
+{
+    u8 flags_;
+    u8 gso_type_;
+    u16 hdr_len_;
+    u16 gso_size_;
+    u16 csum_start_;
+    u16 csum_offset_;
+} __attribute__((packed));
+struct vnet_queue
+{
+    u16 size_;
+    u16 last_used_;
+    u16 avail_idx_;
+    struct vring_desc *desc_;
+    struct vring_avail *avail_;
+    struct vring_used *used_;
+    u8 *bufs_[VNET_MAX_Q];
+};
+struct vnet_ctx
+{
+    u16 io_base_;
+    u8 mac_[6];
+    struct vnet_queue rxq_;
+    struct vnet_queue txq_;
+    u16 tx_cur_;
+    smp_spinlock_t lock_;
+};
+static struct vnet_ctx vnet_ctx__;
+static bool vnet_init_done__ = false;
+static bool vnet__setup_queue(u16 io_base, u16 q_idx, struct vnet_queue *q, bool is_rx)
+{
+    outw(io_base + VIO_REG_Q_SEL, q_idx);
+    u16 qsz = inw(io_base + VIO_REG_Q_SIZE);
+    if (qsz == 0)
+        return false;
+    u16 hw_sz = qsz;
+    u16 active_cnt = (qsz > VNET_MAX_Q) ? VNET_MAX_Q : qsz;
+    u64 desc_bytes = (u64)hw_sz * 16ULL;
+    u64 avail_bytes = 6ULL + (u64)hw_sz * 2ULL;
+    u64 used_off = (desc_bytes + avail_bytes + 4095ULL) & ~4095ULL;
+    u64 used_bytes = 6ULL + (u64)hw_sz * 8ULL;
+    u64 total_pages = (used_off + used_bytes + 4095ULL) / 4096ULL;
+    u8 *mem = (u8 *)pmm__malloc_pages_raw(total_pages);
+    if (!mem || (u64)mem >= 0x100000000000ULL)
+        return false;
+    memset(mem, 0, total_pages * 4096ULL);
+    q->size_ = active_cnt;
+    q->last_used_ = 0;
+    q->avail_idx_ = 0;
+    q->desc_ = (struct vring_desc *)mem;
+    q->avail_ = (struct vring_avail *)(mem + desc_bytes);
+    q->used_ = (struct vring_used *)(mem + used_off);
+    for (u16 i = 0; i < active_cnt; i++)
+    {
+        u8 *buf = (u8 *)pmm__malloc_page();
+        if (!buf)
+            return false;
+        memset(buf, 0, PAGE_SIZE);
+        q->bufs_[i] = buf;
+        q->desc_[i].addr_ = (u64)buf;
+        q->desc_[i].len_ = is_rx ? 2048U : 0U;
+        q->desc_[i].flags_ = is_rx ? VRING_DESC_F_WRITE : 0U;
+        q->desc_[i].next_ = 0;
+        if (is_rx)
+        {
+            q->avail_->ring_[i] = i;
+            q->avail_idx_++;
+        }
+    }
+    __asm__ __volatile__("mfence" ::: "memory");
+    if (is_rx)
+        q->avail_->idx_ = q->avail_idx_;
+    outl(io_base + VIO_REG_Q_ADDR, (u32)((u64)mem >> 12));
+    if (is_rx)
+        outw(io_base + VIO_REG_Q_NOTIFY, q_idx);
+    return true;
+}
+static int vnet__send(void *ctx, const void *data, u16 len)
+{
+    struct vnet_ctx *c = (struct vnet_ctx *)ctx;
+    if (!c || !c->io_base_ || !data || len == 0 || len > 1514U)
+        return -err_inval;
+    irq_flags_t flags;
+    spin_lock_irqsave(&c->lock_, &flags);
+    u16 idx = c->tx_cur_;
+    c->tx_cur_ = (u16)((idx + 1U) % c->txq_.size_);
+    u8 *buf = c->txq_.bufs_[idx];
+    memset(buf, 0, sizeof(struct vnet_hdr));
+    memcpy(buf + sizeof(struct vnet_hdr), data, len);
+    c->txq_.desc_[idx].addr_ = (u64)buf;
+    c->txq_.desc_[idx].len_ = (u32)(sizeof(struct vnet_hdr) + len);
+    c->txq_.desc_[idx].flags_ = 0;
+    u16 slot = (u16)(c->txq_.avail_idx_ % c->txq_.size_);
+    c->txq_.avail_->ring_[slot] = idx;
+    __asm__ __volatile__("mfence" ::: "memory");
+    c->txq_.avail_idx_++;
+    c->txq_.avail_->idx_ = c->txq_.avail_idx_;
+    outw(c->io_base_ + VIO_REG_Q_NOTIFY, 1);
+    u16 target_used = (u16)(c->txq_.last_used_ + 1U);
+    for (u32 spin = 0; spin < 1000000U; spin++)
+    {
+        if (c->txq_.used_->idx_ == target_used)
+            break;
+        __asm__ __volatile__("pause");
+    }
+    c->txq_.last_used_ = c->txq_.used_->idx_;
+    spin_unlock_irqrestore(&c->lock_, flags);
+    csprng__add_entropy_u64((u64)len ^ ((u64)idx << 16));
+    return 0;
+}
+static int vnet__poll(void *ctx, void *out_buf)
+{
+    struct vnet_ctx *c = (struct vnet_ctx *)ctx;
+    if (!c || !c->io_base_ || !out_buf)
+        return 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&c->lock_, &flags);
+    if (c->rxq_.last_used_ == c->rxq_.used_->idx_)
+    {
+        spin_unlock_irqrestore(&c->lock_, flags);
+        return 0;
+    }
+    u16 u_slot = (u16)(c->rxq_.last_used_ % c->rxq_.size_);
+    u16 desc_id = (u16)c->rxq_.used_->ring_[u_slot].id_;
+    u32 tot_len = c->rxq_.used_->ring_[u_slot].len_;
+    c->rxq_.last_used_++;
+    int ret = 0;
+    if (desc_id < c->rxq_.size_ && tot_len > sizeof(struct vnet_hdr))
+    {
+        u32 plen = tot_len - (u32)sizeof(struct vnet_hdr);
+        if (plen <= 2048U)
+        {
+            memcpy(out_buf, c->rxq_.bufs_[desc_id] + sizeof(struct vnet_hdr), plen);
+            ret = (int)plen;
+        }
+    }
+    if (desc_id < c->rxq_.size_)
+    {
+        c->rxq_.desc_[desc_id].len_ = 2048U;
+        c->rxq_.desc_[desc_id].flags_ = VRING_DESC_F_WRITE;
+        u16 a_slot = (u16)(c->rxq_.avail_idx_ % c->rxq_.size_);
+        c->rxq_.avail_->ring_[a_slot] = desc_id;
+        __asm__ __volatile__("mfence" ::: "memory");
+        c->rxq_.avail_idx_++;
+        c->rxq_.avail_->idx_ = c->rxq_.avail_idx_;
+        outw(c->io_base_ + VIO_REG_Q_NOTIFY, 0);
+    }
+    spin_unlock_irqrestore(&c->lock_, flags);
+    if (ret > 0)
+        csprng__add_entropy_u64((u64)ret ^ ((u64)desc_id << 16));
+    return ret;
+}
+static bool vnet__link(void *ctx)
+{
+    struct vnet_ctx *c = (struct vnet_ctx *)ctx;
+    return c && c->io_base_ != 0;
+}
+void vnet__init_dev(u8 bus, u8 slot, u8 func)
+{
+    if (vnet_init_done__)
+        return;
+    u64 bar0 = 0;
+    bool is_io = false;
+    if (!pci__fetch_bar(bus, slot, func, 0, &bar0, &is_io) || !is_io || !bar0)
+        return;
+    u16 io_base = (u16)bar0;
+    pci__enable_bus_master(bus, slot, func);
+    outb(io_base + VIO_REG_STATUS, 0);
+    outb(io_base + VIO_REG_STATUS, 1);
+    outb(io_base + VIO_REG_STATUS, 3);
+    u32 dev_feat = inl(io_base + VIO_REG_DEV_FEAT);
+    if (!(dev_feat & VIO_NET_F_MAC))
+        return;
+    outl(io_base + VIO_REG_GST_FEAT, VIO_NET_F_MAC);
+    memset(&vnet_ctx__, 0, sizeof(vnet_ctx__));
+    vnet_ctx__.io_base_ = io_base;
+    vnet_ctx__.lock_ = SMP_SPINLOCK_INIT;
+    for (int i = 0; i < 6; i++)
+        vnet_ctx__.mac_[i] = inb(io_base + VIO_REG_MAC + (u16)i);
+    csprng__add_entropy(vnet_ctx__.mac_, 6);
+    if (!vnet__setup_queue(io_base, 0, &vnet_ctx__.rxq_, true) ||
+        !vnet__setup_queue(io_base, 1, &vnet_ctx__.txq_, false))
+    {
+        outb(io_base + VIO_REG_STATUS, 0x80U);
+        return;
+    }
+    outb(io_base + VIO_REG_STATUS, 7);
+    vnet_init_done__ = true;
+    netdev__register("vio0", "virtio-net paravirtual nic", vnet_ctx__.mac_, vnet__send, vnet__poll, vnet__link, &vnet_ctx__);
+}
+
+// end
