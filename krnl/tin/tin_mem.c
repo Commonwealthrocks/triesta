@@ -1,5 +1,5 @@
 // tin_mem.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "tin/tin_obj.h"
 #include "arch/smp.h"
 #include "arch/tsc.h"
@@ -15,7 +15,7 @@
 #include "syscalls/uaccess.h"
 #define TIN_MMAP_MIN_ADDR 0x1000000000ULL
 #define TIN_MMAP_MAX_ADDR 0x2000000000ULL
-#define TIN_MMAP_MAX_LEN (256ULL * 1024ULL * 1024ULL)
+#define TIN_MMAP_MAX_LEN (4096ULL * 1024ULL * 1024ULL)
 struct tin_shm_obj
 {
     struct tin_kobj base_;
