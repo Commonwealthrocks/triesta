@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -264,8 +264,7 @@ static char *gen_storage_text(u32 *out_len)
         if (is_ext2)
         {
             struct ext2_fs_info *fs = (struct ext2_fs_info *)m->fs_data_;
-            irq_flags_t lf;
-            spin_lock_irqsave(&fs->lock_, &lf);
+            kmutex__lock(&fs->lock_);
             u32 blk_sz = fs->blk_sz_;
             u32 tot_blks = fs->sb_.s_blocks_count_;
             u32 free_blks = fs->sb_.s_free_blocks_count_;
@@ -274,7 +273,7 @@ static char *gen_storage_text(u32 *out_len)
             char label[17];
             memcpy(label, fs->sb_.s_volume_name_, 16);
             label[16] = '\0';
-            spin_unlock_irqrestore(&fs->lock_, lf);
+            kmutex__unlock(&fs->lock_);
             u64 total_bytes = (u64)tot_blks * blk_sz;
             u32 used_blks = (tot_blks >= free_blks) ? (tot_blks - free_blks) : 0;
             u32 used_inodes = (tot_inos >= free_inos) ? (tot_inos - free_inos) : 0;
@@ -293,8 +292,7 @@ static char *gen_storage_text(u32 *out_len)
         else if (is_ext4)
         {
             struct ext4_fs_info *fs = (struct ext4_fs_info *)m->fs_data_;
-            irq_flags_t lf;
-            spin_lock_irqsave(&fs->lock_, &lf);
+            kmutex__lock(&fs->lock_);
             u32 blk_sz = fs->blk_sz_;
             u64 tot_blks = fs->blocks_count_;
             u64 free_blks = fs->free_blocks_count_;
@@ -303,7 +301,7 @@ static char *gen_storage_text(u32 *out_len)
             char label[17];
             memcpy(label, fs->sb_.s_volume_name_, 16);
             label[16] = '\0';
-            spin_unlock_irqrestore(&fs->lock_, lf);
+            kmutex__unlock(&fs->lock_);
             u64 total_bytes = tot_blks * (u64)blk_sz;
             u64 used_blks = (tot_blks >= free_blks) ? (tot_blks - free_blks) : 0ULL;
             u32 used_inodes = (tot_inos >= free_inos) ? (tot_inos - free_inos) : 0U;
@@ -322,8 +320,7 @@ static char *gen_storage_text(u32 *out_len)
         else
         {
             struct fat32_fs_info *fs = (struct fat32_fs_info *)m->fs_data_;
-            irq_flags_t lf;
-            spin_lock_irqsave(&fs->lock_, &lf);
+            kmutex__lock(&fs->lock_);
             u16 bps = fs->bpb_.bytes_per_sector_;
             u8 spc = fs->bpb_.sectors_per_cluster_;
             u32 tot_cl = fs->total_clusters_;
@@ -332,7 +329,7 @@ static char *gen_storage_text(u32 *out_len)
             char label[12];
             memcpy(label, fs->bpb_.volume_label_, 11);
             label[11] = '\0';
-            spin_unlock_irqrestore(&fs->lock_, lf);
+            kmutex__unlock(&fs->lock_);
             u32 clust_bytes = (u32)bps * spc;
             u32 used_clust = (tot_cl >= free_cl) ? (tot_cl - free_cl) : 0;
             u64 total_bytes = (u64)tot_cl * clust_bytes;
@@ -846,8 +843,7 @@ static int dev__readdir(struct vfs_mount *mount, const char *path, struct vfs_di
         strncpy(entries[count].name_, names[i], sizeof(entries[count].name_) - 1);
         entries[count].name_[sizeof(entries[count].name_) - 1] = '\0';
         entries[count].size_ = 0;
-        entries[count].is_dir_ = (strcmp(names[i], ".") == 0 || strcmp(names[i], "..") == 0 ||
-                                  strcmp(names[i], "pts") == 0);
+        entries[count].is_dir_ = (strcmp(names[i], ".") == 0 || strcmp(names[i], "..") == 0 || strcmp(names[i], "pts") == 0);
         count++;
     }
     devfs__blk_readdir(entries, max_entries, &count);
