@@ -263,9 +263,8 @@ void kbd__init(void)
         outb(0x21, inb(0x21) & ~(1 << 1));
     }
 }
-void kbd__handle_hid_boot(const u8 report[8])
+void kbd__hid_emit_key(u8 code, u8 mod, bool is_caps, bool is_numlock)
 {
-    static u8 prev_keys__[6] = {0, 0, 0, 0, 0, 0};
     static const char hid_map__[] =
         {
             0, 0, 0, 0,
@@ -280,16 +279,111 @@ void kbd__handle_hid_boot(const u8 report[8])
             'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
             '!', '@', '#', '$', '%', '^', '&', '*', '(', ')',
             '\r', 27, '\b', '\t', ' ', '_', '+', '{', '}', '|', 0, ':', '"', '~', '<', '>', '?'};
-    if (!report)
+    static const char *const hid_fkeys__[12] =
+        {
+            "\033OP", "\033OQ", "\033OR", "\033OS",
+            "\033[15~", "\033[17~", "\033[18~", "\033[19~",
+            "\033[20~", "\033[21~", "\033[23~", "\033[24~"};
+    if (code < 4U)
         return;
-    u8 mod = report[0];
     bool shift = (mod & 0x22U) != 0;
     bool ctrl = (mod & 0x11U) != 0;
     bool alt = (mod & 0x44U) != 0;
+    is_serial_active__ = 0;
+    is_kbd_active__ = 1;
+    is_shift__ = shift;
+    is_ctrl__ = ctrl;
+    is_alt__ = alt;
+    is_caps__ = is_caps;
+    if (code >= 0x3AU && code <= 0x45U)
+    {
+        kbd__inject(hid_fkeys__[code - 0x3AU]);
+        return;
+    }
+    if (code == 0x4F)
+        kbd__inject_csi('C', 0);
+    else if (code == 0x50)
+        kbd__inject_csi('D', 0);
+    else if (code == 0x51)
+        kbd__inject_csi('B', 0);
+    else if (code == 0x52)
+        kbd__inject_csi('A', 0);
+    else if (code == 0x4A)
+        kbd__inject_csi('H', 0);
+    else if (code == 0x4D)
+        kbd__inject_csi('F', 0);
+    else if (code == 0x49)
+        kbd__inject_csi(0, '2');
+    else if (code == 0x4C)
+        kbd__inject_csi(0, '3');
+    else if (code == 0x4B)
+        kbd__inject_csi(0, '5');
+    else if (code == 0x4E)
+        kbd__inject_csi(0, '6');
+    else
+    {
+        char c = 0;
+        if (code < sizeof(hid_map__))
+        {
+            bool use_upper = shift;
+            if (code >= 0x04U && code <= 0x1DU && is_caps)
+                use_upper = !use_upper;
+            c = use_upper ? hid_shift__[code] : hid_map__[code];
+            if (ctrl)
+                c = kbd__ctrl_char(hid_map__[code]);
+        }
+        else if (code == 0x54U)
+            c = '/';
+        else if (code == 0x55U)
+            c = '*';
+        else if (code == 0x56U)
+            c = '-';
+        else if (code == 0x57U)
+            c = '+';
+        else if (code == 0x58U)
+            c = '\r';
+        else if (code >= 0x59U && code <= 0x62U && is_numlock)
+            c = (code == 0x62U) ? '0' : (char)('1' + (code - 0x59U));
+        else if (code == 0x63U && is_numlock)
+            c = '.';
+        if (c)
+        {
+            bool drop = false;
+            c = kbd__filter_in_char__(c, &drop);
+            if (!drop && c)
+            {
+                if (is_kbd_flow_ctl((u8)c))
+                    return;
+                const char *echo_s = 0;
+                int tty_sig = match_console_tty_sig((u8)c, &echo_s);
+                if (tty_sig != 0)
+                {
+                    kbd__try_console_sig(tty_sig, echo_s, true);
+                    return;
+                }
+                irq_flags_t kflags;
+                spin_lock_irqsave(&kbd_lock__, &kflags);
+                kbd__push__(c);
+                kbd__wake_waiter__();
+                spin_unlock_irqrestore(&kbd_lock__, kflags);
+            }
+        }
+    }
+}
+void kbd__handle_hid_boot(const u8 report[8])
+{
+    static u8 prev_keys__[6] = {0, 0, 0, 0, 0, 0};
+    if (!report)
+        return;
+    for (int i = 2; i < 8; i++)
+    {
+        if (report[i] == 0x01U)
+            return;
+    }
     for (int i = 2; i < 8; i++)
     {
         u8 code = report[i];
-        if (code < 4)
+        if (code < 4U)
             continue;
         bool was_down = false;
         for (int p = 0; p < 6; p++)
@@ -302,56 +396,7 @@ void kbd__handle_hid_boot(const u8 report[8])
         }
         if (was_down)
             continue;
-        is_serial_active__ = 0;
-        is_kbd_active__ = 1;
-        is_shift__ = shift;
-        is_ctrl__ = ctrl;
-        is_alt__ = alt;
-        if (code == 0x4F)
-            kbd__inject_csi('C', 0);
-        else if (code == 0x50)
-            kbd__inject_csi('D', 0);
-        else if (code == 0x51)
-            kbd__inject_csi('B', 0);
-        else if (code == 0x52)
-            kbd__inject_csi('A', 0);
-        else if (code == 0x4A)
-            kbd__inject_csi('H', 0);
-        else if (code == 0x4D)
-            kbd__inject_csi('F', 0);
-        else if (code == 0x49)
-            kbd__inject_csi(0, '2');
-        else if (code == 0x4C)
-            kbd__inject_csi(0, '3');
-        else if (code == 0x4B)
-            kbd__inject_csi(0, '5');
-        else if (code == 0x4E)
-            kbd__inject_csi(0, '6');
-        else if (code < sizeof(hid_map__))
-        {
-            char c = shift ? hid_shift__[code] : hid_map__[code];
-            if (ctrl)
-                c = kbd__ctrl_char(hid_map__[code]);
-            bool drop = false;
-            c = kbd__filter_in_char__(c, &drop);
-            if (!drop && c)
-            {
-                if (is_kbd_flow_ctl((u8)c))
-                    continue;
-                const char *echo_s = 0;
-                int tty_sig = match_console_tty_sig((u8)c, &echo_s);
-                if (tty_sig != 0)
-                {
-                    kbd__try_console_sig(tty_sig, echo_s, true);
-                    continue;
-                }
-                irq_flags_t kflags;
-                spin_lock_irqsave(&kbd_lock__, &kflags);
-                kbd__push__(c);
-                kbd__wake_waiter__();
-                spin_unlock_irqrestore(&kbd_lock__, kflags);
-            }
-        }
+        kbd__hid_emit_key(code, report[0], is_caps__, true);
     }
     for (int i = 0; i < 6; i++)
         prev_keys__[i] = report[2 + i];
