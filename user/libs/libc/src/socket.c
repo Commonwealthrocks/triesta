@@ -57,8 +57,7 @@ i64 udp_bind(u16 port)
 }
 i64 udp_recv(i64 sock_idx, void *buf, u16 max_len, u32 *out_src_ip, u16 *out_src_port)
 {
-    struct sys_udp_recv_args args = {sock_idx, buf, max_len,
-                                     out_src_ip, out_src_port};
+    struct sys_udp_recv_args args = {sock_idx, buf, max_len, out_src_ip, out_src_port};
     return syscall1(SYS_UDP_RECV, (i64)&args);
 }
 void udp_close(i64 sock_idx)
@@ -67,8 +66,7 @@ void udp_close(i64 sock_idx)
 }
 i64 udp_send(u32 dest_ip, u16 dest_port, u16 src_port, const void *buf, u16 len)
 {
-    struct sys_udp_send_args args = {dest_ip, dest_port, src_port,
-                                     buf, len};
+    struct sys_udp_send_args args = {dest_ip, dest_port, src_port, buf, len};
     return syscall1(SYS_UDP_SEND, (i64)&args);
 }
 u32 htonl(u32 hostlong)
@@ -501,6 +499,55 @@ char *inet_ntoa(struct in_addr in)
     u32 ip = ntohl(in.s_addr);
     snprintf(buf, 16, "%u.%u.%u.%u", (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
     return buf;
+}
+int inet_aton(const char *cp, struct in_addr *inp)
+{
+    if (!cp || !cp[0])
+        return 0;
+    u32 parts[4];
+    int count = 0;
+    const char *p = cp;
+    while (count < 4)
+    {
+        if (*p < '0' || *p > '9')
+            return 0;
+        char *end = NULL;
+        unsigned long val = strtoul(p, &end, 0);
+        if (!end || end == p || val > 0xFFFFFFFFUL)
+            return 0;
+        parts[count++] = (u32)val;
+        if (*end == '\0')
+            break;
+        if (*end != '.' || count == 4)
+            return 0;
+        p = end + 1;
+    }
+    u32 res = 0;
+    if (count == 1)
+    {
+        res = parts[0];
+    }
+    else if (count == 2)
+    {
+        if (parts[0] > 0xFFU || parts[1] > 0xFFFFFFU)
+            return 0;
+        res = (parts[0] << 24) | parts[1];
+    }
+    else if (count == 3)
+    {
+        if (parts[0] > 0xFFU || parts[1] > 0xFFU || parts[2] > 0xFFFFU)
+            return 0;
+        res = (parts[0] << 24) | (parts[1] << 16) | parts[2];
+    }
+    else
+    {
+        if (parts[0] > 0xFFU || parts[1] > 0xFFU || parts[2] > 0xFFU || parts[3] > 0xFFU)
+            return 0;
+        res = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+    }
+    if (inp)
+        inp->s_addr = htonl(res);
+    return 1;
 }
 int inet_pton(int af, const char *src, void *dst)
 {
