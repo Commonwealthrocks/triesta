@@ -1,5 +1,5 @@
 // time.h
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #pragma once
 #ifndef _TIME_T_DEFINED
 #define _TIME_T_DEFINED
@@ -21,6 +21,7 @@ typedef int clockid_t;
 #define CLOCK_MONOTONIC 1
 #define CLOCK_PROCESS_CPUTIME_ID 2
 #define CLOCK_THREAD_CPUTIME_ID 3
+#define TIMER_ABSTIME 1
 struct timespec
 {
     time_t tv_sec;
@@ -74,6 +75,7 @@ extern "C"
     int clock_gettime(clockid_t clk_id, struct timespec *tp);
     int clock_getres(clockid_t clk_id, struct timespec *res);
     int nanosleep(const struct timespec *req, struct timespec *rem);
+    int clock_nanosleep(clockid_t clk_id, int flags, const struct timespec *req, struct timespec *rem);
     int usleep(useconds_t usec);
     time_t time(time_t *tloc);
     clock_t clock(void);
@@ -83,6 +85,7 @@ extern "C"
     struct tm *localtime(const time_t *timep);
     struct tm *localtime_r(const time_t *timep, struct tm *result);
     time_t mktime(struct tm *tm);
+    time_t timegm(struct tm *tm);
     char *asctime(const struct tm *tm);
     char *asctime_r(const struct tm *tm, char *buf);
     char *ctime(const time_t *timep);
