@@ -1,10 +1,15 @@
 // types.h
-// last updated: 17/11/2026
+// last updated: 16/12/2026
 #pragma once
 #include <stddef.h>
 typedef int pid_t;
 typedef long long off_t;
 typedef char *caddr_t;
+typedef unsigned char u_char;
+typedef unsigned short u_short;
+typedef unsigned int u_int;
+typedef unsigned long u_long;
+typedef unsigned int uint;
 #ifndef _SSIZE_T_DEFINED
 #define _SSIZE_T_DEFINED
 typedef long long ssize_t;
