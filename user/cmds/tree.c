@@ -1,5 +1,6 @@
 // tree.c
-// last updated: 30/11/2026
+// last updated: 01/12/2026
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,7 @@ struct tree_opts
 static int total_dirs__ = 0;
 static int total_files__ = 0;
 static u64 total_bytes__ = 0;
+static int tree_err__ = 0;
 static bool is_last_stack__[MAX_DEPTH];
 static bool has_suffix(const char *s, const char *sfx)
 {
@@ -45,14 +47,9 @@ static void walk_tree(const char *dir_path, int depth, const struct tree_opts *o
     if (depth >= opts->max_level_ || !cmd__walk_enter(guard, dir_path, depth == 0))
         return;
     bool in_drives_dir = cmd__is_drives_root_dir(dir_path);
-    struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * MAX_ENTRIES);
-    if (!entries)
-    {
-        cmd__walk_leave(guard);
-        return;
-    }
-    int raw_count = triesta_readdir(dir_path, entries, MAX_ENTRIES);
-    if (raw_count <= 0)
+    int raw_count = 0;
+    struct tin_dirent *entries = cmd__alloc_readdir("tree", dir_path, MAX_ENTRIES, &raw_count, &tree_err__);
+    if (!entries || raw_count == 0)
     {
         free(entries);
         cmd__walk_leave(guard);
@@ -186,6 +183,17 @@ int main(int argc, char **argv)
             strcpy(cwd_buf, ".");
         target_path = cwd_buf;
     }
+    struct stat root_st;
+    if (stat(target_path, &root_st) != 0)
+    {
+        cmd__err_errno("tree", errno, "cannot access '%s'", target_path);
+        return 1;
+    }
+    if (!root_st.is_dir && !S_ISDIR(root_st.st_mode))
+    {
+        cmd__err_errno("tree", ENOTDIR, "cannot list '%s'", target_path);
+        return 1;
+    }
     bool is_tty = (isatty(1) != 0);
     struct cmd_dir_guard guard;
     cmd__walk_init(&guard);
@@ -197,7 +205,7 @@ int main(int argc, char **argv)
         printf("\n%d directories, %d files (%u byte(s) total)\n\n", total_dirs__, total_files__, (u32)total_bytes__);
     else
         printf("\n%d directories, %d files\n\n", total_dirs__, total_files__);
-    return 0;
+    return tree_err__;
 }
 
 // end
