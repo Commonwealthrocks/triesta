@@ -1,5 +1,5 @@
 // asi.h
-// last updated: 01/12/2026
+// last updated: 21/12/2026
 #pragma once
 #include <triesta/fs.h>
 #include <triesta/handle.h>
@@ -22,14 +22,15 @@ extern void *malloc(usize size);
 extern void free(void *ptr);
 #define ASI_MAX_SERVICES 32
 #define ASI_MAX_CFG_BYTES 16384U
+#define ASI_USERS_MAX_BYTES 4096U
 #define ASI_CFG_REL "System/Configuration/asi.ini"
 #define ASI_CFG_TMP_TEL "System/Configuration/asi.ini.tmp"
 #define ASI_USERS_REL "System/Configuration/users.ini"
-#define ASI_STATUS_REL "tmp/services.status"
-#define ASI_STATUS_TMP_REL "tmp/services.status.tmp"
+#define ASI_RUNTIME_DIR_REL "System/Runtime"
+#define ASI_STATUS_REL "System/Runtime/services.status"
+#define ASI_STATUS_TMP_REL "System/Runtime/services.status.tmp"
 #define ASI_IPC_CTRL_REL "System/IPC/asi.ctrl"
 #define ASI_IPC_REPLY_PREFIX "System/IPC/asi.reply"
-#define ASI_CMD_LEGACY_REL "tmp/asi.cmd"
 #define ASI_DEFAULT_STOP_MS 3000U
 #define ASI_CRASH_WINDOW_NS 15000000000ULL
 #define ASI_CRASH_MAX_RAPID 5U
@@ -117,7 +118,7 @@ bool asi__split_cmd_exe(const char *cmd, char *out_exe, usize exe_cap);
 bool asi__read_and_validate(struct asi_cfg_plan *out_plan, char *err_buf, usize err_cap);
 void asi__seed_fallback_plan(struct asi_cfg_plan *plan);
 bool asi__set_ini_key(const char *section, const char *key, const char *val);
-void asi__lookup_user_cred(const char *users_text, const char *user, u32 *out_uid, u32 *out_gid, char *out_dir, usize dir_cap);
+bool asi__lookup_user_cred(const char *users_text, const char *user, u32 *out_uid, u32 *out_gid, char *out_dir, usize dir_cap);
 void asi__set_svc_state(struct service *s, enum svc_state_enum st);
 tin_handle asi__spawn_service(const struct service *s, const char *cmd_override, i32 *out_pid);
 void asi__request_stop_service(struct service *s, u64 now_ns, bool restart_after, bool remove_after);
