@@ -1,9 +1,42 @@
 // dlfcn.c
-// last updated: 17/11/2026
+// last updated: 20/11/2026
 #include <dlfcn.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <link.h>
+#include <pthread.h>
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <triesta_types.h>
+#include <unistd.h>
+#include "tcb.h"
+#define DL_MAX_OBJS 64
+#define DL_MAX_DEPS 32
+#define DL_PAGE_SIZE 4096ULL
+#define DT_GNU_HASH_TAG 0x6ffffef5LL
+#define ELF64_ST_BIND(i) ((u8)((i) >> 4))
+#define ELF64_ST_VISIBILITY(o) ((u8)((o) & 0x3U))
+#define ELF64_R_SYM(i) ((u32)((i) >> 32))
+#define ELF64_R_TYPE(i) ((u32)((i) & 0xFFFFFFFFU))
+#define STB_LOCAL 0
+#define STB_WEAK 2
+#define R_X86_64_NONE 0
+#define R_X86_64_64 1
+#define R_X86_64_PC32 2
+#define R_X86_64_PLT32 4
+#define R_X86_64_COPY 5
+#define R_X86_64_GLOB_DAT 6
+#define R_X86_64_JUMP_SLOT 7
+#define R_X86_64_RELATIVE 8
+#define R_X86_64_32 10
+#define R_X86_64_32S 11
 struct triesta_dl_obj_aux
 {
     u64 addr_;
@@ -11,76 +44,1049 @@ struct triesta_dl_obj_aux
     u64 phdr_;
     u64 phnum_;
 };
-static const struct triesta_dl_obj_aux *dl_objs__ = NULL;
-static char last_dlerror__[128] = {0};
-static bool has_dlerror__ = false;
+struct dl_obj
+{
+    bool in_use_;
+    bool is_boot_pinned_;
+    bool is_global_;
+    bool is_init_done_;
+    bool is_fini_done_;
+    u32 refcount_;
+    u32 load_seq_;
+    u64 st_dev_;
+    u64 st_ino_;
+    char name_[256];
+    u64 base_bias_;
+    void *map_base_;
+    usize map_span_;
+    const Elf64_Phdr *phdrs_;
+    Elf64_Phdr *owned_phdrs_;
+    u16 phnum_;
+    const Elf64_Dyn *dynamic_;
+    const Elf64_Sym *symtab_;
+    const char *strtab_;
+    u64 strsz_;
+    u64 syment_;
+    const u32 *sysv_hash_;
+    const u32 *gnu_hash_;
+    u64 sym_count_;
+    const Elf64_Rela *rela_;
+    u64 relasz_;
+    u64 relaent_;
+    const Elf64_Rela *jmprel_;
+    u64 pltrelsz_;
+    u64 init_fn_;
+    u64 fini_fn_;
+    const u64 *init_array_;
+    u64 init_arraysz_;
+    const u64 *fini_array_;
+    u64 fini_arraysz_;
+    u64 needed_offs_[DL_MAX_DEPS];
+    int num_needed_offs_;
+    struct dl_obj *deps_[DL_MAX_DEPS];
+    int num_deps_;
+};
+static const struct triesta_dl_obj_aux *boot_dl_objs__ = NULL;
+static const Elf64_Phdr *boot_exec_phdr__ = NULL;
+static u16 boot_exec_phnum__ = 0;
+static bool boot_seeded__ = false;
+static struct dl_obj dl_objs__[DL_MAX_OBJS];
+static u32 next_load_seq__ = 1;
+static unsigned long long dl_adds__ = 0;
+static unsigned long long dl_subs__ = 0;
+static pthread_mutex_t dl_lock__ = PTHREAD_MUTEX_INITIALIZER;
+static char fallback_dlerror__[128] = {0};
+static bool fallback_has_dlerror__ = false;
+static void dl__set_error(const char *msg, const char *detail)
+{
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    char *dst = tcb ? tcb->dlerror_buf_ : fallback_dlerror__;
+    usize cap = sizeof(fallback_dlerror__);
+    if (detail && detail[0])
+        snprintf(dst, cap, "%s: %s", msg, detail);
+    else
+        snprintf(dst, cap, "%s", msg);
+    if (tcb)
+        tcb->has_dlerror_ = true;
+    else
+        fallback_has_dlerror__ = true;
+}
+static const char *path_base(const char *path)
+{
+    if (!path)
+        return "";
+    const char *s = strrchr(path, '/');
+    return s ? (s + 1) : path;
+}
+static u32 dl_gnu_hash(const char *s)
+{
+    u32 h = 5381U;
+    for (const u8 *p = (const u8 *)s; *p; p++)
+        h = (h << 5) + h + *p;
+    return h;
+}
+static u32 dl_sysv_hash(const char *s)
+{
+    u32 h = 0;
+    for (const u8 *p = (const u8 *)s; *p; p++)
+    {
+        h = (h << 4) + *p;
+        u32 g = h & 0xF0000000U;
+        if (g)
+            h ^= (g >> 24);
+        h &= ~g;
+    }
+    return h;
+}
+static u64 compute_sym_count(const struct dl_obj *obj)
+{
+    if (obj->sysv_hash_)
+        return (u64)obj->sysv_hash_[1];
+    if (obj->gnu_hash_)
+    {
+        u32 nbuckets = obj->gnu_hash_[0];
+        u32 symoffset = obj->gnu_hash_[1];
+        u32 bloom_size = obj->gnu_hash_[2];
+        const u32 *buckets = (const u32 *)((const u8 *)obj->gnu_hash_ + 16 + ((u64)bloom_size * 8ULL));
+        const u32 *chains = buckets + nbuckets;
+        u32 max_sym = 0;
+        for (u32 b = 0; b < nbuckets; b++)
+        {
+            if (buckets[b] > max_sym)
+                max_sym = buckets[b];
+        }
+        if (max_sym < symoffset)
+            return (u64)symoffset;
+        while (true)
+        {
+            u32 cval = chains[max_sym - symoffset];
+            if (cval & 1U)
+                return (u64)max_sym + 1ULL;
+            max_sym++;
+        }
+    }
+    if (obj->symtab_ && obj->strtab_ && obj->strsz_ > 0 &&
+        (uintptr_t)obj->strtab_ > (uintptr_t)obj->symtab_)
+    {
+        u64 syment = obj->syment_ ? obj->syment_ : sizeof(Elf64_Sym);
+        return ((u64)(uintptr_t)obj->strtab_ - (u64)(uintptr_t)obj->symtab_) / syment;
+    }
+    return 0;
+}
+static void parse_object_dynamic(struct dl_obj *obj)
+{
+    const Elf64_Dyn *dyn = NULL;
+    for (u16 i = 0; i < obj->phnum_; i++)
+    {
+        if (obj->phdrs_[i].p_type == PT_DYNAMIC && obj->phdrs_[i].p_memsz > 0)
+        {
+            dyn = (const Elf64_Dyn *)(uintptr_t)(obj->base_bias_ + obj->phdrs_[i].p_vaddr);
+            break;
+        }
+    }
+    obj->dynamic_ = dyn;
+    if (!dyn)
+        return;
+    obj->syment_ = sizeof(Elf64_Sym);
+    obj->relaent_ = sizeof(Elf64_Rela);
+    obj->num_needed_offs_ = 0;
+    for (usize i = 0; dyn[i].d_tag != DT_NULL; i++)
+    {
+        Elf64_Sxword tag = dyn[i].d_tag;
+        u64 val = dyn[i].d_un.d_val;
+        if (tag == DT_STRTAB)
+            obj->strtab_ = (const char *)(uintptr_t)(obj->base_bias_ + val);
+        else if (tag == DT_STRSZ)
+            obj->strsz_ = val;
+        else if (tag == DT_SYMTAB)
+            obj->symtab_ = (const Elf64_Sym *)(uintptr_t)(obj->base_bias_ + val);
+        else if (tag == DT_SYMENT && val >= sizeof(Elf64_Sym))
+            obj->syment_ = val;
+        else if (tag == DT_HASH)
+            obj->sysv_hash_ = (const u32 *)(uintptr_t)(obj->base_bias_ + val);
+        else if (tag == DT_GNU_HASH_TAG)
+            obj->gnu_hash_ = (const u32 *)(uintptr_t)(obj->base_bias_ + val);
+        else if (tag == DT_RELA)
+            obj->rela_ = (const Elf64_Rela *)(uintptr_t)(obj->base_bias_ + val);
+        else if (tag == DT_RELASZ)
+            obj->relasz_ = val;
+        else if (tag == DT_RELAENT && val >= sizeof(Elf64_Rela))
+            obj->relaent_ = val;
+        else if (tag == DT_JMPREL)
+            obj->jmprel_ = (const Elf64_Rela *)(uintptr_t)(obj->base_bias_ + val);
+        else if (tag == DT_PLTRELSZ)
+            obj->pltrelsz_ = val;
+        else if (tag == DT_INIT)
+            obj->init_fn_ = obj->base_bias_ + val;
+        else if (tag == DT_FINI)
+            obj->fini_fn_ = obj->base_bias_ + val;
+        else if (tag == DT_INIT_ARRAY)
+            obj->init_array_ = (const u64 *)(uintptr_t)(obj->base_bias_ + val);
+        else if (tag == DT_INIT_ARRAYSZ)
+            obj->init_arraysz_ = val;
+        else if (tag == DT_FINI_ARRAY)
+            obj->fini_array_ = (const u64 *)(uintptr_t)(obj->base_bias_ + val);
+        else if (tag == DT_FINI_ARRAYSZ)
+            obj->fini_arraysz_ = val;
+        else if (tag == DT_NEEDED && obj->num_needed_offs_ < DL_MAX_DEPS)
+            obj->needed_offs_[obj->num_needed_offs_++] = val;
+    }
+    obj->sym_count_ = compute_sym_count(obj);
+}
+static struct dl_obj *alloc_dl_slot(void)
+{
+    for (int i = 0; i < DL_MAX_OBJS; i++)
+    {
+        if (!dl_objs__[i].in_use_)
+        {
+            memset(&dl_objs__[i], 0, sizeof(dl_objs__[i]));
+            dl_objs__[i].in_use_ = true;
+            dl_objs__[i].load_seq_ = next_load_seq__++;
+            return &dl_objs__[i];
+        }
+    }
+    return NULL;
+}
+static void seed_boot_objects_locked(void)
+{
+    if (boot_seeded__)
+        return;
+    boot_seeded__ = true;
+    if (boot_dl_objs__)
+    {
+        for (int i = 0; boot_dl_objs__[i].phdr_ != 0; i++)
+        {
+            struct dl_obj *obj = alloc_dl_slot();
+            if (!obj)
+                break;
+            obj->is_boot_pinned_ = true;
+            obj->is_global_ = true;
+            obj->is_init_done_ = true;
+            obj->refcount_ = 1;
+            obj->base_bias_ = boot_dl_objs__[i].addr_;
+            obj->phdrs_ = (const Elf64_Phdr *)(uintptr_t)boot_dl_objs__[i].phdr_;
+            obj->phnum_ = (u16)boot_dl_objs__[i].phnum_;
+            const char *nm = boot_dl_objs__[i].name_ptr_ ? (const char *)(uintptr_t)boot_dl_objs__[i].name_ptr_ : "";
+            snprintf(obj->name_, sizeof(obj->name_), "%s", nm);
+            parse_object_dynamic(obj);
+        }
+        return;
+    }
+    if (boot_exec_phdr__ && boot_exec_phnum__ > 0)
+    {
+        struct dl_obj *obj = alloc_dl_slot();
+        if (obj)
+        {
+            obj->is_boot_pinned_ = true;
+            obj->is_global_ = true;
+            obj->is_init_done_ = true;
+            obj->refcount_ = 1;
+            obj->base_bias_ = 0;
+            obj->phdrs_ = boot_exec_phdr__;
+            obj->phnum_ = boot_exec_phnum__;
+            snprintf(obj->name_, sizeof(obj->name_), "%s", "main");
+            parse_object_dynamic(obj);
+        }
+    }
+}
 void __libc_set_dl_objs(const void *objs)
 {
-    dl_objs__ = (const struct triesta_dl_obj_aux *)objs;
+    boot_dl_objs__ = (const struct triesta_dl_obj_aux *)objs;
+}
+void __libc_set_exec_phdrs(const void *phdr, u16 phnum)
+{
+    boot_exec_phdr__ = (const Elf64_Phdr *)phdr;
+    boot_exec_phnum__ = phnum;
+}
+static const Elf64_Sym *sym_at(const struct dl_obj *obj, u32 idx)
+{
+    if (!obj->symtab_ || (obj->sym_count_ && idx >= obj->sym_count_))
+        return NULL;
+    u64 syment = obj->syment_ ? obj->syment_ : sizeof(Elf64_Sym);
+    return (const Elf64_Sym *)(const void *)((const u8 *)obj->symtab_ + ((u64)idx * syment));
+}
+static u64 match_sym_addr(const struct dl_obj *obj, const Elf64_Sym *sym, const char *name)
+{
+    if (!sym || sym->st_shndx == 0 || sym->st_name == 0)
+        return 0;
+    if (!obj->strtab_ || (obj->strsz_ && sym->st_name >= obj->strsz_))
+        return 0;
+    if (strcmp(obj->strtab_ + sym->st_name, name) != 0)
+        return 0;
+    return (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
+}
+static u64 lookup_sym_in_obj(const struct dl_obj *obj, const char *name)
+{
+    if (!obj || !obj->symtab_ || !obj->strtab_ || !name || !name[0])
+        return 0;
+    if (obj->gnu_hash_)
+    {
+        u32 nbuckets = obj->gnu_hash_[0];
+        u32 symoffset = obj->gnu_hash_[1];
+        u32 bloom_size = obj->gnu_hash_[2];
+        u32 bloom_shift = obj->gnu_hash_[3];
+        if (nbuckets > 0 && bloom_size > 0)
+        {
+            const u64 *bloom = (const u64 *)(const void *)((const u8 *)obj->gnu_hash_ + 16);
+            const u32 *buckets = (const u32 *)(const void *)(bloom + bloom_size);
+            const u32 *chains = buckets + nbuckets;
+            u32 h1 = dl_gnu_hash(name);
+            u32 h2 = (bloom_shift < 32U) ? (h1 >> bloom_shift) : 0U;
+            u64 word = bloom[(h1 / 64U) % bloom_size];
+            u64 mask = (1ULL << (h1 & 63U)) | (1ULL << (h2 & 63U));
+            if ((word & mask) != mask)
+                return 0;
+            u32 symidx = buckets[h1 % nbuckets];
+            if (symidx < symoffset)
+                return 0;
+            u32 h_cmp = h1 | 1U;
+            while (symidx < obj->sym_count_)
+            {
+                u32 cval = chains[symidx - symoffset];
+                if ((cval | 1U) == h_cmp)
+                {
+                    const Elf64_Sym *sym = sym_at(obj, symidx);
+                    u64 addr = match_sym_addr(obj, sym, name);
+                    if (addr)
+                        return addr;
+                }
+                if (cval & 1U)
+                    break;
+                symidx++;
+            }
+            return 0;
+        }
+    }
+    if (obj->sysv_hash_)
+    {
+        u32 nbucket = obj->sysv_hash_[0];
+        u32 nchain = obj->sysv_hash_[1];
+        if (nbucket > 0 && nchain > 0)
+        {
+            const u32 *buckets = obj->sysv_hash_ + 2;
+            const u32 *chains = buckets + nbucket;
+            u32 idx = buckets[dl_sysv_hash(name) % nbucket];
+            u32 steps = 0;
+            while (idx != 0 && idx < nchain && steps < nchain)
+            {
+                const Elf64_Sym *sym = sym_at(obj, idx);
+                u64 addr = match_sym_addr(obj, sym, name);
+                if (addr)
+                    return addr;
+                idx = chains[idx];
+                steps++;
+            }
+            return 0;
+        }
+    }
+    for (u64 idx = 1; idx < obj->sym_count_; idx++)
+    {
+        const Elf64_Sym *sym = sym_at(obj, (u32)idx);
+        u64 addr = match_sym_addr(obj, sym, name);
+        if (addr)
+            return addr;
+    }
+    return 0;
+}
+static u64 resolve_sym_for_reloc(const struct dl_obj *obj, const char *name)
+{
+    for (int i = 0; i < DL_MAX_OBJS; i++)
+    {
+        if (!dl_objs__[i].in_use_ || !dl_objs__[i].is_global_)
+            continue;
+        u64 addr = lookup_sym_in_obj(&dl_objs__[i], name);
+        if (addr)
+            return addr;
+    }
+    u64 addr = lookup_sym_in_obj(obj, name);
+    if (addr)
+        return addr;
+    for (int i = 0; i < obj->num_deps_; i++)
+    {
+        if (!obj->deps_[i] || !obj->deps_[i]->in_use_)
+            continue;
+        addr = lookup_sym_in_obj(obj->deps_[i], name);
+        if (addr)
+            return addr;
+    }
+    return 0;
+}
+static int apply_rela_table(const struct dl_obj *obj, const Elf64_Rela *relas, u64 total_sz, u64 ent_sz)
+{
+    if (!relas || total_sz == 0)
+        return 0;
+    if (ent_sz < sizeof(Elf64_Rela))
+        ent_sz = sizeof(Elf64_Rela);
+    u64 count = total_sz / ent_sz;
+    for (u64 i = 0; i < count; i++)
+    {
+        const Elf64_Rela *r = (const Elf64_Rela *)(const void *)((const u8 *)relas + (i * ent_sz));
+        u32 type = ELF64_R_TYPE(r->r_info);
+        u32 sym_idx = ELF64_R_SYM(r->r_info);
+        u64 dest = obj->base_bias_ + r->r_offset;
+        if (type == R_X86_64_NONE)
+            continue;
+        if (type == R_X86_64_RELATIVE)
+        {
+            *(u64 *)(uintptr_t)dest = obj->base_bias_ + (u64)r->r_addend;
+            continue;
+        }
+        const Elf64_Sym *sym = sym_idx ? sym_at(obj, sym_idx) : NULL;
+        u8 bind = sym ? ELF64_ST_BIND(sym->st_info) : 0;
+        u8 vis = sym ? ELF64_ST_VISIBILITY(sym->st_other) : 0;
+        u64 sym_addr = 0;
+        if (sym && type != R_X86_64_COPY && sym->st_shndx != 0 &&
+            (bind == STB_LOCAL || vis >= 2 || sym->st_name == 0))
+        {
+            sym_addr = (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
+        }
+        else if (sym && sym->st_name && obj->strtab_ && (!obj->strsz_ || sym->st_name < obj->strsz_))
+        {
+            const char *sname = obj->strtab_ + sym->st_name;
+            sym_addr = resolve_sym_for_reloc(obj, sname);
+            if (!sym_addr && type != R_X86_64_COPY && sym->st_shndx != 0)
+                sym_addr = (sym->st_shndx == 0xFFF1U) ? sym->st_value : (obj->base_bias_ + sym->st_value);
+            if (!sym_addr && sname[0] && bind != STB_WEAK)
+            {
+                dl__set_error("dlopen: unresolved symbol", sname);
+                return -1;
+            }
+        }
+        if (type == R_X86_64_COPY)
+        {
+            u64 csz = (sym && sym->st_size) ? sym->st_size : 8;
+            if (sym_addr)
+                memcpy((void *)(uintptr_t)dest, (const void *)(uintptr_t)sym_addr, (usize)csz);
+        }
+        else if (sym_addr || bind == STB_WEAK)
+        {
+            i64 s_plus_a = (i64)sym_addr + r->r_addend;
+            if (type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT || type == R_X86_64_64)
+                *(u64 *)(uintptr_t)dest = (u64)s_plus_a;
+            else if (type == R_X86_64_PC32 || type == R_X86_64_PLT32)
+                *(i32 *)(uintptr_t)dest = (i32)(s_plus_a - (i64)dest);
+            else if (type == R_X86_64_32)
+                *(u32 *)(uintptr_t)dest = (u32)s_plus_a;
+            else if (type == R_X86_64_32S)
+                *(i32 *)(uintptr_t)dest = (i32)s_plus_a;
+        }
+    }
+    return 0;
+}
+static int open_so_file(const char *lib_name, char *out_path, usize cap)
+{
+    if (!lib_name || !lib_name[0] || !out_path || cap < 300)
+        return -1;
+    if (strchr(lib_name, '/') != NULL)
+    {
+        int fd = open(lib_name, O_RDONLY);
+        if (fd >= 0)
+            snprintf(out_path, cap, "%s", lib_name);
+        return fd;
+    }
+    if (strlen(lib_name) >= 200 || strstr(lib_name, "..") != NULL)
+        return -1;
+    const char *ld_path = getenv("LD_LIBRARY_PATH");
+    if (ld_path && ld_path[0])
+    {
+        const char *p = ld_path;
+        while (*p)
+        {
+            const char *colon = strchr(p, ':');
+            usize dir_len = colon ? (usize)(colon - p) : strlen(p);
+            if (dir_len > 0 && dir_len + 1 + strlen(lib_name) + 1 < cap)
+            {
+                memcpy(out_path, p, dir_len);
+                out_path[dir_len] = '/';
+                snprintf(out_path + dir_len + 1, cap - dir_len - 1, "%s", lib_name);
+                int fd = open(out_path, O_RDONLY);
+                if (fd >= 0)
+                    return fd;
+            }
+            if (!colon)
+                break;
+            p = colon + 1;
+        }
+    }
+    static const char *const prefixes__[] = {
+        "/System/Libraries/",
+        "/System/POSIX/Lib/",
+        "/System/Commands/",
+        "/"};
+    for (int i = 0; i < 4; i++)
+    {
+        snprintf(out_path, cap, "%s%s", prefixes__[i], lib_name);
+        int fd = open(out_path, O_RDONLY);
+        if (fd >= 0)
+            return fd;
+    }
+    struct tin_dirent entries[64];
+    int count = triesta_readdir("/System/Libraries", entries, 64);
+    for (int i = 0; i < count; i++)
+    {
+        if (!entries[i].is_dir)
+            continue;
+        if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
+            continue;
+        snprintf(out_path, cap, "/System/Libraries/%s/%s", entries[i].name, lib_name);
+        int fd = open(out_path, O_RDONLY);
+        if (fd >= 0)
+            return fd;
+        snprintf(out_path, cap, "/System/Libraries/%s/lib/%s", entries[i].name, lib_name);
+        fd = open(out_path, O_RDONLY);
+        if (fd >= 0)
+            return fd;
+    }
+    return -1;
+}
+static struct dl_obj *find_loaded_by_identity(const char *path_or_name, bool has_stat, const struct stat *st)
+{
+    const char *base = path_base(path_or_name);
+    for (int i = 0; i < DL_MAX_OBJS; i++)
+    {
+        struct dl_obj *o = &dl_objs__[i];
+        if (!o->in_use_)
+            continue;
+        if (has_stat && o->st_ino_ != 0 && o->st_dev_ == (u64)st->st_dev && o->st_ino_ == (u64)st->st_ino)
+            return o;
+        if (strcmp(o->name_, path_or_name) == 0 || strcmp(path_base(o->name_), base) == 0)
+            return o;
+    }
+    return NULL;
+}
+static int read_exact_at(int fd, u64 off, void *buf, usize len)
+{
+    if (lseek(fd, (long)off, SEEK_SET) < 0)
+        return -1;
+    u8 *p = (u8 *)buf;
+    usize got = 0;
+    while (got < len)
+    {
+        ssize_t n = read(fd, p + got, len - got);
+        if (n <= 0)
+            return -1;
+        got += (usize)n;
+    }
+    return 0;
+}
+static void free_unpinned_obj_slot(struct dl_obj *obj)
+{
+    if (!obj || !obj->in_use_ || obj->is_boot_pinned_)
+        return;
+    if (obj->map_base_ && obj->map_span_)
+        munmap(obj->map_base_, obj->map_span_);
+    if (obj->owned_phdrs_)
+        free(obj->owned_phdrs_);
+    memset(obj, 0, sizeof(*obj));
+}
+static void decref_obj_locked(struct dl_obj *obj, struct dl_obj **fini_queue, int *fini_count, int fini_cap)
+{
+    if (!obj || !obj->in_use_ || obj->is_boot_pinned_)
+        return;
+    if (obj->refcount_ > 1)
+    {
+        obj->refcount_--;
+        return;
+    }
+    obj->refcount_ = 0;
+    if (fini_queue && *fini_count < fini_cap)
+        fini_queue[(*fini_count)++] = obj;
+    for (int i = 0; i < obj->num_deps_; i++)
+        decref_obj_locked(obj->deps_[i], fini_queue, fini_count, fini_cap);
+}
+static int apply_segment_protections(const struct dl_obj *obj)
+{
+    if (!obj->map_base_ || obj->map_span_ == 0)
+        return 0;
+    usize num_pages = obj->map_span_ / DL_PAGE_SIZE;
+    u8 *page_perms = (u8 *)calloc(num_pages, 1);
+    if (!page_perms)
+        return -1;
+    u64 span_start = (u64)(uintptr_t)obj->map_base_;
+    for (u16 i = 0; i < obj->phnum_; i++)
+    {
+        const Elf64_Phdr *ph = &obj->phdrs_[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
+            continue;
+        u64 seg_start = (obj->base_bias_ + ph->p_vaddr) & ~(DL_PAGE_SIZE - 1ULL);
+        u64 seg_end = (obj->base_bias_ + ph->p_vaddr + ph->p_memsz + DL_PAGE_SIZE - 1ULL) & ~(DL_PAGE_SIZE - 1ULL);
+        u8 pf = 0;
+        if (ph->p_flags & PF_R)
+            pf |= PROT_READ;
+        if (ph->p_flags & PF_W)
+            pf |= PROT_WRITE;
+        if (ph->p_flags & PF_X)
+            pf |= PROT_EXEC;
+        for (u64 p = seg_start; p < seg_end; p += DL_PAGE_SIZE)
+        {
+            if (p >= span_start && p < span_start + obj->map_span_)
+            {
+                usize idx = (usize)((p - span_start) / DL_PAGE_SIZE);
+                page_perms[idx] |= pf;
+            }
+        }
+    }
+    for (u16 i = 0; i < obj->phnum_; i++)
+    {
+        const Elf64_Phdr *ph = &obj->phdrs_[i];
+        if (ph->p_type != PT_GNU_RELRO || ph->p_memsz == 0)
+            continue;
+        u64 r_start = (obj->base_bias_ + ph->p_vaddr) & ~(DL_PAGE_SIZE - 1ULL);
+        u64 r_end = (obj->base_bias_ + ph->p_vaddr + ph->p_memsz) & ~(DL_PAGE_SIZE - 1ULL);
+        for (u64 p = r_start; p < r_end; p += DL_PAGE_SIZE)
+        {
+            if (p >= span_start && p < span_start + obj->map_span_)
+            {
+                usize idx = (usize)((p - span_start) / DL_PAGE_SIZE);
+                page_perms[idx] &= (u8)~PROT_WRITE;
+            }
+        }
+    }
+    int res = 0;
+    for (usize idx = 0; idx < num_pages; idx++)
+    {
+        int prot = PROT_READ;
+        if (page_perms[idx] & PROT_WRITE)
+            prot |= PROT_WRITE;
+        else if (page_perms[idx] & PROT_EXEC)
+            prot |= PROT_EXEC;
+        if (mprotect((void *)(uintptr_t)(span_start + ((u64)idx * DL_PAGE_SIZE)), DL_PAGE_SIZE, prot) != 0)
+        {
+            res = -1;
+            break;
+        }
+    }
+    free(page_perms);
+    return res;
+}
+static int dl__load_locked(const char *lib_name, int flags, struct dl_obj **out_obj, struct dl_obj **init_queue, int *init_count, int init_cap, struct dl_obj **new_queue, int *new_count, int new_cap)
+{
+    bool want_global = (flags & RTLD_GLOBAL) != 0;
+    struct dl_obj *existing = find_loaded_by_identity(lib_name, false, NULL);
+    if (existing)
+    {
+        existing->refcount_++;
+        if (want_global)
+            existing->is_global_ = true;
+        *out_obj = existing;
+        return 0;
+    }
+    char found_path[300];
+    int fd = open_so_file(lib_name, found_path, sizeof(found_path));
+    if (fd < 0)
+    {
+        dl__set_error("dlopen: cannot open shared object", lib_name);
+        return -1;
+    }
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    bool has_stat = (fstat(fd, &st) == 0);
+    if (has_stat)
+    {
+        existing = find_loaded_by_identity(found_path, true, &st);
+        if (existing)
+        {
+            close(fd);
+            existing->refcount_++;
+            if (want_global)
+                existing->is_global_ = true;
+            *out_obj = existing;
+            return 0;
+        }
+    }
+    Elf64_Ehdr ehdr;
+    if (read_exact_at(fd, 0, &ehdr, sizeof(ehdr)) != 0 ||
+        ehdr.e_ident[0] != 0x7F || ehdr.e_ident[1] != 'E' ||
+        ehdr.e_ident[2] != 'L' || ehdr.e_ident[3] != 'F' ||
+        ehdr.e_ident[4] != 2 || ehdr.e_type != ET_DYN ||
+        ehdr.e_machine != EM_X86_64 || ehdr.e_phnum == 0 || ehdr.e_phnum > 64)
+    {
+        close(fd);
+        dl__set_error("dlopen: invalid ELF shared object", found_path);
+        return -1;
+    }
+    usize phbytes = (usize)ehdr.e_phnum * sizeof(Elf64_Phdr);
+    Elf64_Phdr *phdrs = (Elf64_Phdr *)malloc(phbytes);
+    if (!phdrs || read_exact_at(fd, ehdr.e_phoff, phdrs, phbytes) != 0)
+    {
+        free(phdrs);
+        close(fd);
+        dl__set_error("dlopen: failed reading program headers", found_path);
+        return -1;
+    }
+    u64 min_vaddr = UINT64_MAX;
+    u64 max_vaddr = 0;
+    for (u16 i = 0; i < ehdr.e_phnum; i++)
+    {
+        if (phdrs[i].p_type != PT_LOAD || phdrs[i].p_memsz == 0)
+            continue;
+        u64 seg_lo = phdrs[i].p_vaddr & ~(DL_PAGE_SIZE - 1ULL);
+        u64 seg_hi = (phdrs[i].p_vaddr + phdrs[i].p_memsz + DL_PAGE_SIZE - 1ULL) & ~(DL_PAGE_SIZE - 1ULL);
+        if (seg_lo < min_vaddr)
+            min_vaddr = seg_lo;
+        if (seg_hi > max_vaddr)
+            max_vaddr = seg_hi;
+    }
+    if (min_vaddr == UINT64_MAX || max_vaddr <= min_vaddr)
+    {
+        free(phdrs);
+        close(fd);
+        dl__set_error("dlopen: no PT_LOAD segments", found_path);
+        return -1;
+    }
+    usize span = (usize)(max_vaddr - min_vaddr);
+    void *map_base = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map_base == MAP_FAILED)
+    {
+        free(phdrs);
+        close(fd);
+        dl__set_error("dlopen: mmap failed", found_path);
+        return -1;
+    }
+    u64 base_bias = (u64)(uintptr_t)map_base - min_vaddr;
+    for (u16 i = 0; i < ehdr.e_phnum; i++)
+    {
+        if (phdrs[i].p_type != PT_LOAD || phdrs[i].p_filesz == 0)
+            continue;
+        void *dst = (void *)(uintptr_t)(base_bias + phdrs[i].p_vaddr);
+        if (read_exact_at(fd, phdrs[i].p_offset, dst, (usize)phdrs[i].p_filesz) != 0)
+        {
+            munmap(map_base, span);
+            free(phdrs);
+            close(fd);
+            dl__set_error("dlopen: segment read failed", found_path);
+            return -1;
+        }
+    }
+    close(fd);
+    struct dl_obj *obj = alloc_dl_slot();
+    if (!obj)
+    {
+        munmap(map_base, span);
+        free(phdrs);
+        dl__set_error("dlopen: object table full", found_path);
+        return -1;
+    }
+    obj->is_global_ = want_global;
+    obj->refcount_ = 1;
+    obj->st_dev_ = has_stat ? (u64)st.st_dev : 0;
+    obj->st_ino_ = has_stat ? (u64)st.st_ino : 0;
+    snprintf(obj->name_, sizeof(obj->name_), "%s", found_path);
+    obj->base_bias_ = base_bias;
+    obj->map_base_ = map_base;
+    obj->map_span_ = span;
+    obj->phdrs_ = phdrs;
+    obj->owned_phdrs_ = phdrs;
+    obj->phnum_ = ehdr.e_phnum;
+    parse_object_dynamic(obj);
+    dl_adds__++;
+    if (new_queue && *new_count < new_cap)
+        new_queue[(*new_count)++] = obj;
+    for (int i = 0; i < obj->num_needed_offs_; i++)
+    {
+        u64 off = obj->needed_offs_[i];
+        if (!obj->strtab_ || (obj->strsz_ && off >= obj->strsz_))
+            continue;
+        const char *dep_name = obj->strtab_ + off;
+        struct dl_obj *dep = NULL;
+        if (dl__load_locked(dep_name, flags & ~RTLD_GLOBAL, &dep, init_queue, init_count, init_cap, new_queue, new_count, new_cap) != 0)
+            return -1;
+        if (obj->num_deps_ < DL_MAX_DEPS)
+            obj->deps_[obj->num_deps_++] = dep;
+    }
+    if (apply_rela_table(obj, obj->rela_, obj->relasz_, obj->relaent_) != 0 ||
+        apply_rela_table(obj, obj->jmprel_, obj->pltrelsz_, sizeof(Elf64_Rela)) != 0)
+        return -1;
+    if (apply_segment_protections(obj) != 0)
+    {
+        dl__set_error("dlopen: mprotect W^X setup failed", found_path);
+        return -1;
+    }
+    if (init_queue && *init_count < init_cap)
+        init_queue[(*init_count)++] = obj;
+    *out_obj = obj;
+    return 0;
+}
+static void run_obj_inits(struct dl_obj *obj)
+{
+    if (!obj || obj->is_init_done_)
+        return;
+    obj->is_init_done_ = true;
+    if (obj->init_fn_)
+        ((void (*)(void))(uintptr_t)obj->init_fn_)();
+    if (obj->init_array_ && obj->init_arraysz_ > 0)
+    {
+        u64 cnt = obj->init_arraysz_ / sizeof(u64);
+        for (u64 i = 0; i < cnt; i++)
+        {
+            u64 fn = obj->init_array_[i];
+            if (fn && fn != (u64)-1LL)
+                ((void (*)(void))(uintptr_t)fn)();
+        }
+    }
+}
+static void run_obj_finis(struct dl_obj *obj)
+{
+    if (!obj || obj->is_fini_done_)
+        return;
+    obj->is_fini_done_ = true;
+    if (obj->fini_array_ && obj->fini_arraysz_ > 0)
+    {
+        u64 cnt = obj->fini_arraysz_ / sizeof(u64);
+        for (u64 i = cnt; i > 0; i--)
+        {
+            u64 fn = obj->fini_array_[i - 1];
+            if (fn && fn != (u64)-1LL)
+                ((void (*)(void))(uintptr_t)fn)();
+        }
+    }
+    if (obj->fini_fn_)
+        ((void (*)(void))(uintptr_t)obj->fini_fn_)();
 }
 int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void *data), void *data)
 {
-    if (!callback || !dl_objs__)
+    if (!callback)
         return 0;
-    for (int i = 0; dl_objs__[i].phdr_ != 0; i++)
+    pthread_mutex_lock(&dl_lock__);
+    seed_boot_objects_locked();
+    struct dl_phdr_info items[DL_MAX_OBJS];
+    int count = 0;
+    unsigned long long adds = dl_adds__;
+    unsigned long long subs = dl_subs__;
+    for (int i = 0; i < DL_MAX_OBJS && count < DL_MAX_OBJS; i++)
     {
-        struct dl_phdr_info info;
-        info.dlpi_addr = (Elf64_Addr)dl_objs__[i].addr_;
-        info.dlpi_name = dl_objs__[i].name_ptr_ ? (const char *)(uintptr_t)dl_objs__[i].name_ptr_ : "";
-        info.dlpi_phdr = (const Elf64_Phdr *)(uintptr_t)dl_objs__[i].phdr_;
-        info.dlpi_phnum = (Elf64_Half)dl_objs__[i].phnum_;
-        info.dlpi_adds = 0;
-        info.dlpi_subs = 0;
-        info.dlpi_tls_modid = 0;
-        info.dlpi_tls_data = NULL;
-        int ret = callback(&info, sizeof(info), data);
+        struct dl_obj *o = &dl_objs__[i];
+        if (!o->in_use_ || !o->phdrs_)
+            continue;
+        items[count].dlpi_addr = (Elf64_Addr)o->base_bias_;
+        items[count].dlpi_name = o->name_;
+        items[count].dlpi_phdr = o->phdrs_;
+        items[count].dlpi_phnum = o->phnum_;
+        items[count].dlpi_adds = adds;
+        items[count].dlpi_subs = subs;
+        items[count].dlpi_tls_modid = 0;
+        items[count].dlpi_tls_data = NULL;
+        count++;
+    }
+    pthread_mutex_unlock(&dl_lock__);
+    for (int i = 0; i < count; i++)
+    {
+        int ret = callback(&items[i], sizeof(items[i]), data);
         if (ret != 0)
             return ret;
     }
     return 0;
 }
-static void dl__set_error(const char *msg)
-{
-    usize i = 0;
-    while (msg[i] && i + 1 < sizeof(last_dlerror__))
-    {
-        last_dlerror__[i] = msg[i];
-        i++;
-    }
-    last_dlerror__[i] = '\0';
-}
 void *dlopen(const char *filename, int flags)
 {
-    (void)flags;
+    pthread_mutex_lock(&dl_lock__);
+    seed_boot_objects_locked();
     if (!filename)
     {
-        has_dlerror__ = false;
+        pthread_mutex_unlock(&dl_lock__);
         return RTLD_DEFAULT;
     }
-    has_dlerror__ = true;
-    dl__set_error("dlopen: runtime shared object loading not yet supported");
-    return NULL;
+    struct dl_obj *init_queue[DL_MAX_OBJS];
+    struct dl_obj *new_queue[DL_MAX_OBJS];
+    int init_count = 0;
+    int new_count = 0;
+    struct dl_obj *obj = NULL;
+    int rc = dl__load_locked(filename, flags, &obj, init_queue, &init_count, DL_MAX_OBJS, new_queue, &new_count, DL_MAX_OBJS);
+    if (rc != 0)
+    {
+        for (int i = new_count - 1; i >= 0; i--)
+        {
+            if (new_queue[i] && new_queue[i]->in_use_ && !new_queue[i]->is_boot_pinned_)
+            {
+                dl_subs__++;
+                free_unpinned_obj_slot(new_queue[i]);
+            }
+        }
+        pthread_mutex_unlock(&dl_lock__);
+        return NULL;
+    }
+    pthread_mutex_unlock(&dl_lock__);
+    for (int i = 0; i < init_count; i++)
+        run_obj_inits(init_queue[i]);
+    return (void *)obj;
+}
+static bool is_valid_handle_locked(const struct dl_obj *h)
+{
+    if (!h)
+        return false;
+    uintptr_t p = (uintptr_t)h;
+    uintptr_t lo = (uintptr_t)&dl_objs__[0];
+    uintptr_t hi = (uintptr_t)&dl_objs__[DL_MAX_OBJS];
+    if (p < lo || p >= hi || ((p - lo) % sizeof(struct dl_obj)) != 0)
+        return false;
+    return h->in_use_;
+}
+static bool obj_contains_pc(const struct dl_obj *obj, u64 pc)
+{
+    if (!obj || !obj->phdrs_)
+        return false;
+    for (u16 i = 0; i < obj->phnum_; i++)
+    {
+        const Elf64_Phdr *ph = &obj->phdrs_[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
+            continue;
+        u64 lo = obj->base_bias_ + ph->p_vaddr;
+        u64 hi = lo + ph->p_memsz;
+        if (pc >= lo && pc < hi)
+            return true;
+    }
+    return false;
 }
 void *dlsym(void *handle, const char *symbol)
 {
-    (void)handle;
-    (void)symbol;
-    has_dlerror__ = true;
-    dl__set_error("dlsym: dynamic symbol lookup unavailable");
-    return NULL;
+    if (!symbol || !symbol[0])
+    {
+        dl__set_error("dlsym: invalid symbol name", NULL);
+        return NULL;
+    }
+    u64 caller_pc = (u64)(uintptr_t)__builtin_return_address(0);
+    pthread_mutex_lock(&dl_lock__);
+    seed_boot_objects_locked();
+    u64 addr = 0;
+    if (handle == RTLD_DEFAULT)
+    {
+        for (int i = 0; i < DL_MAX_OBJS; i++)
+        {
+            if (!dl_objs__[i].in_use_ || !dl_objs__[i].is_global_)
+                continue;
+            addr = lookup_sym_in_obj(&dl_objs__[i], symbol);
+            if (addr)
+                break;
+        }
+    }
+    else if (handle == RTLD_NEXT)
+    {
+        u32 min_seq = 0;
+        for (int i = 0; i < DL_MAX_OBJS; i++)
+        {
+            if (dl_objs__[i].in_use_ && obj_contains_pc(&dl_objs__[i], caller_pc))
+            {
+                min_seq = dl_objs__[i].load_seq_;
+                break;
+            }
+        }
+        struct dl_obj *best = NULL;
+        for (int i = 0; i < DL_MAX_OBJS; i++)
+        {
+            struct dl_obj *o = &dl_objs__[i];
+            if (!o->in_use_ || !o->is_global_ || o->load_seq_ <= min_seq)
+                continue;
+            if (!best || o->load_seq_ < best->load_seq_)
+            {
+                u64 cand = lookup_sym_in_obj(o, symbol);
+                if (cand)
+                {
+                    best = o;
+                    addr = cand;
+                }
+            }
+        }
+    }
+    else
+    {
+        struct dl_obj *root = (struct dl_obj *)handle;
+        if (!is_valid_handle_locked(root))
+        {
+            pthread_mutex_unlock(&dl_lock__);
+            dl__set_error("dlsym: invalid handle", symbol);
+            return NULL;
+        }
+        struct dl_obj *bfs[DL_MAX_OBJS];
+        int head = 0;
+        int tail = 0;
+        bfs[tail++] = root;
+        while (head < tail)
+        {
+            struct dl_obj *cur = bfs[head++];
+            addr = lookup_sym_in_obj(cur, symbol);
+            if (addr)
+                break;
+            for (int d = 0; d < cur->num_deps_; d++)
+            {
+                struct dl_obj *dep = cur->deps_[d];
+                if (!dep || !dep->in_use_)
+                    continue;
+                bool seen = false;
+                for (int k = 0; k < tail; k++)
+                {
+                    if (bfs[k] == dep)
+                    {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen && tail < DL_MAX_OBJS)
+                    bfs[tail++] = dep;
+            }
+        }
+    }
+    pthread_mutex_unlock(&dl_lock__);
+    if (!addr)
+    {
+        dl__set_error("dlsym: undefined symbol", symbol);
+        return NULL;
+    }
+    return (void *)(uintptr_t)addr;
 }
 int dlclose(void *handle)
 {
-    (void)handle;
-    has_dlerror__ = false;
+    if (!handle)
+        return 0;
+    pthread_mutex_lock(&dl_lock__);
+    struct dl_obj *root = (struct dl_obj *)handle;
+    if (!is_valid_handle_locked(root))
+    {
+        pthread_mutex_unlock(&dl_lock__);
+        dl__set_error("dlclose: invalid handle", NULL);
+        return -1;
+    }
+    if (root->is_boot_pinned_)
+    {
+        if (root->refcount_ > 1)
+            root->refcount_--;
+        pthread_mutex_unlock(&dl_lock__);
+        return 0;
+    }
+    struct dl_obj *fini_queue[DL_MAX_OBJS];
+    int fini_count = 0;
+    decref_obj_locked(root, fini_queue, &fini_count, DL_MAX_OBJS);
+    pthread_mutex_unlock(&dl_lock__);
+    for (int i = 0; i < fini_count; i++)
+        run_obj_finis(fini_queue[i]);
+    if (fini_count > 0)
+    {
+        pthread_mutex_lock(&dl_lock__);
+        for (int i = 0; i < fini_count; i++)
+        {
+            if (fini_queue[i] && fini_queue[i]->in_use_ && fini_queue[i]->refcount_ == 0)
+            {
+                dl_subs__++;
+                free_unpinned_obj_slot(fini_queue[i]);
+            }
+        }
+        pthread_mutex_unlock(&dl_lock__);
+    }
     return 0;
 }
 char *dlerror(void)
 {
-    if (!has_dlerror__)
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    if (tcb)
+    {
+        if (!tcb->has_dlerror_)
+            return NULL;
+        tcb->has_dlerror_ = false;
+        return tcb->dlerror_buf_;
+    }
+    if (!fallback_has_dlerror__)
         return NULL;
-    has_dlerror__ = false;
-    return last_dlerror__;
+    fallback_has_dlerror__ = false;
+    return fallback_dlerror__;
 }
 
 // end
