@@ -113,19 +113,30 @@ u64 sys_read_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)err;
     }
     int count = (int)arg3;
-    if (!buf)
-        return (u64)-err_fault;
-    if (cur_task && cur_task->is_ring3_)
-    {
-        u64 *pml4 = (u64 *)cur_task->cr3_;
-        if (!pml4 || !is_user_mem_ok(pml4, (u64)buf, (u64)count, true))
-            return (u64)-err_fault;
-    }
     if (fd == 0 && !is_vfs_redirected(0))
+    {
+        if (!buf)
+            return (u64)-err_fault;
         return handle_tty_read(buf, count);
+    }
     struct vfs_node *node = vfs__get_fd(fd);
     if (!node)
         return (u64)-err_badf;
+    if ((node->flags_ & 3) == O_WRONLY)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_badf;
+    }
+    if ((node->mode_ & 0170000U) == 0040000U)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_isdir;
+    }
+    if (!buf)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_fault;
+    }
     bool is_stream = (node->is_socket_ || node->is_pty_ || is_pipe_node(node));
     u8 stack_buf[4096];
     int cap = (int)sizeof(stack_buf);
@@ -153,7 +164,7 @@ u64 sys_read_handler(u64 arg1, u64 arg2, u64 arg3)
         }
         if (res == 0)
             break;
-        if (uaccess__to_user_checked(buf + total, kbuf, (u64)res) != 0)
+        if (uaccess__to_user(buf + total, kbuf, (u64)res) != 0)
         {
             ret_val = total > 0 ? (u64)total : (u64)-err_fault;
             goto read_done;
@@ -249,16 +260,10 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)err;
     }
     int count = (int)arg3;
-    if (!buf)
-        return (u64)-err_fault;
-    if (cur_task && cur_task->is_ring3_)
-    {
-        u64 *pml4 = (u64 *)cur_task->cr3_;
-        if (!pml4 || !is_user_mem_ok(pml4, (u64)buf, (u64)count, false))
-            return (u64)-err_fault;
-    }
     if ((fd == 1 || fd == 2) && !is_vfs_redirected(fd))
     {
+        if (!buf)
+            return (u64)-err_fault;
         int bg_rc = console__check_bg_write();
         if (bg_rc < 0)
             return (u64)bg_rc;
@@ -271,7 +276,7 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
             int chunk = count - written;
             if (chunk > 1023)
                 chunk = 1023;
-            if (uaccess__from_user_checked(temp, buf + written, (u64)chunk) != 0)
+            if (uaccess__from_user(temp, buf + written, (u64)chunk) != 0)
                 return written > 0 ? (u64)written : (u64)-err_fault;
             if (count - written > 1023)
             {
@@ -290,6 +295,7 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
                     {
                         int need = (lead < 0xE0) ? 2 : (lead < 0xF0) ? 3
                                                                      : 4;
+                        // ???
                         if (b + need > chunk)
                             chunk = b;
                         break;
@@ -305,6 +311,16 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
     struct vfs_node *node = vfs__get_fd(fd);
     if (!node)
         return (u64)-err_badf;
+    if ((node->flags_ & (O_WRONLY | O_RDWR)) == 0)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_badf;
+    }
+    if (!buf)
+    {
+        vfs__rel_node(node);
+        return (u64)-err_fault;
+    }
     u8 stack_buf[4096];
     int cap = (int)sizeof(stack_buf);
     u8 *big_buf = 0;
@@ -323,7 +339,7 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
         int chunk = count - total;
         if (chunk > cap)
             chunk = cap;
-        if (uaccess__from_user_checked(kbuf, buf + total, (u64)chunk) != 0)
+        if (uaccess__from_user(kbuf, buf + total, (u64)chunk) != 0)
         {
             ret_val = total > 0 ? (u64)total : (u64)-err_fault;
             goto write_done;
