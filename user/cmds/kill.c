@@ -1,11 +1,12 @@
 // kill.c
-// last updated: 02/12/2026
+// last updated: 04/12/2026
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#define CMD_NO_FS_PROBE 1
 #include "cmd_common.h"
 static void print_help(void)
 {
