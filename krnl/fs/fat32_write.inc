@@ -1,5 +1,5 @@
 // fat32_write.inc
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 // locked fat32_lock__ ->
 static int fat32__write_fat_all__(struct fat32_fs_info *fs, u32 fat_sec_off, const u8 *fat_buf)
 {
@@ -260,12 +260,24 @@ static u32 fat32__create_entry_ext__(struct fat32_fs_info *fs, u32 parent_cluste
             lfn_array[e].name3_[i] = (off + i + 11 < name_len) ? (u8)name[off + i + 11] : (u16)(off + i + 11 == name_len ? '\0' : 0xFFFF);
     }
     u32 cluster_size = (u32)fs->bpb_.sectors_per_cluster_ * fs->bpb_.bytes_per_sector_;
+    if (needed_entries * 32 > (int)cluster_size)
+    {
+        if (existing_cluster == 0)
+            fat32__set_next_cluster__(fs, cluster, 0);
+        return 0;
+    }
     u8 *cluster_buf = (u8 *)malloc_kern(cluster_size);
     if (!cluster_buf)
+    {
+        if (existing_cluster == 0)
+            fat32__set_next_cluster__(fs, cluster, 0);
         return 0;
+    }
     u32 current_cluster = parent_cluster;
     u32 prev_cluster = 0;
-    while (1)
+    u32 hops = 0;
+    u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
+    while (hops++ < max_hops)
     {
         if (current_cluster >= 0x0FFFFFF8U || current_cluster < 2)
         {
@@ -331,6 +343,8 @@ static u32 fat32__create_entry_ext__(struct fat32_fs_info *fs, u32 parent_cluste
         current_cluster = fat32__fetch_next_cluster__(fs, current_cluster);
     }
     mfree_kern(cluster_buf);
+    if (existing_cluster == 0)
+        fat32__set_next_cluster__(fs, cluster, 0);
     return 0;
 }
 // locked fat32_lock__ ->
@@ -416,7 +430,9 @@ static int fat32__rename__(struct fat32_fs_info *fs, const char *old_path, const
     u32 old_lba = 0;
     int old_off = -1;
     u32 scan_cluster = p_cluster_old;
-    while (scan_cluster < 0x0FFFFFF8U && old_off < 0)
+    u32 scan_hops = 0;
+    u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
+    while (scan_cluster >= 2 && scan_cluster < 0x0FFFFFF8U && old_off < 0 && scan_hops++ < max_hops)
     {
         u32 lba = fat32__cluster_to_lba(fs, scan_cluster);
         blk__read_sects(fs->drive_, lba, fs->bpb_.sectors_per_cluster_, cluster_buf, false);
@@ -494,7 +510,9 @@ static void fat32__update_file_sz__(struct fat32_fs_info *fs, u32 p_cluster, u32
     if (!cluster_buf)
         return;
     u32 current_cluster = p_cluster;
-    while (current_cluster < 0x0FFFFFF8U)
+    u32 hops = 0;
+    u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
+    while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U && hops++ < max_hops)
     {
         u32 lba = fat32__cluster_to_lba(fs, current_cluster);
         blk__read_sects(fs->drive_, lba, fs->bpb_.sectors_per_cluster_, cluster_buf, false);
@@ -575,7 +593,9 @@ static int fat32__node_read(struct vfs_node *node, u64 off, u32 size, u8 *out_bu
                 secs_to_read = (left_in_file + 511U) / 512U;
             if (secs_to_read == 0)
                 secs_to_read = 1;
-            blk__read_sects(fs->drive_, current_lba, (u8)secs_to_read, fs->cached_buf_, false);
+            blk__read_sects(fs->drive_, current_lba, secs_to_read, fs->cached_buf_, false);
+            if (secs_to_read * 512U < cluster_size)
+                memset(fs->cached_buf_ + (secs_to_read * 512U), 0, cluster_size - (secs_to_read * 512U));
             fs->cached_cl_ = current_cluster;
         }
         memcpy(out_buf + bytes_read, fs->cached_buf_ + cluster_off, chunk);
@@ -923,7 +943,9 @@ static bool is_fat32_dir_empty__(struct fat32_fs_info *fs, u32 dir_cluster)
     if (!sector_buf)
         return false;
     u32 current_cluster = dir_cluster;
-    while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U)
+    u32 hops = 0;
+    u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
+    while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U && hops++ < max_hops)
     {
         u32 lba = fat32__cluster_to_lba(fs, current_cluster);
         for (int s = 0; s < fs->bpb_.sectors_per_cluster_; s++)
@@ -995,7 +1017,9 @@ static int fat32__unlink__(struct fat32_fs_info *fs, const char *path)
         return -err_nomem;
     u32 current_cluster = p_cluster;
     bool deleted = false;
-    while (current_cluster < 0x0FFFFFF8U && !deleted)
+    u32 hops = 0;
+    u32 max_hops = fs->total_clusters_ ? (fs->total_clusters_ + 2U) : 1048576U;
+    while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U && !deleted && hops++ < max_hops)
     {
         u32 lba = fat32__cluster_to_lba(fs, current_cluster);
         blk__read_sects(fs->drive_, lba, fs->bpb_.sectors_per_cluster_, cluster_buf, false);
@@ -1033,7 +1057,8 @@ static int fat32__unlink__(struct fat32_fs_info *fs, const char *path)
     if (!deleted)
         return -err_noent;
     current_cluster = target_cluster;
-    while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U)
+    hops = 0;
+    while (current_cluster >= 2 && current_cluster < 0x0FFFFFF8U && hops++ < max_hops)
     {
         u32 next = fat32__fetch_next_cluster__(fs, current_cluster);
         fat32__set_next_cluster__(fs, current_cluster, 0);
