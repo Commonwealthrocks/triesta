@@ -20,8 +20,10 @@ static void print_help(void)
 static int rm_recursive(const char *path)
 {
     struct stat st;
-    if (stat(path, &st) != 0)
+    if (lstat(path, &st) != 0)
         return 0;
+    if ((st.mode & 0170000U) == 0120000U)
+        return unlink(path);
     if (st.is_dir)
     {
         struct tin_dirent entries[64];
