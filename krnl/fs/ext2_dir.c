@@ -84,6 +84,8 @@ int ext2__grp_dir(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const c
             struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block_off);
             if (entry->rec_len_ < 8 || in_block_off + entry->rec_len_ > fs->blk_sz_)
                 break;
+            if ((u32)entry->name_len_ + 8U > entry->rec_len_)
+                break;
             if (entry->inode_ != 0 && entry->name_len_ == target_len)
             {
                 bool is_match = (strncmp(entry->name_, name, target_len) == 0);
@@ -480,6 +482,8 @@ int ext2__dir_replace_entry(struct ext2_fs_info *fs, struct ext2_inode *dir_inod
                 struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
                 if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
                     break;
+                if ((u32)entry->name_len_ + 8U > entry->rec_len_)
+                    break;
                 bool is_match = false;
                 if (entry->inode_ != 0 && entry->name_len_ == target_len)
                 {
@@ -545,6 +549,8 @@ int ext2__dir_rm_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode *
             {
                 struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
                 if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
+                    break;
+                if ((u32)entry->name_len_ + 8U > entry->rec_len_)
                     break;
                 bool is_match = false;
                 if (entry->inode_ != 0 && entry->name_len_ == target_len)
@@ -643,6 +649,8 @@ bool is_ext2_dir_empty(struct ext2_fs_info *fs, struct ext2_inode *dir_inode)
         {
             struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
             if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
+                break;
+            if ((u32)entry->name_len_ + 8U > entry->rec_len_)
                 break;
             if (entry->inode_ != 0)
             {
