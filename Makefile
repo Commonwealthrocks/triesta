@@ -159,6 +159,9 @@ $(OBJ_DIR)/efi_boot.o: $(BOOT_DIR)/efi_boot.c
 	$(CC) -std=gnu17 -m64 -O2 -ffreestanding -fno-stack-protector -mno-red-zone -mgeneral-regs-only -fshort-wchar -fPIC -I$(KRNL_DIR) -c $< -o $@
 $(OBJ_DIR)/BOOTX64.EFI: $(OBJ_DIR)/efi_boot.o $(BOOT_DIR)/efi.ld
 	$(LD) -m i386pep -T $(BOOT_DIR)/efi.ld --image-base 0 --enable-reloc-section --subsystem=10 -e efi_main $< -o $@
+$(OBJ_DIR)/libc/crt0.o: user/libs/libc/src/crt0.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_PIC_CFLAGS) -fno-plt -c $< -o $@
 $(OBJ_DIR)/libc/%.o: user/libs/libc/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
