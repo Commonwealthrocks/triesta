@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "keyboard.h"
 #include "core/io.h"
 #include "core/task.h"
@@ -10,6 +10,8 @@
 #include "crypto/random.h"
 #include "drivers/terminal.h"
 #include "drivers/video.h"
+#include "posix/errno.h"
+extern volatile u64 timer_ticks__;
 #define KBD_BUF_SIZE 16384
 static char kbd_buf__[KBD_BUF_SIZE];
 static volatile int kbd_head__ = 0;
@@ -28,17 +30,37 @@ static bool is_ext_key__ = false;
 static const char scancode_map__[] =
     {
         0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
-        '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
+        '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\r',
         0, 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`',
         0, '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0,
         '*', 0, ' ', 0};
 static const char scancode_shift_map__[] =
     {
         0, 27, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b',
-        '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n',
+        '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\r',
         0, 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~',
         0, '|', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0,
         '*', 0, ' ', 0};
+static char kbd__filter_in_char__(char sc, bool *out_drop)
+{
+    *out_drop = false;
+    if (sc == '\r')
+    {
+        if (is_console_igncr())
+        {
+            *out_drop = true;
+            return 0;
+        }
+        if (is_console_icrnl())
+            return '\n';
+    }
+    else if (sc == '\n')
+    {
+        if (is_console_inlcr())
+            return '\r';
+    }
+    return sc;
+}
 bool is_serial_console(void)
 {
     return is_serial_active__ != 0;
@@ -202,6 +224,10 @@ void kbd__irq(void)
             c = use_shift ? scancode_shift_map__[sc] : scancode_map__[sc];
             if (is_ctrl__ && is_letter)
                 c = (char)(scancode_map__[sc] - 'a' + 1);
+            bool drop = false;
+            c = kbd__filter_in_char__(c, &drop);
+            if (drop)
+                c = 0;
             if (c == 3 && is_console_sig())
             {
                 if (fg_task__ && fg_task__->state_ != _task_dead)
@@ -209,20 +235,22 @@ void kbd__irq(void)
                     if (fg_task__->sig_handlers_[2] == (void (*)(int))1)
                     {
                         // SIG_IGN lets literal 0x03 through
-                        // do_nothing()
                     }
                     else if (fg_task__->sig_handlers_[2] != 0)
                     {
                         task__send_sig(fg_task__, 2);
+                        is_ext_key__ = false;
                         outb(0x20, 0x20);
                         return;
                     }
                     else
                     {
-                        term__print("^C\n");
-                        video__flush();
+                        if (is_console_echo())
+                        {
+                            term__print("^C\n");
+                            video__flush();
+                        }
                         task__kill(fg_task__);
-                        fg_task__ = 0;
                         is_ext_key__ = false;
                         outb(0x20, 0x20);
                         return;
@@ -244,7 +272,8 @@ void kbd__irq(void)
 }
 void console__poll_serial(void)
 {
-    static char last_ch__ = 0;
+    static bool last_ser_cr__ = false;
+    static u64 last_ser_cr_tick__ = 0;
     irq_flags_t rx_flags = irq_save();
     if (!smp__trylock(&serial_rx_lock__))
     {
@@ -252,33 +281,32 @@ void console__poll_serial(void)
         return;
     }
     bool trig_sigint = false;
-    bool do_icrnl = is_console_icrnl();
-    bool do_igncr = is_console_igncr();
     while (has_serial_rx())
     {
         char sc = serial__read_byte();
         is_serial_active__ = 1;
         if (sc == '\r')
         {
-            last_ch__ = '\r';
-            if (do_igncr)
-                continue;
-            if (do_icrnl)
-                sc = '\n';
+            last_ser_cr__ = true;
+            last_ser_cr_tick__ = timer_ticks__;
         }
         else if (sc == '\n')
         {
-            if (do_icrnl && last_ch__ == '\r')
+            if (last_ser_cr__ && (timer_ticks__ - last_ser_cr_tick__) <= 2ULL)
             {
-                last_ch__ = 0;
+                last_ser_cr__ = false;
                 continue;
             }
-            last_ch__ = '\n';
+            last_ser_cr__ = false;
         }
         else
         {
-            last_ch__ = sc;
+            last_ser_cr__ = false;
         }
+        bool drop = false;
+        sc = kbd__filter_in_char__(sc, &drop);
+        if (drop)
+            continue;
         if (sc == 3 && is_console_sig())
         {
             if (fg_task__ && fg_task__->state_ != _task_dead &&
@@ -305,9 +333,9 @@ void console__poll_serial(void)
         }
         else if (fg_task__->sig_handlers_[2] != (void (*)(int))1)
         {
-            term__print("^C\n");
+            if (is_console_echo())
+                term__print("^C\n");
             task__kill(fg_task__);
-            fg_task__ = 0;
         }
     }
 }
@@ -315,6 +343,14 @@ void serial__irq4(void)
 {
     console__poll_serial();
     outb(0x20, 0x20);
+}
+void kbd__flush_rx(void)
+{
+    irq_flags_t flags;
+    spin_lock_irqsave(&kbd_lock__, &flags);
+    kbd_head__ = 0;
+    kbd_tail__ = 0;
+    spin_unlock_irqrestore(&kbd_lock__, flags);
 }
 char kbd__fetch_char(void)
 {
@@ -331,7 +367,7 @@ char kbd__fetch_char(void)
     spin_unlock_irqrestore(&kbd_lock__, flags);
     return c;
 }
-char kbd__fetch_char_block(void)
+int kbd__fetch_char_block_ex(char *out_c)
 {
     while (1)
     {
@@ -344,11 +380,27 @@ char kbd__fetch_char_block(void)
             kbd_tail__ = (kbd_tail__ + 1) % KBD_BUF_SIZE;
             kbd_wait_task__ = 0;
             spin_unlock_irqrestore(&kbd_lock__, flags);
-            return c;
+            if (out_c)
+                *out_c = c;
+            return 0;
+        }
+        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+        {
+            spin_unlock_irqrestore(&kbd_lock__, flags);
+            return -err_intr;
         }
         wq__sleep_unlock(&kbd_wait__, &kbd_lock__, &flags);
         spin_unlock_irqrestore(&kbd_lock__, flags);
+        if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+            return -err_intr;
     }
+}
+char kbd__fetch_char_block(void)
+{
+    char c = 0;
+    if (kbd__fetch_char_block_ex(&c) < 0)
+        return 0;
+    return c;
 }
 bool has_kbd_char(void)
 {
