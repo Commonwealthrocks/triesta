@@ -25,7 +25,7 @@ struct wait_queue waitpid_wq = {SMP_SPINLOCK_INIT, 0};
 #define USER_MAX_HEAP (USER_HEAP_BASE + 512ULL * 1024ULL * 1024ULL)
 #define WNOHANG 1
 #define EXECVE_ARG_MAX_BYTES 262144
-#define EXECVE_MAX_VEC 1024
+#define EXECVE_MAX_VEC 4096
 u64 sys_exit_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg2;
