@@ -1,5 +1,5 @@
 // main.c
-// last updated: 01/12/2026
+// last updated: 21/12/2026
 #include "asi.h"
 struct service asi_svcs__[ASI_MAX_SERVICES];
 int asi_num_svcs__ = 0;
@@ -166,10 +166,10 @@ int asi__read_rel_file(const char *rel, char *buf, usize cap, usize *out_len)
         *out_len = total;
     return 0;
 }
-int asi__write_rel_file(const char *rel, const char *data, usize len, u32 mode)
+static int write_rel_flags(const char *rel, const char *data, usize len, u32 mode, u32 open_flags)
 {
     tin_handle h = TIN_HANDLE_INVALID;
-    tin_status rc = tin_fs_open(asi_root_h__, rel, strlen(rel), TIN_OPEN_WRITE | TIN_OPEN_CREAT | TIN_OPEN_TRUNC, TIN_RIGHT_WRITE, mode, &h);
+    tin_status rc = tin_fs_open(asi_root_h__, rel, strlen(rel), open_flags, TIN_RIGHT_WRITE, mode, &h);
     if (rc != 0)
         return rc;
     usize sent = 0;
@@ -188,16 +188,21 @@ int asi__write_rel_file(const char *rel, const char *data, usize len, u32 mode)
     tin_fs_chmod(asi_root_h__, rel, strlen(rel), mode);
     return 0;
 }
+int asi__write_rel_file(const char *rel, const char *data, usize len, u32 mode)
+{
+    return write_rel_flags(rel, data, len, mode, TIN_OPEN_WRITE | TIN_OPEN_CREAT | TIN_OPEN_TRUNC | TIN_OPEN_NOFOLLOW);
+}
 int asi__write_rel_atomic(const char *tmp_rel, const char *dst_rel, const char *data, usize len, u32 mode)
 {
-    int rc = asi__write_rel_file(tmp_rel, data, len, mode);
+    tin_fs_unlink(asi_root_h__, tmp_rel, strlen(tmp_rel));
+    int rc = write_rel_flags(tmp_rel, data, len, mode, TIN_OPEN_WRITE | TIN_OPEN_CREAT | TIN_OPEN_EXCL | TIN_OPEN_NOFOLLOW);
     if (rc != 0)
-        return asi__write_rel_file(dst_rel, data, len, mode);
+        return rc;
     rc = tin_fs_rename(asi_root_h__, tmp_rel, strlen(tmp_rel), asi_root_h__, dst_rel, strlen(dst_rel));
     if (rc != 0)
     {
         tin_fs_unlink(asi_root_h__, tmp_rel, strlen(tmp_rel));
-        return asi__write_rel_file(dst_rel, data, len, mode);
+        return rc;
     }
     tin_fs_chmod(asi_root_h__, dst_rel, strlen(dst_rel), mode);
     return 0;
