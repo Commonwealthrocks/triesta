@@ -1,5 +1,5 @@
 // vfs_mount.c
-// last updated: 09/12/2026
+// last updated: 13/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -149,9 +149,11 @@ static int alloc_next_drive_label__(char *out_label, int cap)
     }
     return -err_nospc;
 }
-void vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int sz)
+int vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int sz)
 {
-    path__norm_full(path, cwd, out_path, sz);
+    int nrc = path__norm_full(path, cwd, out_path, sz);
+    if (nrc < 0)
+        return nrc;
     if (cur_task && cur_task->is_ring3_ &&
         cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
     {
@@ -159,8 +161,14 @@ void vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int 
         int rlen = (int)strlen(cur_task->root_dir_);
         while (rlen > 1 && cur_task->root_dir_[rlen - 1] == '/')
             rlen--;
+        int max_out = (sz < 256) ? sz : 256;
+        if (rlen >= max_out)
+        {
+            out_path[0] = '\0';
+            return -err_nametoolong;
+        }
         int i = 0;
-        for (; i < rlen && i < 254; i++)
+        for (; i < rlen; i++)
             joined[i] = cur_task->root_dir_[i];
         if (out_path[0] == '/' && out_path[1] == '\0')
         {
@@ -168,16 +176,31 @@ void vfs__norm_task_path(const char *path, const char *cwd, char *out_path, int 
         }
         else
         {
-            if (out_path[0] != '/' && i < 254)
+            if (out_path[0] != '/')
+            {
+                if (i >= max_out - 1)
+                {
+                    out_path[0] = '\0';
+                    return -err_nametoolong;
+                }
                 joined[i++] = '/';
+            }
             int j = 0;
-            while (out_path[j] && i < 255)
+            while (out_path[j])
+            {
+                if (i >= max_out - 1)
+                {
+                    out_path[0] = '\0';
+                    return -err_nametoolong;
+                }
                 joined[i++] = out_path[j++];
+            }
             joined[i] = '\0';
         }
         strncpy(out_path, joined, (usize)(sz - 1));
         out_path[sz - 1] = '\0';
     }
+    return 0;
 }
 static bool is_blk_fs_ops(const struct vfs_fs_ops *ops)
 {
@@ -518,7 +541,9 @@ int vfs__mount_blkdev_ex(const char *dev_name, const char *mount_point, const ch
         }
         else
         {
-            vfs__norm_task_path(mount_point, vfs__fetch_cur_cwd(), safe_mp, (int)sizeof(safe_mp));
+            int nrc = vfs__norm_task_path(mount_point, vfs__fetch_cur_cwd(), safe_mp, (int)sizeof(safe_mp));
+            if (nrc < 0)
+                return nrc;
         }
         irq_flags_t rf;
         spin_lock_irqsave(&vfs_mount_lock__, &rf);
@@ -614,7 +639,9 @@ int vfs__mount_blkdev_ex(const char *dev_name, const char *mount_point, const ch
         }
         else
         {
-            vfs__norm_task_path(mount_point, vfs__fetch_cur_cwd(), safe_mp, (int)sizeof(safe_mp));
+            int nrc = vfs__norm_task_path(mount_point, vfs__fetch_cur_cwd(), safe_mp, (int)sizeof(safe_mp));
+            if (nrc < 0)
+                return nrc;
             if (vfs__strncasecmp(safe_mp, "/System/Drives/", 15) == 0 && safe_mp[15] != '\0' && !has_slash_ch(safe_mp + 15))
             {
                 if (canon_drive_spec(safe_mp + 15, want_label, (int)sizeof(want_label), want_id, (int)sizeof(want_id)))
@@ -728,7 +755,9 @@ int vfs__unmount(const char *mount_point)
     }
     else
     {
-        vfs__norm_task_path(mount_point, vfs__fetch_cur_cwd(), safe_mp, (int)sizeof(safe_mp));
+        int nrc = vfs__norm_task_path(mount_point, vfs__fetch_cur_cwd(), safe_mp, (int)sizeof(safe_mp));
+        if (nrc < 0)
+            return nrc;
     }
     if (strcmp(safe_mp, "/") == 0 ||
         vfs__strcasecmp(safe_mp, "/dev") == 0 ||
@@ -784,6 +813,7 @@ int vfs__unmount(const char *mount_point)
     u32 unm_dev = copy.mount_id_ ? copy.mount_id_ : 1U;
     elf__exec_cache_inval_dev(unm_dev);
     elf__dyn_cache_inval_dev(unm_dev);
+    posix__hash_cache_inval_dev(unm_dev);
     if (is_blk_fs_ops(copy.ops_))
         bcache__flush_drive(copy.drive_);
     else
