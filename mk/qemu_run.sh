@@ -93,12 +93,46 @@ case "$accel_req" in
         fi
         ;;
 esac
+run_qemu_serial() {
+    win_py=""
+    if [ "$use_win_bin" -eq 1 ]; then
+        if is_windows_env; then
+            if command -v python3 >/dev/null 2>&1; then
+                win_py="$(command -v python3)"
+            elif command -v python >/dev/null 2>&1; then
+                win_py="$(command -v python)"
+            fi
+        else
+            if command -v python.exe >/dev/null 2>&1; then
+                win_py="$(command -v python.exe)"
+            elif [ -x "/mnt/c/Tools/MYSYS2/ucrt64/bin/python.exe" ]; then
+                win_py="/mnt/c/Tools/MYSYS2/ucrt64/bin/python.exe"
+            fi
+        fi
+    fi
+    if [ "$use_win_bin" -eq 1 ] && [ -n "$win_py" ] && [ -r mk/win_serial_bridge.py ]; then
+        qbin_host="$(to_host_path "$1")"
+        shift
+        bridge_host="$(to_host_path mk/win_serial_bridge.py)"
+        if [ -t 0 ] && command -v stty >/dev/null 2>&1; then
+            saved_stty="$(stty -g 2>/dev/null || true)"
+            trap '[ -n "$saved_stty" ] && stty "$saved_stty" 2>/dev/null || true' EXIT INT TERM HUP
+            stty raw -echo 2>/dev/null || true
+            "$win_py" "$bridge_host" --tty "$qbin_host" "$@"
+            rc=$?
+            [ -n "$saved_stty" ] && stty "$saved_stty" 2>/dev/null || true
+            exit "$rc"
+        fi
+        exec "$win_py" "$bridge_host" "$qbin_host" "$@"
+    fi
+    exec "$@"
+}
 smp_cores="${QEMU_SMP:-4}"
 mem_size="${QEMU_MEM:-1024M}"
 net_flags="-netdev user,id=n1,hostfwd=tcp::2323-:23,hostfwd=tcp::2222-:22 -device e1000,netdev=n1"
 case "$mode" in
     bios)
-        exec "$qemu_bin" $accel_flags -nographic -m "$mem_size" -smp "$smp_cores" \
+        run_qemu_serial "$qemu_bin" $accel_flags -nographic -m "$mem_size" -smp "$smp_cores" \
             -drive "format=raw,file=$(to_host_path os.bin)" \
             -drive "format=raw,file=$(to_host_path rootfs.ext2),index=1" \
             -drive "format=raw,file=$(to_host_path fat32.img),index=2" \
@@ -109,7 +143,7 @@ case "$mode" in
         if [ "$use_win_bin" -eq 1 ] && [ ! -r "$ovmf" ] && [ -r /usr/share/ovmf/OVMF.fd ]; then
             ovmf="/usr/share/ovmf/OVMF.fd"
         fi
-        exec "$qemu_bin" $accel_flags -nographic -m "$mem_size" -smp "$smp_cores" \
+        run_qemu_serial "$qemu_bin" $accel_flags -nographic -m "$mem_size" -smp "$smp_cores" \
             -bios "$(to_host_path "$ovmf")" \
             -drive "format=raw,file=$(to_host_path uefi.img),if=none,id=d0" \
             -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0 \
