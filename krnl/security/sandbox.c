@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 01/12/2026
+// last updated: 02/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -419,7 +419,6 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_SHM_CREATE:
     case SYS_SHM_MAP:
     case SYS_SHM_DESTROY:
-    case SYS_OPENPTY:
         req = PLEDGE_UNIX;
         break;
     case SYS_IOCTL:
