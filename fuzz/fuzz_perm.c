@@ -1,5 +1,5 @@
 // fuzz_perm.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include "fuzz_common.h"
 #include "types.h"
 #include "core/task.h"
@@ -470,6 +470,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                     assert(!is_pledge_ok(&t__, SYS_SETUID));
                 if ((t__.pledge_flags_ & PLEDGE_WPATH) == 0)
                     assert(!is_open_pledge_ok(&t__, O_WRONLY));
+                if ((t__.pledge_flags_ & (PLEDGE_STDIO | PLEDGE_UNIX)) != 0)
+                    assert(is_ioctl_pledge_ok(&t__, 0x5401U));
+                else
+                    assert(!is_ioctl_pledge_ok(&t__, 0x5401U));
+                if ((t__.pledge_flags_ & PLEDGE_UNIX) == 0)
+                    assert(!is_ioctl_pledge_ok(&t__, 0x9999U));
             }
         }
         else if (op == 1)
