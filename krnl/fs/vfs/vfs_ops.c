@@ -126,12 +126,14 @@ int vfs__write(int fd, const u8 *buf, int count)
 }
 i64 vfs__seek2(int fd, i64 off, int whence)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fd < 0 || fd >= MAX_FD || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
         return -err_badf;
-    struct vfs_node *node = fds[fd];
     if (node->is_pty_ || node->is_socket_ || (node->mode_ & 0170000) == 0010000)
+    {
+        vfs__rel_node(node);
         return -err_spipe;
+    }
     i64 base = 0;
     if (whence == SEEK_SET)
         base = 0;
@@ -140,39 +142,51 @@ i64 vfs__seek2(int fd, i64 off, int whence)
     else if (whence == SEEK_END)
         base = (i64)node->size_;
     else
+    {
+        vfs__rel_node(node);
         return -err_inval;
+    }
     i64 target = base + off;
     if (target < 0 || target > 0x7FFFFFFFLL)
+    {
+        vfs__rel_node(node);
         return -err_inval;
+    }
     node->position_ = (u32)target;
+    vfs__rel_node(node);
     return target;
 }
 int vfs__seek(int fd, int off)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fd < 0 || fd >= MAX_FD || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
         return -err_badf;
-    struct vfs_node *node = fds[fd];
     if (off < 0)
         off = 0;
     if (off > (int)node->size_)
         off = (int)node->size_;
     node->position_ = (u32)off;
+    vfs__rel_node(node);
     return off;
 }
 int vfs__ftruncate(int fd, u64 length)
 {
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (fd < 0 || fd >= MAX_FD || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
         return -err_badf;
-    struct vfs_node *node = fds[fd];
     if ((node->flags_ & (O_WRONLY | O_RDWR)) == 0)
+    {
+        vfs__rel_node(node);
         return -err_badf;
-    if (length > 0x7FFFFFFFULL)
+    }
+    if (length > 0x7FFFFFFFULL || !node->truncate_)
+    {
+        vfs__rel_node(node);
         return -err_inval;
-    if (!node->truncate_)
-        return -err_inval;
-    return node->truncate_(node, (u32)length);
+    }
+    int res = node->truncate_(node, (u32)length);
+    vfs__rel_node(node);
+    return res;
 }
 int vfs__readdir(const char *path, struct vfs_dirent *out_entries, int max_entries)
 {
@@ -430,10 +444,10 @@ int vfs__fstat(int fd, struct stat *out_st)
     if (!out_st)
         return -err_inval;
     memset(out_st, 0, sizeof(struct stat));
-    struct vfs_node **fds = vfs__fetch_cur_fds();
     if (fd < 0 || fd >= MAX_FD)
         return -err_badf;
-    if (!fds || !fds[fd])
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
     {
         if (fd >= 0 && fd <= 2)
         {
@@ -444,7 +458,6 @@ int vfs__fstat(int fd, struct stat *out_st)
         }
         return -err_badf;
     }
-    struct vfs_node *node = fds[fd];
     out_st->size_ = node->size_;
     out_st->is_dir_ = (node->mode_ & 0040000) ? 1 : 0;
     out_st->mode_ = node->mode_ ? node->mode_ : (node->is_socket_ ? 0140600U : (node->is_pty_ ? 0020620U : 0100644U));
@@ -453,6 +466,7 @@ int vfs__fstat(int fd, struct stat *out_st)
     out_st->mtime_ = node->mtime_;
     out_st->st_dev_ = node->dev_ ? node->dev_ : 1;
     out_st->st_ino_ = node->inode_;
+    vfs__rel_node(node);
     return 0;
 }
 void vfs__sync(void)
