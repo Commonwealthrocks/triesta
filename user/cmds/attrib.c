@@ -1,5 +1,5 @@
 // attrib.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,14 +48,18 @@ static u32 fetch_flag_bit(char ch)
         return 0;
     }
 }
+static struct cmd_dir_guard attrib_guard__;
 static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_modifying, bool is_recursive)
 {
     struct stat st;
-    if (stat(path, &st) != 0)
+    int sres = is_recursive ? lstat(path, &st) : stat(path, &st);
+    if (sres != 0)
     {
         cmd__err_errno_line("attrib", errno, "cannot access '%s'", path);
         return 1;
     }
+    if (is_recursive && S_ISLNK(st.mode))
+        return 0;
     int err = 0;
     if (is_modifying)
     {
@@ -84,7 +88,8 @@ static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_
         cmd__fmt_mode(st.st_mode, st.is_dir != 0, perm);
         printf("  %c %c %c %c %c %c  %s  %s\n", (cur & TRIESTA_FL_READONLY) ? 'R' : '-', (cur & TRIESTA_FL_IMMUTABLE) ? 'I' : '-', (cur & TRIESTA_FL_APPEND) ? 'A' : '-', (cur & TRIESTA_FL_HIDDEN) ? 'H' : '-', (cur & TRIESTA_FL_SYSTEM) ? 'S' : '-', (cur & TRIESTA_FL_NODUMP) ? 'D' : '-', perm, path);
     }
-    if (is_recursive && st.is_dir)
+    if (is_recursive && st.is_dir && !cmd__is_drives_root_dir(path) &&
+        cmd__walk_enter(&attrib_guard__, path, false))
     {
         struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
         if (entries)
@@ -94,13 +99,14 @@ static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_
             {
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
                     continue;
-                char sub[256];
+                char sub[512];
                 cmd__join_path(sub, sizeof(sub), path, entries[i].name);
                 if (apply_attrib(sub, add_mask, clear_mask, is_modifying, is_recursive) != 0)
                     err = 1;
             }
             free(entries);
         }
+        cmd__walk_leave(&attrib_guard__);
     }
     return err;
 }
