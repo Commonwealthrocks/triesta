@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 02/12/2026
+// last updated: 03/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -715,7 +715,8 @@ int shell__apply_tail_redirs(char *tail_str, int saved_fds[16], int target_fds[1
         }
         else if (q == 0)
         {
-            if (*limit == ';' || (limit[0] == '&' && limit[1] == '&') || (limit[0] == '|' && limit[1] == '|'))
+            if (*limit == ';' || (limit[0] == '&' && limit[1] == '&') ||
+                (*limit == '|' && (limit == p || limit[-1] != '>')))
                 break;
         }
         limit++;
@@ -1043,7 +1044,7 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
         int pid = fork();
         if (pid == 0)
         {
-            int rc = shell__exec_cmd(input + 1);
+            int rc = shell__exec_posix_block(input + 1);
             fflush(stdout);
             _exit(has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc));
         }
