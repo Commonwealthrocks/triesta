@@ -1,5 +1,5 @@
 // find.c
-// last updated: 22/12/2026
+// last updated: 26/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <fnmatch.h>
@@ -36,7 +36,7 @@ struct find_tok
     char **exec_argv_;
     int exec_argc_;
 };
-static struct find_tok toks__[128];
+static struct find_tok *toks__ = NULL;
 static int ntoks__ = 0;
 static int max_depth__ = 1024;
 static int min_depth__ = 0;
@@ -52,8 +52,8 @@ static const char *path_base(const char *p)
 }
 static bool match_ci(const char *pat, const char *str)
 {
-    char lp[256];
-    char ls[256];
+    char lp[PATH_MAX];
+    char ls[PATH_MAX];
     usize i = 0;
     for (; pat[i] && i + 1 < sizeof(lp); i++)
         lp[i] = (char)tolower((unsigned char)pat[i]);
@@ -262,7 +262,7 @@ static void walk_find(const char *path, int depth)
             {
                 if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
                     continue;
-                char child[1024];
+                char child[PATH_MAX];
                 cmd__join_path(child, sizeof(child), path, entries[i].name);
                 walk_find(child, depth + 1);
             }
@@ -280,7 +280,15 @@ static void walk_find(const char *path, int depth)
 }
 int main(int argc, char **argv)
 {
-    const char *roots[64];
+    usize arg_cap = (usize)(argc > 1 ? argc : 1);
+    const char **roots = (const char **)malloc(sizeof(char *) * arg_cap);
+    toks__ = (struct find_tok *)malloc(sizeof(struct find_tok) * (arg_cap + 1));
+    if (!roots || !toks__)
+    {
+        free(roots);
+        free(toks__);
+        return 1;
+    }
     int nroots = 0;
     int i = 1;
     while (i < argc)
@@ -298,17 +306,18 @@ int main(int argc, char **argv)
                 {"-exec <cmd> {} ;", "execute command for each match"}};
             static const struct cmd_help_spec spec = {"find", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
+            free(roots);
+            free(toks__);
             return 0;
         }
         if (a[0] == '-' || strcmp(a, "!") == 0 || strcmp(a, "(") == 0)
             break;
-        if (nroots < 64)
-            roots[nroots++] = a;
+        roots[nroots++] = a;
         i++;
     }
     if (nroots == 0)
         roots[nroots++] = ".";
-    while (i < argc && ntoks__ < 127)
+    while (i < argc)
     {
         const char *a = argv[i++];
         if (strcmp(a, "-maxdepth") == 0 && i < argc)
