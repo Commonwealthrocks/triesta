@@ -1,5 +1,5 @@
 // attrib.c
-// last updated: 02/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,8 +17,8 @@ static void print_help(void)
         {"+H / -H", "set or clear hidden flag"},
         {"+S / -S", "set or clear system flag"},
         {"+D / -D", "set or clear no-dump flag"},
-        {"-r, /s, /S", "process subdirectories recursively"},
-        {"--help, /?, /h", "display this help and exit"}};
+        {"-r, --recursive", "process subdirectories recursively"},
+        {"--help", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"attrib", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -121,7 +121,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++)
     {
         const char *a = argv[i];
-        if (strcmp(a, "--help") == 0 || cmd__match_slash(a, "?") || cmd__match_slash_ci(a, "h") || cmd__match_slash_ci(a, "help"))
+        if (strcmp(a, "--help") == 0)
         {
             print_help();
             return 0;
@@ -131,7 +131,7 @@ int main(int argc, char **argv)
             print_help();
             return 0;
         }
-        if (cmd__match_slash_ci(a, "s") || strcmp(a, "-r") == 0 || strcmp(a, "--recursive") == 0)
+        if (strcmp(a, "-r") == 0 || strcmp(a, "--recursive") == 0)
         {
             is_recursive = true;
             continue;
