@@ -1,5 +1,5 @@
 // posix_policy.c
-// last updated: 04/12/2026
+// last updated: 05/12/2026
 #include "exec/elf_internal.h"
 #include "core/serial.h"
 #include "crypto/random.h"
@@ -111,41 +111,10 @@ static int oz_parse_pledge_list(char *spec, bool *out_apply, u32 *out_mask, stru
     if (is_elf_case_eq(spec, "unrestricted") || is_elf_case_eq(spec, "all"))
         return 0;
     u32 mask = 0;
-    char *p = spec;
-    while (*p)
+    if (sandbox__parse_pledge_tokens(spec, true, &mask) != 0)
     {
-        while (*p == ',' || *p == ' ' || *p == '\t')
-            p++;
-        if (!*p)
-            break;
-        char *tok = p;
-        while (*p && *p != ',' && *p != ' ' && *p != '\t')
-            p++;
-        char save = *p;
-        *p = '\0';
-        if (is_elf_case_eq(tok, "stdio"))
-            mask |= PLEDGE_STDIO;
-        else if (is_elf_case_eq(tok, "rpath"))
-            mask |= PLEDGE_RPATH;
-        else if (is_elf_case_eq(tok, "wpath"))
-            mask |= PLEDGE_WPATH;
-        else if (is_elf_case_eq(tok, "cpath"))
-            mask |= PLEDGE_CPATH;
-        else if (is_elf_case_eq(tok, "inet"))
-            mask |= PLEDGE_INET;
-        else if (is_elf_case_eq(tok, "unix"))
-            mask |= PLEDGE_UNIX;
-        else if (is_elf_case_eq(tok, "proc"))
-            mask |= PLEDGE_PROC;
-        else if (is_elf_case_eq(tok, "config"))
-            mask |= PLEDGE_CONFIG;
-        else
-        {
-            ini__set_diag(diag, line, "unknown pledge promise: ", tok);
-            *p = save;
-            return -err_inval;
-        }
-        *p = save;
+        ini__set_diag(diag, line, "unknown pledge promise in list", 0);
+        return -err_inval;
     }
     if (mask == 0)
     {
@@ -522,8 +491,6 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
         strncpy(t->username_, cred_src->username_, 31);
         t->username_[31] = '\0';
         t->umask_ = cred_src->umask_;
-        t->is_pledge_active_ = cred_src->is_pledge_active_;
-        t->pledge_flags_ = cred_src->pledge_flags_;
         t->is_unveil_active_ = cred_src->is_unveil_active_;
         t->is_unveil_locked_ = cred_src->is_unveil_locked_;
         t->unveil_count_ = cred_src->unveil_count_;
@@ -546,6 +513,24 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
             for (int i = 0; i < 16; i++)
                 t->unveil_perms_[i] = cred_src->unveil_perms_[i];
         }
+    }
+    // OpenBSD-like pledge names but the pledges are not OpenBSD t_true
+    // which will fail on certain software like BSD-tar and OpenSSH
+    // ps: fixed :)
+    if (cred_src && cred_src->has_exec_pledge_)
+    {
+        u32 next_flags = cred_src->exec_pledge_flags_;
+        t->is_pledge_active_ = true;
+        t->pledge_flags_ = next_flags;
+        t->has_exec_pledge_ = false;
+        t->exec_pledge_flags_ = 0;
+    }
+    else
+    {
+        t->is_pledge_active_ = false;
+        t->pledge_flags_ = 0;
+        t->has_exec_pledge_ = false;
+        t->exec_pledge_flags_ = 0;
     }
     char safe_exec_path[256];
     safe_exec_path[0] = '\0';
