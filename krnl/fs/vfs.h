@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -10,6 +10,7 @@
 #define O_TRUNC 0x0200
 #define O_APPEND 0x0400
 #define O_NONBLOCK 0x0800
+#define O_NOFOLLOW 0x20000
 #define O_CLOEXEC 0x80000
 #define SEEK_SET 0
 #define SEEK_CUR 1
@@ -98,6 +99,10 @@ struct vfs_fs_ops
     int (*get_flags_)(struct vfs_mount *mount, const char *path, u32 *out_flags);
     int (*set_flags_)(struct vfs_mount *mount, const char *path, u32 flags);
     int (*utime_)(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime);
+    int (*link_)(struct vfs_mount *mount, const char *old_path, const char *new_path);
+    int (*symlink_)(struct vfs_mount *mount, const char *target, const char *link_path);
+    int (*readlink_)(struct vfs_mount *mount, const char *path, char *out_buf, int max_len);
+    int (*lstat_)(struct vfs_mount *mount, const char *path, struct stat *out_st);
 };
 struct vfs_mount
 {
@@ -148,6 +153,10 @@ int vfs__utime(const char *path, u32 atime, u32 mtime);
 int vfs__access(const char *path, int mode);
 void vfs__sync(void);
 int vfs__stat(const char *path, struct stat *out_st);
+int vfs__lstat(const char *path, struct stat *out_st);
+int vfs__link(const char *old_path, const char *new_path);
+int vfs__symlink(const char *target, const char *link_path);
+int vfs__readlink(const char *path, char *out_buf, int max_len);
 int vfs__fstat(int fd, struct stat *out_st);
 int vfs__mount(const char *mount_point, int drive, struct vfs_fs_ops *ops);
 int vfs__mount_blkdev(const char *dev_name, const char *mount_point, const char *fs_type);
