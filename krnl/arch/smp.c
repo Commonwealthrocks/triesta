@@ -1,5 +1,5 @@
 // smp.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "smp.h"
 #include "apic.h"
 #include "acpi.h"
@@ -18,7 +18,8 @@ static i32 smp_online_cores__ = 1;
 static u32 smp_lapic_cnt__ = 40000;
 static smp_spinlock_t tlb_lock__ = SMP_SPINLOCK_INIT;
 static smp_spinlock_t ipi_lock__ = SMP_SPINLOCK_INIT;
-static volatile u32 tlb_pending_mask__ = 0;
+static volatile u64 tlb_gen__ = 0;
+static volatile u64 tlb_acked_gen__[MAX_CPUS];
 int smp__fetch_cpu_id(void)
 {
     i32 id;
@@ -290,8 +291,9 @@ void smp__broadcast_ipi(u8 vector, int include_self)
 void smp__tlb_ack(void)
 {
     int cid = smp__fetch_cpu_id();
-    if (cid >= 0 && cid < 32)
-        __atomic_fetch_and(&tlb_pending_mask__, ~(1U << cid), __ATOMIC_SEQ_CST);
+    u64 gen = __atomic_load_n(&tlb_gen__, __ATOMIC_ACQUIRE);
+    if (cid >= 0 && cid < MAX_CPUS)
+        __atomic_store_n(&tlb_acked_gen__[cid], gen, __ATOMIC_RELEASE);
     lapic__eoi();
 }
 void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
@@ -315,7 +317,7 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
     u32 target_mask = 0;
     extern u64 *kern_pml4__;
     bool is_global = (target_cr3 == 0) || ((target_cr3 & ~0xFFFULL) == ((u64)kern_pml4__ & ~0xFFFULL));
-    for (int c = 0; c < smp_total_cores__ && c < 32; c++)
+    for (int c = 0; c < smp_total_cores__ && c < MAX_CPUS; c++)
     {
         if (c == cur_cpu)
             continue;
@@ -329,19 +331,28 @@ void smp__tlb_shootdown(u64 target_cr3, u64 vaddr)
     if (target_mask != 0)
     {
         smp__lock(&tlb_lock__);
-        __atomic_store_n(&tlb_pending_mask__, target_mask, __ATOMIC_SEQ_CST);
-        for (int c = 0; c < smp_total_cores__ && c < 32; c++)
+        u64 want_gen = __atomic_add_fetch(&tlb_gen__, 1ULL, __ATOMIC_SEQ_CST);
+        for (int c = 0; c < smp_total_cores__ && c < MAX_CPUS; c++)
         {
             if (target_mask & (1U << c))
                 smp__send_ipi(c, IPI_TLB_SHOOTDOWN);
         }
-        for (int wait = 0; wait < 2000000; wait++)
+        for (int wait = 0; wait < 20000000; wait++)
         {
-            if (__atomic_load_n(&tlb_pending_mask__, __ATOMIC_ACQUIRE) == 0)
+            bool is_all_acked = true;
+            for (int c = 0; c < smp_total_cores__ && c < MAX_CPUS; c++)
+            {
+                if ((target_mask & (1U << c)) &&
+                    __atomic_load_n(&tlb_acked_gen__[c], __ATOMIC_ACQUIRE) < want_gen)
+                {
+                    is_all_acked = false;
+                    break;
+                }
+            }
+            if (is_all_acked)
                 break;
             __asm__ __volatile__("pause");
         }
-        __atomic_store_n(&tlb_pending_mask__, 0, __ATOMIC_RELEASE);
         smp__unlock(&tlb_lock__);
     }
     preempt__enable();
