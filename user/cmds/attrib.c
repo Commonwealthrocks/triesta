@@ -1,5 +1,5 @@
 // attrib.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,8 +18,7 @@ static void print_help(void)
         {"+S / -S", "set or clear system flag"},
         {"+D / -D", "set or clear no-dump flag"},
         {"-r, /s, /S", "process subdirectories recursively"},
-        {"--help, /?, /h", "display this help and exit"}
-    };
+        {"--help, /?, /h", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"attrib", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -27,26 +26,26 @@ static u32 fetch_flag_bit(char ch)
 {
     switch (ch)
     {
-        case 'r':
-            case 'R':
-                return TRIESTA_FL_READONLY;
-        case 'i':
-            case 'I':
-                return TRIESTA_FL_IMMUTABLE;
-        case 'a':
-            case 'A':
-                return TRIESTA_FL_APPEND;
-        case 'h':
-            case 'H':
-                return TRIESTA_FL_HIDDEN;
-        case 's':
-            case 'S':
-                return TRIESTA_FL_SYSTEM;
-        case 'd':
-            case 'D':
-                return TRIESTA_FL_NODUMP;
-        default:
-            return 0;
+    case 'r':
+    case 'R':
+        return TRIESTA_FL_READONLY;
+    case 'i':
+    case 'I':
+        return TRIESTA_FL_IMMUTABLE;
+    case 'a':
+    case 'A':
+        return TRIESTA_FL_APPEND;
+    case 'h':
+    case 'H':
+        return TRIESTA_FL_HIDDEN;
+    case 's':
+    case 'S':
+        return TRIESTA_FL_SYSTEM;
+    case 'd':
+    case 'D':
+        return TRIESTA_FL_NODUMP;
+    default:
+        return 0;
     }
 }
 static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_modifying, bool is_recursive)
@@ -87,16 +86,20 @@ static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_
     }
     if (is_recursive && st.is_dir)
     {
-        struct tin_dirent entries[128];
-        int count = triesta_readdir(path, entries, 128);
-        for (int i = 0; i < count; i++)
+        struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
+        if (entries)
         {
-            if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
-                continue;
-            char sub[256];
-            cmd__join_path(sub, sizeof(sub), path, entries[i].name);
-            if (apply_attrib(sub, add_mask, clear_mask, is_modifying, is_recursive) != 0)
-                err = 1;
+            int count = triesta_readdir(path, entries, 1024);
+            for (int i = 0; i < count; i++)
+            {
+                if (strcmp(entries[i].name, ".") == 0 || strcmp(entries[i].name, "..") == 0)
+                    continue;
+                char sub[256];
+                cmd__join_path(sub, sizeof(sub), path, entries[i].name);
+                if (apply_attrib(sub, add_mask, clear_mask, is_modifying, is_recursive) != 0)
+                    err = 1;
+            }
+            free(entries);
         }
     }
     return err;
@@ -157,11 +160,14 @@ int main(int argc, char **argv)
     }
     if (ntargets == 0)
     {
-        struct tin_dirent entries[128];
-        int count = triesta_readdir(".", entries, 128);
+        struct tin_dirent *entries = (struct tin_dirent *)malloc(1024 * sizeof(*entries));
+        if (!entries)
+            return 1;
+        int count = triesta_readdir(".", entries, 1024);
         if (count < 0)
         {
             cmd__err_errno("attrib", errno, "cannot list current directory");
+            free(entries);
             return 1;
         }
         int ret = 0;
@@ -172,6 +178,7 @@ int main(int argc, char **argv)
             if (apply_attrib(entries[i].name, add_mask, clear_mask, is_modifying, is_recursive) != 0)
                 ret = 1;
         }
+        free(entries);
         if (!is_modifying && count > 0)
             printf("\n");
         if (ret != 0)
