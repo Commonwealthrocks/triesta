@@ -1,5 +1,5 @@
 // shell.h
-// last updated: 12/12/2026
+// last updated: 16/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -102,6 +102,7 @@ int hist__expand_line(const char *in, char *out, int cap, bool *out_did_expand);
 const char *hist__fetch(int idx);
 void ac__reset(void);
 void ac__handle(char *buf, int *out_len, int *out_cursor, int max_len, bool is_reverse, const char *cwd_buf);
+int shell__resolve_ci_dir(const char *path, char *out_buf, usize out_cap);
 void shell__restore_termios(void);
 void shell__probe_winsize(void);
 int shell__has_cpr_terminal(void);
