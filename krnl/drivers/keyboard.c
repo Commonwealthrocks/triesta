@@ -139,10 +139,16 @@ static bool kbd__try_console_sig(int sig, const char *echo_str, bool flush_video
     int target_pgid = console__fetch_fg_pgrp();
     if (target_pgid > 1 && !task__pgrp_accepts_sig(target_pgid, sig))
         target_pgid = 0;
-    if (target_pgid <= 1 && fg_task__ && fg_task__->state_ != _task_dead &&
-        task__sig_handlers(fg_task__)[sig] != (void (*)(int))1)
+    if (target_pgid <= 1)
     {
-        target_pgid = (fg_task__->pgid_ > 1) ? fg_task__->pgid_ : fg_task__->pid_;
+        irq_flags_t tf;
+        spin_lock_irqsave(&global_task_lock__, &tf);
+        if (fg_task__ && fg_task__->state_ != _task_dead &&
+            task__sig_handlers(fg_task__)[sig] != (void (*)(int))1)
+        {
+            target_pgid = (fg_task__->pgid_ > 1) ? fg_task__->pgid_ : fg_task__->pid_;
+        }
+        spin_unlock_irqrestore(&global_task_lock__, tf);
     }
     if (!is_console_noflsh())
         console__flush_input();
@@ -154,9 +160,8 @@ static bool kbd__try_console_sig(int sig, const char *echo_str, bool flush_video
         if (flush_video)
             video__flush();
     }
-    if (task__send_sig_pgrp_async(target_pgid, sig) < 0 &&
-        fg_task__ && fg_task__->state_ != _task_dead)
-        task__send_sig_async(fg_task__, sig);
+    if (task__send_sig_pgrp_async(target_pgid, sig) < 0)
+        task__send_sig_fg_async(sig);
     return true;
 }
 // locked: caller holds kbd_lock__ ->
