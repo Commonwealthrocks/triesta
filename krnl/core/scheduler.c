@@ -3,6 +3,7 @@
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
+#include "arch/tsc.h"
 #include "arch/uacpi_bridge.h"
 #include "core/gdt.h"
 #include "core/io.h"
@@ -18,12 +19,24 @@ static struct task ap_idle_tasks__[MAX_CPUS];
 volatile int is_sched_ready__ = 0;
 volatile u64 timer_ticks__ = 0;
 static volatile u64 next_sleep_wake_tick__ = ~0ULL;
+static volatile u64 next_itimer_due_ns__ = ~0ULL;
 void sched__arm_sleep_tick(u64 wake_tick)
 {
     u64 cur = __atomic_load_n(&next_sleep_wake_tick__, __ATOMIC_RELAXED);
     while (wake_tick < cur)
     {
         if (__atomic_compare_exchange_n(&next_sleep_wake_tick__, &cur, wake_tick, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+            break;
+    }
+}
+void sched__arm_itimer_ns(u64 due_ns)
+{
+    if (due_ns == 0)
+        return;
+    u64 cur = __atomic_load_n(&next_itimer_due_ns__, __ATOMIC_RELAXED);
+    while (due_ns < cur)
+    {
+        if (__atomic_compare_exchange_n(&next_itimer_due_ns__, &cur, due_ns, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
             break;
     }
 }
@@ -152,6 +165,72 @@ static u64 sched__common(u64 current_rsp, bool is_timer_tick)
         spin_unlock_irqrestore(&global_task_lock__, gflags);
         if (earliest != ~0ULL)
             sched__arm_sleep_tick(earliest);
+    }
+    if (is_timer_tick && cpu_id == 0)
+    {
+        u64 armed_ns = __atomic_load_n(&next_itimer_due_ns__, __ATOMIC_ACQUIRE);
+        if (armed_ns != ~0ULL)
+        {
+            u64 now_ns = tsc__fetch_ns();
+            if (now_ns >= armed_ns)
+            {
+                __atomic_store_n(&next_itimer_due_ns__, ~0ULL, __ATOMIC_RELEASE);
+                u64 earliest_ns = ~0ULL;
+                irq_flags_t gflags;
+                spin_lock_irqsave(&global_task_lock__, &gflags);
+                if (task_queue__)
+                {
+                    struct task *curr = task_queue__;
+                    do
+                    {
+                        if (curr->state_ != _task_dead && curr->vm_)
+                        {
+                            struct task_vm *vm = curr->vm_;
+                            bool should_fire = false;
+                            irq_flags_t sf;
+                            spin_lock_irqsave(&vm->sig_lock__, &sf);
+                            u64 due = vm->itimer_real_due_ns_;
+                            if (due != 0)
+                            {
+                                if (now_ns >= due)
+                                {
+                                    should_fire = true;
+                                    u64 iv = vm->itimer_real_interval_ns_;
+                                    if (iv != 0)
+                                    {
+                                        u64 steps = ((now_ns - due) / iv) + 1ULL;
+                                        if (steps > (~0ULL - due) / iv)
+                                            vm->itimer_real_due_ns_ = 0;
+                                        else
+                                        {
+                                            u64 next_due = due + steps * iv;
+                                            vm->itimer_real_due_ns_ = next_due;
+                                            if (next_due < earliest_ns)
+                                                earliest_ns = next_due;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        vm->itimer_real_due_ns_ = 0;
+                                    }
+                                }
+                                else if (due < earliest_ns)
+                                {
+                                    earliest_ns = due;
+                                }
+                            }
+                            spin_unlock_irqrestore(&vm->sig_lock__, sf);
+                            if (should_fire)
+                                task__send_sig_group_locked_async(curr->tgid_, 14);
+                        }
+                        curr = curr->global_next_;
+                    } while (curr && curr != task_queue__);
+                }
+                spin_unlock_irqrestore(&global_task_lock__, gflags);
+                if (earliest_ns != ~0ULL)
+                    sched__arm_itimer_ns(earliest_ns);
+            }
+        }
     }
     if (my_cpu->preempt_cnt_ > 0 && cur_task->state_ == _task_running && !cur_task->is_stopped_)
         return current_rsp;
@@ -501,6 +580,11 @@ void task__sleep(u32 ms)
     {
         irq_restore(flags);
         task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
+    }
+    if (cur_task->is_ring3_ && task__pending_unblocked(cur_task))
+    {
+        irq_restore(flags);
+        return;
     }
     // 250Hz tick = 4ms
     // this'll be important later i swear
