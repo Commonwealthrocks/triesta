@@ -1,5 +1,5 @@
 // elf_internal.h
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "exec/elf.h"
 #include "exec/elf_dynamic.h"
@@ -9,8 +9,8 @@
 #include "mm/vmm.h"
 #include "core/task.h"
 #include "core/lock.h"
-#define ELF_SYM_NAME_MAX 1024
-#define ELF_SCAN_LIMIT 65536
+#define ELF_SYM_NAME_MAX 2048
+#define ELF_SCAN_LIMIT 524288
 #define DF_TEXTREL 0x4ULL
 #define MAX_CACHED_SHARED_LIBS 24
 #define MAX_CACHED_LIB_PAGES 2048
@@ -20,7 +20,7 @@
 #define ELF_USER_VADDR_MIN 0x400000000ULL
 #define ELF_USER_VADDR_MAX 0x8000000000ULL
 #define ELF_USER_STACK_TOP 0x8000000000ULL
-#define ELF_USER_STACK_MAX (8ULL * 1024ULL * 1024ULL)
+#define ELF_USER_STACK_MAX (32ULL * 1024ULL * 1024ULL)
 #define ELF_INIT_STACK_PAGES 8ULL
 #define MAX_CACHED_EXECS 16
 #define EXEC_PAGE_CHUNK_CAP 256
@@ -70,7 +70,7 @@ struct shared_lib_cache_entry
     u64 rela_sz_;
     u8 *jmprel_buf_;
     u64 jmprel_sz_;
-    char needed_names_[32][256];
+    char needed_names_[MAX_NEEDED_DEPS][256];
     int num_needed_;
 };
 struct cached_exec_page
