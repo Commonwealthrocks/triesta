@@ -128,10 +128,12 @@ int ext2__read_symlink_target(struct ext2_fs_info *fs, struct ext2_inode *inode,
     out_buf[sz] = '\0';
     return (int)sz;
 }
-static void ext2__norm_symlink_path(const char *raw_path, char *out_buf, int cap)
+static int ext2__norm_symlink_path(const char *raw_path, char *out_buf, int cap)
 {
     char norm[256];
-    path__norm_full(raw_path, "/", norm, sizeof(norm));
+    int nrc = path__norm_full(raw_path, "/", norm, sizeof(norm));
+    if (nrc < 0)
+        return nrc;
     if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
     {
         usize rlen = strlen(cur_task->root_dir_);
@@ -140,11 +142,12 @@ static void ext2__norm_symlink_path(const char *raw_path, char *out_buf, int cap
         {
             strncpy(out_buf, cur_task->root_dir_, (usize)(cap - 1));
             out_buf[cap - 1] = '\0';
-            return;
+            return 0;
         }
     }
     strncpy(out_buf, norm, (usize)(cap - 1));
     out_buf[cap - 1] = '\0';
+    return 0;
 }
 static bool is_ext2_custody_ancestors_ok(struct ext2_fs_info *fs, const char *path)
 {
@@ -303,7 +306,9 @@ int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow
                 strcat(combined, rem);
             }
             char next_path[256];
-            ext2__norm_symlink_path(combined, next_path, sizeof(next_path));
+            int snrc = ext2__norm_symlink_path(combined, next_path, sizeof(next_path));
+            if (snrc < 0)
+                return snrc;
             return ext2__resolve_path_ex(fs, next_path, follow_last, depth + 1, out_ino, out_inode, out_resolved, resolved_cap);
         }
         curr_ino = next_ino;
