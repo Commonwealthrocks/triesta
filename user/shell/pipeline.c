@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -927,13 +927,13 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
             {
                 is_shell_interactive__ = false;
                 setpgid(0, 0);
+                if (isatty(0))
+                    tcsetpgrp(0, getpid());
                 signal(SIGINT, SIG_DFL);
                 signal(SIGQUIT, SIG_DFL);
                 signal(SIGTSTP, SIG_DFL);
                 signal(SIGTTIN, SIG_DFL);
                 signal(SIGTTOU, SIG_DFL);
-                if (isatty(0))
-                    tcsetpgrp(0, getpid());
                 int rc = pipe__exec_cmd_core(input, should_try_ctrl);
                 fflush(stdout);
                 _exit(has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc));
@@ -1072,13 +1072,13 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
             if (is_jobctl)
             {
                 setpgid(0, 0);
+                if (isatty(0))
+                    tcsetpgrp(0, getpid());
                 signal(SIGINT, SIG_DFL);
                 signal(SIGQUIT, SIG_DFL);
                 signal(SIGTSTP, SIG_DFL);
                 signal(SIGTTIN, SIG_DFL);
                 signal(SIGTTOU, SIG_DFL);
-                if (isatty(0))
-                    tcsetpgrp(0, getpid());
             }
             int rc = shell__exec_posix_block(input + 1);
             fflush(stdout);
