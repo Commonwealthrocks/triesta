@@ -55,6 +55,10 @@ int vfs__check_dac_write(const char *safe_path)
         return 0;
     if (cur_task->euid_ == 0)
         return 0;
+    if (vfs__strncasecmp(safe_path, "/System/IPC/asi.", 16) == 0 ||
+        vfs__strncasecmp(safe_path, "/tmp/asi.", 9) == 0 ||
+        vfs__strncasecmp(safe_path, "/tmp/services.status", 20) == 0)
+        return -err_acces;
     if (vfs__strncasecmp(safe_path, "/System/IPC/", 12) == 0)
         return 0;
     if (vfs__strncasecmp(safe_path, "/dev/", 5) == 0)
