@@ -1,5 +1,5 @@
 // blkdev.c
-// last updated: 13/12/2026
+// last updated: 15/12/2026
 #include "blkdev.h"
 #include "ata.h"
 #include "core/lock.h"
@@ -191,16 +191,19 @@ static void add_partition(int raw_drive, const char *raw_name, const char *ctrl,
     blk_devs__[slot].is_efi_esp_ = is_esp;
     blk_devs__[slot].is_triesta_root_ = is_triesta_root;
 }
-static u32 gpt_crc32(const u8 *buf, usize len)
+static u32 gpt_crc32_step(u32 crc, const u8 *buf, usize len)
 {
-    u32 crc = 0xFFFFFFFFU;
     for (usize i = 0; i < len; i++)
     {
         crc ^= (u32)buf[i];
         for (int b = 0; b < 8; b++)
             crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
     }
-    return ~crc;
+    return crc;
+}
+static u32 gpt_crc32(const u8 *buf, usize len)
+{
+    return ~gpt_crc32_step(0xFFFFFFFFU, buf, len);
 }
 static bool is_protective_mbr(const u8 *mbr)
 {
@@ -213,14 +216,14 @@ static bool is_protective_mbr(const u8 *mbr)
     }
     return false;
 }
-static bool is_gpt_hdr_valid(const u8 *sec)
+static bool is_gpt_hdr_valid(const u8 *sec, u64 expected_lba)
 {
     if (memcmp(sec, "EFI PART", 8) != 0)
         return false;
     u32 hdr_sz = rd_le32(sec + 12);
     if (hdr_sz < 92U || hdr_sz > 512U)
         return false;
-    if (rd_le64(sec + 24) != 1ULL)
+    if (rd_le64(sec + 24) != expected_lba)
         return false;
     u32 expected_crc = rd_le32(sec + 16);
     u8 tmp[512];
@@ -230,6 +233,77 @@ static bool is_gpt_hdr_valid(const u8 *sec)
     tmp[18] = 0;
     tmp[19] = 0;
     return gpt_crc32(tmp, hdr_sz) == expected_crc;
+}
+static bool try_scan_gpt(int raw_drive, const char *raw_name, const char *raw_ctrl, u64 raw_sects, u64 hdr_lba, u8 *sec)
+{
+    if (hdr_lba == 0 || hdr_lba >= raw_sects)
+        return false;
+    if (blk__read_sects(raw_drive, hdr_lba, 1, sec, false) != 0)
+        return false;
+    if (!is_gpt_hdr_valid(sec, hdr_lba))
+        return false;
+    u64 first_usable = rd_le64(sec + 40);
+    u64 last_usable = rd_le64(sec + 48);
+    u64 part_lba = rd_le64(sec + 72);
+    u32 num_ents = rd_le32(sec + 80);
+    u32 ent_sz = rd_le32(sec + 84);
+    u32 part_crc_exp = rd_le32(sec + 88);
+    if (first_usable < 2ULL || last_usable >= raw_sects || first_usable > last_usable)
+        return false;
+    if (num_ents == 0 || num_ents > 1024U)
+        return false;
+    if (ent_sz < 128U || ent_sz > 512U || (512U % ent_sz) != 0)
+        return false;
+    u32 per_sec = 512U / ent_sz;
+    u32 total_secs = (num_ents + per_sec - 1U) / per_sec;
+    if (part_lba < 2ULL || part_lba + (u64)total_secs < part_lba || part_lba + (u64)total_secs > raw_sects)
+        return false;
+    if (hdr_lba >= part_lba && hdr_lba < part_lba + (u64)total_secs)
+        return false;
+    u32 crc = 0xFFFFFFFFU;
+    u64 rem = (u64)num_ents * (u64)ent_sz;
+    for (u32 s = 0; s < total_secs; s++)
+    {
+        if (blk__read_sects(raw_drive, part_lba + s, 1, sec, false) != 0)
+            return false;
+        usize take = (rem < 512ULL) ? (usize)rem : 512U;
+        crc = gpt_crc32_step(crc, sec, take);
+        rem -= take;
+    }
+    if ((~crc) != part_crc_exp)
+        return false;
+    int added = 0;
+    for (u32 s = 0; s < total_secs && added < 32; s++)
+    {
+        if (blk__read_sects(raw_drive, part_lba + s, 1, sec, false) != 0)
+            break;
+        for (u32 e = 0; e < per_sec && (s * per_sec + e) < num_ents && added < 32; e++)
+        {
+            const u8 *ent = sec + e * ent_sz;
+            bool is_zero = true;
+            for (int k = 0; k < 16; k++)
+            {
+                if (ent[k] != 0)
+                {
+                    is_zero = false;
+                    break;
+                }
+            }
+            if (is_zero)
+                continue;
+            u64 first = rd_le64(ent + 32);
+            u64 last = rd_le64(ent + 40);
+            if (first >= first_usable && last <= last_usable && last >= first)
+            {
+                int part_idx = (int)(s * per_sec + e + 1U);
+                bool is_esp = is_gpt_esp_guid(ent);
+                bool is_troot = is_gpt_triesta_root_name(ent);
+                add_partition(raw_drive, raw_name, raw_ctrl, raw_sects, part_idx, first, last - first + 1ULL, is_esp, is_troot);
+                added++;
+            }
+        }
+    }
+    return true;
 }
 static int blk__unregister_parts(int raw_drive, bool is_force)
 {
@@ -294,48 +368,21 @@ static void blk__scan_partitions(int raw_drive)
     bool has_mbr_sig = (sec[510] == 0x55 && sec[511] == 0xAA);
     u8 mbr_copy[512];
     memcpy(mbr_copy, sec, 512);
-    if (is_protective_mbr(mbr_copy) &&
-        blk__read_sects(raw_drive, 1, 1, sec, false) == 0 &&
-        is_gpt_hdr_valid(sec))
+    if (is_protective_mbr(mbr_copy))
     {
-        u64 part_lba = rd_le64(sec + 72);
-        u32 num_ents = rd_le32(sec + 80);
-        u32 ent_sz = rd_le32(sec + 84);
-        if (num_ents > 128U)
-            num_ents = 128U;
-        if (part_lba >= 2ULL && ent_sz >= 128U && ent_sz <= 512U && (512U % ent_sz) == 0)
+        if (try_scan_gpt(raw_drive, raw_name, raw_ctrl, raw_sects, 1ULL, sec))
         {
-            u32 per_sec = 512U / ent_sz;
-            u32 total_secs = (num_ents + per_sec - 1U) / per_sec;
-            for (u32 s = 0; s < total_secs; s++)
-            {
-                if (blk__read_sects(raw_drive, part_lba + s, 1, sec, false) != 0)
-                    break;
-                for (u32 e = 0; e < per_sec && (s * per_sec + e) < num_ents; e++)
-                {
-                    const u8 *ent = sec + e * ent_sz;
-                    bool is_zero = true;
-                    for (int k = 0; k < 16; k++)
-                    {
-                        if (ent[k] != 0)
-                        {
-                            is_zero = false;
-                            break;
-                        }
-                    }
-                    if (is_zero)
-                        continue;
-                    u64 first = rd_le64(ent + 32);
-                    u64 last = rd_le64(ent + 40);
-                    if (first > 0 && last >= first)
-                    {
-                        int part_idx = (int)(s * per_sec + e + 1U);
-                        bool is_esp = is_gpt_esp_guid(ent);
-                        bool is_troot = is_gpt_triesta_root_name(ent);
-                        add_partition(raw_drive, raw_name, raw_ctrl, raw_sects, part_idx, first, last - first + 1ULL, is_esp, is_troot);
-                    }
-                }
-            }
+            mfree_kern(sec);
+            return;
+        }
+        serial__puts("blk: primary GPT invalid on ");
+        serial__puts(raw_name);
+        serial__puts(", trying backup GPT\n");
+        if (try_scan_gpt(raw_drive, raw_name, raw_ctrl, raw_sects, raw_sects - 1ULL, sec))
+        {
+            serial__puts("blk: recovered backup GPT on ");
+            serial__puts(raw_name);
+            serial__puts("\n");
             mfree_kern(sec);
             return;
         }
