@@ -1,24 +1,23 @@
 // elf_reloc.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
-static void elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *rela, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, char *sname_scratch, const char *ctx_tag)
+static int elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *rela, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, char *sname_scratch, const char *ctx_tag)
 {
     u32 type = (u32)ELF64_R_TYPE(rela->r_info_);
     u32 sym_idx = (u32)ELF64_R_SYM(rela->r_info_);
-    if (rela->r_offset_ > ELF_USER_VADDR_MAX - obj_base)
-        return;
-    u64 dest_vaddr = obj_base + rela->r_offset_;
     if (type == R_X86_64_NONE)
-        return;
+        return 0;
+    if (rela->r_offset_ > ELF_USER_VADDR_MAX - obj_base)
+        return -err_noexec;
+    u64 dest_vaddr = obj_base + rela->r_offset_;
     if (!is_elf_user_range_valid(dest_vaddr, 8))
-        return;
+        return -err_noexec;
     if (type == R_X86_64_RELATIVE)
     {
         u64 val = obj_base + (u64)rela->r_addend_;
-        elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
-        return;
+        return elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
     }
     struct elf64_sym sym;
     memset(&sym, 0, sizeof(sym));
@@ -31,7 +30,7 @@ static void elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela 
         else if (symtab_vaddr)
         {
             if (elf__read_vmm_virt(pml4, symtab_vaddr + ((u64)sym_idx * syment), &sym, sizeof(struct elf64_sym)) != 0)
-                return;
+                return -err_noexec;
         }
     }
     u64 sym_addr = 0;
@@ -64,8 +63,9 @@ static void elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela 
             }
             if (!sym_addr && sname_ptr[0] && sym_bind != 2)
             {
-                elf__log("warning: unresolved symbol: ", sname_ptr, 0);
+                elf__log("err: unresolved symbol: ", sname_ptr, 0);
                 (void)ctx_tag;
+                return -err_noexec;
             }
         }
     }
@@ -80,17 +80,19 @@ static void elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela 
             {
                 u8 copy_buf[256];
                 if (elf__read_vmm_virt(pml4, sym_addr, copy_buf, copy_size) == 0)
-                    elf__write_vmm_virt(pml4, dest_vaddr, copy_buf, copy_size);
+                    return elf__write_vmm_virt(pml4, dest_vaddr, copy_buf, copy_size);
+                return -err_noexec;
             }
             else if (copy_size <= 16ULL * 1024ULL * 1024ULL)
             {
                 u8 *big_buf = (u8 *)malloc_kern(copy_size);
-                if (big_buf)
-                {
-                    if (elf__read_vmm_virt(pml4, sym_addr, big_buf, copy_size) == 0)
-                        elf__write_vmm_virt(pml4, dest_vaddr, big_buf, copy_size);
-                    mfree_kern(big_buf);
-                }
+                if (!big_buf)
+                    return -err_nomem;
+                int wres = -err_noexec;
+                if (elf__read_vmm_virt(pml4, sym_addr, big_buf, copy_size) == 0)
+                    wres = elf__write_vmm_virt(pml4, dest_vaddr, big_buf, copy_size);
+                mfree_kern(big_buf);
+                return wres;
             }
         }
     }
@@ -101,48 +103,52 @@ static void elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela 
             type == R_X86_64_64)
         {
             u64 val = (u64)s_plus_a;
-            elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
+            return elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
         }
         else if (type == R_X86_64_PC32 || type == R_X86_64_PLT32)
         {
             i32 val = (i32)(s_plus_a - (i64)dest_vaddr);
-            elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
+            return elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
         }
         else if (type == R_X86_64_32)
         {
             u32 val = (u32)s_plus_a;
-            elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
+            return elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
         }
         else if (type == R_X86_64_32S)
         {
             i32 val = (i32)s_plus_a;
-            elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
+            return elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
         }
     }
+    return 0;
 }
-void elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz, u64 ent_sz, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const u8 *cached_rela, u64 cached_rela_sz, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, const char *ctx_tag)
+int elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz, u64 ent_sz, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const u8 *cached_rela, u64 cached_rela_sz, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, const char *ctx_tag)
 {
     if ((!rela_vaddr && !cached_rela) || !total_sz)
-        return;
+        return 0;
     if (!ent_sz)
         ent_sz = sizeof(struct elf64_rela);
     if (ent_sz < sizeof(struct elf64_rela))
-        return;
+        return -err_noexec;
     if (!syment)
         syment = sizeof(struct elf64_sym);
     char *sname_scratch = (obj_cache && obj_cache->strtab_) ? 0 : (char *)malloc_kern(ELF_SYM_NAME_MAX);
     u64 num_relas = total_sz / ent_sz;
+    int first_err = 0;
     if (cached_rela && cached_rela_sz == total_sz)
     {
         for (u64 i = 0; i < num_relas; i++)
         {
             const struct elf64_rela *rela =
                 (const struct elf64_rela *)(cached_rela + (i * ent_sz));
-            elf_apply_one_rela(pml4, obj_base, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+            int r = elf_apply_one_rela(pml4, obj_base, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+            if (r != 0 && first_err == 0)
+                first_err = r;
         }
         if (sname_scratch)
             mfree_kern(sname_scratch);
-        return;
+        return first_err;
     }
     u64 batch_cap = 16384ULL;
     if (total_sz < batch_cap)
@@ -161,12 +167,18 @@ void elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz
             if (count > batch_relas)
                 count = batch_relas;
             if (elf__read_vmm_virt(pml4, rela_vaddr + (idx * ent_sz), batch_buf, count * ent_sz) != 0)
+            {
+                if (first_err == 0)
+                    first_err = -err_noexec;
                 break;
+            }
             for (u64 b = 0; b < count; b++)
             {
                 const struct elf64_rela *rela =
                     (const struct elf64_rela *)(batch_buf + (b * ent_sz));
-                elf_apply_one_rela(pml4, obj_base, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+                int r = elf_apply_one_rela(pml4, obj_base, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+                if (r != 0 && first_err == 0)
+                    first_err = r;
             }
             idx += count;
         }
@@ -178,16 +190,23 @@ void elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz
         {
             struct elf64_rela rela;
             if (elf__read_vmm_virt(pml4, rela_vaddr + (i * ent_sz), &rela, sizeof(struct elf64_rela)) != 0)
+            {
+                if (first_err == 0)
+                    first_err = -err_noexec;
                 break;
-            elf_apply_one_rela(pml4, obj_base, &rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+            }
+            int r = elf_apply_one_rela(pml4, obj_base, &rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+            if (r != 0 && first_err == 0)
+                first_err = r;
         }
     }
     if (sname_scratch)
         mfree_kern(sname_scratch);
+    return first_err;
 }
-void elf__reloc_shared_lib(u64 *pml4, const struct loaded_shared_lib *lib, const struct dyn_sym_cache *obj_cache, const struct shared_lib_cache_entry *cached_entry, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs)
+int elf__reloc_shared_lib(u64 *pml4, const struct loaded_shared_lib *lib, const struct dyn_sym_cache *obj_cache, const struct shared_lib_cache_entry *cached_entry, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs)
 {
-    elf__apply_rela_table(
+    int r1 = elf__apply_rela_table(
         pml4, lib->base_vaddr_,
         lib->dt_rela_ ? (lib->base_vaddr_ + lib->dt_rela_) : 0,
         lib->dt_relasz_, lib->dt_relaent_,
@@ -198,7 +217,7 @@ void elf__reloc_shared_lib(u64 *pml4, const struct loaded_shared_lib *lib, const
         cached_entry ? cached_entry->rela_buf_ : 0,
         cached_entry ? cached_entry->rela_sz_ : 0,
         all_libs, lib_caches, num_libs, lib->name_);
-    elf__apply_rela_table(
+    int r2 = elf__apply_rela_table(
         pml4, lib->base_vaddr_,
         lib->dt_jmprel_ ? (lib->base_vaddr_ + lib->dt_jmprel_) : 0,
         lib->dt_pltrelsz_, sizeof(struct elf64_rela),
@@ -209,6 +228,7 @@ void elf__reloc_shared_lib(u64 *pml4, const struct loaded_shared_lib *lib, const
         cached_entry ? cached_entry->jmprel_buf_ : 0,
         cached_entry ? cached_entry->jmprel_sz_ : 0,
         all_libs, lib_caches, num_libs, lib->name_);
+    return r1 != 0 ? r1 : r2;
 }
 void elf__fetch_obj_init(u64 *pml4, u64 base, u64 dt_init, u64 dt_init_array, u64 dt_init_arraysz, struct elf_init_fini_info *out)
 {
@@ -229,7 +249,7 @@ void elf__fetch_obj_init(u64 *pml4, u64 base, u64 dt_init, u64 dt_init_array, u6
             u64 fn = 0;
             if (elf__read_vmm_virt(pml4, base + dt_init_array + off, &fn, 8) != 0)
                 break;
-            if (fn != 0)
+            if (fn != 0 && fn != ~0ULL)
                 out->init_fns_[out->num_inits_++] = fn;
         }
     }
@@ -251,7 +271,7 @@ void elf__fetch_obj_fini(u64 *pml4, u64 base, u64 dt_fini, u64 dt_fini_array, u6
             u64 fn = 0;
             if (elf__read_vmm_virt(pml4, base + dt_fini_array + off, &fn, 8) != 0)
                 break;
-            if (fn != 0)
+            if (fn != 0 && fn != ~0ULL)
                 out->fini_fns_[out->num_finis_++] = fn;
         }
     }
@@ -322,6 +342,18 @@ void elf__parse_dyn_entries(const struct elf64_dyn *dyns, int num_dyn, struct lo
             break;
         case DT_FINI_ARRAYSZ:
             out_lib->dt_fini_arraysz_ = dyns[d].d_un_.val_;
+            break;
+        case DT_SONAME:
+            out_lib->dt_soname_ = dyns[d].d_un_.val_;
+            out_lib->has_soname_ = true;
+            break;
+        case DT_RPATH:
+            out_lib->dt_rpath_ = dyns[d].d_un_.val_;
+            out_lib->has_rpath_ = true;
+            break;
+        case DT_RUNPATH:
+            out_lib->dt_runpath_ = dyns[d].d_un_.val_;
+            out_lib->has_runpath_ = true;
             break;
         case DT_TEXTREL:
             *out_has_textrel = true;
