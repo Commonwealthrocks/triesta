@@ -1,5 +1,5 @@
 // procfs.c
-// last updated: 29/11/2026
+// last updated: 06/12/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -226,7 +226,17 @@ static int proc__open_node(struct vfs_mount *mount, const char *path, int flags,
     while (name[0] == '/')
         name++;
     if (name[0] == '\0')
-        return -err_isdir;
+    {
+        struct vfs_node *dnode = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+        if (!dnode)
+            return -err_nomem;
+        memset(dnode, 0, sizeof(*dnode));
+        strcpy(dnode->name_, "/");
+        dnode->mode_ = 0040555U;
+        dnode->refcount_ = 1;
+        *out_node = dnode;
+        return 0;
+    }
     char *content = 0;
     u32 len = 0;
     u32 mode = 0100444;
@@ -258,7 +268,19 @@ static int proc__open_node(struct vfs_mount *mount, const char *path, int flags,
         if (!snap.is_found_)
             return -err_noent;
         if (sub[0] == '\0')
-            return -err_isdir;
+        {
+            struct vfs_node *dnode = (struct vfs_node *)malloc_kern(sizeof(struct vfs_node));
+            if (!dnode)
+                return -err_nomem;
+            memset(dnode, 0, sizeof(*dnode));
+            strncpy(dnode->name_, name, sizeof(dnode->name_) - 1);
+            dnode->mode_ = 0040555U;
+            dnode->uid_ = snap.uid_;
+            dnode->gid_ = snap.gid_;
+            dnode->refcount_ = 1;
+            *out_node = dnode;
+            return 0;
+        }
         uid = snap.uid_;
         gid = snap.gid_;
         if (strcmp(sub, "status") == 0)
@@ -463,7 +485,18 @@ static int proc__stat(struct vfs_mount *mount, const char *path, struct stat *ou
         out_st->size_ = 0;
         return 0;
     }
-    if (strcmp(name, "meminfo") == 0 || strcmp(name, "cpuinfo") == 0 || strcmp(name, "current") == 0 || strcmp(name, "tasks") == 0 || strcmp(name, "version") == 0 || strcmp(name, "uptime") == 0 || strcmp(name, "mounts") == 0)
+    if (strcmp(name, "mounts") == 0)
+    {
+        u32 mlen = 0;
+        char *mbuf = proc__gen_mounts(&mlen);
+        if (mbuf)
+            mfree_kern(mbuf);
+        out_st->is_dir_ = 0;
+        out_st->mode_ = 0100444;
+        out_st->size_ = mlen;
+        return 0;
+    }
+    if (strcmp(name, "meminfo") == 0 || strcmp(name, "cpuinfo") == 0 || strcmp(name, "current") == 0 || strcmp(name, "tasks") == 0 || strcmp(name, "version") == 0 || strcmp(name, "uptime") == 0)
     {
         out_st->is_dir_ = 0;
         out_st->mode_ = 0100444;
