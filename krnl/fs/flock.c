@@ -1,5 +1,5 @@
 // flock.c
-// last updated: 13/12/2026
+// last updated: 21/12/2026
 #include "fs/flock.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -8,6 +8,8 @@
 #include "mm/heap.h"
 #include "posix/errno.h"
 #define FLOCK_EOF 0x7FFFFFFFFFFFFFFFULL
+#define FLOCK_MAX_GLOBAL 2048
+#define FLOCK_MAX_PER_TGID 256
 struct flock_key
 {
     u32 dev_;
@@ -35,6 +37,19 @@ static smp_spinlock_t flock_lock__ = SMP_SPINLOCK_INIT;
 static struct wait_queue flock_wq__ = {0, 0};
 static struct bsd_flock_entry *bsd_locks__ = 0;
 static struct posix_flock_entry *posix_locks__ = 0;
+static int bsd_lock_cnt__ = 0;
+static int posix_lock_cnt__ = 0;
+// locked: caller holds flock_lock__ ->
+static int count_tgid_posix_locks__(int tgid)
+{
+    int cnt = 0;
+    for (struct posix_flock_entry *e = posix_locks__; e; e = e->next_)
+    {
+        if (e->owner_tgid_ == tgid)
+            cnt++;
+    }
+    return cnt;
+}
 static u64 flock__hash_path(const char *s)
 {
     u64 h = 14695981039346656037ULL;
@@ -104,6 +119,8 @@ static bool is_bsd_drop_owner_locked(struct vfs_node *owner)
         {
             *pp = cur->next_;
             mfree_kern(cur);
+            if (bsd_lock_cnt__ > 0)
+                bsd_lock_cnt__--;
             was_removed = true;
             continue;
         }
@@ -160,6 +177,11 @@ int flock__bsd(struct vfs_node *node, int op)
             }
             else
             {
+                if (bsd_lock_cnt__ >= FLOCK_MAX_GLOBAL)
+                {
+                    spin_unlock_irqrestore(&flock_lock__, flags);
+                    return -err_nolck;
+                }
                 struct bsd_flock_entry *ne = (struct bsd_flock_entry *)malloc_kern(sizeof(struct bsd_flock_entry));
                 if (!ne)
                 {
@@ -171,6 +193,7 @@ int flock__bsd(struct vfs_node *node, int op)
                 ne->type_ = base;
                 ne->next_ = bsd_locks__;
                 bsd_locks__ = ne;
+                bsd_lock_cnt__++;
             }
             spin_unlock_irqrestore(&flock_lock__, flags);
             if (should_wake)
@@ -266,10 +289,18 @@ static bool is_posix_punch_locked(const struct flock_key *key, int tgid, u64 sta
         {
             *pp = cur->next_;
             mfree_kern(cur);
+            if (posix_lock_cnt__ > 0)
+                posix_lock_cnt__--;
             continue;
         }
         if (cur->start_ < start && cur->end_ > end)
         {
+            if (posix_lock_cnt__ >= FLOCK_MAX_GLOBAL || count_tgid_posix_locks__(tgid) >= FLOCK_MAX_PER_TGID)
+            {
+                if (out_err)
+                    *out_err = -err_nomem;
+                return was_changed;
+            }
             struct posix_flock_entry *right = (struct posix_flock_entry *)malloc_kern(sizeof(struct posix_flock_entry));
             if (!right)
             {
@@ -282,6 +313,7 @@ static bool is_posix_punch_locked(const struct flock_key *key, int tgid, u64 sta
             cur->end_ = start - 1ULL;
             right->next_ = cur->next_;
             cur->next_ = right;
+            posix_lock_cnt__++;
             pp = &right->next_;
             continue;
         }
@@ -298,40 +330,31 @@ static bool is_posix_punch_locked(const struct flock_key *key, int tgid, u64 sta
     }
     return was_changed;
 }
-static void flock__posix_coalesce_locked(const struct flock_key *key, int tgid, i16 type)
+static void flock__posix_coalesce_one_locked(struct posix_flock_entry *ne)
 {
-    bool has_merged = true;
-    while (has_merged)
+    if (!ne)
+        return;
+    struct posix_flock_entry **pp = &posix_locks__;
+    while (*pp)
     {
-        has_merged = false;
-        for (struct posix_flock_entry *a = posix_locks__; a; a = a->next_)
+        struct posix_flock_entry *b = *pp;
+        if (b != ne && b->owner_tgid_ == ne->owner_tgid_ && b->type_ == ne->type_ && is_flock_same_key(&b->key_, &ne->key_))
         {
-            if (a->owner_tgid_ != tgid || a->type_ != type || !is_flock_same_key(&a->key_, key))
-                continue;
-            struct posix_flock_entry **pp = &a->next_;
-            while (*pp)
+            bool is_touch = (ne->end_ != FLOCK_EOF && ne->end_ + 1ULL >= b->start_ && b->start_ >= ne->start_) || (b->end_ != FLOCK_EOF && b->end_ + 1ULL >= ne->start_ && ne->start_ >= b->start_) || is_flock_overlap(ne->start_, ne->end_, b->start_, b->end_);
+            if (is_touch)
             {
-                struct posix_flock_entry *b = *pp;
-                if (b->owner_tgid_ == tgid && b->type_ == type && is_flock_same_key(&b->key_, key))
-                {
-                    bool is_touch = (a->end_ != FLOCK_EOF && a->end_ + 1ULL >= b->start_ && b->start_ >= a->start_) ||
-                                    (b->end_ != FLOCK_EOF && b->end_ + 1ULL >= a->start_ && a->start_ >= b->start_) ||
-                                    is_flock_overlap(a->start_, a->end_, b->start_, b->end_);
-                    if (is_touch)
-                    {
-                        if (b->start_ < a->start_)
-                            a->start_ = b->start_;
-                        if (b->end_ > a->end_)
-                            a->end_ = b->end_;
-                        *pp = b->next_;
-                        mfree_kern(b);
-                        has_merged = true;
-                        continue;
-                    }
-                }
-                pp = &b->next_;
+                if (b->start_ < ne->start_)
+                    ne->start_ = b->start_;
+                if (b->end_ > ne->end_)
+                    ne->end_ = b->end_;
+                *pp = b->next_;
+                mfree_kern(b);
+                if (posix_lock_cnt__ > 0)
+                    posix_lock_cnt__--;
+                continue;
             }
         }
+        pp = &b->next_;
     }
 }
 int flock__posix(struct vfs_node *node, int cmd, struct kflock *fl)
@@ -421,6 +444,11 @@ int flock__posix(struct vfs_node *node, int cmd, struct kflock *fl)
         }
         if (!has_conflict)
         {
+            if (posix_lock_cnt__ >= FLOCK_MAX_GLOBAL || count_tgid_posix_locks__(my_tgid) >= FLOCK_MAX_PER_TGID)
+            {
+                spin_unlock_irqrestore(&flock_lock__, flags);
+                return -err_nolck;
+            }
             struct posix_flock_entry *ne = (struct posix_flock_entry *)malloc_kern(sizeof(struct posix_flock_entry));
             if (!ne)
             {
@@ -442,7 +470,8 @@ int flock__posix(struct vfs_node *node, int cmd, struct kflock *fl)
             ne->end_ = end;
             ne->next_ = posix_locks__;
             posix_locks__ = ne;
-            flock__posix_coalesce_locked(&key, my_tgid, fl->l_type_);
+            posix_lock_cnt__++;
+            flock__posix_coalesce_one_locked(ne);
             spin_unlock_irqrestore(&flock_lock__, flags);
             if (was_changed)
                 wq__wake_all(&flock_wq__);
@@ -490,6 +519,8 @@ void flock__on_fd_close(struct vfs_node *node, int tgid)
         {
             *pp = cur->next_;
             mfree_kern(cur);
+            if (posix_lock_cnt__ > 0)
+                posix_lock_cnt__--;
             was_removed = true;
             continue;
         }
@@ -514,6 +545,8 @@ void flock__on_tgid_exit(int tgid)
         {
             *pp = cur->next_;
             mfree_kern(cur);
+            if (posix_lock_cnt__ > 0)
+                posix_lock_cnt__--;
             was_removed = true;
             continue;
         }
