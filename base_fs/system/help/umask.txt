@@ -1,0 +1,20 @@
+NAME
+    umask - display or set the shell and child file creation mode mask
+
+SYNOPSIS
+    umask [-S | -p] [octal_mask]
+
+DESCRIPTION
+    Sets the calling shell's umask (inherited across fork/spawn/execve) or
+    displays the current mask. New files are masked with (mode & ~umask).
+    Default umask is 0022.
+
+OPTIONS
+    -S    Print mask symbolically (e.g. u=rwx,g=rx,o=rx)
+    -p    Print reusable umask command
+
+EXAMPLES
+    umask
+    umask 027
+    umask -S
+
