@@ -1,5 +1,5 @@
 // pci.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "pci.h"
 #include "ahci.h"
 #include "ata.h"
@@ -48,7 +48,7 @@ void pci__write_cfg16(u8 bus, u8 slot, u8 func, u8 off, u16 val)
 void pci__enable_bus_master(u8 bus, u8 slot, u8 func)
 {
     u16 cmd = pci__fetch_cfg16(bus, slot, func, 0x04);
-    pci__write_cfg16(bus, slot, func, 0x04, (u16)(cmd | 0x06U));
+    pci__write_cfg16(bus, slot, func, 0x04, (u16)(cmd | 0x07U));
 }
 bool pci__fetch_bar(u8 bus, u8 slot, u8 func, int bar_idx, u64 *out_phys, bool *out_is_io)
 {
