@@ -1,5 +1,5 @@
 // du.c
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #include "cmd_common.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -110,7 +110,7 @@ static u64 walk_du_path(const char *path, int depth, struct cmd_dir_guard *guard
                 continue;
             if (is_drives_root && (name[0] == 'C' || name[0] == 'c') && name[1] == '\0')
                 continue;
-            char child[1024];
+            char child[PATH_MAX];
             cmd__join_path(child, sizeof(child), path, name);
             total += walk_du_path(child, depth + 1, guard, opt, out_rc);
         }
@@ -138,7 +138,12 @@ int main(int argc, char **argv)
     struct du_opts opt;
     memset(&opt, 0, sizeof(opt));
     opt.max_depth_ = -1;
-    const char *paths[256];
+    const char **paths = (const char **)malloc(sizeof(char *) * (usize)(argc > 1 ? argc : 1));
+    if (!paths)
+    {
+        cmd__err_errno("du", ENOMEM, "out of memory");
+        return 1;
+    }
     int npaths = 0;
     bool is_end_opts = false;
     for (int i = 1; i < argc; i++)
@@ -252,8 +257,7 @@ int main(int argc, char **argv)
             cmd__err_line("du", "unrecognized option '%s'", arg);
             return 1;
         }
-        if (npaths < 256)
-            paths[npaths++] = arg;
+        paths[npaths++] = arg;
     }
     if (npaths == 0)
         paths[npaths++] = ".";
@@ -265,6 +269,7 @@ int main(int argc, char **argv)
         cmd__walk_init(&guard);
         grand_total += walk_du_path(paths[i], 0, &guard, &opt, &rc);
     }
+    free(paths);
     if (opt.is_total_)
         print_du_row(grand_total, "total", &opt);
     return rc;
