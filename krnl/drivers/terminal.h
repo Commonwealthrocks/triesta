@@ -1,5 +1,5 @@
 // terminal.h
-// last updated: 02/12/2026
+// last updated: 07/12/2026
 #pragma once
 #include "types.h"
 struct termios;
@@ -26,6 +26,16 @@ bool is_console_icrnl(void);
 bool is_console_igncr(void);
 bool is_console_inlcr(void);
 bool is_console_onlcr(void);
+bool is_console_ixon(void);
+bool is_console_tostop(void);
+bool is_console_noflsh(void);
+bool is_console_output_paused(void);
+void console__set_output_paused(bool is_paused);
+void console__wait_unpaused(void);
+int console__check_bg_read(void);
+int console__check_bg_write(void);
+int console__check_bg_tcset(void);
+int console__avail_bytes(void);
 int console__fetch_vmin(void);
 int console__fetch_vtime(void);
 u8 console__fetch_cc(int idx);
