@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 02/12/2026
+// last updated: 07/12/2026
 #include "pty.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -113,7 +113,7 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
             }
         }
         spin_unlock_irqrestore(&pty->lock__, flags);
-        if (winch_pid > 0)
+        if (winch_pid > 0 && task__send_sig_pgrp(winch_pid, 28) < 0)
             task__send_sig_pid(winch_pid, 28);
         return 0;
     case TCGETS:
@@ -140,6 +140,19 @@ int pty__ioctl(struct vfs_node *node, u64 req, void *arg)
         pty->term_ = *(struct termios *)arg;
         spin_unlock_irqrestore(&pty->lock__, flags);
         return 0;
+    case TCXONC:
+    {
+        int act = (int)(u64)arg;
+        if (act == 0)
+            pty->is_output_paused_ = true;
+        else if (act == 1)
+        {
+            pty->is_output_paused_ = false;
+            wq__wake_all(&pty->slave_wait_);
+        }
+        spin_unlock_irqrestore(&pty->lock__, flags);
+        return 0;
+    }
     case TCFLSH:
     {
         int sel = (int)(u64)arg;
@@ -315,9 +328,32 @@ static int pty__master_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
                 sig_echo_ch = 'Z';
             }
         }
+        if ((pty->term_.c_iflag & IXON) != 0 && c != 0)
+        {
+            u8 vstop = pty->term_.c_cc[VSTOP];
+            u8 vstart = pty->term_.c_cc[VSTART];
+            if (vstop && c == vstop)
+            {
+                pty->is_output_paused_ = true;
+                written++;
+                continue;
+            }
+            if (vstart && c == vstart)
+            {
+                pty->is_output_paused_ = false;
+                wq__wake_all(&pty->slave_wait_);
+                written++;
+                continue;
+            }
+        }
         if (pty_sig != 0)
         {
             int target_pid = pty->fg_pid_;
+            if ((pty->term_.c_lflag & NOFLSH) == 0)
+            {
+                pty->m2s_head_ = 0;
+                pty->m2s_tail_ = 0;
+            }
             if (pty->term_.c_lflag & ECHO)
             {
                 pty__ring_push(pty->s2m_buf_, &pty->s2m_tail_, pty->s2m_head_, '^');
@@ -480,13 +516,23 @@ static void pty__master_close(struct vfs_node *node)
     spin_lock_irqsave(&pty_tbl_lock__, &tflags);
     irq_flags_t flags;
     spin_lock_irqsave(&pty->lock__, &flags);
+    int hup_pgrp = 0;
     if (pty->master_refs_ > 0)
         pty->master_refs_--;
+    if (pty->master_refs_ == 0 && pty->fg_pid_ > 1)
+        hup_pgrp = pty->fg_pid_;
     wq__wake_all(&pty->slave_wait_);
     if (pty->master_refs_ <= 0 && pty->slave_refs_ <= 0)
         pty->is_used_ = false;
     spin_unlock_irqrestore(&pty->lock__, flags);
     spin_unlock_irqrestore(&pty_tbl_lock__, tflags);
+    if (hup_pgrp > 1)
+    {
+        if (task__send_sig_pgrp(hup_pgrp, 1) < 0)
+            task__send_sig_pid(hup_pgrp, 1);
+        if (task__send_sig_pgrp(hup_pgrp, 18) < 0)
+            task__send_sig_pid(hup_pgrp, 18);
+    }
 }
 static int pty__slave_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
 {
@@ -536,6 +582,12 @@ static int pty__slave_read(struct vfs_node *node, u64 off, u32 sz, u8 *buf)
             buf[cnt++] = c;
             if (c == '\n')
                 break;
+        }
+        if (cnt > 0 && pty->m2s_head_ != pty->m2s_tail_ && pty->m2s_eof_[pty->m2s_head_] != 0)
+        {
+            u8 dummy_c = 0;
+            bool is_dummy_eof = false;
+            pty__m2s_pop(pty, &dummy_c, &is_dummy_eof);
         }
         wq__wake_all(&pty->master_wait_);
         spin_unlock_irqrestore(&pty->lock__, flags);
@@ -739,8 +791,11 @@ static struct pty_pair *pty__alloc_slot(int init_slave_refs, bool is_locked)
     pty->term_.c_cc[VEOF] = 4;
     pty->term_.c_cc[VTIME] = 0;
     pty->term_.c_cc[VMIN] = 1;
+    pty->term_.c_cc[VSTART] = 17;
+    pty->term_.c_cc[VSTOP] = 19;
     pty->term_.c_cc[VWERASE] = 23;
     pty->term_.c_cc[VSUSP] = 26;
+    pty->term_.c_cc[VLNEXT] = 22;
     spin_unlock_irqrestore(&pty_tbl_lock__, flags);
     return pty;
 }
