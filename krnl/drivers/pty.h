@@ -1,5 +1,5 @@
 // pty.h
-// last updated: 02/12/2026
+// last updated: 07/12/2026
 #pragma once
 #include "types.h"
 #include "fs/vfs.h"
@@ -23,6 +23,7 @@ struct pty_pair
     int master_refs_;
     int slave_refs_;
     bool is_locked_;
+    bool is_output_paused_;
     int fg_pid_;
     u32 owner_uid_;
     struct wait_queue slave_wait_;
