@@ -1,5 +1,5 @@
 // tin_fs.c
-// last updated: 06/12/2026
+// last updated: 13/12/2026
 #include "tin/tin_obj.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -472,8 +472,13 @@ u64 sys_tin__fs_open(u64 arg1, u64 arg2, u64 arg3)
             tin_kobj__unref(dobj);
             return (u64)sres;
         }
-        tin_rights granted = (req.rights_ ? req.rights_ : (TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER)) &
-                             (TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER | (dir_rights & TIN_RIGHT_CROSS_MOUNT));
+        tin_rights stat_max = dir_rights & (TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER | TIN_RIGHT_CROSS_MOUNT);
+        if (req.rights_ && (req.rights_ & ~stat_max) != 0)
+        {
+            tin_kobj__unref(dobj);
+            return (u64)-err_perm;
+        }
+        tin_rights granted = req.rights_ ? (req.rights_ & stat_max) : (stat_max & ~TIN_RIGHT_CROSS_MOUNT);
         u32 k = st.is_dir_ ? _tin_kind_dir : _tin_kind_file;
         tin_handle out = TIN_HANDLE_INVALID;
         rc = tin_vfs__wrap_node(tbl, 0, k, resolved, child_mnt, granted, req.flags_, &out);
@@ -564,13 +569,16 @@ u64 sys_tin__fs_open(u64 arg1, u64 arg2, u64 arg3)
         tin_kobj__unref(dobj);
         return (u64)(sres < 0 && !(req.flags_ & TIN_ABI_OPEN_CREAT) ? sres : -err_acces);
     }
-    tin_rights file_max = TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER | TIN_RIGHT_WAIT;
-    if (req.flags_ & TIN_ABI_OPEN_READ || o_flags == O_RDONLY)
-        file_max |= TIN_RIGHT_READ | TIN_RIGHT_SEEK | TIN_RIGHT_MAP_R | TIN_RIGHT_EXEC;
-    if (req.flags_ & TIN_ABI_OPEN_WRITE)
+    tin_rights file_max = (dir_rights & (TIN_RIGHT_STAT | TIN_RIGHT_DUP | TIN_RIGHT_TRANSFER)) | TIN_RIGHT_WAIT;
+    bool is_rd_open = (req.flags_ & TIN_ABI_OPEN_READ) != 0 || !(req.flags_ & TIN_ABI_OPEN_WRITE);
+    if (is_rd_open && (dir_rights & TIN_RIGHT_READ))
+    {
+        file_max |= TIN_RIGHT_READ | TIN_RIGHT_SEEK | TIN_RIGHT_MAP_R;
+        if ((dir_rights & TIN_RIGHT_EXEC) && vfs__access(resolved, 1) == 0)
+            file_max |= TIN_RIGHT_EXEC;
+    }
+    if ((req.flags_ & TIN_ABI_OPEN_WRITE) && (dir_rights & TIN_RIGHT_WRITE))
         file_max |= TIN_RIGHT_WRITE | TIN_RIGHT_SEEK | TIN_RIGHT_MAP_W;
-    if ((file_max & TIN_RIGHT_READ) && vfs__access(resolved, 1) != 0)
-        file_max &= ~TIN_RIGHT_EXEC;
     tin_rights granted = req.rights_ ? req.rights_ : file_max;
     if (req.rights_ && (req.rights_ & ~file_max) != 0)
     {
