@@ -1,5 +1,5 @@
 // io.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -123,25 +123,51 @@ u64 sys_read_handler(u64 arg1, u64 arg2, u64 arg3)
     }
     if (fd == 0 && !is_vfs_redirected(0))
         return handle_tty_read(buf, count);
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
+        return (u64)-err_badf;
+    bool is_stream = (node->is_socket_ || node->is_pty_ || is_pipe_node(node));
+    u8 stack_buf[4096];
+    int cap = (int)sizeof(stack_buf);
+    u8 *big_buf = 0;
+    if (count > 4096)
+    {
+        int want_cap = (count > 32768) ? 32768 : count;
+        big_buf = (u8 *)malloc_kern((usize)want_cap);
+        if (big_buf)
+            cap = want_cap;
+    }
+    u8 *kbuf = big_buf ? big_buf : stack_buf;
     int total = 0;
-    u8 kbuf[4096];
+    u64 ret_val = 0;
     while (total < count)
     {
         int chunk = count - total;
-        if (chunk > (int)sizeof(kbuf))
-            chunk = (int)sizeof(kbuf);
-        int res = vfs__read(fd, kbuf, chunk);
+        if (chunk > cap)
+            chunk = cap;
+        int res = vfs__read_node(node, kbuf, chunk);
         if (res < 0)
-            return total > 0 ? (u64)total : (u64)res;
+        {
+            ret_val = total > 0 ? (u64)total : (u64)res;
+            goto read_done;
+        }
         if (res == 0)
             break;
-        if (uaccess__to_user(buf + total, kbuf, (u64)res) != 0)
-            return total > 0 ? (u64)total : (u64)-err_fault;
+        if (uaccess__to_user_checked(buf + total, kbuf, (u64)res) != 0)
+        {
+            ret_val = total > 0 ? (u64)total : (u64)-err_fault;
+            goto read_done;
+        }
         total += res;
-        if (res < chunk)
+        if (is_stream || res < chunk)
             break;
     }
-    return (u64)total;
+    ret_val = (u64)total;
+read_done:
+    if (big_buf)
+        mfree_kern(big_buf);
+    vfs__rel_node(node);
+    return ret_val;
 }
 static usize utf8_seq_len_if_valid(const u8 *s, usize avail)
 {
@@ -245,7 +271,7 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
             int chunk = count - written;
             if (chunk > 1023)
                 chunk = 1023;
-            if (uaccess__from_user(temp, buf + written, (u64)chunk) != 0)
+            if (uaccess__from_user_checked(temp, buf + written, (u64)chunk) != 0)
                 return written > 0 ? (u64)written : (u64)-err_fault;
             if (count - written > 1023)
             {
@@ -276,27 +302,50 @@ u64 sys_write_handler(u64 arg1, u64 arg2, u64 arg3)
         }
         return (u64)count;
     }
+    struct vfs_node *node = vfs__get_fd(fd);
+    if (!node)
+        return (u64)-err_badf;
+    u8 stack_buf[4096];
+    int cap = (int)sizeof(stack_buf);
+    u8 *big_buf = 0;
+    if (count > 4096)
+    {
+        int want_cap = (count > 32768) ? 32768 : count;
+        big_buf = (u8 *)malloc_kern((usize)want_cap);
+        if (big_buf)
+            cap = want_cap;
+    }
+    u8 *kbuf = big_buf ? big_buf : stack_buf;
     int total = 0;
-    u8 kbuf[4096];
+    u64 ret_val = 0;
     while (total < count)
     {
         int chunk = count - total;
-        if (chunk > (int)sizeof(kbuf))
-            chunk = (int)sizeof(kbuf);
-        if (uaccess__from_user(kbuf, buf + total, (u64)chunk) != 0)
-            return total > 0 ? (u64)total : (u64)-err_fault;
-        int res = vfs__write(fd, kbuf, chunk);
+        if (chunk > cap)
+            chunk = cap;
+        if (uaccess__from_user_checked(kbuf, buf + total, (u64)chunk) != 0)
+        {
+            ret_val = total > 0 ? (u64)total : (u64)-err_fault;
+            goto write_done;
+        }
+        int res = vfs__write_node(node, kbuf, chunk);
         if (res < 0)
         {
             if (res == -err_pipe && total == 0 && cur_task && cur_task->is_ring3_)
                 task__send_sig(cur_task, SIGPIPE);
-            return total > 0 ? (u64)total : (u64)res;
+            ret_val = total > 0 ? (u64)total : (u64)res;
+            goto write_done;
         }
         total += res;
         if (res < chunk)
             break;
     }
-    return (u64)total;
+    ret_val = (u64)total;
+write_done:
+    if (big_buf)
+        mfree_kern(big_buf);
+    vfs__rel_node(node);
+    return ret_val;
 }
 u64 sys_close_handler(u64 arg1, u64 arg2, u64 arg3)
 {
