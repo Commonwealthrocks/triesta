@@ -1,5 +1,5 @@
 // ext4_crc32c.c
-// last updated: 14/12/2026
+// last updated: 15/12/2026
 #include "ext4_internal.h"
 #include "dlib/string.h"
 static u32 crc32c_tbl__[256];
@@ -86,6 +86,30 @@ u32 ext4__bitmap_csum(const struct ext4_fs_info *fs, const u8 *bmp, u32 bytes)
         return 0;
     return ext4__crc32c_raw(fs->csum_seed_, bmp, bytes);
 }
+bool is_ext4_bmp_csum_ok(struct ext4_fs_info *fs, u32 grp, bool is_ino, const u8 *bmp, u32 bytes)
+{
+    if (!fs || !fs->has_csum_)
+        return true;
+    const struct ext4_bgd *b = (const struct ext4_bgd *)ext4__bgd_ptr(fs, grp);
+    if (!b)
+        return false;
+    u32 want = ext4__bitmap_csum(fs, bmp, bytes);
+    if (is_ino)
+    {
+        u32 stored = (u32)b->bg_inode_bitmap_csum_lo_;
+        if (fs->desc_sz_ >= 64U)
+            stored |= ((u32)b->bg_inode_bitmap_csum_hi_ << 16);
+        else
+            want &= 0xFFFFU;
+        return stored == want;
+    }
+    u32 stored = (u32)b->bg_block_bitmap_csum_lo_;
+    if (fs->desc_sz_ >= 64U)
+        stored |= ((u32)b->bg_block_bitmap_csum_hi_ << 16);
+    else
+        want &= 0xFFFFU;
+    return stored == want;
+}
 u32 ext4__inode_csum(const struct ext4_fs_info *fs, u32 ino, const u8 *raw, u32 raw_len)
 {
     if (!fs->has_csum_ || raw_len < 128U)
@@ -93,7 +117,6 @@ u32 ext4__inode_csum(const struct ext4_fs_info *fs, u32 ino, const u8 *raw, u32 
     const struct ext4_inode *in = (const struct ext4_inode *)raw;
     u32 c = ext4__crc32c_ino_seed(fs, ino, in->i_generation_);
     u16 zero = 0;
-    // offset 0x7C is i_checksum_lo_ (2 bytes)
     c = ext4__crc32c_raw(c, raw, 0x7CU);
     c = ext4__crc32c_raw(c, &zero, 2U);
     c = ext4__crc32c_raw(c, raw + 0x7EU, 2U);
@@ -103,7 +126,6 @@ u32 ext4__inode_csum(const struct ext4_fs_info *fs, u32 ino, const u8 *raw, u32 
         memcpy(&extra_sz, raw + 128U, sizeof(extra_sz));
         if (extra_sz >= 4U && raw_len >= 132U)
         {
-            // offset 0x80 is i_extra_isize_, 0x82 is i_checksum_hi_
             c = ext4__crc32c_raw(c, raw + 128U, 2U);
             c = ext4__crc32c_raw(c, &zero, 2U);
             if (raw_len > 132U)
@@ -115,6 +137,30 @@ u32 ext4__inode_csum(const struct ext4_fs_info *fs, u32 ino, const u8 *raw, u32 
         }
     }
     return c;
+}
+bool is_ext4_inode_csum_ok(const struct ext4_fs_info *fs, u32 ino, const u8 *raw, u32 raw_len)
+{
+    if (!fs || !fs->has_csum_ || raw_len < 128U)
+        return true;
+    const struct ext4_inode *in = (const struct ext4_inode *)raw;
+    if (in->i_mode_ == 0 && in->i_links_count_ == 0)
+        return true;
+    u32 want = ext4__inode_csum(fs, ino, raw, raw_len);
+    u32 stored = (u32)in->i_checksum_lo_;
+    if (raw_len >= 132U)
+    {
+        u16 extra_sz = 0;
+        memcpy(&extra_sz, raw + 128U, sizeof(extra_sz));
+        if (extra_sz >= 4U)
+            stored |= ((u32)in->i_checksum_hi_ << 16);
+        else
+            want &= 0xFFFFU;
+    }
+    else
+    {
+        want &= 0xFFFFU;
+    }
+    return stored == want;
 }
 void ext4__extent_blk_csum_set(const struct ext4_fs_info *fs, u32 ino, u32 gen, u8 *blk)
 {
