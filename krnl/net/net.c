@@ -1,5 +1,5 @@
 // net.c
-// last updated: 15/12/2026
+// last updated: 17/12/2026
 #include "net.h"
 #include "arp.h"
 #include "dhcp.h"
@@ -152,7 +152,7 @@ static void recv_eth_frame(const void *frame, u16 len)
 #define NET_POLL_DEPTH_MAX 4
 static u8 poll_buffers__[NET_POLL_DEPTH_MAX][2048];
 static int poll_depth__ = 0;
-#define LOOPBACK_Q_SIZE 16
+#define LOOPBACK_Q_SIZE 64
 struct loopback_pkt
 {
     u16 len_;
@@ -196,8 +196,15 @@ static void net__poll_locked__(void)
         loopback_head__ = (loopback_head__ + 1) % LOOPBACK_Q_SIZE;
         ipv4__recv(pkt.data_, pkt.len_, true);
     }
-    poll_depth__--;
     tcp__poll_all();
+    lb_limit = LOOPBACK_Q_SIZE;
+    while (loopback_head__ != loopback_tail__ && lb_limit-- > 0)
+    {
+        struct loopback_pkt pkt = loopback_q__[loopback_head__];
+        loopback_head__ = (loopback_head__ + 1) % LOOPBACK_Q_SIZE;
+        ipv4__recv(pkt.data_, pkt.len_, true);
+    }
+    poll_depth__--;
 }
 void net__poll(void)
 {
