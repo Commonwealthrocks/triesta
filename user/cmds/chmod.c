@@ -12,15 +12,13 @@ static void print_help(void)
 {
     static const char *const usage[] = {
         "chmod [options] <octal | symbolic> <file...>",
-        "chmod [options] --flags=<spec> [mode] <file...>"
-    };
+        "chmod [options] --flags=<spec> [mode] <file...>"};
     static const struct cmd_opt_doc opts[] = {
         {"-R, -r, /s, /r", "change files and directories recursively"},
         {"-v, /v, /V", "output a diagnostic for every file processed"},
         {"-c, /c", "report only when a change is made"},
         {"--flags=<spec>", "also update inode flags (ex +r,-h,+i)"},
-        {"-h, --help, /?, /h", "display this help and exit"}
-    };
+        {"-h, --help, /?, /h", "display this help and exit"}};
     static const struct cmd_help_spec spec = {"chmod", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
@@ -77,30 +75,30 @@ static int apply_sym_mode(const char *spec, u32 cur_mode, bool is_dir, u32 *out_
             {
                 switch (*p)
                 {
-                    case 'r':
-                        perm_bits |= 4;
-                        break;
-                    case 'w':
-                        perm_bits |= 2;
-                        break;
-                    case 'x':
+                case 'r':
+                    perm_bits |= 4;
+                    break;
+                case 'w':
+                    perm_bits |= 2;
+                    break;
+                case 'x':
+                    perm_bits |= 1;
+                    break;
+                case 'X':
+                    if (is_dir || (cur_mode & 0111U))
                         perm_bits |= 1;
-                        break;
-                    case 'X':
-                        if (is_dir || (cur_mode & 0111U))
-                            perm_bits |= 1;
-                        break;
-                    case 's':
-                        if (who & 1)
-                            special_bits |= 04000;
-                        if (who & 2)
-                            special_bits |= 02000;
-                        break;
-                    case 't':
-                        special_bits |= 01000;
-                        break;
-                    default:
-                        return -err_inval;
+                    break;
+                case 's':
+                    if (who & 1)
+                        special_bits |= 04000;
+                    if (who & 2)
+                        special_bits |= 02000;
+                    break;
+                case 't':
+                    special_bits |= 01000;
+                    break;
+                default:
+                    return -err_inval;
                 }
                 p++;
             }
@@ -163,32 +161,32 @@ static int parse_flag_spec(const char *spec, u32 *out_add, u32 *out_clr)
         u32 bit = 0;
         switch (*p)
         {
-            case 'r':
-                case 'R':
-                    bit = TRIESTA_FL_READONLY;
-                break;
-            case 'i':
-                case 'I':
-                    bit = TRIESTA_FL_IMMUTABLE;
-                break;
-            case 'a':
-                case 'A':
-                    bit = TRIESTA_FL_APPEND;
-                break;
-            case 'h':
-                case 'H':
-                    bit = TRIESTA_FL_HIDDEN;
-                break;
-            case 's':
-                case 'S':
-                    bit = TRIESTA_FL_SYSTEM;
-                break;
-            case 'd':
-                case 'D':
-                    bit = TRIESTA_FL_NODUMP;
-                break;
-            default:
-                return -err_inval;
+        case 'r':
+        case 'R':
+            bit = TRIESTA_FL_READONLY;
+            break;
+        case 'i':
+        case 'I':
+            bit = TRIESTA_FL_IMMUTABLE;
+            break;
+        case 'a':
+        case 'A':
+            bit = TRIESTA_FL_APPEND;
+            break;
+        case 'h':
+        case 'H':
+            bit = TRIESTA_FL_HIDDEN;
+            break;
+        case 's':
+        case 'S':
+            bit = TRIESTA_FL_SYSTEM;
+            break;
+        case 'd':
+        case 'D':
+            bit = TRIESTA_FL_NODUMP;
+            break;
+        default:
+            return -err_inval;
         }
         if (op == '+')
             *out_add |= bit;
