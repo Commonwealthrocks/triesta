@@ -24,6 +24,8 @@ struct tin_vfs_obj
     struct vfs_node *node_;
     struct vfs_mount *pin_mnt_;
     u32 pin_mnt_id_;
+    u32 pin_dev_;
+    u32 pin_ino_;
     smp_spinlock_t lock__;
     u64 pos_;
     bool is_lstat_;
@@ -92,6 +94,15 @@ int tin_vfs__wrap_node(struct hnd_table *tbl, struct vfs_node *node, u32 kind, c
     }
     v->pin_mnt_ = pin_mnt;
     v->pin_mnt_id_ = pin_mnt ? pin_mnt->mount_id_ : 0;
+    if (kind == _tin_kind_dir && root_path && root_path[0])
+    {
+        struct stat pst;
+        if (vfs__lstat_abs(root_path, &pst) == 0)
+        {
+            v->pin_dev_ = pst.st_dev_;
+            v->pin_ino_ = pst.st_ino_;
+        }
+    }
     int rc = hnd__alloc(tbl, &v->base_, rights, flags, out_h);
     tin_kobj__unref(&v->base_);
     return rc;
@@ -212,10 +223,52 @@ static int check_mount_boundary(const struct tin_vfs_obj *dir, tin_rights dir_ri
     }
     return 0;
 }
+static int check_dir_root_pinned(const struct tin_vfs_obj *dir)
+{
+    if (!dir || !dir->root_path_[0])
+        return -err_badf;
+    if (strcmp(dir->root_path_, "/") == 0)
+        return 0;
+    char prefix[TIN_ABI_PATH_MAX];
+    const char *p = dir->root_path_;
+    usize plen = 0;
+    if (*p == '/')
+        prefix[plen++] = *p++;
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    while (*p)
+    {
+        while (*p == '/')
+            p++;
+        if (!*p)
+            break;
+        if (plen > 1 && plen + 1 < sizeof(prefix))
+            prefix[plen++] = '/';
+        while (*p && *p != '/')
+        {
+            if (plen + 1 >= sizeof(prefix))
+                return -err_nametoolong;
+            prefix[plen++] = *p++;
+        }
+        prefix[plen] = '\0';
+        if (vfs__lstat_abs(prefix, &st) != 0)
+            return -err_noent;
+        if ((st.mode_ & 0170000U) == 0120000U)
+            return -err_acces;
+    }
+    if ((st.mode_ & 0170000U) != 0040000U)
+        return -err_notdir;
+    if (dir->pin_ino_ != 0 && (st.st_dev_ != dir->pin_dev_ || st.st_ino_ != dir->pin_ino_))
+        return -err_noent;
+    return 0;
+}
 static int tin_vfs__resolve_beneath(const struct tin_vfs_obj *dir, tin_rights dir_rights, const char *rel_in, bool follow_last, bool allow_empty, char *out_path, usize cap)
 {
     if (!dir || dir->base_.kind_ != _tin_kind_dir || !dir->root_path_[0])
         return -err_badf;
+    int pin_rc = check_dir_root_pinned(dir);
+    if (pin_rc != 0)
+        return pin_rc;
     const char *base = dir->root_path_;
     bool base_is_root = (strcmp(base, "/") == 0);
     if (!rel_in || rel_in[0] == '\0')
