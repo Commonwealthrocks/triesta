@@ -1,5 +1,5 @@
 // fat32.h
-// last updated: 24/11/2026
+// last updated: 30/11/2026
 #pragma once
 #include "types.h"
 struct fat32_bpb
@@ -70,13 +70,13 @@ struct vfs_mount;
 struct vfs_fs_ops;
 struct fat32_dirent_info
 {
-    char name_[64];
+    char name_[256];
     u32 size_;
     bool is_dir_;
 };
 struct fat32_path_cache_ent
 {
-    char path_[128];
+    char path_[256];
     u32 cluster_;
     u32 size_;
     bool is_dir_;
