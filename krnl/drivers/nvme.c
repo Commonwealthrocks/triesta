@@ -111,21 +111,30 @@ static bool nvme_wait_rdy(volatile u8 *mmio, bool want_rdy, u64 timeout_us)
         __asm__ __volatile__("pause");
     }
 }
-static void nvme_setup_prp(struct nvme_ctrl *ctrl, struct nvme_sqe *cmd, u64 buf_phys, u32 bytes)
+static bool nvme_setup_prp(struct nvme_ctrl *ctrl, struct nvme_sqe *cmd, u64 buf_phys, u32 bytes)
 {
+    if (bytes == 0)
+        return false;
+    u64 off = buf_phys & 0xFFFULL;
+    u64 first_len = PAGE_SIZE - off;
     cmd->prp1_ = buf_phys;
     cmd->prp2_ = 0;
-    if (bytes <= PAGE_SIZE)
-        return;
-    if (bytes <= 2U * PAGE_SIZE)
+    if ((u64)bytes <= first_len)
+        return true;
+    u64 rem = (u64)bytes - first_len;
+    u64 next_page = (buf_phys & ~0xFFFULL) + PAGE_SIZE;
+    if (rem <= PAGE_SIZE)
     {
-        cmd->prp2_ = buf_phys + PAGE_SIZE;
-        return;
+        cmd->prp2_ = next_page;
+        return true;
     }
-    u32 pages = (bytes + PAGE_SIZE - 1U) / PAGE_SIZE;
-    for (u32 i = 1; i < pages && (i - 1U) < 512U; i++)
-        ctrl->prp_list_[i - 1U] = buf_phys + (u64)i * PAGE_SIZE;
+    u64 list_pages = (rem + PAGE_SIZE - 1ULL) / PAGE_SIZE;
+    if (list_pages > 512ULL)
+        return false;
+    for (u64 i = 0; i < list_pages; i++)
+        ctrl->prp_list_[i] = next_page + i * PAGE_SIZE;
     cmd->prp2_ = (u64)ctrl->prp_list_;
+    return true;
 }
 // locked: caller holds ctrl->lock_ ->
 static int nvme_submit_sync__(struct nvme_ctrl *ctrl, struct nvme_queue *q, const struct nvme_sqe *in_cmd, u32 *out_res)
@@ -157,10 +166,10 @@ static int nvme_submit_sync__(struct nvme_ctrl *ctrl, struct nvme_queue *q, cons
                 q->cq_phase_ ^= 1U;
             u32 cq_db_off = 0x1000U + (2U * (u32)q->qid_ + 1U) * ctrl->dstrd_bytes_;
             nvme_w32(ctrl->mmio_, cq_db_off, q->cq_head_);
-            if ((st >> 1) != 0)
-                return -err_io;
             if (cqe_cid == cid)
             {
+                if ((st >> 1) != 0)
+                    return -err_io;
                 if (out_res)
                     *out_res = res;
                 return 0;
@@ -176,12 +185,15 @@ static int nvme_submit_sync__(struct nvme_ctrl *ctrl, struct nvme_queue *q, cons
 // locked: caller holds ctrl->lock_ ->
 static int nvme_rw_blocks__(struct nvme_ns *ns, u8 opc, u64 lba_blk, u32 n_blks, u64 buf_phys)
 {
+    if (n_blks == 0 || (u64)n_blks * (u64)ns->lba_sz_ > 0xFFFFFFFFULL)
+        return -err_inval;
     struct nvme_ctrl *ctrl = ns->ctrl_;
     struct nvme_sqe cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0_ = opc;
     cmd.nsid_ = ns->nsid_;
-    nvme_setup_prp(ctrl, &cmd, buf_phys, n_blks * ns->lba_sz_);
+    if (!nvme_setup_prp(ctrl, &cmd, buf_phys, n_blks * ns->lba_sz_))
+        return -err_inval;
     cmd.cdw10_ = (u32)(lba_blk & 0xFFFFFFFFU);
     cmd.cdw11_ = (u32)(lba_blk >> 32);
     cmd.cdw12_ = n_blks - 1U;
@@ -208,8 +220,9 @@ static int nvme__blk_read(void *ctx_ptr, u64 lba, u32 cnt, u8 *buf, bool is_cont
             u32 chunk = cnt - done;
             if (chunk > max_sects)
                 chunk = max_sects;
+            u32 bytes = chunk * 512U;
             u8 *dst = buf + (usize)done * 512U;
-            bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst < 0x1000000000ULL);
+            bool can_direct = is_contig && (((u64)dst & 0xFFFULL) == 0) && ((u64)dst <= 0x1000000000ULL - (u64)bytes);
             u64 dma_phys = can_direct ? (u64)dst : (u64)ctrl->dma_buf_;
             int rc = nvme_rw_blocks__(ns, 0x02, lba + done, chunk, dma_phys);
             if (rc != 0)
@@ -352,6 +365,7 @@ static bool nvme_probe_ns(struct nvme_ctrl *ctrl, u32 nsid)
 {
     if (ctrl->ns_cnt_ >= NVME_MAX_NS_PER_CTRL || nsid == 0)
         return false;
+    memset(ctrl->dma_buf_, 0, PAGE_SIZE);
     struct nvme_sqe cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0_ = 0x06;
@@ -365,14 +379,16 @@ static bool nvme_probe_ns(struct nvme_ctrl *ctrl, u32 nsid)
         return false;
     u8 nlbaf = ctrl->dma_buf_[25];
     u8 flbas_raw = ctrl->dma_buf_[26];
-    u32 flbas = (nlbaf > 16U)
-                    ? ((u32)(flbas_raw & 0x0FU) | ((u32)(flbas_raw & 0x60U) >> 1))
-                    : (u32)(flbas_raw & 0x0FU);
-    if (flbas >= 64U)
+    u32 flbas = (nlbaf > 16U) ? ((u32)(flbas_raw & 0x0FU) | ((u32)(flbas_raw & 0x60U) >> 1)) : (u32)(flbas_raw & 0x0FU);
+    if (flbas >= 64U || flbas > (u32)nlbaf)
         return false;
     u32 lbaf = *(const u32 *)(ctrl->dma_buf_ + 128U + flbas * 4U);
+    if ((lbaf & 0xFFFFU) != 0)
+        return false;
     u32 lbads = (lbaf >> 16) & 0xFFU;
-    u32 lba_sz = (lbads >= 9U && lbads <= 12U) ? (1U << lbads) : 512U;
+    if (lbads < 9U || lbads > 12U)
+        return false;
+    u32 lba_sz = 1U << lbads;
     u64 lba_mult = (u64)(lba_sz / 512U);
     if (lba_mult == 0 || ns_blocks > (0xFFFFFFFFFFFFFFFFULL / lba_mult))
         return false;
@@ -393,8 +409,8 @@ void nvme__init_dev(u8 bus, u8 slot, u8 func)
     bool is_io = false;
     if (!pci__fetch_bar_size(bus, slot, func, 0, &bar0_phys, &map_sz, &is_io) || is_io || !bar0_phys)
         return;
-    if (map_sz < 16384ULL)
-        map_sz = 16384ULL;
+    if (map_sz < 0x1010ULL)
+        return;
     if (map_sz > 262144ULL)
         map_sz = 262144ULL;
     pci__enable_bus_master(bus, slot, func);
@@ -467,6 +483,7 @@ void nvme__init_dev(u8 bus, u8 slot, u8 func)
     ctrl->dma_buf_ = dma_buf;
     ctrl->prp_list_ = prp_list;
     ctrl->lock_ = SMP_SPINLOCK_INIT;
+    memset(dma_buf, 0, PAGE_SIZE);
     struct nvme_sqe cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0_ = 0x06;
@@ -504,6 +521,7 @@ void nvme__init_dev(u8 bus, u8 slot, u8 func)
         goto cleanup;
     u32 nsids[NVME_MAX_NS_PER_CTRL];
     int nsid_cnt = 0;
+    memset(dma_buf, 0, PAGE_SIZE);
     memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0_ = 0x06;
     cmd.nsid_ = 0;
@@ -551,13 +569,15 @@ void nvme__init_dev(u8 bus, u8 slot, u8 func)
     return;
 cleanup:
     nvme_w32(mmio, 0x14, nvme_r32(mmio, 0x14) & ~1U);
-    (void)nvme_wait_rdy(mmio, false, ready_us);
-    pmm__mfree_page(asq);
-    pmm__mfree_page(acq);
-    pmm__mfree_page(iosq);
-    pmm__mfree_page(iocq);
-    pmm__mfree_page(prp_list);
-    pmm__mfree_pages(dma_buf, NVME_DMA_PAGES);
+    if (nvme_wait_rdy(mmio, false, ready_us))
+    {
+        pmm__mfree_page(asq);
+        pmm__mfree_page(acq);
+        pmm__mfree_page(iosq);
+        pmm__mfree_page(iocq);
+        pmm__mfree_page(prp_list);
+        pmm__mfree_pages(dma_buf, NVME_DMA_PAGES);
+    }
 }
 
 // end
