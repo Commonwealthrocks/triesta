@@ -1,5 +1,5 @@
 // blkdev.c
-// last updated: 09/12/2026
+// last updated: 13/12/2026
 #include "blkdev.h"
 #include "ata.h"
 #include "core/lock.h"
@@ -29,36 +29,14 @@ static int part__read(void *ctx, u64 lba, u32 cnt, u8 *buf, bool is_contig)
     struct blk_part_ctx *p = (struct blk_part_ctx *)ctx;
     if (!p || !buf || lba + (u64)cnt < lba || lba + (u64)cnt > p->sect_cnt_)
         return -err_inval;
-    u32 done = 0;
-    while (done < cnt)
-    {
-        u32 chunk = cnt - done;
-        if (chunk > 255U)
-            chunk = 255U;
-        int res = blk__read_sects(p->parent_drive_, p->start_lba_ + lba + done, (u8)chunk, buf + ((u64)done * 512ULL), is_contig);
-        if (res != 0)
-            return res;
-        done += chunk;
-    }
-    return 0;
+    return blk__read_sects(p->parent_drive_, p->start_lba_ + lba, cnt, buf, is_contig);
 }
-static int part__write(void *ctx, u64 lba, u32 cnt, const u8 *buf)
+static int part__write(void *ctx, u64 lba, u32 cnt, const u8 *buf, bool is_contig)
 {
     struct blk_part_ctx *p = (struct blk_part_ctx *)ctx;
     if (!p || !buf || lba + (u64)cnt < lba || lba + (u64)cnt > p->sect_cnt_)
         return -err_inval;
-    u32 done = 0;
-    while (done < cnt)
-    {
-        u32 chunk = cnt - done;
-        if (chunk > 255U)
-            chunk = 255U;
-        int res = blk__write_sects(p->parent_drive_, p->start_lba_ + lba + done, (u8)chunk, buf + ((u64)done * 512ULL));
-        if (res != 0)
-            return res;
-        done += chunk;
-    }
-    return 0;
+    return is_contig ? blk__write_sects_contig(p->parent_drive_, p->start_lba_ + lba, cnt, buf) : blk__write_sects(p->parent_drive_, p->start_lba_ + lba, cnt, buf);
 }
 static void part__flush(void *ctx)
 {
@@ -444,7 +422,7 @@ bool is_blk_overlapping(int d1, int d2)
     u64 e2 = s2 + b2->total_sects_;
     return (s1 < e2 && s2 < e1);
 }
-int blk__read_sects(int drive, u64 lba, u8 cnt, u8 *buf, bool is_contig)
+int blk__read_sects(int drive, u64 lba, u32 cnt, u8 *buf, bool is_contig)
 {
     if (cnt == 0)
         return 0;
@@ -452,11 +430,23 @@ int blk__read_sects(int drive, u64 lba, u8 cnt, u8 *buf, bool is_contig)
     {
         if (drive < 0 || drive >= BLKDEV_MAX || !blk_devs__[drive].is_used_ || !blk_devs__[drive].read_fn_)
             return -err_io;
-        return blk_devs__[drive].read_fn_(blk_devs__[drive].ctx_, lba, (u32)cnt, buf, is_contig);
+        return blk_devs__[drive].read_fn_(blk_devs__[drive].ctx_, lba, cnt, buf, is_contig);
     }
-    return is_contig ? ata__read_sects_contig(drive, (u32)lba, cnt, buf) : ata__read_sects(drive, (u32)lba, cnt, buf);
+    u32 done = 0;
+    while (done < cnt)
+    {
+        u32 chunk = cnt - done;
+        if (chunk > 255U)
+            chunk = 255U;
+        u8 *dst = buf + ((u64)done * 512ULL);
+        int res = is_contig ? ata__read_sects_contig(drive, (u32)(lba + done), (u8)chunk, dst) : ata__read_sects(drive, (u32)(lba + done), (u8)chunk, dst);
+        if (res != 0)
+            return res;
+        done += chunk;
+    }
+    return 0;
 }
-int blk__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
+static int blk__write_sects_ex(int drive, u64 lba, u32 cnt, const u8 *buf, bool is_contig)
 {
     if (cnt == 0)
         return 0;
@@ -464,9 +454,28 @@ int blk__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
     {
         if (drive < 0 || drive >= BLKDEV_MAX || !blk_devs__[drive].is_used_ || !blk_devs__[drive].write_fn_)
             return -err_io;
-        return blk_devs__[drive].write_fn_(blk_devs__[drive].ctx_, lba, (u32)cnt, buf);
+        return blk_devs__[drive].write_fn_(blk_devs__[drive].ctx_, lba, cnt, buf, is_contig);
     }
-    return ata__write_sects(drive, (u32)lba, cnt, buf);
+    u32 done = 0;
+    while (done < cnt)
+    {
+        u32 chunk = cnt - done;
+        if (chunk > 255U)
+            chunk = 255U;
+        int res = ata__write_sects(drive, (u32)(lba + done), (u8)chunk, buf + ((u64)done * 512ULL));
+        if (res != 0)
+            return res;
+        done += chunk;
+    }
+    return 0;
+}
+int blk__write_sects(int drive, u64 lba, u32 cnt, const u8 *buf)
+{
+    return blk__write_sects_ex(drive, lba, cnt, buf, false);
+}
+int blk__write_sects_contig(int drive, u64 lba, u32 cnt, const u8 *buf)
+{
+    return blk__write_sects_ex(drive, lba, cnt, buf, true);
 }
 void blk__unregister(int drive)
 {
