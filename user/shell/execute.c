@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+bool is_shell_reset_child_sigs__ = false;
 int shell__exec_script(const char *path)
 {
     int fd = open(path, 0);
@@ -186,13 +187,15 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
     }
     if (pid == 0)
     {
+        bool should_reset_sigs = is_jobctl || is_shell_reset_child_sigs__;
         is_shell_interactive__ = false;
+        is_shell_reset_child_sigs__ = false;
         if (is_jobctl || is_bg)
             setpgid(0, 0);
-        if (is_jobctl)
+        if (is_jobctl && !is_bg && isatty(0))
+            tcsetpgrp(0, getpid());
+        if (should_reset_sigs)
         {
-            if (!is_bg && isatty(0))
-                tcsetpgrp(0, getpid());
             signal(SIGINT, SIG_DFL);
             signal(SIGQUIT, SIG_DFL);
             signal(SIGTSTP, SIG_DFL);
