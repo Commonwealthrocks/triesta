@@ -84,7 +84,7 @@ BASE_FS_FILES = \
 	user/libs/libc/include/tin32b.h
 IMAGE_DEPS = \
 	$(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf $(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
-	$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBTIN32B_A) $(CRT_OBJS) \
+	$(LIBC_A) $(LIBC_SO) $(LIBM_A) $(LIBDL_A) $(LIBPTHREAD_A) $(LIBTIN32B_A) $(OBJ_DIR)/tin_crt0.o $(CRT_OBJS) \
 	$(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) \
 	$(LIBZ_A) $(LIBZ_SO) $(LIBCURL_A) $(LIBCURL_SO) \
 	$(LIBNCURSES_A) $(LIBNCURSES_SO) $(LIBPANEL_A) $(LIBPANEL_SO) \
@@ -102,14 +102,14 @@ export OBJ_DIR LIBC_A LIBC_SO LIBM_A LIBDL_A LIBPTHREAD_A LIBTIN32B_A CRT_OBJS \
 all: os.bin rootfs.ext2 fat32.img
 kernel: os.bin
 user: $(OBJ_DIR)/asi.elf $(OBJ_DIR)/init.elf $(OBJ_DIR)/shell.elf $(OBJ_DIR)/telnetd.elf \
-	$(LIBC_A) $(LIBC_SO) $(LIBTIN32B_A) $(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CMD_ELFS) tests
+	$(LIBC_A) $(LIBC_SO) $(LIBTIN32B_A) $(OBJ_DIR)/tin_crt0.o $(LIBCRYPTO_A) $(LIBCRYPTO_SO) $(CMD_ELFS) tests
 pkgs: $(LIBZ_A) $(LIBZ_SO) $(LIBNCURSES_A) $(LIBNCURSES_SO) \
 	$(LIBPANEL_A) $(LIBPANEL_SO) $(LIBMENU_A) $(LIBMENU_SO) $(LIBFORM_A) $(LIBFORM_SO) \
 	$(CRYPTO_PKG_A) $(CRYPTO_PKG_SO) $(LIBCURL_A) $(LIBCURL_SO) \
 	$(NANO_ELF) $(CURL_ELF) $(OPENSSH_ELFS) $(SSH_HOST_ED25519) $(SSH_HOST_ECDSA) \
 	$(GNU_BINUTILS_STAMP) $(GCC_STAMP)
 images: rootfs.ext2 fat32.img
-tests: $(TEST_ELFS) $(LIBDLTEST_SO)
+tests: $(TEST_ELFS) $(OBJ_DIR)/tests/test_tin_m3_pie.elf $(LIBDLTEST_SO)
 $(OBJ_DIR)/boot.bin: $(BOOT_DIR)/boot.asm
 	@mkdir -p $(dir $@)
 	nasm -f bin $< -o $@
@@ -161,9 +161,12 @@ $(LIBDL_A):
 $(LIBPTHREAD_A): $(OBJ_DIR)/libc/pthread.o
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
+$(OBJ_DIR)/tin_crt0.o: user/libs/libtin32b/crt/tin_crt0.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
 $(OBJ_DIR)/libtin32b/%.o: user/libs/libtin32b/src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
+	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
 $(LIBTIN32B_A): $(LIBTIN32B_OBJS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
@@ -187,9 +190,9 @@ $(OBJ_DIR)/shell.elf: $(SHELL_OBJS) $(OBJ_DIR)/libc/crt0.o $(LIBC_SO) user/linke
 	$(LD) -m elf_x86_64 -T user/linker_dyn.ld -dynamic-linker /System/Libraries/ld.so $(OBJ_DIR)/libc/crt0.o $(SHELL_OBJS) $(LIBC_SO) -o $@
 $(OBJ_DIR)/user_asi.o: user/services/asi/asi.c
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-$(OBJ_DIR)/asi.elf: $(OBJ_DIR)/user_asi.o $(OBJ_DIR)/libc/crt0.o $(LIBC_A) user/linker.ld
-	$(LD) -m elf_x86_64 -T user/linker.ld $(OBJ_DIR)/libc/crt0.o $< $(LIBC_A) -o $@
+	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
+$(OBJ_DIR)/asi.elf: $(OBJ_DIR)/user_asi.o $(OBJ_DIR)/tin_crt0.o $(LIBTIN32B_A) user/libs/libtin32b/tin.ld
+	$(LD) -m elf_x86_64 -Bstatic -pie --no-dynamic-linker -z relro -z now -z noexecstack -T user/libs/libtin32b/tin.ld $(OBJ_DIR)/tin_crt0.o $(OBJ_DIR)/user_asi.o $(LIBTIN32B_A) -o $@
 $(OBJ_DIR)/init.elf: $(OBJ_DIR)/asi.elf
 	cp $< $@
 $(OBJ_DIR)/services/telnetd/%.o: user/services/telnetd/%.c
@@ -222,6 +225,10 @@ $(OBJ_DIR)/tests/%.elf: $(OBJ_DIR)/tests/%.o $(OBJ_DIR)/libc/crt0.o $(LIBTIN32B_
 $(OBJ_DIR)/tests/libdltest.o: user/tests/dltest/libdltest.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
+$(OBJ_DIR)/tests/test_tin_m3_pie.elf: user/tests/m3_pie/test_tin_m3_pie.c $(OBJ_DIR)/tin_crt0.o $(LIBTIN32B_A) user/libs/libtin32b/tin.ld mk/tin_gcc.h
+	@mkdir -p $(dir $@)
+	chmod +x mk/tin_gcc.h
+	CC="$(CC)" LD="$(LD)" OBJ_DIR="$(OBJ_DIR)" sh mk/tin_gcc.h $< -o $@
 $(LIBDLTEST_SO): $(OBJ_DIR)/tests/libdltest.o $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -shared -soname libdltest.so -o $@ $< $(LIBC_SO)
