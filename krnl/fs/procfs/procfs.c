@@ -1,5 +1,5 @@
 // procfs.c
-// last updated: 21/12/2026
+// last updated: 25/12/2026
 #include "procfs_internal.h"
 #include "posix/errno.h"
 #include "core/klog.h"
@@ -260,6 +260,8 @@ static int proc__open_node(struct vfs_mount *mount, const char *path, int flags,
         content = proc__gen_uptime(&len);
     else if (strcmp(name, "mounts") == 0)
         content = proc__gen_mounts(&len);
+    else if (strcmp(name, "console") == 0)
+        content = proc__gen_console(&len);
     else if (strcmp(name, "kmsg") == 0)
     {
         if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
@@ -362,7 +364,7 @@ static int proc__readdir(struct vfs_mount *mount, const char *path, struct vfs_d
         if (strcmp(name, "meminfo") == 0 || strcmp(name, "cpuinfo") == 0 ||
             strcmp(name, "current") == 0 || strcmp(name, "tasks") == 0 ||
             strcmp(name, "version") == 0 || strcmp(name, "uptime") == 0 ||
-            strcmp(name, "mounts") == 0 || strcmp(name, "kmsg") == 0)
+            strcmp(name, "mounts") == 0 || strcmp(name, "console") == 0 || strcmp(name, "kmsg") == 0)
             return -err_notdir;
         int pid = -1;
         const char *sub = "";
@@ -390,11 +392,9 @@ static int proc__readdir(struct vfs_mount *mount, const char *path, struct vfs_d
         }
         return count;
     }
-    static const char *const root_files[] =
-        {
-            "meminfo", "cpuinfo", "current", "tasks", "version", "uptime", "mounts", "kmsg"};
+    static const char *const root_files[] = {"meminfo", "cpuinfo", "current", "tasks", "version", "uptime", "mounts", "console", "kmsg"};
     int count = 0;
-    for (int i = 0; i < 8 && count < max_entries; i++)
+    for (int i = 0; i < 9 && count < max_entries; i++)
     {
         strncpy(entries[count].name_, root_files[i], 63);
         entries[count].name_[63] = '\0';
@@ -515,7 +515,7 @@ static int proc__stat(struct vfs_mount *mount, const char *path, struct stat *ou
         out_st->size_ = klog__len();
         return 0;
     }
-    if (strcmp(name, "meminfo") == 0 || strcmp(name, "cpuinfo") == 0 || strcmp(name, "current") == 0 || strcmp(name, "tasks") == 0 || strcmp(name, "version") == 0 || strcmp(name, "uptime") == 0)
+    if (strcmp(name, "meminfo") == 0 || strcmp(name, "cpuinfo") == 0 || strcmp(name, "current") == 0 || strcmp(name, "tasks") == 0 || strcmp(name, "version") == 0 || strcmp(name, "uptime") == 0 || strcmp(name, "console") == 0)
     {
         out_st->is_dir_ = 0;
         out_st->mode_ = 0100444;
