@@ -36,6 +36,7 @@ void shell__fmt_prompt(char *out_buf, usize cap);
 bool shell__try_call_func(const char *cmd, int argc, char **argv, int *out_rc);
 bool shell__is_func_defined(const char *name);
 bool shell__is_builtin_name(const char *name);
+bool is_shell_posix_builtin_done(int argc, char **argv, int *out_rc);
 bool shell__is_readonly(const char *name);
 bool shell__resolve_exec_path(const char *cmd, char *out_path, usize cap);
 struct shell_pos_frame
