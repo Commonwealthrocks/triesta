@@ -1,5 +1,5 @@
 // ramfs.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "ramfs.h"
 #include "posix/errno.h"
 #include "core/lock.h"
@@ -32,17 +32,35 @@ static bool is_ramfs_init__ = false;
 static u64 ramfs_total_bytes__ = 0;
 static smp_spinlock_t ramfs_lock__ = SMP_SPINLOCK_INIT;
 // locked ->
+static bool is_ramfs_in_group__(u32 gid)
+{
+    if (!cur_task)
+        return false;
+    if ((u32)cur_task->egid_ == gid)
+        return true;
+    int ng = cur_task->ngroups_;
+    if (ng > 16)
+        ng = 16;
+    for (int i = 0; i < ng; i++)
+    {
+        if (cur_task->groups_[i] == gid)
+            return true;
+    }
+    return false;
+}
 static int ramfs__check_perm__(int idx, int flags)
 {
     if (idx < 0 || idx >= RAMFS_MAX_NODES || !ramfs_nodes__[idx].is_used_)
         return -err_noent;
     if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
         return 0;
+    if ((flags & 3) == 3)
+        return -err_inval;
     u32 mode = ramfs_nodes__[idx].mode_;
     u32 perms;
     if ((u32)cur_task->euid_ == ramfs_nodes__[idx].uid_)
         perms = (mode >> 6) & 7;
-    else if ((u32)cur_task->gid_ == ramfs_nodes__[idx].gid_)
+    else if (is_ramfs_in_group__(ramfs_nodes__[idx].gid_))
         perms = (mode >> 3) & 7;
     else
         perms = mode & 7;
@@ -286,6 +304,8 @@ static int ramfs__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *b
     memcpy(e->data_ + off, buf, sz);
     if (off + sz > e->size_)
         e->size_ = (u32)(off + sz);
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        e->mode_ &= ~06000U;
     node->size_ = e->size_;
     spin_unlock_irqrestore(&ramfs_lock__, flags);
     return (int)sz;
@@ -339,6 +359,8 @@ static int ramfs__node_truncate(struct vfs_node *node, u32 new_sz)
     }
     if (new_sz == 0)
     {
+        if (e->cap_ > 0 && ramfs_total_bytes__ >= e->cap_)
+            ramfs_total_bytes__ -= e->cap_;
         if (e->data_)
         {
             mfree_kern(e->data_);
@@ -355,11 +377,34 @@ static int ramfs__node_truncate(struct vfs_node *node, u32 new_sz)
     }
     else
     {
+        if ((u64)new_sz > RAMFS_MAX_BYTES)
+        {
+            spin_unlock_irqrestore(&ramfs_lock__, flags);
+            return -err_nospc;
+        }
         if (new_sz > e->cap_)
         {
             u32 new_cap = e->cap_ ? e->cap_ : RAMFS_INITIAL_CAP;
             while (new_cap < new_sz)
-                new_cap *= 2;
+            {
+                if (new_cap > (u32)(RAMFS_MAX_BYTES / 2U))
+                {
+                    new_cap = (u32)RAMFS_MAX_BYTES;
+                    break;
+                }
+                new_cap *= 2U;
+            }
+            if (new_cap < new_sz)
+            {
+                spin_unlock_irqrestore(&ramfs_lock__, flags);
+                return -err_nospc;
+            }
+            u64 delta = (u64)(new_cap - e->cap_);
+            if (ramfs_total_bytes__ + delta > RAMFS_MAX_BYTES)
+            {
+                spin_unlock_irqrestore(&ramfs_lock__, flags);
+                return -err_nospc;
+            }
             u8 *new_data = (u8 *)malloc_kern(new_cap);
             if (!new_data)
             {
@@ -372,11 +417,14 @@ static int ramfs__node_truncate(struct vfs_node *node, u32 new_sz)
                 memcpy(new_data, e->data_, e->size_);
                 mfree_kern(e->data_);
             }
+            ramfs_total_bytes__ += delta;
             e->data_ = new_data;
             e->cap_ = new_cap;
         }
         e->size_ = new_sz;
     }
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        e->mode_ &= ~06000U;
     node->size_ = e->size_;
     spin_unlock_irqrestore(&ramfs_lock__, flags);
     return 0;
@@ -730,6 +778,19 @@ static int ramfs__rename(struct vfs_mount *mount, const char *old_path, const ch
     {
         spin_unlock_irqrestore(&ramfs_lock__, irq_f);
         return -err_perm;
+    }
+    if (ramfs_nodes__[old_idx].is_dir_)
+    {
+        int walk = new_parent;
+        while (walk >= 0)
+        {
+            if (walk == old_idx)
+            {
+                spin_unlock_irqrestore(&ramfs_lock__, irq_f);
+                return -err_inval;
+            }
+            walk = ramfs_nodes__[walk].parent_idx_;
+        }
     }
     strncpy(ramfs_nodes__[old_idx].name_, leaf, 63);
     ramfs_nodes__[old_idx].name_[63] = '\0';
