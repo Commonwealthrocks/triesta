@@ -1,0 +1,321 @@
+// elf_reloc.c
+// last updated: 17/11/2026
+#include "elf_internal.h"
+#include "mm/heap.h"
+#include "dlib/string.h"
+static void elf_apply_one_rela(u64 *pml4, u64 obj_base, const struct elf64_rela *rela, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, char *sname_scratch, const char *ctx_tag)
+{
+    u32 type = (u32)ELF64_R_TYPE(rela->r_info_);
+    u32 sym_idx = (u32)ELF64_R_SYM(rela->r_info_);
+    u64 dest_vaddr = obj_base + rela->r_offset_;
+    if (type == R_X86_64_NONE)
+        return;
+    if (type == R_X86_64_RELATIVE)
+    {
+        u64 val = obj_base + (u64)rela->r_addend_;
+        elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
+        return;
+    }
+    struct elf64_sym sym;
+    memset(&sym, 0, sizeof(sym));
+    if (sym_idx)
+    {
+        if (obj_cache && obj_cache->syms_ && sym_idx < obj_cache->sym_count_)
+        {
+            sym = obj_cache->syms_[sym_idx];
+        }
+        else if (symtab_vaddr)
+        {
+            if (elf__read_vmm_virt(pml4, symtab_vaddr + ((u64)sym_idx * syment), &sym, sizeof(struct elf64_sym)) != 0)
+                return;
+        }
+    }
+    u64 sym_addr = 0;
+    u8 sym_bind = ELF64_ST_BIND(sym.st_info_);
+    u8 sym_vis = (u8)(sym.st_other_ & 0x3U);
+    bool is_local_only = (obj_base == 0) ? (type != R_X86_64_COPY && sym.st_shndx_ != 0) : (type != R_X86_64_COPY && sym.st_shndx_ != 0 && (sym_bind == 0 || sym_vis >= 2 || sym.st_name_ == 0));
+    if (is_local_only)
+    {
+        sym_addr = (sym.st_shndx_ == 0xFFF1U) ? sym.st_value_ : (obj_base + sym.st_value_);
+    }
+    else if (sym.st_name_ && (!strsz || sym.st_name_ < strsz))
+    {
+        const char *sname_ptr = 0;
+        if (obj_cache && obj_cache->strtab_ && sym.st_name_ < obj_cache->strsz_)
+        {
+            sname_ptr = obj_cache->strtab_ + sym.st_name_;
+        }
+        else if (sname_scratch)
+        {
+            elf__fetch_user_dyn_str(pml4, strtab_vaddr, strsz, sym.st_name_, sname_scratch, ELF_SYM_NAME_MAX);
+            sname_ptr = sname_scratch;
+        }
+        if (sname_ptr)
+        {
+            sym_addr = elf__grp_sym_across_libs(pml4, sname_ptr, all_libs, lib_caches, num_libs);
+            if (!sym_addr && type != R_X86_64_COPY &&
+                obj_base != 0 && sym.st_shndx_ != 0)
+            {
+                sym_addr = (sym.st_shndx_ == 0xFFF1U) ? sym.st_value_ : (obj_base + sym.st_value_);
+            }
+            if (!sym_addr && sname_ptr[0] && sym_bind != 2)
+            {
+                elf__log("warning: unresolved symbol: ", sname_ptr, 0);
+                (void)ctx_tag;
+            }
+        }
+    }
+    if (type == R_X86_64_COPY)
+    {
+        u64 copy_size = sym.st_size_ ? sym.st_size_ : 8;
+        if (sym_addr &&
+            is_elf_user_range_valid(dest_vaddr, copy_size) &&
+            is_elf_user_range_valid(sym_addr, copy_size))
+        {
+            if (copy_size <= 256)
+            {
+                u8 copy_buf[256];
+                if (elf__read_vmm_virt(pml4, sym_addr, copy_buf, copy_size) == 0)
+                    elf__write_vmm_virt(pml4, dest_vaddr, copy_buf, copy_size);
+            }
+            else if (copy_size <= 16ULL * 1024ULL * 1024ULL)
+            {
+                u8 *big_buf = (u8 *)malloc_kern(copy_size);
+                if (big_buf)
+                {
+                    if (elf__read_vmm_virt(pml4, sym_addr, big_buf, copy_size) == 0)
+                        elf__write_vmm_virt(pml4, dest_vaddr, big_buf, copy_size);
+                    mfree_kern(big_buf);
+                }
+            }
+        }
+    }
+    else if (sym_addr || sym_bind == 2)
+    {
+        i64 s_plus_a = (i64)sym_addr + rela->r_addend_;
+        if (type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT ||
+            type == R_X86_64_64)
+        {
+            u64 val = (u64)s_plus_a;
+            elf__write_vmm_virt(pml4, dest_vaddr, &val, 8);
+        }
+        else if (type == R_X86_64_PC32 || type == R_X86_64_PLT32)
+        {
+            i32 val = (i32)(s_plus_a - (i64)dest_vaddr);
+            elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
+        }
+        else if (type == R_X86_64_32)
+        {
+            u32 val = (u32)s_plus_a;
+            elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
+        }
+        else if (type == R_X86_64_32S)
+        {
+            i32 val = (i32)s_plus_a;
+            elf__write_vmm_virt(pml4, dest_vaddr, &val, 4);
+        }
+    }
+}
+void elf__apply_rela_table(u64 *pml4, u64 obj_base, u64 rela_vaddr, u64 total_sz, u64 ent_sz, u64 symtab_vaddr, u64 syment, u64 strtab_vaddr, u64 strsz, const struct dyn_sym_cache *obj_cache, const u8 *cached_rela, u64 cached_rela_sz, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs, const char *ctx_tag)
+{
+    if ((!rela_vaddr && !cached_rela) || !total_sz)
+        return;
+    if (!ent_sz)
+        ent_sz = sizeof(struct elf64_rela);
+    if (ent_sz < sizeof(struct elf64_rela))
+        return;
+    if (!syment)
+        syment = sizeof(struct elf64_sym);
+    char *sname_scratch = (obj_cache && obj_cache->strtab_) ? 0 : (char *)malloc_kern(ELF_SYM_NAME_MAX);
+    u64 num_relas = total_sz / ent_sz;
+    if (cached_rela && cached_rela_sz == total_sz)
+    {
+        for (u64 i = 0; i < num_relas; i++)
+        {
+            const struct elf64_rela *rela =
+                (const struct elf64_rela *)(cached_rela + (i * ent_sz));
+            elf_apply_one_rela(pml4, obj_base, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+        }
+        if (sname_scratch)
+            mfree_kern(sname_scratch);
+        return;
+    }
+    u64 batch_cap = 16384ULL;
+    if (total_sz < batch_cap)
+        batch_cap = total_sz;
+    u64 batch_relas = batch_cap / ent_sz;
+    if (batch_relas == 0)
+        batch_relas = 1;
+    u64 buf_bytes = batch_relas * ent_sz;
+    u8 *batch_buf = (u8 *)malloc_kern(buf_bytes);
+    if (batch_buf)
+    {
+        u64 idx = 0;
+        while (idx < num_relas)
+        {
+            u64 count = num_relas - idx;
+            if (count > batch_relas)
+                count = batch_relas;
+            if (elf__read_vmm_virt(pml4, rela_vaddr + (idx * ent_sz), batch_buf, count * ent_sz) != 0)
+                break;
+            for (u64 b = 0; b < count; b++)
+            {
+                const struct elf64_rela *rela =
+                    (const struct elf64_rela *)(batch_buf + (b * ent_sz));
+                elf_apply_one_rela(pml4, obj_base, rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+            }
+            idx += count;
+        }
+        mfree_kern(batch_buf);
+    }
+    else
+    {
+        for (u64 i = 0; i < num_relas; i++)
+        {
+            struct elf64_rela rela;
+            if (elf__read_vmm_virt(pml4, rela_vaddr + (i * ent_sz), &rela, sizeof(struct elf64_rela)) != 0)
+                break;
+            elf_apply_one_rela(pml4, obj_base, &rela, symtab_vaddr, syment, strtab_vaddr, strsz, obj_cache, all_libs, lib_caches, num_libs, sname_scratch, ctx_tag);
+        }
+    }
+    if (sname_scratch)
+        mfree_kern(sname_scratch);
+}
+void elf__reloc_shared_lib(u64 *pml4, const struct loaded_shared_lib *lib, const struct dyn_sym_cache *obj_cache, const struct shared_lib_cache_entry *cached_entry, const struct loaded_shared_lib *all_libs, const struct dyn_sym_cache *const *lib_caches, int num_libs)
+{
+    elf__apply_rela_table(
+        pml4, lib->base_vaddr_,
+        lib->dt_rela_ ? (lib->base_vaddr_ + lib->dt_rela_) : 0,
+        lib->dt_relasz_, lib->dt_relaent_,
+        lib->dt_symtab_ ? (lib->base_vaddr_ + lib->dt_symtab_) : 0,
+        lib->dt_syment_,
+        lib->dt_strtab_ ? (lib->base_vaddr_ + lib->dt_strtab_) : 0,
+        lib->dt_strsz_, obj_cache,
+        cached_entry ? cached_entry->rela_buf_ : 0,
+        cached_entry ? cached_entry->rela_sz_ : 0,
+        all_libs, lib_caches, num_libs, lib->name_);
+    elf__apply_rela_table(
+        pml4, lib->base_vaddr_,
+        lib->dt_jmprel_ ? (lib->base_vaddr_ + lib->dt_jmprel_) : 0,
+        lib->dt_pltrelsz_, sizeof(struct elf64_rela),
+        lib->dt_symtab_ ? (lib->base_vaddr_ + lib->dt_symtab_) : 0,
+        lib->dt_syment_,
+        lib->dt_strtab_ ? (lib->base_vaddr_ + lib->dt_strtab_) : 0,
+        lib->dt_strsz_, obj_cache,
+        cached_entry ? cached_entry->jmprel_buf_ : 0,
+        cached_entry ? cached_entry->jmprel_sz_ : 0,
+        all_libs, lib_caches, num_libs, lib->name_);
+}
+void elf__fetch_obj_init(u64 *pml4, u64 base, u64 dt_init, u64 dt_init_array, u64 dt_init_arraysz, struct elf_init_fini_info *out)
+{
+    if (!out)
+        return;
+    if (dt_init && out->num_inits_ < MAX_INIT_FINI_FNS)
+        out->init_fns_[out->num_inits_++] = base + dt_init;
+    if (dt_init_array && dt_init_arraysz >= 8)
+    {
+        u64 cnt = dt_init_arraysz / 8ULL;
+        for (u64 i = 0; i < cnt && out->num_inits_ < MAX_INIT_FINI_FNS; i++)
+        {
+            u64 fn = 0;
+            if (elf__read_vmm_virt(pml4, base + dt_init_array + (i * 8ULL), &fn, 8) == 0 &&
+                fn != 0)
+                out->init_fns_[out->num_inits_++] = fn;
+        }
+    }
+}
+void elf__fetch_obj_fini(u64 *pml4, u64 base, u64 dt_fini, u64 dt_fini_array, u64 dt_fini_arraysz, struct elf_init_fini_info *out)
+{
+    if (!out)
+        return;
+    if (dt_fini_array && dt_fini_arraysz >= 8)
+    {
+        u64 cnt = dt_fini_arraysz / 8ULL;
+        for (u64 i = cnt; i > 0 && out->num_finis_ < MAX_INIT_FINI_FNS; i--)
+        {
+            u64 fn = 0;
+            if (elf__read_vmm_virt(pml4, base + dt_fini_array + ((i - 1) * 8ULL), &fn, 8) == 0 &&
+                fn != 0)
+                out->fini_fns_[out->num_finis_++] = fn;
+        }
+    }
+    if (dt_fini && out->num_finis_ < MAX_INIT_FINI_FNS)
+        out->fini_fns_[out->num_finis_++] = base + dt_fini;
+}
+void elf__parse_dyn_entries(const struct elf64_dyn *dyns, int num_dyn, struct loaded_shared_lib *out_lib, u64 *out_needed_offsets, int *out_num_needed, bool *out_has_textrel)
+{
+    *out_num_needed = 0;
+    *out_has_textrel = false;
+    for (int d = 0; d < num_dyn; d++)
+    {
+        if (dyns[d].d_tag_ == DT_NULL)
+            break;
+        switch (dyns[d].d_tag_)
+        {
+        case DT_NEEDED:
+            if (*out_num_needed < 32)
+                out_needed_offsets[(*out_num_needed)++] = dyns[d].d_un_.val_;
+            break;
+        case DT_STRTAB:
+            out_lib->dt_strtab_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_SYMTAB:
+            out_lib->dt_symtab_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_STRSZ:
+            out_lib->dt_strsz_ = dyns[d].d_un_.val_;
+            break;
+        case DT_SYMENT:
+            out_lib->dt_syment_ = dyns[d].d_un_.val_;
+            break;
+        case DT_HASH:
+            out_lib->dt_hash_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_GNU_HASH:
+            out_lib->dt_gnu_hash_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_RELA:
+            out_lib->dt_rela_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_RELASZ:
+            out_lib->dt_relasz_ = dyns[d].d_un_.val_;
+            break;
+        case DT_RELAENT:
+            out_lib->dt_relaent_ = dyns[d].d_un_.val_;
+            break;
+        case DT_JMPREL:
+            out_lib->dt_jmprel_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_PLTRELSZ:
+            out_lib->dt_pltrelsz_ = dyns[d].d_un_.val_;
+            break;
+        case DT_INIT:
+            out_lib->dt_init_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_FINI:
+            out_lib->dt_fini_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_INIT_ARRAY:
+            out_lib->dt_init_array_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_INIT_ARRAYSZ:
+            out_lib->dt_init_arraysz_ = dyns[d].d_un_.val_;
+            break;
+        case DT_FINI_ARRAY:
+            out_lib->dt_fini_array_ = dyns[d].d_un_.ptr_;
+            break;
+        case DT_FINI_ARRAYSZ:
+            out_lib->dt_fini_arraysz_ = dyns[d].d_un_.val_;
+            break;
+        case DT_TEXTREL:
+            *out_has_textrel = true;
+            break;
+        case DT_FLAGS:
+            if (dyns[d].d_un_.val_ & DF_TEXTREL)
+                *out_has_textrel = true;
+            break;
+        }
+    }
+}
+
+// end
