@@ -1,8 +1,10 @@
 // stdio_printf.c
-// last updated: 17/11/2026
+// last updated: 29/11/2026
 #include "stdio_internal.h"
+#include <errno.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <unistd.h>
 int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
 {
     if (!format)
@@ -29,6 +31,7 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
             int zero_pad = 0;
             int plus_sign = 0;
             int space_sign = 0;
+            int alt_form = 0;
             for (;;)
             {
                 if (*format == '-')
@@ -52,7 +55,10 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                     format++;
                 }
                 else if (*format == '#')
+                {
+                    alt_form = 1;
                     format++;
+                }
                 else
                     break;
             }
@@ -123,10 +129,16 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                 }
             }
             int is_long = 0;
-            while (*format == 'l' || *format == 'h' || *format == 'z' || *format == 'j' || *format == 't')
+            int is_short = 0;
+            int is_ldbl = 0;
+            while (*format == 'l' || *format == 'h' || *format == 'z' || *format == 'j' || *format == 't' || *format == 'L')
             {
                 if (*format == 'l' || *format == 'z' || *format == 'j' || *format == 't')
                     is_long++;
+                else if (*format == 'h')
+                    is_short++;
+                else if (*format == 'L')
+                    is_ldbl = 1;
                 format++;
             }
             if (*format == 's')
@@ -158,7 +170,15 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
             }
             else if (*format == 'd' || *format == 'i')
             {
-                long long val = is_long ? va_arg(args, long long) : (long long)va_arg(args, int);
+                long long val;
+                if (is_long)
+                    val = va_arg(args, long long);
+                else if (is_short >= 2)
+                    val = (long long)(signed char)va_arg(args, int);
+                else if (is_short == 1)
+                    val = (long long)(short)va_arg(args, int);
+                else
+                    val = (long long)va_arg(args, int);
                 char sign_ch = 0;
                 unsigned long long uval;
                 if (val < 0)
@@ -240,13 +260,20 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                 unsigned long long val;
                 if (is_ptr)
                     val = (unsigned long long)va_arg(args, void *);
+                else if (is_long)
+                    val = va_arg(args, unsigned long long);
+                else if (is_short >= 2)
+                    val = (unsigned long long)(unsigned char)va_arg(args, unsigned int);
+                else if (is_short == 1)
+                    val = (unsigned long long)(unsigned short)va_arg(args, unsigned int);
                 else
-                    val = is_long ? va_arg(args, unsigned long long) : (unsigned long long)va_arg(args, unsigned int);
+                    val = (unsigned long long)va_arg(args, unsigned int);
+                unsigned long long orig_val = val;
                 char num_buf[32];
                 int i = 0;
                 if (val == 0)
                 {
-                    if (!has_prec || prec > 0 || is_ptr)
+                    if (!has_prec || prec > 0 || is_ptr || (alt_form && *format == 'o'))
                         num_buf[i++] = '0';
                 }
                 else if (*format == 'u')
@@ -277,17 +304,38 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                 int zero_prec = (has_prec && prec > i) ? (prec - i) : 0;
                 if (has_prec)
                     zero_pad = 0;
-                int prefix_len = is_ptr ? 2 : 0;
+                const char *pfx = "";
+                int prefix_len = 0;
+                if (is_ptr)
+                {
+                    pfx = "0x";
+                    prefix_len = 2;
+                }
+                else if (alt_form && orig_val != 0)
+                {
+                    if (*format == 'x')
+                    {
+                        pfx = "0x";
+                        prefix_len = 2;
+                    }
+                    else if (*format == 'X')
+                    {
+                        pfx = "0X";
+                        prefix_len = 2;
+                    }
+                    else if (*format == 'o' && zero_prec == 0)
+                    {
+                        pfx = "0";
+                        prefix_len = 1;
+                    }
+                }
                 int total_len = i + zero_prec + prefix_len;
                 if (!left_align)
                 {
                     if (zero_pad)
                     {
-                        if (is_ptr)
-                        {
-                            S_PUT('0');
-                            S_PUT('x');
-                        }
+                        for (int pk = 0; pk < prefix_len; pk++)
+                            S_PUT(pfx[pk]);
                         while (width > total_len)
                         {
                             S_PUT('0');
@@ -301,20 +349,14 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                             S_PUT(' ');
                             width--;
                         }
-                        if (is_ptr)
-                        {
-                            S_PUT('0');
-                            S_PUT('x');
-                        }
+                        for (int pk = 0; pk < prefix_len; pk++)
+                            S_PUT(pfx[pk]);
                     }
                 }
                 else
                 {
-                    if (is_ptr)
-                    {
-                        S_PUT('0');
-                        S_PUT('x');
-                    }
+                    for (int pk = 0; pk < prefix_len; pk++)
+                        S_PUT(pfx[pk]);
                 }
                 while (zero_prec-- > 0)
                     S_PUT('0');
@@ -329,9 +371,9 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                     }
                 }
             }
-            else if (*format == 'f' || *format == 'F' || *format == 'e' || *format == 'E' || *format == 'g' || *format == 'G')
+            else if (*format == 'f' || *format == 'F' || *format == 'e' || *format == 'E' || *format == 'g' || *format == 'G' || *format == 'a' || *format == 'A')
             {
-                double dval = va_arg(args, double);
+                double dval = is_ldbl ? (double)va_arg(args, long double) : va_arg(args, double);
                 int p = has_prec ? prec : 6;
                 if (p > 18)
                     p = 18;
@@ -343,7 +385,7 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                 du.d_ = dval;
                 int neg = (int)(du.u_ >> 63);
                 unsigned long long abs_u = du.u_ & 0x7FFFFFFFFFFFFFFFULL;
-                int upper = (*format == 'F' || *format == 'E' || *format == 'G');
+                int upper = (*format == 'F' || *format == 'E' || *format == 'G' || *format == 'A');
                 char sign_ch = 0;
                 if (neg)
                     sign_ch = '-';
@@ -370,6 +412,83 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                     if (left_align)
                     {
                         while (width > len)
+                        {
+                            S_PUT(' ');
+                            width--;
+                        }
+                    }
+                }
+                else if (*format == 'a' || *format == 'A')
+                {
+                    const char *hex = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+                    u64 raw_exp = (abs_u >> 52) & 0x7FFULL;
+                    u64 mant = abs_u & 0x000FFFFFFFFFFFFFULL;
+                    int lead = (raw_exp == 0) ? 0 : 1;
+                    int bexp = (abs_u == 0) ? 0 : ((raw_exp == 0) ? -1022 : ((int)raw_exp - 1023));
+                    char fbuf[16];
+                    int flen = 0;
+                    for (int k = 12; k >= 0; k--)
+                        fbuf[flen++] = hex[(mant >> (k * 4)) & 0xFULL];
+                    if (has_prec)
+                    {
+                        flen = (prec > 13) ? 13 : prec;
+                    }
+                    else
+                    {
+                        while (flen > 0 && fbuf[flen - 1] == '0')
+                            flen--;
+                    }
+                    char ebuf[12];
+                    int elen = 0;
+                    ebuf[elen++] = upper ? 'P' : 'p';
+                    ebuf[elen++] = (bexp < 0) ? '-' : '+';
+                    int ae = (bexp < 0) ? -bexp : bexp;
+                    char tmp_e[8];
+                    int te = 0;
+                    if (ae == 0)
+                        tmp_e[te++] = '0';
+                    else
+                    {
+                        while (ae > 0)
+                        {
+                            tmp_e[te++] = (char)('0' + (ae % 10));
+                            ae /= 10;
+                        }
+                    }
+                    while (te > 0)
+                        ebuf[elen++] = tmp_e[--te];
+                    int has_dot = (flen > 0 || alt_form) ? 1 : 0;
+                    int total_len = (sign_ch ? 1 : 0) + 2 + 1 + has_dot + flen + elen;
+                    if (!left_align && !zero_pad)
+                    {
+                        while (width > total_len)
+                        {
+                            S_PUT(' ');
+                            width--;
+                        }
+                    }
+                    if (sign_ch)
+                        S_PUT(sign_ch);
+                    S_PUT('0');
+                    S_PUT(upper ? 'X' : 'x');
+                    if (!left_align && zero_pad)
+                    {
+                        while (width > total_len)
+                        {
+                            S_PUT('0');
+                            width--;
+                        }
+                    }
+                    S_PUT((char)('0' + lead));
+                    if (has_dot)
+                        S_PUT('.');
+                    for (int k = 0; k < flen; k++)
+                        S_PUT(fbuf[k]);
+                    for (int k = 0; k < elen; k++)
+                        S_PUT(ebuf[k]);
+                    if (left_align)
+                    {
+                        while (width > total_len)
                         {
                             S_PUT(' ');
                             width--;
@@ -482,7 +601,7 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                         frac_buf[flen++] = (char)('0' + d);
                         fpart -= (double)d;
                     }
-                    if (*format == 'g' || *format == 'G')
+                    if ((*format == 'g' || *format == 'G') && !alt_form)
                     {
                         while (flen > 0 && frac_buf[flen - 1] == '0')
                             flen--;
@@ -506,7 +625,8 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                             exp_buf[elen++] = (char)('0' + (ae % 10));
                         }
                     }
-                    int total_len = (sign_ch ? 1 : 0) + ilen + (flen > 0 ? (1 + flen) : 0) + elen;
+                    int need_dot = (flen > 0 || alt_form) ? 1 : 0;
+                    int total_len = (sign_ch ? 1 : 0) + ilen + need_dot + flen + elen;
                     if (!left_align)
                     {
                         if (zero_pad)
@@ -537,7 +657,7 @@ int vsnprintf(char *str, unsigned long size, const char *format, va_list args)
                     }
                     while (ilen > 0)
                         S_PUT(int_buf[--ilen]);
-                    if (flen > 0)
+                    if (need_dot)
                     {
                         S_PUT('.');
                         for (int k = 0; k < flen; k++)
@@ -679,6 +799,75 @@ int sprintf(char *str, const char *format, ...)
     va_list args;
     va_start(args, format);
     int ret = vsnprintf(str, 0x7FFFFFFFUL, format, args);
+    va_end(args);
+    return ret;
+}
+int vasprintf(char **strp, const char *format, va_list args)
+{
+    if (!strp || !format)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    *strp = NULL;
+    va_list copy;
+    va_copy(copy, args);
+    int len = vsnprintf(NULL, 0, format, copy);
+    va_end(copy);
+    if (len < 0)
+        return -1;
+    char *buf = (char *)malloc((unsigned long)len + 1UL);
+    if (!buf)
+    {
+        errno = ENOMEM;
+        return -1;
+    }
+    int ret = vsnprintf(buf, (unsigned long)len + 1UL, format, args);
+    if (ret < 0)
+    {
+        free(buf);
+        return -1;
+    }
+    *strp = buf;
+    return ret;
+}
+int asprintf(char **strp, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int ret = vasprintf(strp, format, args);
+    va_end(args);
+    return ret;
+}
+int vdprintf(int fd, const char *format, va_list args)
+{
+    char *buf = NULL;
+    int len = vasprintf(&buf, format, args);
+    if (len < 0 || !buf)
+        return -1;
+    int written = 0;
+    while (written < len)
+    {
+        ssize_t w = write(fd, buf + written, (size_t)(len - written));
+        if (w < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            free(buf);
+            return -1;
+        }
+        if (w == 0)
+            break;
+        written += (int)w;
+    }
+    free(buf);
+    return written;
+}
+int dprintf(int fd, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int ret = vdprintf(fd, format, args);
     va_end(args);
     return ret;
 }
