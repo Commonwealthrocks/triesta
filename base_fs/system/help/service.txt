@@ -1,0 +1,40 @@
+SERVICE(1)                     TriestaOS Manual                     SERVICE(1)
+
+NAME
+    service - Control and query system services and ASI init system
+
+SYNOPSIS
+    service list
+    service status
+    service <name> status
+    service <name> start
+    service <name> stop
+    service <name> restart
+    service reload
+
+DESCRIPTION
+    service connects to PID 1 (ASI - A System Initializer) to inspect
+    active daemon and interactive sessions, start or stop configured
+    services, or reload configuration from /System/Configuration/asi.ini.
+
+COMMANDS
+    list, status
+        Display formatted table of all registered system services,
+        including their current state, PID, restart policy, and description.
+
+    <name> status
+        Display detailed information regarding service <name>.
+
+    <name> start
+        Start service <name> and update its configuration state.
+
+    <name> stop
+        Stop service <name> and terminate running processes.
+
+    <name> restart
+        Terminate running instance of <name> and immediately respawn it.
+
+    reload
+        Signal ASI (via SIGHUP) to reload /System/Configuration/asi.ini,
+        starting newly enabled services and shutting down disabled ones.
+
