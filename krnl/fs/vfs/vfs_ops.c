@@ -468,6 +468,9 @@ int vfs__mkdir_mode(const char *path, u32 mode)
     int cres = vfs__resolve_canon(path, false, safe_path, 256);
     if (cres != 0)
         return cres;
+    struct stat existing;
+    if (vfs__stat_abs(safe_path, &existing) == 0)
+        return -err_exist;
     const char *rel_path = 0;
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
@@ -506,6 +509,8 @@ int vfs__unlink(const char *path)
     struct vfs_mount *m = vfs__resolve_mount(safe_path, &rel_path);
     if (!m)
         return -err_noent;
+    if (!rel_path || rel_path[0] == '\0' || (rel_path[0] == '/' && rel_path[1] == '\0'))
+        return -err_busy;
     if (!m->ops_ || !m->ops_->unlink_)
         return -err_rofs;
     if (vfs__check_dac_write(safe_path) != 0)
