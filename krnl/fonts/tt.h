@@ -1,5 +1,5 @@
 // tt.h
-// last updated: 25/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "types.h"
 #define FONT_ATTR_BOLD 0x01U
@@ -14,6 +14,8 @@ void font__set_pad_x(int pad_x);
 int font__scale(void);
 int font__scale_mode(void);
 int font__pad_x(void);
+int font__pad_x_mode(void);
+bool font__is_auto(void);
 int font__base_w(void);
 int font__base_h(void);
 int font__cell_w(void);
