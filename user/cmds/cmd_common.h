@@ -1,5 +1,5 @@
 // cmd_common.h
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #pragma once
 #include <errno.h>
 #include <fcntl.h>
@@ -16,66 +16,13 @@
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_policy.h"
-static inline enum cmd_path_divisor cmd__path_divisor(void)
-{
-    const char *env = getenv("TRIESTA_PATH_DIVISOR");
-    enum cmd_path_divisor div = CMD_DIV_HYBRID;
-    if (env && cmd__parse_path_divisor(env, &div))
-        return div;
-    return CMD_DIV_HYBRID;
-}
 static inline enum cmd_path_display cmd__path_display(void)
 {
-    enum cmd_path_divisor div = cmd__path_divisor();
-    if (div == CMD_DIV_SLASH)
-        return CMD_DISP_POSIX;
-    if (div == CMD_DIV_BACKSLASH)
-        return CMD_DISP_DOS;
     const char *env = getenv("TRIESTA_PATH_DISPLAY");
     enum cmd_path_display disp = CMD_DISP_DOS;
     if (env && cmd__parse_path_display(env, &disp))
         return disp;
     return CMD_DISP_DOS;
-}
-static inline bool cmd__allow_slash_flags(void)
-{
-    return cmd__path_divisor() != CMD_DIV_SLASH;
-}
-static inline bool cmd__is_slash_switch_token(const char *arg)
-{
-    if (!arg || arg[0] != '/' || arg[1] == '\0')
-        return false;
-    if (strchr(arg + 1, '/') != NULL || strchr(arg + 1, '\\') != NULL)
-        return false;
-    enum cmd_path_divisor div = cmd__path_divisor();
-    if (div == CMD_DIV_SLASH)
-        return false;
-    if (div == CMD_DIV_BACKSLASH)
-        return true;
-    if (arg[1] == '?' && arg[2] == '\0')
-        return true;
-#ifdef CMD_NO_FS_PROBE
-    return cmd__is_slash_switch_token_ex(arg, div, false);
-#else
-    struct stat st;
-    return cmd__is_slash_switch_token_ex(arg, div, lstat(arg, &st) == 0);
-#endif
-}
-static inline bool cmd__match_slash(const char *arg, const char *name)
-{
-    if (!arg || !name || arg[0] != '/')
-        return false;
-    if (strcmp(arg + 1, name) != 0)
-        return false;
-    return cmd__is_slash_switch_token(arg);
-}
-static inline bool cmd__match_slash_ci(const char *arg, const char *name)
-{
-    if (!arg || !name || arg[0] != '/')
-        return false;
-    if (!cmd__ascii_eq_ci(arg + 1, name))
-        return false;
-    return cmd__is_slash_switch_token(arg);
 }
 static inline bool cmd__fmt_cwd(char *out_buf, usize cap)
 {
@@ -87,25 +34,19 @@ static inline bool cmd__fmt_cwd(char *out_buf, usize cap)
 }
 static inline bool is_path_sep(char c)
 {
-    return c == '/' || c == '\\';
+    return c == '/';
 }
 static inline bool is_help_flag(const char *arg)
 {
     if (!arg)
         return false;
-    if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0)
-        return true;
-    if (arg[0] == '/' && (strcmp(arg + 1, "?") == 0 || cmd__ascii_eq_ci(arg + 1, "h") || cmd__ascii_eq_ci(arg + 1, "help")))
-        return cmd__is_slash_switch_token(arg);
-    return false;
+    return strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0;
 }
 static inline bool is_switch_or_flag(const char *arg)
 {
     if (!arg || !arg[0])
         return false;
-    if (arg[0] == '-' && arg[1] != '\0')
-        return true;
-    return cmd__is_slash_switch_token(arg);
+    return arg[0] == '-' && arg[1] != '\0';
 }
 static inline bool is_leap_year(u32 year) { return year % 4U == 0U && (year % 100U != 0U || year % 400U == 0U); }
 static inline void cmd__join_path(char *out_buf, usize cap, const char *base, const char *name)
@@ -131,12 +72,11 @@ static inline void cmd__join_path(char *out_buf, usize cap, const char *base, co
     }
     else if (blen == 2 && base[1] == ':')
     {
-        snprintf(out_buf, cap, "%s\\%s", base, name);
+        snprintf(out_buf, cap, "%s/%s", base, name);
     }
     else
     {
-        char sep = (strchr(base, '\\') != NULL) ? '\\' : ((strchr(base, '/') != NULL) ? '/' : (cmd__path_display() == CMD_DISP_POSIX ? '/' : '\\'));
-        snprintf(out_buf, cap, "%s%c%s", base, sep, name);
+        snprintf(out_buf, cap, "%s/%s", base, name);
     }
 }
 static inline void cmd__uid_to_name(u32 uid, char *out_buf, usize cap)
@@ -516,10 +456,6 @@ static inline const char *cmd__fmt_errno(int err, char *buf, usize cap)
         buf[len - 1] = '\0';
     return buf;
 }
-static inline bool cmd__fmt_help_flags(const char *raw, char *out, usize cap)
-{
-    return cmd__fmt_help_flags_ex(raw, cmd__allow_slash_flags(), out, (size_t)cap);
-}
 static inline void cmd__print_help(const struct cmd_help_spec *spec)
 {
     if (!spec)
@@ -547,12 +483,12 @@ static inline void cmd__print_help(const struct cmd_help_spec *spec)
     if (spec->opts_ && spec->opt_cnt_ > 0)
     {
         usize col_w = 24;
-        char fbuf[128];
         for (usize i = 0; i < spec->opt_cnt_; i++)
         {
-            if (!cmd__fmt_help_flags(spec->opts_[i].flags_, fbuf, sizeof(fbuf)))
+            const char *f = spec->opts_[i].flags_;
+            if (!f || !f[0])
                 continue;
-            usize flen = strlen(fbuf);
+            usize flen = strlen(f);
             if (flen + 4 > col_w)
                 col_w = flen + 4;
         }
@@ -561,11 +497,12 @@ static inline void cmd__print_help(const struct cmd_help_spec *spec)
         bool printed_any = false;
         for (usize i = 0; i < spec->opt_cnt_; i++)
         {
-            if (!cmd__fmt_help_flags(spec->opts_[i].flags_, fbuf, sizeof(fbuf)))
+            const char *f = spec->opts_[i].flags_;
+            if (!f || !f[0])
                 continue;
             const char *d = spec->opts_[i].desc_ ? spec->opts_[i].desc_ : "";
-            usize flen = strlen(fbuf);
-            printf("      %s", fbuf);
+            usize flen = strlen(f);
+            printf("      %s", f);
             if (flen + 1 < col_w)
             {
                 for (usize s = flen; s < col_w; s++)
@@ -636,7 +573,7 @@ static inline void cmd__err_errno_line(const char *cmd, int err, const char *fmt
 static inline void cmd__usage_err(const char *cmd, const char *msg)
 {
     fprintf(stderr, "%s: %s\n", cmd, msg);
-    fprintf(stderr, "%s: try '%s /?' for usage information\n\n", cmd, cmd);
+    fprintf(stderr, "%s: try '%s --help' for usage information\n\n", cmd, cmd);
 }
 static inline void cmd__info(const char *cmd, const char *fmt, ...)
 {
@@ -675,8 +612,6 @@ static inline bool cmd__is_drives_root_dir(const char *path)
     for (int i = 0; src[i] && n < (int)sizeof(norm) - 1; i++)
     {
         char c = src[i];
-        if (c == '\\')
-            c = '/';
         if (c >= 'A' && c <= 'Z')
             c = (char)(c + 32);
         if (n > 0 && c == '/' && norm[n - 1] == '/')
