@@ -1,12 +1,12 @@
 // tree.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <triesta_types.h>
 #include <unistd.h>
 #include "cmd_common.h"
-#define MAX_DEPTH 32
+#define MAX_DEPTH CMD_MAX_WALK_DEPTH
 #define MAX_ENTRIES 1024
 struct tree_opts
 {
@@ -40,17 +40,22 @@ static const char *fetch_tree_color(const char *name, bool is_dir, bool is_tty)
         return "\033[1;36m";
     return "";
 }
-static void walk_tree(const char *dir_path, int depth, const struct tree_opts *opts, bool is_tty)
+static void walk_tree(const char *dir_path, int depth, const struct tree_opts *opts, bool is_tty, struct cmd_dir_guard *guard)
 {
-    if (depth >= opts->max_level_ || depth >= MAX_DEPTH)
+    if (depth >= opts->max_level_ || !cmd__walk_enter(guard, dir_path, depth == 0))
         return;
+    bool in_drives_dir = cmd__is_drives_root_dir(dir_path);
     struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * MAX_ENTRIES);
     if (!entries)
+    {
+        cmd__walk_leave(guard);
         return;
+    }
     int raw_count = triesta_readdir(dir_path, entries, MAX_ENTRIES);
     if (raw_count <= 0)
     {
         free(entries);
+        cmd__walk_leave(guard);
         return;
     }
     int count = 0;
@@ -88,7 +93,7 @@ static void walk_tree(const char *dir_path, int depth, const struct tree_opts *o
         printf("%s", is_last ? "\\-- " : "|-- ");
         if (opts->is_show_size_ && !entries[i].is_dir)
             printf("[%8u] ", entries[i].size);
-        char child_path[256];
+        char child_path[512];
         cmd__join_path(child_path, sizeof(child_path), dir_path, entries[i].name);
         const char *label = opts->is_full_path_ ? child_path : entries[i].name;
         const char *col = fetch_tree_color(entries[i].name, entries[i].is_dir, is_tty);
@@ -96,7 +101,8 @@ static void walk_tree(const char *dir_path, int depth, const struct tree_opts *o
         if (entries[i].is_dir)
         {
             total_dirs__++;
-            walk_tree(child_path, depth + 1, opts, is_tty);
+            if (!in_drives_dir)
+                walk_tree(child_path, depth + 1, opts, is_tty, guard);
         }
         else
         {
@@ -105,6 +111,7 @@ static void walk_tree(const char *dir_path, int depth, const struct tree_opts *o
         }
     }
     free(entries);
+    cmd__walk_leave(guard);
 }
 static void print_usage(void)
 {
@@ -180,8 +187,10 @@ int main(int argc, char **argv)
         target_path = cwd_buf;
     }
     bool is_tty = (isatty(1) != 0);
+    struct cmd_dir_guard guard;
+    cmd__walk_init(&guard);
     printf("%s%s%s\n", is_tty ? "\033[1;34m" : "", target_path, is_tty ? "\033[0m" : "");
-    walk_tree(target_path, 0, &opts, is_tty);
+    walk_tree(target_path, 0, &opts, is_tty, &guard);
     if (opts.is_dirs_only_)
         printf("\n%d directories\n\n", total_dirs__);
     else if (opts.is_show_size_)
