@@ -1,5 +1,5 @@
 // diff.c
-// last updated: 01/12/2026
+// last updated: 26/12/2026
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -108,7 +108,6 @@ static int diff_files(const char *p1, const char *p2)
         free_lines(b, n2);
         return 1;
     }
-    // simple greedy/windowed diff with unified or normal output
     if (opt_unified__)
     {
         printf("--- %s\n+++ %s\n", p1, p2);
@@ -126,7 +125,7 @@ static int diff_files(const char *p1, const char *p2)
             continue;
         }
         int best_i = -1, best_j = -1;
-        for (int dist = 1; dist <= 64 && best_i < 0; dist++)
+        for (int dist = 1; dist <= 512 && best_i < 0; dist++)
         {
             for (int di = 0; di <= dist; di++)
             {
@@ -199,7 +198,7 @@ static int diff_dirs(const char *d1, const char *d2)
             if (strcmp(e1[i].name, e2[j].name) == 0)
             {
                 found = true;
-                char p1[1024], p2[1024];
+                char p1[PATH_MAX], p2[PATH_MAX];
                 cmd__join_path(p1, sizeof(p1), d1, e1[i].name);
                 cmd__join_path(p2, sizeof(p2), d2, e2[j].name);
                 int r = (e1[i].is_dir && e2[j].is_dir) ? (opt_recursive__ ? diff_dirs(p1, p2) : 0) : diff_files(p1, p2);
