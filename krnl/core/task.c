@@ -1,5 +1,5 @@
 // task.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -344,6 +344,7 @@ void task_vm__release(struct task *t)
                 mmap__flush_vm_range(vm, (u64 *)vm->cr3_, 0, 0, true);
             else
                 mmap__release_shared_regions(vm);
+            mmap__release_vmas(vm);
             tin_mem__release_vm(vm);
             if (vm->handles_)
             {
