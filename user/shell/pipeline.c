@@ -909,14 +909,15 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
             if (job_pid == 0)
             {
                 is_shell_interactive__ = false;
+                is_shell_reset_child_sigs__ = true;
                 setpgid(0, 0);
                 if (isatty(0))
                     tcsetpgrp(0, getpid());
-                signal(SIGINT, SIG_DFL);
-                signal(SIGQUIT, SIG_DFL);
+                signal(SIGINT, SIG_IGN);
+                signal(SIGQUIT, SIG_IGN);
                 signal(SIGTSTP, SIG_DFL);
-                signal(SIGTTIN, SIG_DFL);
-                signal(SIGTTOU, SIG_DFL);
+                signal(SIGTTIN, SIG_IGN);
+                signal(SIGTTOU, SIG_IGN);
                 int rc = pipe__exec_cmd_core(input, should_try_ctrl);
                 fflush(stdout);
                 _exit(has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc));
@@ -967,6 +968,15 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
             if (pid1 == 0)
             {
                 is_shell_interactive__ = false;
+                if (is_shell_reset_child_sigs__ && !pipe__find_pipe_unquoted(cmd1))
+                {
+                    is_shell_reset_child_sigs__ = false;
+                    signal(SIGINT, SIG_DFL);
+                    signal(SIGQUIT, SIG_DFL);
+                    signal(SIGTSTP, SIG_DFL);
+                    signal(SIGTTIN, SIG_DFL);
+                    signal(SIGTTOU, SIG_DFL);
+                }
                 close(pipefd[0]);
                 dup2(pipefd[1], 1);
                 close(pipefd[1]);
@@ -986,7 +996,13 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
             if (pid1 > 0)
             {
                 int st = 0;
-                waitpid(pid1, &st, 0);
+                for (;;)
+                {
+                    int wr = waitpid(pid1, &st, 0);
+                    if (wr < 0 && errno == EINTR)
+                        continue;
+                    break;
+                }
                 if (WIFEXITED(st))
                     left_rc = WEXITSTATUS(st);
                 else if (WIFSIGNALED(st))
@@ -1051,12 +1067,17 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
         int pid = fork();
         if (pid == 0)
         {
+            bool should_reset_sigs = is_jobctl || is_shell_reset_child_sigs__;
             is_shell_interactive__ = false;
+            is_shell_reset_child_sigs__ = false;
             if (is_jobctl)
             {
                 setpgid(0, 0);
                 if (isatty(0))
                     tcsetpgrp(0, getpid());
+            }
+            if (should_reset_sigs)
+            {
                 signal(SIGINT, SIG_DFL);
                 signal(SIGQUIT, SIG_DFL);
                 signal(SIGTSTP, SIG_DFL);
