@@ -1,5 +1,5 @@
 // pmm.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "pmm.h"
 #include "e820.h"
 #include "core/lock.h"
@@ -39,31 +39,45 @@ void pmm__init(void)
     u64 ceiling = 0x400000000ULL;
     for (u32 i = 0; i < count; i++)
     {
-        if (map[i].type_ != E820_USABLE)
+        if (map[i].type_ != E820_USABLE || map[i].base_addr_ >= ceiling)
             continue;
-        u64 end = map[i].base_addr_ + map[i].len_;
-        if (end > ceiling)
-            end = ceiling;
+        u64 avail_lim = ceiling - map[i].base_addr_;
+        u64 end = (map[i].len_ > avail_lim) ? ceiling : (map[i].base_addr_ + map[i].len_);
         if (end > max_addr)
             max_addr = end;
-        if (map[i].base_addr_ < ceiling)
-        {
-            u64 avail = (end > map[i].base_addr_) ? (end - map[i].base_addr_) : 0;
-            pmm_usable_mem__ += avail;
-        }
+        pmm_usable_mem__ += (end > map[i].base_addr_) ? (end - map[i].base_addr_) : 0;
     }
     pmm_total_pages__ = max_addr / PAGE_SIZE;
     u64 bitmap_size = (pmm_total_pages__ + 7) / 8;
     u64 refcnt_bytes = pmm_total_pages__ * sizeof(u32);
+    u64 bitmap_aligned = (bitmap_size + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
+    u64 refcnt_aligned = (refcnt_bytes + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
+    u64 meta_size = bitmap_aligned + refcnt_aligned;
     extern char kernel_end[];
     u64 kernel_end_addr = (u64)kernel_end;
-    u64 bitmap_addr = (kernel_end_addr + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
-    if (bitmap_addr < 0x200000ULL)
-        bitmap_addr = 0x200000ULL;
+    u64 min_base = (kernel_end_addr + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
+    if (min_base < 0x200000ULL)
+        min_base = 0x200000ULL;
+    u64 bitmap_addr = min_base;
+    for (u32 i = 0; i < count; i++)
+    {
+        if (map[i].type_ != E820_USABLE || map[i].base_addr_ >= ceiling)
+            continue;
+        u64 avail_lim = ceiling - map[i].base_addr_;
+        u64 region_end = (map[i].len_ > avail_lim) ? ceiling : (map[i].base_addr_ + map[i].len_);
+        u64 cand_start = (map[i].base_addr_ + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
+        if (cand_start < min_base)
+            cand_start = min_base;
+        u64 end_aligned = region_end & ~((u64)PAGE_SIZE - 1);
+        if (end_aligned > cand_start && (end_aligned - cand_start) >= meta_size)
+        {
+            bitmap_addr = cand_start;
+            break;
+        }
+    }
     pmm_bitmap__ = (u8 *)bitmap_addr;
-    u64 refcnt_addr = (bitmap_addr + bitmap_size + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
-    pmm_refcnt__ = (u32 *)refcnt_addr;
-    u64 meta_end = (refcnt_addr + refcnt_bytes + PAGE_SIZE - 1) & ~((u64)PAGE_SIZE - 1);
+    pmm_refcnt__ = (u32 *)(bitmap_addr + bitmap_aligned);
+    u64 meta_end = bitmap_addr + meta_size;
     for (u64 i = 0; i < bitmap_size; i++)
         pmm_bitmap__[i] = 0xFF;
     for (u64 i = 0; i < pmm_total_pages__; i++)
@@ -72,19 +86,22 @@ void pmm__init(void)
     {
         if (map[i].type_ != E820_USABLE || map[i].base_addr_ >= ceiling)
             continue;
-        u64 start_page = map[i].base_addr_ / PAGE_SIZE;
-        u64 region_end = map[i].base_addr_ + map[i].len_;
-        if (region_end > ceiling)
-            region_end = ceiling;
+        u64 start_page = (map[i].base_addr_ + PAGE_SIZE - 1) / PAGE_SIZE;
+        u64 avail_lim = ceiling - map[i].base_addr_;
+        u64 region_end = (map[i].len_ > avail_lim) ? ceiling : (map[i].base_addr_ + map[i].len_);
         u64 end_page = region_end / PAGE_SIZE;
         for (u64 p = start_page; p < end_page; p++)
             rm_pmm_bit__(p);
     }
-    u64 prot_end = meta_end > 0x800000ULL ? meta_end : 0x800000ULL;
+    u64 prot_end = 0x800000ULL;
     pmm_prot_pages__ = (prot_end / PAGE_SIZE) + 1;
     if (pmm_prot_pages__ > pmm_total_pages__)
         pmm_prot_pages__ = pmm_total_pages__;
     for (u64 p = 0; p < pmm_prot_pages__; p++)
+        set_pmm_bit__(p);
+    u64 meta_start_p = bitmap_addr / PAGE_SIZE;
+    u64 meta_end_p = meta_end / PAGE_SIZE;
+    for (u64 p = meta_start_p; p < meta_end_p && p < pmm_total_pages__; p++)
         set_pmm_bit__(p);
     pmm_used_pages__ = 0;
     for (u64 p = 0; p < pmm_total_pages__; p++)
