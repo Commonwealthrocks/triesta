@@ -1,5 +1,5 @@
 // elf_internal.h
-// last updated: 25/11/2026
+// last updated: 27/11/2026
 #pragma once
 #include "exec/elf.h"
 #include "exec/elf_dynamic.h"
@@ -21,7 +21,7 @@
 #define ELF_USER_VADDR_MAX 0x8000000000ULL
 #define ELF_USER_STACK_TOP 0x8000000000ULL
 #define ELF_USER_STACK_MAX (8ULL * 1024ULL * 1024ULL)
-#define ELF_INIT_STACK_PAGES 32ULL
+#define ELF_INIT_STACK_PAGES 64ULL
 #define MAX_CACHED_EXECS 16
 #define EXEC_PAGE_CHUNK_CAP 256
 #define MAX_EXEC_CHUNKS 256
