@@ -1,5 +1,5 @@
 // e1000.c
-// last updated: 15/12/2026
+// last updated: 23/12/2026
 #include "e1000.h"
 #include "netdev.h"
 #include "pci.h"
@@ -321,25 +321,8 @@ int e1000__send_pkt(const void *data, u16 len)
     tx_cur__ = (u16)((tx_cur__ + 1U) % E1000_NUM_TX_DESC);
     __asm__ __volatile__("mfence" ::: "memory");
     mmio_write_32(E1000_REG_TDT, tx_cur__);
-    start = tsc__fetch_us();
-    bool is_done = false;
-    while (tsc__fetch_us() - start < 500000ULL)
-    {
-        if (tx_descs__[old_cur].status_ & 0x01)
-        {
-            is_done = true;
-            break;
-        }
-        __asm__ __volatile__("pause");
-    }
-    u64 elapsed = tsc__fetch_us() - start;
     spin_unlock_irqrestore(&e1000_lock__, flags);
-    csprng__add_entropy_u64((elapsed << 16) ^ (u64)len ^ (u64)old_cur);
-    if (!is_done)
-    {
-        term__print("err: e1000 TX timeout\n");
-        return -err_timedout;
-    }
+    csprng__add_entropy_u64(((u64)len << 16) ^ (u64)old_cur);
     return 0;
 }
 int e1000__poll_pkt(void *buf, usize out_cap)
