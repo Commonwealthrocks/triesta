@@ -1,5 +1,5 @@
 // jobs.h
-// last updated: 26/12/2026
+// last updated: 27/12/2026
 #pragma once
 #include <termios.h>
 #include <triesta_types.h>
@@ -31,5 +31,6 @@ int jobs__wait(int job_id);
 int jobs__fg(int job_id);
 int jobs__bg(int job_id);
 int jobs__resolve_pid(const char *spec);
+void jobs__hup_stopped(void);
 
 // end
