@@ -262,6 +262,9 @@ fat32.img: $(IMAGE_DEPS) mk/images.sh
 uefi.img: $(OBJ_DIR)/BOOTX64.EFI $(OBJ_DIR)/kernel.bin rootfs.ext4 mk/images.sh
 	sh mk/images.sh uefi
 uefi: uefi.img
+usb-img: uefi.img
+	@echo "usb-img ready: uefi.img (GPT + FAT32 ESP + ext4 rootfs)"
+	@echo "flash with: dd if=uefi.img of=/dev/sdX bs=4M status=progress conv=fsync"
 OVMF_FW ?= /usr/share/ovmf/OVMF.fd
 QEMU_ACCEL ?= auto
 run-uefi: uefi.img
@@ -332,6 +335,7 @@ help:
 	@echo "  user         incremental 1st party userspace + tests"
 	@echo "  pkgs         incremental 3rd party ports"
 	@echo "  images       rebuild rootfs.ext4 and fat32.img"
+	@echo "  usb-img      build bootable GPT+UEFI+ext4 USB image (uefi.img)"
 	@echo "  tests        build user/tests/*.elf"
 	@echo "  fuzz         run bounded host fuzzer suite (libFuzzer + ASan + UBSan)"
 	@echo "  fuzz-start   start unbounded background fuzzers for all targets"
