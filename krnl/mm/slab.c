@@ -1,12 +1,11 @@
 // slab.c
-// last updated: 14/12/2026
+// last updated: 23/12/2026
 #include "slab.h"
 #include "pmm.h"
 #include "core/lock.h"
 #include "core/serial.h"
 #include "dlib/string.h"
 static struct slab_cache slab_caches__[SLAB_CACHE_COUNT];
-static smp_spinlock_t slab_lock__ = SMP_SPINLOCK_INIT;
 static u64 slab_cookie__ = 0x5A1AB19C3D8E7F21ULL;
 static const u32 slab_cls_sz__[SLAB_CACHE_COUNT] = {
     32, 64, 128, 256, 512, 1024, 2048};
@@ -59,11 +58,14 @@ static struct slab_hdr *mk_slab__(struct slab_cache *cache)
     slab->cap_ = cache->cap_per_page_;
     slab->next_ = 0;
     slab->prev_ = 0;
+    slab->free_bitmap_[0] = 0;
+    slab->free_bitmap_[1] = 0;
     u32 start = fetch_slab_off(cache->obj_sz_);
     char *base = (char *)page;
     void *head = 0;
     for (int i = (int)cache->cap_per_page_ - 1; i >= 0; i--)
     {
+        slab->free_bitmap_[(u32)i >> 6] |= (1ULL << ((u32)i & 63U));
         void *chunk = (void *)(base + start + (u32)i * cache->obj_sz_);
         *(void **)chunk = encode_slab_ptr(chunk, head);
         head = chunk;
@@ -83,6 +85,7 @@ void slab__init(void)
     {
         u32 size = slab_cls_sz__[i];
         u32 start = fetch_slab_off(size);
+        slab_caches__[i].lock__ = SMP_SPINLOCK_INIT;
         slab_caches__[i].obj_sz_ = size;
         slab_caches__[i].cap_per_page_ = (PAGE_SIZE - start) / size;
         slab_caches__[i].name_ = slab_cls_names__[i];
@@ -125,7 +128,7 @@ void *malloc_slab(u64 size)
     }
     struct slab_cache *cache = &slab_caches__[idx];
     irq_flags_t flags;
-    spin_lock_irqsave(&slab_lock__, &flags);
+    spin_lock_irqsave(&cache->lock__, &flags);
     struct slab_hdr *slab = cache->partial_;
     if (!slab)
     {
@@ -137,12 +140,12 @@ void *malloc_slab(u64 size)
         }
         else
         {
-            // drop slab_lock__ before PMM allocation in case bcache__shrink recurses into mfree_slab
-            spin_unlock_irqrestore(&slab_lock__, flags);
+            // drop cache lock before PMM alloc in case reclaim recurses
+            spin_unlock_irqrestore(&cache->lock__, flags);
             struct slab_hdr *fresh = mk_slab__(cache);
             if (!fresh)
                 return 0;
-            spin_lock_irqsave(&slab_lock__, &flags);
+            spin_lock_irqsave(&cache->lock__, &flags);
             if (cache->partial_)
             {
                 mk_slab_node__(&cache->empty_, fresh);
@@ -165,20 +168,23 @@ void *malloc_slab(u64 size)
     void *obj = slab->free_list_;
     if (!obj)
     {
-        spin_unlock_irqrestore(&slab_lock__, flags);
+        spin_unlock_irqrestore(&cache->lock__, flags);
         return 0;
     }
     void *next_obj = decode_slab_ptr(obj, *(void **)obj);
+    u32 start = fetch_slab_off(cache->obj_sz_);
     if (next_obj)
     {
         u64 s_base = (u64)slab;
-        u32 start = fetch_slab_off(cache->obj_sz_);
         if ((u64)next_obj < s_base + start || (u64)next_obj >= s_base + PAGE_SIZE)
         {
-            spin_unlock_irqrestore(&slab_lock__, flags);
+            spin_unlock_irqrestore(&cache->lock__, flags);
             return 0;
         }
     }
+    u32 slot_idx = (u32)(((u64)obj - (u64)slab - start) / cache->obj_sz_);
+    if (slot_idx < 128U)
+        slab->free_bitmap_[slot_idx >> 6] &= ~(1ULL << (slot_idx & 63U));
     slab->free_list_ = next_obj;
     slab->inuse_++;
     cache->total_allocs_++;
@@ -187,7 +193,7 @@ void *malloc_slab(u64 size)
         rm_slab_node__(&cache->partial_, slab);
         mk_slab_node__(&cache->full_, slab);
     }
-    spin_unlock_irqrestore(&slab_lock__, flags);
+    spin_unlock_irqrestore(&cache->lock__, flags);
     return obj;
 }
 void mfree_slab(void *ptr)
@@ -195,75 +201,71 @@ void mfree_slab(void *ptr)
     if (!ptr)
         return;
     u64 page_addr = (u64)ptr & ~0xFFFULL;
-    irq_flags_t flags;
-    spin_lock_irqsave(&slab_lock__, &flags);
-    u64 magic = *(volatile u64 *)page_addr;
-    if (magic == SLAB_MAGIC)
-    {
-        struct slab_hdr *slab = (struct slab_hdr *)page_addr;
-        struct slab_cache *cache = slab->cache_;
-        if (!cache)
-            goto out;
-        u32 start = fetch_slab_off(cache->obj_sz_);
-        u64 off = (u64)ptr - page_addr;
-        if (off < start || ((off - start) % cache->obj_sz_) != 0)
-            goto out;
-        if (ptr == slab->free_list_)
-            goto out;
-        void *walk = slab->free_list_;
-        for (u32 depth = 0; walk && depth <= cache->cap_per_page_; depth++)
-        {
-            if (walk == ptr)
-                goto out;
-            walk = decode_slab_ptr(walk, *(void **)walk);
-            if (walk && ((u64)walk < page_addr + start || (u64)walk >= page_addr + PAGE_SIZE))
-                break;
-        }
-        *(void **)ptr = encode_slab_ptr(ptr, slab->free_list_);
-        slab->free_list_ = ptr;
-        if (slab->inuse_ > 0)
-            slab->inuse_--;
-        cache->total_frees_++;
-        if (slab->inuse_ == slab->cap_ - 1)
-        {
-            rm_slab_node__(&cache->full_, slab);
-            mk_slab_node__(&cache->partial_, slab);
-        }
-        if (slab->inuse_ == 0)
-        {
-            rm_slab_node__(&cache->partial_, slab);
-            int empty_cnt = 0;
-            for (struct slab_hdr *s = cache->empty_; s; s = s->next_)
-                empty_cnt++;
-            if (empty_cnt < 2)
-            {
-                mk_slab_node__(&cache->empty_, slab);
-            }
-            else
-            {
-                slab->magic_ = 0;
-                spin_unlock_irqrestore(&slab_lock__, flags);
-                pmm__mfree_page((void *)slab);
-                return;
-            }
-        }
-    }
-    else if (magic == LARGE_PAGE_MAGIC)
+    u64 magic = __atomic_load_n((volatile u64 *)page_addr, __ATOMIC_ACQUIRE);
+    if (magic == LARGE_PAGE_MAGIC)
     {
         if (ptr != (void *)(page_addr + sizeof(struct large_alloc_hdr)))
-            goto out;
+            return;
         struct large_alloc_hdr *lhdr = (struct large_alloc_hdr *)page_addr;
+        u64 expected = LARGE_PAGE_MAGIC;
+        if (!__atomic_compare_exchange_n(&lhdr->magic_, &expected, 0ULL, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            return;
         int pages = (int)lhdr->page_cnt_;
         if (pages > 0 && pages <= 32769)
-        {
-            lhdr->magic_ = 0;
-            spin_unlock_irqrestore(&slab_lock__, flags);
             pmm__mfree_pages((void *)page_addr, pages);
+        return;
+    }
+    if (magic != SLAB_MAGIC)
+        return;
+    struct slab_hdr *slab = (struct slab_hdr *)page_addr;
+    struct slab_cache *cache = __atomic_load_n(&slab->cache_, __ATOMIC_ACQUIRE);
+    if (!cache || cache < &slab_caches__[0] || cache >= &slab_caches__[SLAB_CACHE_COUNT])
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&cache->lock__, &flags);
+    if (slab->magic_ != SLAB_MAGIC || slab->cache_ != cache)
+        goto out;
+    u32 start = fetch_slab_off(cache->obj_sz_);
+    u64 off = (u64)ptr - page_addr;
+    if (off < start || ((off - start) % cache->obj_sz_) != 0)
+        goto out;
+    u32 slot_idx = (u32)((off - start) / cache->obj_sz_);
+    if (slot_idx >= slab->cap_ || slot_idx >= 128U)
+        goto out;
+    u64 bit = 1ULL << (slot_idx & 63U);
+    if (slab->free_bitmap_[slot_idx >> 6] & bit)
+        goto out;
+    slab->free_bitmap_[slot_idx >> 6] |= bit;
+    *(void **)ptr = encode_slab_ptr(ptr, slab->free_list_);
+    slab->free_list_ = ptr;
+    if (slab->inuse_ > 0)
+        slab->inuse_--;
+    cache->total_frees_++;
+    if (slab->inuse_ == slab->cap_ - 1)
+    {
+        rm_slab_node__(&cache->full_, slab);
+        mk_slab_node__(&cache->partial_, slab);
+    }
+    if (slab->inuse_ == 0)
+    {
+        rm_slab_node__(&cache->partial_, slab);
+        int empty_cnt = 0;
+        for (struct slab_hdr *s = cache->empty_; s; s = s->next_)
+            empty_cnt++;
+        if (empty_cnt < 2)
+        {
+            mk_slab_node__(&cache->empty_, slab);
+        }
+        else
+        {
+            __atomic_store_n(&slab->magic_, 0ULL, __ATOMIC_RELEASE);
+            spin_unlock_irqrestore(&cache->lock__, flags);
+            pmm__mfree_page((void *)slab);
             return;
         }
     }
 out:
-    spin_unlock_irqrestore(&slab_lock__, flags);
+    spin_unlock_irqrestore(&cache->lock__, flags);
 }
 void slab__dump_stats(void)
 {
