@@ -1,5 +1,5 @@
 // line_editor.c
-// last updated: 25/11/2026
+// last updated: 30/11/2026
 #include "shell.h"
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -158,11 +158,11 @@ static int editor__read_raw_byte(void)
         return (u8)probe_pushback__[probe_pb_head__++];
     probe_pb_head__ = 0;
     probe_pb_tail__ = 0;
-    u8 ch = 0;
-    int r = read(0, &ch, 1);
+    int r = read(0, probe_pushback__, sizeof(probe_pushback__));
     if (r <= 0)
         return -1;
-    return (int)ch;
+    probe_pb_tail__ = r;
+    return (u8)probe_pushback__[probe_pb_head__++];
 }
 static char kill_buf__[2048];
 static int editor__append_fmt(char *out, int n, usize cap, const char *fmt, int arg)
@@ -1055,10 +1055,20 @@ void shell__readline(char *out_buf, int max_len, const char *cwd_buf)
         {
             if (cursor == len)
             {
+                int batch_start = len;
                 out_buf[len++] = c;
                 cursor++;
+                while (len < max_len - 1 && probe_pb_head__ < probe_pb_tail__)
+                {
+                    u8 nc = (u8)probe_pushback__[probe_pb_head__];
+                    if (nc < 32 || nc > 126)
+                        break;
+                    probe_pb_head__++;
+                    out_buf[len++] = (char)nc;
+                    cursor++;
+                }
                 out_buf[len] = '\0';
-                write(1, &c, 1);
+                write(1, out_buf + batch_start, (usize)(len - batch_start));
                 int rows = 24;
                 int cols = 80;
                 fetch_term_winsize(&rows, &cols);
