@@ -32,6 +32,7 @@ bool pci__enable_msix(u8 bus, u8 slot, u8 func, u8 vector, u32 apic_id);
 bool pci__enable_msi(u8 bus, u8 slot, u8 func, u8 vector, u8 apic_id);
 bool pci__setup_irq(u8 bus, u8 slot, u8 func, void (*fn)(void *), void *ctx, u8 *out_vec, bool *out_is_msi);
 int pci__fetch_devs(struct pci_dev_info *out, int max_devs);
+void pci__init_ecam(void);
 void pci__init(void);
 
 // end
