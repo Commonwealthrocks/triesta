@@ -1,5 +1,5 @@
 // dns.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <netdb.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -226,7 +226,7 @@ struct hostent *gethostbyname(const char *name)
             udp_send(DNS_FALLBACK_IP, 53, s_port, packet, (u16)query_len);
             has_fallback = true;
         }
-        sleep(10);
+        usleep(10000);
     }
     udp_close(sock);
     return is_found ? dns__fill_hostent(name, found_ip) : NULL;
