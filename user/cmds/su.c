@@ -1,5 +1,5 @@
 // su.c
-// last updated: 01/12/2026
+// last updated: 04/12/2026
 #include <crypto/argon2id.h>
 #include <ini.h>
 #include <stdio.h>
@@ -9,54 +9,31 @@
 #include <unistd.h>
 #include "cmd_common.h"
 #define USERS_CONF "/System/Configuration/users.ini"
-static void scrub_env_allowlist(void)
+static void build_clean_envp(char *out_envp[16], const char *target_user, const char *home, char user_kv[64], char home_kv[160])
 {
-    if (!environ)
-        return;
-    char *kept[8] = {0};
-    int nkept = 0;
+    int n = 0;
     static const char *const allow[] = {"TERM=", "LANG=", "TZ="};
-    for (int i = 0; environ[i] && nkept < 7; i++)
+    if (environ)
     {
-        for (usize j = 0; j < sizeof(allow) / sizeof(allow[0]); j++)
+        for (int i = 0; environ[i] && n < 8; i++)
         {
-            usize alen = strlen(allow[j]);
-            if (strncmp(environ[i], allow[j], alen) == 0)
+            for (usize j = 0; j < sizeof(allow) / sizeof(allow[0]); j++)
             {
-                kept[nkept++] = strdup(environ[i]);
-                break;
+                usize alen = strlen(allow[j]);
+                if (strncmp(environ[i], allow[j], alen) == 0)
+                {
+                    out_envp[n++] = environ[i];
+                    break;
+                }
             }
         }
     }
-    for (int i = 0; environ[i];)
-    {
-        char *eq = strchr(environ[i], '=');
-        if (!eq)
-        {
-            i++;
-            continue;
-        }
-        usize klen = (usize)(eq - environ[i]);
-        char key[128];
-        if (klen >= sizeof(key))
-            klen = sizeof(key) - 1;
-        memcpy(key, environ[i], klen);
-        key[klen] = '\0';
-        unsetenv(key);
-    }
-    for (int i = 0; i < nkept; i++)
-    {
-        if (kept[i])
-        {
-            char *eq = strchr(kept[i], '=');
-            if (eq)
-            {
-                *eq = '\0';
-                setenv(kept[i], eq + 1, 1);
-            }
-            free(kept[i]);
-        }
-    }
+    snprintf(user_kv, 64, "USER=%s", target_user);
+    snprintf(home_kv, 160, "HOME=%s", home);
+    out_envp[n++] = "PATH=/System/Commands";
+    out_envp[n++] = user_kv;
+    out_envp[n++] = home_kv;
+    out_envp[n] = NULL;
 }
 int main(int argc, char **argv)
 {
@@ -123,19 +100,22 @@ int main(int argc, char **argv)
         cmd__err("su", "setuid failed for UID %d", target_uid);
         return 1;
     }
-    scrub_env_allowlist();
     cmd__info("su", "switched session to '%s' (UID %d)", target_user, target_uid);
     char home[128];
     if (target_uid == 0)
         strcpy(home, "/Users/root");
     else
         snprintf(home, sizeof(home), "/Users/%s", target_user);
-    setenv("PATH", "/System/Commands", 1);
-    setenv("USER", target_user, 1);
-    setenv("HOME", home, 1);
+    char user_kv[64];
+    char home_kv[160];
+    char *clean_envp[16];
+    build_clean_envp(clean_envp, target_user, home, user_kv, home_kv);
     if (chdir(home) != 0)
         chdir("/");
-    return exec("/System/shell.elf");
+    char *sh_argv[] = {"shell", NULL};
+    execve("/System/shell.elf", sh_argv, clean_envp);
+    cmd__err("su", "failed to launch shell");
+    return 1;
 }
 
 // end
