@@ -1,11 +1,12 @@
 // fat32.c
-// last updated: 21/12/2026
+// last updated: 23/12/2026
 #include "fs/fat32.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
 #include "core/lock.h"
 #include "core/task.h"
 #include "dlib/string.h"
+#include "drivers/bcache.h"
 #include "drivers/blkdev.h"
 #include "mm/heap.h"
 #include "fs/path_handler.h"
@@ -44,7 +45,7 @@ static u32 fat32__fetch_next_cluster__(struct fat32_fs_info *fs, u32 cluster)
     u32 fat_off = (u32)(fat_byte_off % (u64)fs->bpb_.bytes_per_sector_);
     if (fs->cached_fat_sec_ != fat_sec)
     {
-        if (blk__read_sects(fs->drive_, fat_sec, 1, fs->fat_sec_buf_, false) != 0)
+        if (bcache__read_sects(fs->drive_, fat_sec, 1, fs->fat_sec_buf_) != 0)
             return 0x0FFFFFFFU;
         fs->cached_fat_sec_ = fat_sec;
     }
@@ -79,7 +80,7 @@ static int fat32__init_fs__(struct fat32_fs_info *fs, int drive)
     fs->cached_fat_sec_ = 0xFFFFFFFFU;
     fs->cached_cl_ = 0xFFFFFFFFU;
     u8 boot_sector[512];
-    if (blk__read_sects(drive, 0, 1, boot_sector, false) != 0)
+    if (bcache__read_sects(drive, 0, 1, boot_sector) != 0)
         return -err_io;
     if (boot_sector[510] != 0x55 || boot_sector[511] != 0xAA)
         return -err_inval;
@@ -95,7 +96,32 @@ static int fat32__init_fs__(struct fat32_fs_info *fs, int drive)
     fs->total_clusters_ = (fs->bpb_.total_sectors_32_ - fs->data_start_lba_) / fs->bpb_.sectors_per_cluster_;
     if (fs->total_clusters_ == 0 || (u64)fs->root_cluster_ >= (u64)fs->total_clusters_ + 2ULL)
         return -err_inval;
-    fs->free_clusters_ = fat32__count_free_clusters__(fs);
+    bool has_free_cnt = false;
+    if (fs->bpb_.fs_info_sector_ > 0 && fs->bpb_.fs_info_sector_ < fs->bpb_.reserved_sectors_)
+    {
+        u8 fsi[512];
+        if (bcache__read_sects(drive, fs->bpb_.fs_info_sector_, 1, fsi) == 0)
+        {
+            u32 lead = *(const u32 *)(fsi + 0);
+            u32 struc = *(const u32 *)(fsi + 484);
+            u32 trail = *(const u32 *)(fsi + 508);
+            if (lead == 0x41615252U && struc == 0x61417272U && trail == 0xAA550000U)
+            {
+                fs->has_fsinfo_ = true;
+                u32 fcnt = *(const u32 *)(fsi + 488);
+                u32 nf = *(const u32 *)(fsi + 492);
+                if (fcnt != 0xFFFFFFFFU && fcnt <= fs->total_clusters_)
+                {
+                    fs->free_clusters_ = fcnt;
+                    has_free_cnt = true;
+                }
+                if (nf >= 2U && nf < fs->total_clusters_ + 2U)
+                    fs->next_free_hint_ = nf;
+            }
+        }
+    }
+    if (!has_free_cnt)
+        fs->free_clusters_ = fat32__count_free_clusters__(fs);
     return 0;
 }
 static bool is_fat32_name_match(const char *lfn, const char *target)
@@ -191,7 +217,7 @@ static bool is_fat32_grp_dir_ex__(struct fat32_fs_info *fs, u32 dir_cluster, con
             break;
         for (int s = 0; s < fs->bpb_.sectors_per_cluster_; s++)
         {
-            if (blk__read_sects(fs->drive_, lba + (u64)s, 1, sector_buf, false) != 0)
+            if (bcache__read_sects(fs->drive_, lba + (u64)s, 1, sector_buf) != 0)
             {
                 mfree_kern(sector_buf);
                 return false;
@@ -440,7 +466,7 @@ static int fat32__list_dir__(struct fat32_fs_info *fs, const char *path, struct 
             break;
         for (int s = 0; s < fs->bpb_.sectors_per_cluster_; s++)
         {
-            if (blk__read_sects(fs->drive_, lba + (u64)s, 1, sector_buf, false) != 0)
+            if (bcache__read_sects(fs->drive_, lba + (u64)s, 1, sector_buf) != 0)
                 goto done;
             for (int i = 0; i < fs->bpb_.bytes_per_sector_; i += 32)
             {
