@@ -41,7 +41,7 @@ int telnet__auth(int sock, char *out_username, int max_len, int *out_uid)
     explicit_bzero(stored_hash, sizeof(stored_hash));
     if (!can_auth || !is_ok)
     {
-        sleep(200);
+        usleep(200000);
         telnet__send_str(sock, "Login incorrect.\r\n");
         return -err_acces;
     }
