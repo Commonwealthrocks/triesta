@@ -1,5 +1,5 @@
 // tcp_sock.c
-// last updated: 17/12/2026
+// last updated: 20/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
 bool is_tcp_port_busy(u16 port)
@@ -73,7 +73,17 @@ int tcp__sock_connect(u32 dest_ip, u16 dest_port, u16 local_port, u32 *out_gen)
         *out_gen = gen;
     return sock_idx;
 }
-int tcp__sock_listen(u16 port, u32 *out_gen)
+u16 tcp__reserve_ephem_port(void)
+{
+    if (!tcp_sockets__)
+        return 0;
+    irq_flags_t flags;
+    net__lock(&flags);
+    u16 port = tcp__alloc_ephem_port__();
+    net__unlock(flags);
+    return port;
+}
+int tcp__sock_listen_ip(u32 local_ip, u16 port, u32 *out_gen)
 {
     if (!tcp_sockets__)
         return -err_inval;
@@ -126,13 +136,17 @@ int tcp__sock_listen(u16 port, u32 *out_gen)
     sock->gen_ = gen;
     sock->state_ = _tcp_listen;
     sock->owner_uid_ = caller_uid;
-    sock->local_ip_ = net__fetch_ip();
+    sock->local_ip_ = local_ip ? local_ip : net__fetch_ip();
     sock->local_port_ = port;
     sock->parent_listener_ = -1;
     net__unlock(flags);
     if (out_gen)
         *out_gen = gen;
     return sock_idx;
+}
+int tcp__sock_listen(u16 port, u32 *out_gen)
+{
+    return tcp__sock_listen_ip(0, port, out_gen);
 }
 int tcp__sock_accept_nb(int listen_idx, u32 listen_gen, u32 *out_client_ip, u16 *out_client_port, u32 *out_gen)
 {
@@ -408,8 +422,16 @@ int tcp__sock_poll_state(int idx, u32 expected_gen)
         if (next_tail != sock->tx_head_ && !sock->is_shut_wr_)
             ev |= 0x004;
     }
-    if (sock->state_ == _tcp_close_wait || sock->state_ == _tcp_closed || sock->state_ == _tcp_time_wait || sock->state_ == _tcp_last_ack)
-        ev |= 0x001 | 0x010;
+    if (sock->state_ == _tcp_close_wait)
+    {
+        ev |= 0x001 | 0x2000;
+        if (sock->is_shut_wr_)
+            ev |= 0x010;
+    }
+    else if (sock->state_ == _tcp_closed || sock->state_ == _tcp_time_wait || sock->state_ == _tcp_last_ack)
+    {
+        ev |= 0x001 | 0x010 | 0x2000;
+    }
     if (sock->has_reset_rx_ || sock->so_error_ != 0)
         ev |= 0x008 | 0x001 | 0x004;
     net__unlock(flags);
