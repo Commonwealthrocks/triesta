@@ -1,5 +1,5 @@
 // socket.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
@@ -12,6 +12,7 @@
 #include <sys/uio.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "tcb.h"
 extern i64 __syscall_ret(i64 ret);
 i64 tcp_connect(u32 dest_ip, u16 dest_port)
 {
@@ -87,40 +88,33 @@ u16 ntohs(u16 netshort)
 }
 in_addr_t inet_addr(const char *cp)
 {
-    if (!cp)
+    if (!cp || !cp[0])
         return 0xFFFFFFFF;
-    u32 a = 0;
-    u32 b = 0;
-    u32 c = 0;
-    u32 d = 0;
+    u32 parts[4] = {0, 0, 0, 0};
     int count = 0;
-    const char *p = cp;
-    while (*p)
+    bool has_digit = false;
+    for (const char *p = cp; *p; p++)
     {
         if (*p >= '0' && *p <= '9')
         {
-            if (count == 0)
-                a = a * 10 + (*p - '0');
-            else if (count == 1)
-                b = b * 10 + (*p - '0');
-            else if (count == 2)
-                c = c * 10 + (*p - '0');
-            else if (count == 3)
-                d = d * 10 + (*p - '0');
+            parts[count] = parts[count] * 10U + (u32)(*p - '0');
+            if (parts[count] > 255U)
+                return 0xFFFFFFFF;
+            has_digit = true;
         }
         else if (*p == '.')
         {
-            count++;
-            if (count > 3)
+            if (!has_digit || count >= 3)
                 return 0xFFFFFFFF;
+            count++;
+            has_digit = false;
         }
         else
             return 0xFFFFFFFF;
-        p++;
     }
-    if (count != 3 || a > 255 || b > 255 || c > 255 || d > 255)
+    if (count != 3 || !has_digit)
         return 0xFFFFFFFF;
-    return htonl((a << 24) | (b << 16) | (c << 8) | d);
+    return htonl((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]);
 }
 int socket(int domain, int type, int protocol)
 {
@@ -384,6 +378,8 @@ i64 recvmsg(int sockfd, struct msghdr *msg, int flags)
         ret = __syscall_ret(syscall1(SYS_RECVMSG, (i64)&rargs));
         if (ret >= 0 && num_fds_out > 0)
         {
+            if (num_fds_out > max_fds)
+                num_fds_out = max_fds;
             msg->msg_controllen = orig_ctrllen;
             struct cmsghdr *cmsg = CMSG_FIRSTHDR(msg);
             if (cmsg)
@@ -483,10 +479,12 @@ int getnameinfo(const struct sockaddr *addr, socklen_t addrlen, char *host, sock
 }
 char *inet_ntoa(struct in_addr in)
 {
-    static char buf__[16];
+    static char fallback__[16];
+    struct __triesta_tcb *tcb = __libc_cur_tcb();
+    char *buf = tcb ? tcb->inet_ntoa_buf_ : fallback__;
     u32 ip = ntohl(in.s_addr);
-    snprintf(buf__, sizeof(buf__), "%u.%u.%u.%u", (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
-    return buf__;
+    snprintf(buf, 16, "%u.%u.%u.%u", (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+    return buf;
 }
 int inet_pton(int af, const char *src, void *dst)
 {
