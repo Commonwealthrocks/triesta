@@ -1,7 +1,8 @@
 // ext2.h
-// last updated: 17/11/2026
+// last updated: 06/12/2026
 #pragma once
 #include "vfs.h"
+#include "core/lock.h"
 #define EXT2_MAGIC 0xEF53
 #define EXT2_FT_UNKNOWN 0
 #define EXT2_FT_REG_FILE 1
@@ -105,6 +106,7 @@ struct ext2_dir_entry_2
 struct ext2_fs_info
 {
     int drive_;
+    smp_spinlock_t lock_;
     struct ext2_superblock sb_;
     u32 blk_sz_;
     u32 sects_per_blk_;
