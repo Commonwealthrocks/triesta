@@ -1,5 +1,5 @@
 // elf_loader.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
@@ -12,20 +12,20 @@
 extern void cred__apply_euid_name(struct task *task, int new_euid, const char *explicit_name);
 extern void elf__refresh_posix_perm(struct task *t);
 extern void mmap__flush_vm_range(struct task_vm *vm, u64 *pml4, u64 addr, u64 len, bool is_clear_regions);
-static void parse_triesta_notes(int fd, const struct elf64_phdr *phdrs, u16 phnum, struct elf_init_fini_info *out_initfini)
+static void parse_triesta_notes(struct vfs_node *node, const struct elf64_phdr *phdrs, u16 phnum, struct elf_init_fini_info *out_initfini)
 {
-    if (!phdrs || !out_initfini)
+    if (!node || !phdrs || !out_initfini)
         return;
     for (u16 i = 0; i < phnum; i++)
     {
-        if (phdrs[i].p_type_ != PT_NOTE || phdrs[i].p_filesz_ == 0 || phdrs[i].p_filesz_ > 4096ULL)
+        if (phdrs[i].p_type_ != PT_NOTE || phdrs[i].p_filesz_ == 0 ||
+            phdrs[i].p_filesz_ > 4096ULL || phdrs[i].p_offset_ > 0x7FFFFFFFULL)
             continue;
         usize sz = (usize)phdrs[i].p_filesz_;
         u8 *nbuf = (u8 *)malloc_kern(sz);
         if (!nbuf)
             return;
-        vfs__seek2(fd, (i64)phdrs[i].p_offset_, SEEK_SET);
-        int r = vfs__read(fd, nbuf, (int)sz);
+        int r = vfs__node_pread(node, phdrs[i].p_offset_, nbuf, (int)sz);
         if (r > 0)
         {
             usize off = 0;
@@ -122,7 +122,7 @@ static inline void elf_wrmsr(u32 msr, u64 val)
     u32 hi = (u32)(val >> 32);
     __asm__ __volatile__("wrmsr" : : "c"(msr), "a"(lo), "d"(hi));
 }
-static int map_pt_tls(u64 *pml4, int fd, const struct elf64_phdr *tls_phdr, u64 *out_fs_base)
+static int map_pt_tls(u64 *pml4, struct vfs_node *node, const struct elf64_phdr *tls_phdr, u64 *out_fs_base)
 {
     *out_fs_base = 0;
     if (!tls_phdr || tls_phdr->p_memsz_ == 0 ||
@@ -143,8 +143,12 @@ static int map_pt_tls(u64 *pml4, int fd, const struct elf64_phdr *tls_phdr, u64 
     u32 pages = (u32)((total_size + 4095ULL) / 4096ULL);
     for (u32 i = 0; i < pages; i++)
     {
+        u64 va = tls_base + ((u64)i * 4096ULL);
+        u64 *existing_pte = vmm__fetch_pte(pml4, va);
+        if (existing_pte && (*existing_pte & PAGE_PRESENT))
+            return -err_noexec;
         u64 phys = (u64)pmm__malloc_page();
-        if (!phys || !vmm__map_page(pml4, tls_base + ((u64)i * 4096ULL), phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
+        if (!phys || !vmm__map_page(pml4, va, phys, PAGE_PRESENT | PAGE_WRITE | PAGE_USER | PAGE_NX))
         {
             if (phys)
                 pmm__mfree_page((void *)phys);
@@ -153,10 +157,12 @@ static int map_pt_tls(u64 *pml4, int fd, const struct elf64_phdr *tls_phdr, u64 
     }
     if (tls_phdr->p_filesz_ > 0)
     {
+        if (tls_phdr->p_offset_ > 0x7FFFFFFFULL)
+            return -err_noexec;
         u64 to_copy = tls_phdr->p_filesz_;
         if (to_copy > tls_phdr->p_memsz_)
             to_copy = tls_phdr->p_memsz_;
-        vfs__seek2(fd, (i64)tls_phdr->p_offset_, SEEK_SET);
+        u64 file_off = tls_phdr->p_offset_;
         u8 buf[1024];
         u64 copied = 0;
         while (copied < to_copy)
@@ -164,10 +170,11 @@ static int map_pt_tls(u64 *pml4, int fd, const struct elf64_phdr *tls_phdr, u64 
             u64 chunk = to_copy - copied;
             if (chunk > sizeof(buf))
                 chunk = sizeof(buf);
-            int r = vfs__read(fd, buf, (int)chunk);
+            int r = vfs__node_pread(node, file_off, buf, (int)chunk);
             if (r <= 0)
-                break;
+                return -err_io;
             write_user_virt(pml4, tls_data_vaddr + copied, buf, (u64)r);
+            file_off += (u64)r;
             copied += (u64)r;
         }
     }
@@ -175,7 +182,7 @@ static int map_pt_tls(u64 *pml4, int fd, const struct elf64_phdr *tls_phdr, u64 
     *out_fs_base = tcb_vaddr;
     return 0;
 }
-static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int envc, char *const envp[], u64 **out_pml4, u64 *out_entry, u64 *out_fs_base, struct elf_init_fini_info *out_initfini, u64 *out_stack_top, struct stat *out_st, bool *out_has_stat)
+static int load_elf_image_ex(const char *safe_path, struct vfs_node *node_opt, int envc, char *const envp[], u64 **out_pml4, u64 *out_entry, u64 *out_fs_base, struct elf_init_fini_info *out_initfini, u64 *out_stack_top, struct stat *out_st, bool *out_has_stat)
 {
     *out_pml4 = 0;
     *out_entry = 0;
@@ -185,63 +192,61 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
         *out_has_stat = false;
     if (out_initfini)
         memset(out_initfini, 0, sizeof(struct elf_init_fini_info));
-    int fd = -1;
-    u32 saved_pos = 0;
+    struct vfs_node *node = 0;
+    bool is_owned_node = false;
     if (node_opt)
     {
-        saved_pos = node_opt->position_;
-        node_opt->position_ = 0;
-        __sync_add_and_fetch(&node_opt->refcount_, 1);
-        fd = vfs__install_fd(node_opt, FD_CLOEXEC);
-        if (fd < 0)
-        {
-            vfs__rel_node(node_opt);
-            node_opt->position_ = saved_pos;
-            return fd;
-        }
+        node = node_opt;
     }
     else
     {
         if (cur_task && cur_task->is_ring3_)
         {
-            if (vfs__access(path, 1) != 0)
-                return -err_acces;
+            int ares = vfs__access_abs(safe_path, 1);
+            if (ares != 0)
+                return ares;
         }
-        fd = vfs__open(path, 0);
-        if (fd < 0)
-            return fd;
+        node = vfs__open_node_abs(safe_path, 0);
+        if (!node)
+            return -err_noent;
+        is_owned_node = true;
     }
     struct elf64_ehdr header;
-    if (vfs__read(fd, (u8 *)&header, (int)sizeof(struct elf64_ehdr)) !=
+    if (vfs__node_pread(node, 0, (u8 *)&header, (int)sizeof(struct elf64_ehdr)) !=
         (int)sizeof(struct elf64_ehdr))
     {
         term__print("elf: failed to read header\n");
-        vfs__close(fd);
+        if (is_owned_node)
+            vfs__rel_node(node);
         return -err_noexec;
     }
     if (header.e_ident_[0] != 0x7F || header.e_ident_[1] != 'E' ||
         header.e_ident_[2] != 'L' || header.e_ident_[3] != 'F' ||
-        header.e_ident_[4] != 2 || header.e_phnum_ == 0 ||
+        header.e_ident_[4] != 2 || header.e_ident_[5] != 1 ||
+        header.e_machine_ != 62 || header.e_phnum_ == 0 ||
         header.e_phnum_ > 128 ||
         header.e_phentsize_ != sizeof(struct elf64_phdr) ||
+        header.e_phoff_ > 0x7FFFFFFFULL ||
         (header.e_type_ != 2U && header.e_type_ != 3U))
     {
-        vfs__close(fd);
+        if (is_owned_node)
+            vfs__rel_node(node);
         return -err_noexec;
     }
     bool is_et_dyn = (header.e_type_ == 3U);
     if (!is_et_dyn && !is_elf_user_range_valid(header.e_entry_, 1))
     {
-        vfs__close(fd);
+        if (is_owned_node)
+            vfs__rel_node(node);
         return -err_noexec;
     }
     struct stat st;
-    bool has_stat = (vfs__fstat(fd, &st) == 0 && st.size_ > 0);
+    bool has_stat = (vfs__node_stat(node, &st) == 0 && st.size_ > 0);
     if (out_st && has_stat)
         *out_st = st;
     if (out_has_stat)
         *out_has_stat = has_stat;
-    struct exec_cache_entry *cached = has_stat ? elf__grp_pin_exec_cache(path, &st, &header) : 0;
+    struct exec_cache_entry *cached = has_stat ? elf__grp_pin_exec_cache(safe_path, &st, &header) : 0;
     u64 pie_bias = 0;
     bool is_static_pie = false;
     u64 *new_pml4 = mk_pml4();
@@ -249,7 +254,8 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
     {
         if (cached)
             elf__unpin_exec_cache(cached);
-        vfs__close(fd);
+        if (is_owned_node)
+            vfs__rel_node(node);
         return -err_nomem;
     }
     struct elf64_phdr *phdrs = 0;
@@ -268,7 +274,8 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
                 biased_entry >= (ELF_USER_STACK_TOP - 0x800000ULL))
             {
                 elf__unpin_exec_cache(cached);
-                vfs__close(fd);
+                if (is_owned_node)
+                    vfs__rel_node(node);
                 rm_pml4(new_pml4);
                 return -err_noexec;
             }
@@ -277,7 +284,8 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
         if (mres != 0)
         {
             elf__unpin_exec_cache(cached);
-            vfs__close(fd);
+            if (is_owned_node)
+                vfs__rel_node(node);
             rm_pml4(new_pml4);
             return mres;
         }
@@ -290,16 +298,17 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
             header.e_phnum_ * sizeof(struct elf64_phdr));
         if (!phdrs)
         {
-            vfs__close(fd);
+            if (is_owned_node)
+                vfs__rel_node(node);
             rm_pml4(new_pml4);
             return -err_nomem;
         }
-        vfs__seek2(fd, (i64)header.e_phoff_, SEEK_SET);
         int phdr_bytes = (int)(header.e_phnum_ * sizeof(struct elf64_phdr));
-        if (vfs__read(fd, (u8 *)phdrs, phdr_bytes) != phdr_bytes)
+        if (vfs__node_pread(node, header.e_phoff_, (u8 *)phdrs, phdr_bytes) != phdr_bytes)
         {
             mfree_kern(phdrs);
-            vfs__close(fd);
+            if (is_owned_node)
+                vfs__rel_node(node);
             rm_pml4(new_pml4);
             return -err_noexec;
         }
@@ -319,12 +328,11 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
             pie_bias = ELF_USER_VADDR_MIN + ((rpage & 0x3FFFULL) << 12);
             is_static_pie = !has_interp;
             u64 biased_entry = pie_bias + header.e_entry_;
-            if (biased_entry < pie_bias ||
-                !is_elf_user_range_valid(biased_entry, 1) ||
-                biased_entry >= (ELF_USER_STACK_TOP - 0x800000ULL))
+            if (biased_entry < pie_bias || !is_elf_user_range_valid(biased_entry, 1) || biased_entry >= (ELF_USER_STACK_TOP - 0x800000ULL))
             {
                 mfree_kern(phdrs);
-                vfs__close(fd);
+                if (is_owned_node)
+                    vfs__rel_node(node);
                 rm_pml4(new_pml4);
                 return -err_noexec;
             }
@@ -347,14 +355,12 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
                 file_size = mem_size;
             u64 seg_vaddr = pie_bias + phdr->p_vaddr_;
             u64 page_offset = seg_vaddr & 0xFFFULL;
-            if (seg_vaddr < pie_bias ||
-                !is_elf_user_range_valid(seg_vaddr, mem_size) ||
-                seg_vaddr + mem_size > (ELF_USER_STACK_TOP - 0x800000ULL) ||
-                mem_size > (256ULL * 1024ULL * 1024ULL) ||
+            if (seg_vaddr < pie_bias || !is_elf_user_range_valid(seg_vaddr, mem_size) || seg_vaddr + mem_size > (ELF_USER_STACK_TOP - 0x800000ULL) || mem_size > (256ULL * 1024ULL * 1024ULL) ||
                 (page_offset + mem_size) < mem_size)
             {
                 mfree_kern(phdrs);
-                vfs__close(fd);
+                if (is_owned_node)
+                    vfs__rel_node(node);
                 rm_pml4(new_pml4);
                 return -err_noexec;
             }
@@ -368,7 +374,8 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
             if ((page_flags & PAGE_WRITE) && !(page_flags & PAGE_NX))
             {
                 mfree_kern(phdrs);
-                vfs__close(fd);
+                if (is_owned_node)
+                    vfs__rel_node(node);
                 rm_pml4(new_pml4);
                 return -err_noexec;
             }
@@ -378,11 +385,11 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
                 u64 *existing_pte = vmm__fetch_pte(new_pml4, curr_vaddr);
                 if (existing_pte && (*existing_pte & PAGE_PRESENT))
                 {
-                    if (((*existing_pte & PAGE_WRITE) && !(page_flags & PAGE_NX)) ||
-                        (!(*existing_pte & PAGE_NX) && (page_flags & PAGE_WRITE)))
+                    if (((*existing_pte & PAGE_WRITE) && !(page_flags & PAGE_NX)) || (!(*existing_pte & PAGE_NX) && (page_flags & PAGE_WRITE)))
                     {
                         mfree_kern(phdrs);
-                        vfs__close(fd);
+                        if (is_owned_node)
+                            vfs__rel_node(node);
                         rm_pml4(new_pml4);
                         return -err_noexec;
                     }
@@ -393,16 +400,15 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
                 }
                 else
                 {
-                    bool full_file_pg = (file_size > 0 &&
-                                         curr_vaddr >= seg_vaddr &&
-                                         curr_vaddr + 4096ULL <= seg_vaddr + file_size);
+                    bool full_file_pg = (file_size > 0 && curr_vaddr >= seg_vaddr && curr_vaddr + 4096ULL <= seg_vaddr + file_size);
                     u64 phys = full_file_pg ? (u64)pmm__malloc_page_raw() : (u64)pmm__malloc_page();
                     if (!phys || !vmm__map_page(new_pml4, curr_vaddr, phys, page_flags))
                     {
                         if (phys)
                             pmm__mfree_page((void *)phys);
                         mfree_kern(phdrs);
-                        vfs__close(fd);
+                        if (is_owned_node)
+                            vfs__rel_node(node);
                         rm_pml4(new_pml4);
                         return -err_nomem;
                     }
@@ -410,7 +416,15 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
             }
             if (file_size > 0)
             {
-                vfs__seek2(fd, (i64)phdr->p_offset_, SEEK_SET);
+                if (phdr->p_offset_ > 0x7FFFFFFFULL)
+                {
+                    mfree_kern(phdrs);
+                    if (is_owned_node)
+                        vfs__rel_node(node);
+                    rm_pml4(new_pml4);
+                    return -err_noexec;
+                }
+                u64 file_off = phdr->p_offset_;
                 u64 remaining = file_size;
                 u64 cur_dest = seg_vaddr;
                 u8 stack_chunk[1024];
@@ -423,12 +437,13 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
                 while (remaining > 0)
                 {
                     u64 chunk = remaining > chunk_cap ? chunk_cap : remaining;
-                    int r = vfs__read(fd, chunk_buf, (int)chunk);
+                    int r = vfs__node_pread(node, file_off, chunk_buf, (int)chunk);
                     if (r <= 0 || write_user_virt(new_pml4, cur_dest, chunk_buf, (u64)r) != 0)
                     {
                         load_err = true;
                         break;
                     }
+                    file_off += (u64)r;
                     cur_dest += (u64)r;
                     remaining -= (u64)r;
                 }
@@ -437,30 +452,32 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
                 if (load_err)
                 {
                     mfree_kern(phdrs);
-                    vfs__close(fd);
+                    if (is_owned_node)
+                        vfs__rel_node(node);
                     rm_pml4(new_pml4);
                     return -err_io;
                 }
             }
         }
         if (has_stat)
-            elf__add_exec_cache(path, &st, &header, phdrs, new_pml4, pie_bias, is_static_pie);
+            elf__add_exec_cache(safe_path, &st, &header, phdrs, new_pml4, pie_bias, is_static_pie);
     }
     if (out_initfini)
     {
         csprng__fetch_bytes(out_initfini->rand_bytes_, 16);
-        parse_triesta_notes(fd, phdrs, header.e_phnum_, out_initfini);
+        parse_triesta_notes(node, phdrs, header.e_phnum_, out_initfini);
     }
     if (tls_phdr)
     {
-        int tres = map_pt_tls(new_pml4, fd, tls_phdr, out_fs_base);
+        int tres = map_pt_tls(new_pml4, node, tls_phdr, out_fs_base);
         if (tres != 0)
         {
             if (cached)
                 elf__unpin_exec_cache(cached);
             else
                 mfree_kern(phdrs);
-            vfs__close(fd);
+            if (is_owned_node)
+                vfs__rel_node(node);
             rm_pml4(new_pml4);
             return tres;
         }
@@ -480,15 +497,16 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
         int tmp_euid = cur_task ? cur_task->euid_ : 0;
         int tmp_suid = cur_task ? cur_task->suid_ : 0;
         bool dyn_secure = false;
-        elf__check_setuid_stat(path, &st, has_stat, cur_task, &tmp_euid, &tmp_suid, &dyn_secure);
-        int dres = elf__load_dyn_deps(new_pml4, fd, path, pie_bias, envc, envp, dyn_secure, &header, phdrs, out_initfini);
+        elf__check_setuid_stat(safe_path, &st, has_stat, cur_task, &tmp_euid, &tmp_suid, &dyn_secure);
+        int dres = elf__load_dyn_deps(new_pml4, node, safe_path, pie_bias, envc, envp, dyn_secure, &header, phdrs, out_initfini);
         if (dres != 0)
         {
             if (cached)
                 elf__unpin_exec_cache(cached);
             else
                 mfree_kern(phdrs);
-            vfs__close(fd);
+            if (is_owned_node)
+                vfs__rel_node(node);
             rm_pml4(new_pml4);
             return dres;
         }
@@ -497,9 +515,8 @@ static int load_elf_image_ex(const char *path, struct vfs_node *node_opt, int en
         elf__unpin_exec_cache(cached);
     else
         mfree_kern(phdrs);
-    if (node_opt)
-        node_opt->position_ = saved_pos;
-    vfs__close(fd);
+    if (is_owned_node)
+        vfs__rel_node(node);
     u64 user_stack_top = ELF_USER_STACK_TOP;
     u64 stack_pages = ELF_INIT_STACK_PAGES;
     u64 stack_size = stack_pages * 4096ULL;
@@ -813,6 +830,9 @@ static int alloc_scrubbed_envp(bool is_secure, int envc, char *const envp[], cha
 }
 struct task *elf__load_exec(const char *path, const char *args)
 {
+    char safe_path[256];
+    if (vfs__resolve_canon(path, true, safe_path, (int)sizeof(safe_path)) != 0)
+        return 0;
     u64 *new_pml4 = 0;
     u64 entry = 0;
     u64 fs_base = 0;
@@ -823,7 +843,7 @@ struct task *elf__load_exec(const char *path, const char *args)
         return 0;
     struct stat exec_st;
     bool has_stat = false;
-    if (load_elf_image(path, 0, 0, &new_pml4, &entry, &fs_base, initfini, &stack_top, &exec_st, &has_stat) != 0)
+    if (load_elf_image(safe_path, 0, 0, &new_pml4, &entry, &fs_base, initfini, &stack_top, &exec_st, &has_stat) != 0)
     {
         mfree_kern(initfini);
         return 0;
@@ -831,7 +851,7 @@ struct task *elf__load_exec(const char *path, const char *args)
     int sp_euid = cur_task ? cur_task->euid_ : 0;
     int sp_suid = cur_task ? cur_task->suid_ : 0;
     bool sp_secure = false;
-    elf__check_setuid_stat(path, &exec_st, has_stat, cur_task, &sp_euid, &sp_suid, &sp_secure);
+    elf__check_setuid_stat(safe_path, &exec_st, has_stat, cur_task, &sp_euid, &sp_suid, &sp_secure);
     u64 initial_rsp = 0;
     if (build_initial_stack(new_pml4, stack_top, 0, 0, 0, 0, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, cur_task ? cur_task->egid_ : 0, sp_secure, &initial_rsp) != 0)
     {
@@ -873,24 +893,8 @@ struct task *elf__load_exec(const char *path, const char *args)
     struct vfs_node **child_fds = task__fds(t);
     u8 *child_fd_flags = task__fd_flags(t);
     if (parent_fds && child_fds)
-    {
-        for (int i = 0; i < MAX_FD; i++)
-        {
-            u8 fflags = parent_fd_flags ? parent_fd_flags[i] : 0;
-            if (parent_fds[i] && !(fflags & FD_CLOEXEC))
-            {
-                child_fds[i] = parent_fds[i];
-                child_fd_flags[i] = fflags;
-                __sync_add_and_fetch(&child_fds[i]->refcount_, 1);
-            }
-            else
-            {
-                child_fds[i] = 0;
-                child_fd_flags[i] = 0;
-            }
-        }
-    }
-    elf__apply_setuid_and_posix_stat(t, cur_task, path, &exec_st, has_stat);
+        vfs__clone_fds_cloexec(child_fds, child_fd_flags, parent_fds, parent_fd_flags);
+    elf__apply_setuid_and_posix_stat(t, cur_task, safe_path, &exec_st, has_stat);
     if (has_note)
     {
         u32 eff_note = sandbox__expand_legacy_mask(note_prof);
@@ -900,11 +904,8 @@ struct task *elf__load_exec(const char *path, const char *args)
     const char *effective_cmd = (args && args[0]) ? args : path;
     strncpy(t->cmdline_, effective_cmd, sizeof(t->cmdline_) - 1);
     t->cmdline_[sizeof(t->cmdline_) - 1] = '\0';
-    if (vfs__resolve_canon(path, true, t->exe_path_, (int)sizeof(t->exe_path_)) != 0)
-    {
-        strncpy(t->exe_path_, path, sizeof(t->exe_path_) - 1);
-        t->exe_path_[sizeof(t->exe_path_) - 1] = '\0';
-    }
+    strncpy(t->exe_path_, safe_path, sizeof(t->exe_path_) - 1);
+    t->exe_path_[sizeof(t->exe_path_) - 1] = '\0';
     task__enq(t);
     return t;
 }
@@ -1057,21 +1058,21 @@ int elf__load_exec_from_node(struct vfs_node *exe_node, const char *label, int a
 {
     return elf__load_exec_from_node_ex(exe_node, label, argc, argv, envc, envp, profile_mask, 0, out_task);
 }
-static bool probe_shebang(const char *path, char *out_interp, usize interp_cap, char *out_arg, usize arg_cap)
+static bool probe_shebang(const char *safe_path, char *out_interp, usize interp_cap, char *out_arg, usize arg_cap)
 {
-    if (!path || !out_interp || interp_cap < 4 || !out_arg || arg_cap < 2)
+    if (!safe_path || !out_interp || interp_cap < 4 || !out_arg || arg_cap < 2)
         return false;
     out_interp[0] = '\0';
     out_arg[0] = '\0';
-    int fd = vfs__open(path, 0);
-    if (fd < 0)
+    struct vfs_node *node = vfs__open_node_abs(safe_path, 0);
+    if (!node)
         return false;
     char hdr[256];
-    int n = vfs__read(fd, (u8 *)hdr, (int)sizeof(hdr) - 1);
-    vfs__close(fd);
+    int n = vfs__node_pread(node, 0, (u8 *)hdr, (int)sizeof(hdr) - 1);
+    vfs__rel_node(node);
     if (n < 3 || hdr[0] != '#' || hdr[1] != '!')
         return false;
-    if (cur_task && cur_task->is_ring3_ && vfs__access(path, 1) != 0)
+    if (cur_task && cur_task->is_ring3_ && vfs__access_abs(safe_path, 1) != 0)
         return false;
     hdr[n] = '\0';
     int end = 2;
@@ -1115,24 +1116,28 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     if (argc <= 0 || !argv || !argv[0])
         return -err_inval;
     char orig_safe[256];
-    bool has_orig_safe = (vfs__resolve_canon(path, true, orig_safe, (int)sizeof(orig_safe)) == 0);
-    if (has_orig_safe && is_vfs_path_noexec(orig_safe))
+    int cres = vfs__resolve_canon(path, true, orig_safe, (int)sizeof(orig_safe));
+    if (cres != 0)
+        return cres;
+    if (is_vfs_path_noexec(orig_safe))
         return -err_acces;
-    const char *canon_exec = has_orig_safe ? orig_safe : path;
+    const char *canon_exec = orig_safe;
     char sb_interp[256];
     char sb_arg[256];
     char **sb_argv = 0;
     const char *exec_path = canon_exec;
     int eff_argc = argc;
     char *const *eff_argv = argv;
+    char interp_safe[256];
     if (probe_shebang(canon_exec, sb_interp, sizeof(sb_interp), sb_arg, sizeof(sb_arg)))
     {
         int uerr = -err_acces;
         if (!is_unveil_canon_ok(cur_task, sb_interp, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
             return uerr;
-        char interp_safe[256];
-        bool has_interp_safe = (vfs__resolve_canon(sb_interp, true, interp_safe, (int)sizeof(interp_safe)) == 0);
-        if (has_interp_safe && is_vfs_path_noexec(interp_safe))
+        int icres = vfs__resolve_canon(sb_interp, true, interp_safe, (int)sizeof(interp_safe));
+        if (icres != 0)
+            return icres;
+        if (is_vfs_path_noexec(interp_safe))
             return -err_acces;
         int extra = sb_arg[0] ? 2 : 1;
         int new_argc = extra + argc;
@@ -1147,7 +1152,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         for (int i = 1; i < argc; i++)
             sb_argv[idx++] = argv[i];
         sb_argv[idx] = 0;
-        exec_path = has_interp_safe ? interp_safe : sb_interp;
+        exec_path = interp_safe;
         eff_argc = new_argc;
         eff_argv = sb_argv;
     }
@@ -1204,13 +1209,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         rm_pml4(new_pml4);
         return sres;
     }
-    struct vfs_node **cur_fds = task__fds(cur_task);
-    u8 *cur_fd_flags = task__fd_flags(cur_task);
-    for (int i = 0; cur_fds && i < MAX_FD; i++)
-    {
-        if (cur_fds[i] && (cur_fd_flags[i] & FD_CLOEXEC))
-            vfs__close(i);
-    }
+    vfs__close_cloexec_cur();
     void (**cur_handlers)(int) = task__sig_handlers(cur_task);
     void (**cur_restorers)(void) = task__sig_restorers(cur_task);
     u32 *cur_masks = task__sig_action_masks(cur_task);
@@ -1260,11 +1259,8 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     const char *cmd = (flat_cmdline && flat_cmdline[0]) ? flat_cmdline : path;
     strncpy(cur_task->cmdline_, cmd, sizeof(cur_task->cmdline_) - 1);
     cur_task->cmdline_[sizeof(cur_task->cmdline_) - 1] = '\0';
-    if (vfs__resolve_canon(exec_path, true, cur_task->exe_path_, (int)sizeof(cur_task->exe_path_)) != 0)
-    {
-        strncpy(cur_task->exe_path_, exec_path, sizeof(cur_task->exe_path_) - 1);
-        cur_task->exe_path_[sizeof(cur_task->exe_path_) - 1] = '\0';
-    }
+    strncpy(cur_task->exe_path_, exec_path, sizeof(cur_task->exe_path_) - 1);
+    cur_task->exe_path_[sizeof(cur_task->exe_path_) - 1] = '\0';
     elf__apply_setuid_and_posix_stat(cur_task, cur_task, exec_path, &exec_st, has_stat);
     if (has_note)
     {
