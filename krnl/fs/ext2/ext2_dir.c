@@ -1,21 +1,21 @@
 // ext2_dir.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "fs/custody.h"
 #include "dlib/string.h"
 #include "fs/path_handler.h"
 #include "mm/heap.h"
-static bool is_ext2_in_group(u16 gid, const struct task *task)
+static bool is_ext2_in_group(u32 gid, const struct task *task)
 {
-    if ((u16)task->egid_ == gid)
+    if (task->egid_ >= 0 && (u32)task->egid_ == gid)
         return true;
     int ng = task->ngroups_;
     if (ng > 16)
         ng = 16;
     for (int i = 0; i < ng; i++)
     {
-        if (task->groups_[i] == (u32)gid)
+        if (task->groups_[i] == gid)
             return true;
     }
     return false;
@@ -25,9 +25,9 @@ static int ext2__check_dir_exec(const struct ext2_inode *inode, struct task *tas
     if (!task || !task->is_ring3_ || task->euid_ == 0)
         return 0;
     u16 mode = inode->i_mode_;
-    if ((u16)task->euid_ == inode->i_uid_)
+    if (task->euid_ >= 0 && (u32)task->euid_ == (u32)inode->i_uid_)
         return ((mode >> 6) & 01) ? 0 : -err_acces;
-    if (is_ext2_in_group(inode->i_gid_, task))
+    if (is_ext2_in_group((u32)inode->i_gid_, task))
         return ((mode >> 3) & 01) ? 0 : -err_acces;
     return (mode & 01) ? 0 : -err_acces;
 }
@@ -43,9 +43,9 @@ int ext2__check_perm(const struct ext2_inode *inode, int flags, struct task *tas
         req |= 04;
     if ((flags & 3) == O_WRONLY || (flags & 3) == O_RDWR || (flags & (O_CREAT | O_TRUNC | O_APPEND)))
         req |= 02;
-    if ((u16)task->euid_ == inode->i_uid_)
+    if (task->euid_ >= 0 && (u32)task->euid_ == (u32)inode->i_uid_)
         return (((mode >> 6) & req) == req) ? 0 : -err_acces;
-    if (is_ext2_in_group(inode->i_gid_, task))
+    if (is_ext2_in_group((u32)inode->i_gid_, task))
         return (((mode >> 3) & req) == req) ? 0 : -err_acces;
     return ((mode & req) == req) ? 0 : -err_acces;
 }
@@ -149,11 +149,17 @@ static int ext2__norm_symlink_path(const char *raw_path, char *out_buf, int cap)
     out_buf[cap - 1] = '\0';
     return 0;
 }
-static bool is_ext2_custody_ancestors_ok(struct ext2_fs_info *fs, const char *path)
+bool is_ext2_custody_ancestors_ok(struct ext2_fs_info *fs, const char *path)
 {
     if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
         return true;
     if (!path || path[0] != '/')
+        return false;
+    struct ext2_inode root_inode;
+    if (ext2__read_inode(fs, EXT2_ROOT_INO, &root_inode) != 0)
+        return false;
+    if ((root_inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR ||
+        ext2__check_dir_exec(&root_inode, cur_task) != 0)
         return false;
     char anc[256];
     int len = 0;
@@ -365,7 +371,7 @@ int ext2__dir_add_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode 
     if (!block_buf)
         return -err_nomem;
     u32 dir_sz = dir_inode->i_size_;
-    u32 num_blocks = (dir_sz + fs->blk_sz_ - 1) / fs->blk_sz_;
+    u32 num_blocks = (u32)(((u64)dir_sz + (u64)fs->blk_sz_ - 1ULL) / (u64)fs->blk_sz_);
     for (u32 b = 0; b < num_blocks; b++)
     {
         u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
@@ -448,7 +454,7 @@ int ext2__dir_replace_entry(struct ext2_fs_info *fs, struct ext2_inode *dir_inod
     if (!block_buf)
         return -err_nomem;
     u32 dir_sz = dir_inode->i_size_;
-    u32 num_blocks = (dir_sz + fs->blk_sz_ - 1) / fs->blk_sz_;
+    u32 num_blocks = (u32)(((u64)dir_sz + (u64)fs->blk_sz_ - 1ULL) / (u64)fs->blk_sz_);
     for (u32 b = 0; b < num_blocks; b++)
     {
         u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
@@ -487,7 +493,7 @@ int ext2__dir_rm_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode *
     if (!block_buf)
         return -err_nomem;
     u32 dir_sz = dir_inode->i_size_;
-    u32 num_blocks = (dir_sz + fs->blk_sz_ - 1) / fs->blk_sz_;
+    u32 num_blocks = (u32)(((u64)dir_sz + (u64)fs->blk_sz_ - 1ULL) / (u64)fs->blk_sz_);
     for (u32 b = 0; b < num_blocks; b++)
     {
         u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
@@ -562,7 +568,7 @@ bool is_ext2_dir_empty(struct ext2_fs_info *fs, struct ext2_inode *dir_inode)
     if (!block_buf)
         return false;
     u32 dir_sz = dir_inode->i_size_;
-    u32 num_blocks = (dir_sz + fs->blk_sz_ - 1) / fs->blk_sz_;
+    u32 num_blocks = (u32)(((u64)dir_sz + (u64)fs->blk_sz_ - 1ULL) / (u64)fs->blk_sz_);
     for (u32 b = 0; b < num_blocks; b++)
     {
         u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
