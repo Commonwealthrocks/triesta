@@ -1,5 +1,5 @@
 // vt_console.c
-// last updated: 25/12/2026
+// last updated: 26/12/2026
 #include "terminal_internal.h"
 #include "drivers/keyboard.h"
 #include "drivers/video.h"
@@ -1635,9 +1635,16 @@ int term__apply_setting(const char *key, const char *val)
     }
     else if (ini__case_eq(key, "pad_x"))
     {
-        i32 px = 1;
-        if (!ini__parse_i32_range(val, 0, 2, &px))
+        i32 px = -1;
+        if (ini__case_eq(val, "auto"))
+        {
+            font__set_pad_x(-1);
+            is_geom = true;
+        }
+        else if (!ini__parse_i32_range(val, 0, 2, &px))
+        {
             rc = -1;
+        }
         else
         {
             font__set_pad_x((int)px);
@@ -1797,8 +1804,13 @@ static int console_ini_visit(void *raw_ctx, int line, const char *sec, const cha
         }
         else if (ini__case_eq(key, "pad_x"))
         {
-            i32 v = 1;
-            if (ini__parse_i32_range(val, 0, 2, &v))
+            i32 v = -1;
+            if (ini__case_eq(val, "auto"))
+            {
+                ctx->pad_x_ = -1;
+                ctx->has_pad_x_ = true;
+            }
+            else if (ini__parse_i32_range(val, 0, 2, &v))
             {
                 ctx->pad_x_ = (int)v;
                 ctx->has_pad_x_ = true;
@@ -1993,12 +2005,16 @@ int term__format_info(char *out_buf, usize cap)
     }
     info_cat_str(out_buf, &p, cap, "Font:        ");
     info_cat_str(out_buf, &p, cap, font__active_name());
+    if (font__is_auto())
+        info_cat_str(out_buf, &p, cap, " [auto]");
     info_cat_str(out_buf, &p, cap, " (");
     info_cat_u32(out_buf, &p, cap, (u32)font__base_w());
     info_cat_str(out_buf, &p, cap, "x");
     info_cat_u32(out_buf, &p, cap, (u32)font__base_h());
     info_cat_str(out_buf, &p, cap, ", pad_x=");
     info_cat_u32(out_buf, &p, cap, (u32)font__pad_x());
+    if (font__pad_x_mode() < 0)
+        info_cat_str(out_buf, &p, cap, " auto");
     info_cat_str(out_buf, &p, cap, ")\nScale:       ");
     info_cat_u32(out_buf, &p, cap, (u32)font__scale());
     info_cat_str(out_buf, &p, cap, "x");
