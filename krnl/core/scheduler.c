@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -19,7 +19,10 @@ volatile u64 timer_ticks__ = 0;
 static void kthreadd_main(void)
 {
     while (1)
-        task__sleep(1000);
+    {
+        task__reap_dead_threads();
+        task__sleep(25);
+    }
 }
 void sched__finish(u64 *reg_stack)
 {
