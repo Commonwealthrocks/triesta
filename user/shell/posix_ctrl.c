@@ -1,5 +1,5 @@
 // posix_ctrl.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -7,6 +7,8 @@
 bool shell_posix_mode__ = false;
 bool shell_errexit__ = false;
 int shell_loop_ctrl__ = 0;
+bool shell_func_returning__ = false;
+int shell_func_retcode__ = 0;
 const char *shell_arg0__ = "shell";
 char **shell_pos_argv__ = NULL;
 int shell_pos_argc__ = 0;
@@ -812,6 +814,307 @@ static int ctrl__exec_case(const char *s)
     }
     return 0;
 }
+#define SHELL_MAX_FUNCS 64
+struct shell_func_ent
+{
+    char name_[64];
+    char *body_;
+};
+static struct shell_func_ent shell_funcs__[SHELL_MAX_FUNCS];
+static int shell_func_cnt__ = 0;
+static bool is_ident_char(char c, bool first)
+{
+    return first ? (isalpha((unsigned char)c) || c == '_') : (isalnum((unsigned char)c) || c == '_');
+}
+static bool ctrl__parse_func_def(const char *s, char *out_name, usize name_cap, int *out_body_start, int *out_body_end)
+{
+    int i = 0;
+    while (s[i] == ' ' || s[i] == '\t')
+        i++;
+    if (strncmp(s + i, "function", 8) == 0 && (s[i + 8] == ' ' || s[i + 8] == '\t'))
+    {
+        i += 8;
+        while (s[i] == ' ' || s[i] == '\t')
+            i++;
+    }
+    if (!is_ident_char(s[i], true))
+        return false;
+    int ns = i;
+    while (is_ident_char(s[i], false))
+        i++;
+    int nlen = i - ns;
+    if (nlen <= 0 || (usize)nlen >= name_cap)
+        return false;
+    while (s[i] == ' ' || s[i] == '\t')
+        i++;
+    if (s[i] == '(')
+    {
+        i++;
+        while (s[i] == ' ' || s[i] == '\t')
+            i++;
+        if (s[i] != ')')
+            return false;
+        i++;
+    }
+    else if (strncmp(s, "function", 8) != 0)
+    {
+        return false;
+    }
+    while (s[i] == ' ' || s[i] == '\t' || s[i] == '\n')
+        i++;
+    if (s[i] != '{')
+        return false;
+    int brace_open = i;
+    i++;
+    int depth = 1;
+    char q = 0;
+    while (s[i] && depth > 0)
+    {
+        char c = s[i++];
+        if (q)
+        {
+            if (c == '\\' && s[i])
+                i++;
+            else if (c == q)
+                q = 0;
+        }
+        else if (c == '\'' || c == '"')
+            q = c;
+        else if (c == '{')
+            depth++;
+        else if (c == '}')
+            depth--;
+    }
+    if (depth != 0)
+        return false;
+    memcpy(out_name, s + ns, (usize)nlen);
+    out_name[nlen] = '\0';
+    *out_body_start = brace_open + 1;
+    *out_body_end = i - 1;
+    return true;
+}
+static void ctrl__store_func(const char *name, const char *body, int len)
+{
+    for (int i = 0; i < shell_func_cnt__; i++)
+    {
+        if (strcmp(shell_funcs__[i].name_, name) == 0)
+        {
+            free(shell_funcs__[i].body_);
+            shell_funcs__[i].body_ = ctrl__dup_slice(body, 0, len);
+            return;
+        }
+    }
+    if (shell_func_cnt__ < SHELL_MAX_FUNCS)
+    {
+        snprintf(shell_funcs__[shell_func_cnt__].name_, sizeof(shell_funcs__[0].name_), "%s", name);
+        shell_funcs__[shell_func_cnt__].body_ = ctrl__dup_slice(body, 0, len);
+        shell_func_cnt__++;
+    }
+}
+bool shell__try_call_func(const char *cmd, int argc, char **argv, int *out_rc)
+{
+    if (!cmd || !cmd[0])
+        return false;
+    for (int i = 0; i < shell_func_cnt__; i++)
+    {
+        if (strcmp(shell_funcs__[i].name_, cmd) == 0)
+        {
+            char **saved_argv = shell_pos_argv__;
+            int saved_argc = shell_pos_argc__;
+            bool saved_ret = shell_func_returning__;
+            int saved_code = shell_func_retcode__;
+            shell_pos_argv__ = (argc > 1) ? &argv[1] : NULL;
+            shell_pos_argc__ = (argc > 1) ? (argc - 1) : 0;
+            shell_func_returning__ = false;
+            shell_func_retcode__ = 0;
+            int rc = shell__exec_posix_block(shell_funcs__[i].body_ ? shell_funcs__[i].body_ : "");
+            if (shell_func_returning__)
+                rc = shell_func_retcode__;
+            shell_pos_argv__ = saved_argv;
+            shell_pos_argc__ = saved_argc;
+            shell_func_returning__ = saved_ret;
+            shell_func_retcode__ = saved_code;
+            *out_rc = rc;
+            return true;
+        }
+    }
+    return false;
+}
+static char *ctrl__rewrite_heredocs(const char *src, char hd_paths[][64], int *out_hd_cnt, int max_hd)
+{
+    *out_hd_cnt = 0;
+    usize len = strlen(src);
+    usize cap = len + 1024;
+    char *out = (char *)malloc(cap);
+    if (!out)
+        return NULL;
+    usize o = 0;
+    usize i = 0;
+    while (i < len)
+    {
+        usize line_start = i;
+        while (i < len && src[i] != '\n')
+            i++;
+        usize line_end = i;
+        if (i < len && src[i] == '\n')
+            i++;
+        usize hd_pos = (usize)-1;
+        char q = 0;
+        for (usize k = line_start; k + 1 < line_end; k++)
+        {
+            char c = src[k];
+            if (q)
+            {
+                if (c == '\\' && k + 1 < line_end)
+                    k++;
+                else if (c == q)
+                    q = 0;
+                continue;
+            }
+            if (c == '\'' || c == '"')
+            {
+                q = c;
+                continue;
+            }
+            if (c == '\\' && k + 1 < line_end)
+            {
+                k++;
+                continue;
+            }
+            if (c == '#')
+                break;
+            if (c == '<' && src[k + 1] == '<' && (k + 2 >= line_end || src[k + 2] != '<'))
+            {
+                hd_pos = k;
+                break;
+            }
+        }
+        if (hd_pos == (usize)-1 || *out_hd_cnt >= max_hd)
+        {
+            usize chunk = line_end - line_start + (line_end < len ? 1U : 0U);
+            if (o + chunk + 1 >= cap)
+            {
+                cap = (o + chunk + 1024) * 2;
+                char *nb = (char *)realloc(out, cap);
+                if (!nb)
+                    break;
+                out = nb;
+            }
+            memcpy(out + o, src + line_start, line_end - line_start);
+            o += line_end - line_start;
+            if (line_end < len)
+                out[o++] = '\n';
+            continue;
+        }
+        usize p = hd_pos + 2;
+        bool strip_tabs = false;
+        if (p < line_end && src[p] == '-')
+        {
+            strip_tabs = true;
+            p++;
+        }
+        while (p < line_end && (src[p] == ' ' || src[p] == '\t'))
+            p++;
+        char delim[128];
+        int dlen = 0;
+        bool quoted_delim = false;
+        char dq = 0;
+        while (p < line_end && dlen < 127)
+        {
+            char c = src[p];
+            if (!dq && (c == ' ' || c == '\t' || c == ';' || c == '|' || c == '&' || c == '>' || c == '<'))
+                break;
+            p++;
+            if (c == '\'' || c == '"')
+            {
+                quoted_delim = true;
+                if (!dq)
+                    dq = c;
+                else if (dq == c)
+                    dq = 0;
+                continue;
+            }
+            if (c == '\\' && p < line_end)
+            {
+                quoted_delim = true;
+                delim[dlen++] = src[p++];
+                continue;
+            }
+            delim[dlen++] = c;
+        }
+        delim[dlen] = '\0';
+        char tmp_path[64];
+        snprintf(tmp_path, sizeof(tmp_path), "/tmp/shhdXXXXXX");
+        int hfd = mkstemp(tmp_path);
+        if (hfd >= 0)
+        {
+            while (i < len)
+            {
+                usize bls = i;
+                while (i < len && src[i] != '\n')
+                    i++;
+                usize ble = i;
+                if (i < len && src[i] == '\n')
+                    i++;
+                usize chk_s = bls;
+                if (strip_tabs)
+                    while (chk_s < ble && src[chk_s] == '\t')
+                        chk_s++;
+                if ((int)(ble - chk_s) == dlen && dlen > 0 && strncmp(src + chk_s, delim, (usize)dlen) == 0)
+                    break;
+                usize raw_len = ble - chk_s;
+                char *raw_line = (char *)malloc(raw_len + 1);
+                if (raw_line)
+                {
+                    memcpy(raw_line, src + chk_s, raw_len);
+                    raw_line[raw_len] = '\0';
+                    if (!quoted_delim && strchr(raw_line, '$'))
+                    {
+                        char *exp_line = (char *)malloc(SHELL_LINE_MAX);
+                        if (exp_line)
+                        {
+                            shell__expand_vars(raw_line, exp_line, SHELL_LINE_MAX);
+                            write(hfd, exp_line, strlen(exp_line));
+                            free(exp_line);
+                        }
+                        else
+                            write(hfd, raw_line, raw_len);
+                    }
+                    else
+                    {
+                        write(hfd, raw_line, raw_len);
+                    }
+                    write(hfd, "\n", 1);
+                    free(raw_line);
+                }
+            }
+            close(hfd);
+            snprintf(hd_paths[*out_hd_cnt], 64, "%s", tmp_path);
+            (*out_hd_cnt)++;
+        }
+        char rep[96];
+        int rlen = snprintf(rep, sizeof(rep), " < %s ", tmp_path);
+        usize need = (hd_pos - line_start) + (usize)rlen + (line_end - p) + 2;
+        if (o + need >= cap)
+        {
+            cap = (o + need + 1024) * 2;
+            char *nb = (char *)realloc(out, cap);
+            if (!nb)
+                break;
+            out = nb;
+        }
+        memcpy(out + o, src + line_start, hd_pos - line_start);
+        o += hd_pos - line_start;
+        memcpy(out + o, rep, (usize)rlen);
+        o += (usize)rlen;
+        memcpy(out + o, src + p, line_end - p);
+        o += line_end - p;
+        if (line_end < len)
+            out[o++] = '\n';
+    }
+    out[o] = '\0';
+    return out;
+}
 static int ctrl__find_compound_end(const char *s)
 {
     if (is_kw_at(s, 0, "if"))
@@ -915,6 +1218,23 @@ bool shell__try_posix_ctrl(char *input, int *out_rc)
         shell_last_exit__ = *out_rc;
         return true;
     }
+    {
+        char fn_name[64];
+        int bs = 0, be = 0;
+        if (ctrl__parse_func_def(input, fn_name, sizeof(fn_name), &bs, &be))
+        {
+            ctrl__store_func(fn_name, input + bs, be - bs);
+            int tail = be + 1;
+            while (input[tail] == ' ' || input[tail] == '\t' || input[tail] == ';')
+                tail++;
+            if (input[tail] != '\0')
+                *out_rc = shell__exec_posix_block(input + tail);
+            else
+                *out_rc = 0;
+            shell_last_exit__ = shell__normalize_exit(*out_rc);
+            return true;
+        }
+    }
     int cend = ctrl__find_compound_end(input);
     if (cend < 0)
         return false;
@@ -966,9 +1286,19 @@ int shell__exec_posix_block(const char *src)
 {
     if (!src || !src[0])
         return 0;
-    char *clean = ctrl__preprocess(src);
-    if (!clean)
+    char *pre = ctrl__preprocess(src);
+    if (!pre)
         return 1;
+    char hd_paths[16][64];
+    int hd_cnt = 0;
+    char *clean = ctrl__rewrite_heredocs(pre, hd_paths, &hd_cnt, 16);
+    free(pre);
+    if (!clean)
+    {
+        for (int h = 0; h < hd_cnt; h++)
+            unlink(hd_paths[h]);
+        return 1;
+    }
     int rc = 0;
     int len = (int)strlen(clean);
     int i = 0;
@@ -1124,21 +1454,36 @@ int shell__exec_posix_block(const char *src)
             i++;
         if (stmt && stmt[0])
         {
-            int cend = ctrl__find_compound_end(stmt);
-            if (cend >= 0)
-                rc = ctrl__exec_compound_tail(stmt, cend);
+            char fn_name[64];
+            int bs = 0, be = 0;
+            if (ctrl__parse_func_def(stmt, fn_name, sizeof(fn_name), &bs, &be))
+            {
+                ctrl__store_func(fn_name, stmt + bs, be - bs);
+                int tail = be + 1;
+                while (stmt[tail] == ' ' || stmt[tail] == '\t' || stmt[tail] == ';')
+                    tail++;
+                rc = (stmt[tail] != '\0') ? shell__exec_posix_block(stmt + tail) : 0;
+            }
             else
-                rc = shell__exec_cmd(stmt);
+            {
+                int cend = ctrl__find_compound_end(stmt);
+                if (cend >= 0)
+                    rc = ctrl__exec_compound_tail(stmt, cend);
+                else
+                    rc = shell__exec_cmd(stmt);
+            }
             shell_last_exit__ = shell__normalize_exit(rc);
             rc = shell_last_exit__;
         }
         free(stmt);
-        if (has_shell_exit__ || shell_loop_ctrl__ != 0)
+        if (has_shell_exit__ || shell_loop_ctrl__ != 0 || shell_func_returning__)
             break;
         if (shell_errexit__ && rc != 0)
             break;
     }
     free(clean);
+    for (int h = 0; h < hd_cnt; h++)
+        unlink(hd_paths[h]);
     return has_shell_exit__ ? shell_exit_code__ : rc;
 }
 
