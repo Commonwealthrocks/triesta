@@ -1,38 +1,142 @@
 // main.c
-// last updated: 28/11/2026
+// last updated: 29/11/2026
 #include "shell.h"
 bool has_shell_exit__ = false;
 int shell_exit_code__ = 0;
+static const char *main__basename(const char *p)
+{
+    if (!p)
+        return "shell";
+    const char *s = strrchr(p, '/');
+    const char *b = strrchr(p, '\\');
+    if (b && (!s || b > s))
+        s = b;
+    return s ? (s + 1) : p;
+}
+static int main__run_stdin_script(void)
+{
+    usize cap = 4096;
+    usize len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf)
+        return 1;
+    for (;;)
+    {
+        if (len + 1024 >= cap)
+        {
+            usize ncap = cap * 2;
+            if (ncap > 1024 * 1024)
+                break;
+            char *nb = (char *)realloc(buf, ncap);
+            if (!nb)
+                break;
+            buf = nb;
+            cap = ncap;
+        }
+        int n = read(0, (u8 *)(buf + len), (u32)(cap - len - 1));
+        if (n <= 0)
+            break;
+        len += (usize)n;
+    }
+    buf[len] = '\0';
+    int rc = shell__exec_posix_block(buf);
+    free(buf);
+    return has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc);
+}
 int main(int argc, char **argv)
 {
     const char *script_file = NULL;
     const char *cmd_to_eval = NULL;
     const char *switch_user = NULL;
+    bool read_stdin = false;
+    const char *prog = main__basename(argc > 0 ? argv[0] : "shell");
+    shell_arg0__ = (argc > 0 && argv[0]) ? argv[0] : "shell";
+    if (strcmp(prog, "sh") == 0 || strcmp(prog, "sh.elf") == 0)
+        shell_posix_mode__ = true;
     for (int i = 1; i < argc; i++)
     {
-        if (is_help_flag(argv[i]))
+        const char *a = argv[i];
+        if (strcmp(a, "--") == 0)
+        {
+            if (i + 1 < argc)
+            {
+                script_file = argv[++i];
+                shell_arg0__ = script_file;
+                if (i + 1 < argc)
+                {
+                    shell_pos_argv__ = &argv[i + 1];
+                    shell_pos_argc__ = argc - (i + 1);
+                }
+            }
+            break;
+        }
+        if (is_help_flag(a))
         {
             static const char *const usage[] = {"shell [options] [script.sh | script.bat]"};
             static const struct cmd_opt_doc opts[] = {
                 {"-u, /u <user>", "run session under account"},
                 {"-c, /c <command>", "execute command and exit"},
+                {"-e", "exit immediately on command failure"},
                 {"-h, --help, /?, /h", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"shell", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
         }
-        else if ((strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "/u") == 0) && i + 1 < argc)
+        if (!shell_posix_mode__ && (strcmp(a, "-u") == 0 || strcmp(a, "/u") == 0) && i + 1 < argc)
         {
             switch_user = argv[++i];
+            continue;
         }
-        else if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "/c") == 0) && i + 1 < argc)
+        if ((strcmp(a, "-c") == 0 || strcmp(a, "/c") == 0) && i + 1 < argc)
         {
             cmd_to_eval = argv[++i];
+            if (i + 1 < argc)
+            {
+                shell_arg0__ = argv[++i];
+                if (i + 1 < argc)
+                {
+                    shell_pos_argv__ = &argv[i + 1];
+                    shell_pos_argc__ = argc - (i + 1);
+                }
+            }
+            break;
         }
-        else
+        if (a[0] == '-' && a[1] != '\0' && a[1] != '-')
         {
-            script_file = argv[i];
+            bool has_c = false;
+            for (int k = 1; a[k]; k++)
+            {
+                if (a[k] == 'e')
+                    shell_errexit__ = true;
+                else if (a[k] == 'c')
+                    has_c = true;
+                else if (a[k] == 's')
+                    read_stdin = true;
+            }
+            if (has_c && i + 1 < argc)
+            {
+                cmd_to_eval = argv[++i];
+                if (i + 1 < argc)
+                {
+                    shell_arg0__ = argv[++i];
+                    if (i + 1 < argc)
+                    {
+                        shell_pos_argv__ = &argv[i + 1];
+                        shell_pos_argc__ = argc - (i + 1);
+                    }
+                }
+                break;
+            }
+            continue;
         }
+        script_file = a;
+        shell_arg0__ = script_file;
+        if (i + 1 < argc)
+        {
+            shell_pos_argv__ = &argv[i + 1];
+            shell_pos_argc__ = argc - (i + 1);
+        }
+        break;
     }
     if (switch_user)
     {
@@ -73,13 +177,24 @@ int main(int argc, char **argv)
     shell__sync_cwd();
     if (cmd_to_eval)
     {
-        shell__source_rc(false);
-        return shell__exec_cmd((char *)cmd_to_eval);
+        shell_posix_mode__ = true;
+        int rc = shell__exec_posix_block(cmd_to_eval);
+        return has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc);
     }
     if (script_file)
     {
-        shell__source_rc(false);
-        return shell__exec_script(script_file);
+        usize sl = strlen(script_file);
+        if (sl >= 4 && strcmp(script_file + sl - 4, ".bat") == 0)
+            shell__source_rc(false);
+        else
+            shell_posix_mode__ = true;
+        int rc = shell__exec_script(script_file);
+        return has_shell_exit__ ? shell_exit_code__ : shell__normalize_exit(rc);
+    }
+    if (read_stdin || (shell_posix_mode__ && !isatty(0)))
+    {
+        shell_posix_mode__ = true;
+        return main__run_stdin_script();
     }
     if (isatty(0))
     {
