@@ -1,8 +1,10 @@
 // devfs_blk.c
-// last updated: 01/12/2026
+// last updated: 06/12/2026
 #include "devfs_internal.h"
+#include "core/task.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
+#include "drivers/bcache.h"
 #include "drivers/blkdev.h"
 #include "drivers/loop.h"
 #include "mm/heap.h"
@@ -41,6 +43,8 @@ static int dev_blk_xfer(int drive, u64 off, u32 sz, u8 *rd_buf, const u8 *wr_buf
         return -err_nxio;
     if (sz == 0)
         return 0;
+    if (rd_buf)
+        bcache__flush_drive(drive);
     u64 sect_sz = (u64)bd->sect_sz_;
     u64 dev_bytes = bd->total_sects_ * sect_sz;
     if (off >= dev_bytes)
@@ -89,7 +93,10 @@ static int dev_blk_xfer(int drive, u64 off, u32 sz, u8 *rd_buf, const u8 *wr_buf
         done += step;
     }
     if (wr_buf && done > 0)
+    {
         blk__flush(drive);
+        bcache__invalidate_drive(drive);
+    }
 cleanup:
     mfree_kern(sec_tmp);
     return (done > 0) ? (int)done : rc;
@@ -117,6 +124,8 @@ int devfs__blk_open(const char *name, int flags, struct vfs_node **out_node)
     (void)flags;
     if (!name || !out_node)
         return -err_inval;
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        return -err_acces;
     if (is_loop_name(name))
     {
         int minor = name[4] - '0';
