@@ -1,5 +1,5 @@
 // tin_proc.c
-// last updated: 05/12/2026
+// last updated: 12/12/2026
 #include "tin/tin_obj.h"
 #include "core/task.h"
 #include "crypto/random.h"
@@ -928,10 +928,12 @@ u64 sys_tin__thread_create(u64 arg1, u64 arg2, u64 arg3)
             child->unveil_paths_[i][255] = '\0';
         }
     }
+    void (**cur_sh)(int) = task__sig_handlers(cur_task);
+    void (**cur_sr)(void) = task__sig_restorers(cur_task);
     for (int i = 0; i < 32; i++)
     {
-        child->sig_handlers_[i] = cur_task->sig_handlers_[i];
-        child->sig_restorers_[i] = cur_task->sig_restorers_[i];
+        child->sig_handlers_[i] = cur_sh[i];
+        child->sig_restorers_[i] = cur_sr[i];
     }
     // i know i can't stay by your side
     // forever?
