@@ -1,5 +1,5 @@
 // tree.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +20,27 @@ static int total_dirs__ = 0;
 static int total_files__ = 0;
 static u64 total_bytes__ = 0;
 static bool is_last_stack__[MAX_DEPTH];
-static void walk_tree(const char *dir_path, int depth, const struct tree_opts *opts)
+static bool has_suffix(const char *s, const char *sfx)
+{
+    int slen = strlen(s);
+    int xlen = strlen(sfx);
+    return slen >= xlen && strcmp(s + slen - xlen, sfx) == 0;
+}
+static const char *fetch_tree_color(const char *name, bool is_dir, bool is_tty)
+{
+    if (!is_tty)
+        return "";
+    if (is_dir)
+        return "\033[1;34m";
+    if (has_suffix(name, ".elf") || has_suffix(name, ".exe") || has_suffix(name, ".bin"))
+        return "\033[1;32m";
+    if (has_suffix(name, ".ini") || has_suffix(name, ".conf"))
+        return "\033[1;33m";
+    if (has_suffix(name, ".c") || has_suffix(name, ".h") || has_suffix(name, ".asm"))
+        return "\033[1;36m";
+    return "";
+}
+static void walk_tree(const char *dir_path, int depth, const struct tree_opts *opts, bool is_tty)
 {
     if (depth >= opts->max_level_ || depth >= MAX_DEPTH)
         return;
@@ -70,15 +90,13 @@ static void walk_tree(const char *dir_path, int depth, const struct tree_opts *o
             printf("[%8u] ", entries[i].size);
         char child_path[256];
         cmd__join_path(child_path, sizeof(child_path), dir_path, entries[i].name);
-        if (opts->is_full_path_)
-            printf("%s", child_path);
-        else
-            printf("%s", entries[i].name);
-        printf("\n");
+        const char *label = opts->is_full_path_ ? child_path : entries[i].name;
+        const char *col = fetch_tree_color(entries[i].name, entries[i].is_dir, is_tty);
+        printf("%s%s%s\n", col, label, col[0] ? "\033[0m" : "");
         if (entries[i].is_dir)
         {
             total_dirs__++;
-            walk_tree(child_path, depth + 1, opts);
+            walk_tree(child_path, depth + 1, opts, is_tty);
         }
         else
         {
@@ -136,12 +154,13 @@ int main(int argc, char **argv)
             strcpy(cwd_buf, ".");
         target_path = cwd_buf;
     }
-    printf("%s\n", target_path);
-    walk_tree(target_path, 0, &opts);
+    bool is_tty = (isatty(1) != 0);
+    printf("%s%s%s\n", is_tty ? "\033[1;34m" : "", target_path, is_tty ? "\033[0m" : "");
+    walk_tree(target_path, 0, &opts, is_tty);
     if (opts.is_dirs_only_)
-        printf("\n%d directories\n", total_dirs__);
+        printf("\n%d directories\n\n", total_dirs__);
     else if (opts.is_show_size_)
-        printf("\n%d directories, %d files (%u byte(s) total)\n", total_dirs__, total_files__, (u32)total_bytes__);
+        printf("\n%d directories, %d files (%u byte(s) total)\n\n", total_dirs__, total_files__, (u32)total_bytes__);
     else
         printf("\n%d directories, %d files\n\n", total_dirs__, total_files__);
     return 0;
