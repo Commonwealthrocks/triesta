@@ -1,15 +1,17 @@
 // elf_loader.c
-// last updated: 03/12/2026
+// last updated: 05/12/2026
 #include "elf_internal.h"
 #include "arch/cpu.h"
 #include "crypto/random.h"
 #include "mm/heap.h"
 #include "drivers/terminal.h"
 #include "dlib/string.h"
+#include "security/sandbox.h"
 #include "tin/tin_handle.h"
 #include "tin/tin_obj.h"
 extern void cred__apply_euid_name(struct task *task, int new_euid, const char *explicit_name);
 extern void elf__refresh_posix_perm(struct task *t);
+extern void mmap__flush_vm_range(struct task_vm *vm, u64 *pml4, u64 addr, u64 len, bool is_clear_regions);
 static void parse_triesta_notes(int fd, const struct elf64_phdr *phdrs, u16 phnum, struct elf_init_fini_info *out_initfini)
 {
     if (!phdrs || !out_initfini)
@@ -504,11 +506,12 @@ static int load_elf_image(const char *path, int envc, char *const envp[], u64 **
 {
     return load_elf_image_ex(path, 0, envc, envp, out_pml4, out_entry, out_fs_base, out_initfini, out_stack_top, out_st, out_has_stat);
 }
-static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const argv[], int envc, char *const envp[], const struct elf_init_fini_info *initfini, int uid, int euid, int gid, int egid, bool is_secure)
+static int build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const argv[], int envc, char *const envp[], const struct elf_init_fini_info *initfini, int uid, int euid, int gid, int egid, bool is_secure, u64 *out_sp)
 {
     u64 sp = stack_top;
     u64 init_list_ptr = 0;
     u64 fini_list_ptr = 0;
+    int wrc = 0;
     if (initfini && initfini->num_inits_ > 0)
     {
         int n = initfini->num_inits_;
@@ -517,10 +520,12 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const a
         init_list_ptr = sp;
         for (int i = 0; i < n; i++)
         {
-            write_user_virt(pml4, sp + ((u64)i * 8ULL), &initfini->init_fns_[i], 8);
+            if (write_user_virt(pml4, sp + ((u64)i * 8ULL), &initfini->init_fns_[i], 8) != 0)
+                wrc = -err_fault;
         }
         u64 zero = 0;
-        write_user_virt(pml4, sp + ((u64)n * 8ULL), &zero, 8);
+        if (write_user_virt(pml4, sp + ((u64)n * 8ULL), &zero, 8) != 0)
+            wrc = -err_fault;
     }
     if (initfini && initfini->num_finis_ > 0)
     {
@@ -530,10 +535,12 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const a
         fini_list_ptr = sp;
         for (int i = 0; i < n; i++)
         {
-            write_user_virt(pml4, sp + ((u64)i * 8ULL), &initfini->fini_fns_[i], 8);
+            if (write_user_virt(pml4, sp + ((u64)i * 8ULL), &initfini->fini_fns_[i], 8) != 0)
+                wrc = -err_fault;
         }
         u64 zero = 0;
-        write_user_virt(pml4, sp + ((u64)n * 8ULL), &zero, 8);
+        if (write_user_virt(pml4, sp + ((u64)n * 8ULL), &zero, 8) != 0)
+            wrc = -err_fault;
     }
     u64 dl_objs_ptr = 0;
     u64 exec_phdr_ptr = 0;
@@ -556,14 +563,16 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const a
         {
             u64 nlen = (u64)strlen(initfini->dl_objs_[k].name_) + 1ULL;
             sp -= nlen;
-            write_user_virt(pml4, sp, initfini->dl_objs_[k].name_, nlen);
+            if (write_user_virt(pml4, sp, initfini->dl_objs_[k].name_, nlen) != 0)
+                wrc = -err_fault;
             name_ptrs[k] = sp;
             sp &= ~7ULL;
             u64 pbytes = (u64)initfini->dl_objs_[k].phnum_ * sizeof(struct elf64_phdr);
             if (pbytes > 0)
             {
                 sp -= pbytes;
-                write_user_virt(pml4, sp, initfini->dl_objs_[k].phdrs_, pbytes);
+                if (write_user_virt(pml4, sp, initfini->dl_objs_[k].phdrs_, pbytes) != 0)
+                    wrc = -err_fault;
                 phdr_ptrs[k] = sp;
             }
             else
@@ -581,37 +590,47 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const a
             rec.name_ptr_ = name_ptrs[k];
             rec.phdr_ = phdr_ptrs[k];
             rec.phnum_ = (u64)initfini->dl_objs_[k].phnum_;
-            write_user_virt(pml4, dl_objs_ptr + ((u64)k * sizeof(rec)), &rec, sizeof(rec));
+            if (write_user_virt(pml4, dl_objs_ptr + ((u64)k * sizeof(rec)), &rec, sizeof(rec)) != 0)
+                wrc = -err_fault;
         }
         struct triesta_dl_obj_aux end_rec;
         memset(&end_rec, 0, sizeof(end_rec));
-        write_user_virt(pml4, dl_objs_ptr + ((u64)dcount * sizeof(end_rec)), &end_rec, sizeof(end_rec));
+        if (write_user_virt(pml4, dl_objs_ptr + ((u64)dcount * sizeof(end_rec)), &end_rec, sizeof(end_rec)) != 0)
+            wrc = -err_fault;
         exec_phdr_ptr = phdr_ptrs[0];
         exec_phnum = (u64)initfini->dl_objs_[0].phnum_;
     }
     u64 *arg_ptrs = argc > 0 ? (u64 *)malloc_kern((u64)argc * 8ULL) : 0;
     u64 *env_ptrs = envc > 0 ? (u64 *)malloc_kern((u64)envc * 8ULL) : 0;
+    if ((argc > 0 && !arg_ptrs) || (envc > 0 && !env_ptrs))
+    {
+        if (arg_ptrs)
+            mfree_kern(arg_ptrs);
+        if (env_ptrs)
+            mfree_kern(env_ptrs);
+        return -err_nomem;
+    }
     for (int i = envc - 1; i >= 0; i--)
     {
         u64 len = (u64)strlen(envp[i]) + 1ULL;
         sp -= len;
-        write_user_virt(pml4, sp, envp[i], len);
-        if (env_ptrs)
-            env_ptrs[i] = sp;
+        if (write_user_virt(pml4, sp, envp[i], len) != 0)
+            wrc = -err_fault;
+        env_ptrs[i] = sp;
     }
     for (int i = argc - 1; i >= 0; i--)
     {
         u64 len = (u64)strlen(argv[i]) + 1ULL;
         sp -= len;
-        write_user_virt(pml4, sp, argv[i], len);
-        if (arg_ptrs)
-            arg_ptrs[i] = sp;
+        if (write_user_virt(pml4, sp, argv[i], len) != 0)
+            wrc = -err_fault;
+        arg_ptrs[i] = sp;
     }
     sp &= ~0xFULL;
     sp -= 16ULL;
     u64 rand_ptr = sp;
-    if (initfini)
-        write_user_virt(pml4, rand_ptr, initfini->rand_bytes_, 16);
+    if (initfini && write_user_virt(pml4, rand_ptr, initfini->rand_bytes_, 16) != 0)
+        wrc = -err_fault;
     u64 base_addr = (initfini && initfini->num_dl_objs_ > 0) ? initfini->dl_objs_[0].base_vaddr_ : 0;
     int aux_pairs = 8;
     if (base_addr != 0)
@@ -631,105 +650,128 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, int argc, char *const a
     sp -= table_bytes;
     u64 cur = sp;
     u64 q_argc = (u64)argc;
-    write_user_virt(pml4, cur, &q_argc, 8);
+    if (write_user_virt(pml4, cur, &q_argc, 8) != 0)
+        wrc = -err_fault;
     cur += 8;
     for (int i = 0; i < argc; i++)
     {
-        u64 p = arg_ptrs ? arg_ptrs[i] : 0;
-        write_user_virt(pml4, cur, &p, 8);
+        u64 p = arg_ptrs[i];
+        if (write_user_virt(pml4, cur, &p, 8) != 0)
+            wrc = -err_fault;
         cur += 8;
     }
     u64 zero = 0;
-    write_user_virt(pml4, cur, &zero, 8);
+    if (write_user_virt(pml4, cur, &zero, 8) != 0)
+        wrc = -err_fault;
     cur += 8;
     for (int i = 0; i < envc; i++)
     {
-        u64 p = env_ptrs ? env_ptrs[i] : 0;
-        write_user_virt(pml4, cur, &p, 8);
+        u64 p = env_ptrs[i];
+        if (write_user_virt(pml4, cur, &p, 8) != 0)
+            wrc = -err_fault;
         cur += 8;
     }
-    write_user_virt(pml4, cur, &zero, 8);
+    if (write_user_virt(pml4, cur, &zero, 8) != 0)
+        wrc = -err_fault;
     cur += 8;
     u64 aux[2];
     if (init_list_ptr)
     {
         aux[0] = AT_TRIESTA_INITS;
         aux[1] = init_list_ptr;
-        write_user_virt(pml4, cur, aux, 16);
+        if (write_user_virt(pml4, cur, aux, 16) != 0)
+            wrc = -err_fault;
         cur += 16;
     }
     if (fini_list_ptr)
     {
         aux[0] = AT_TRIESTA_FINIS;
         aux[1] = fini_list_ptr;
-        write_user_virt(pml4, cur, aux, 16);
+        if (write_user_virt(pml4, cur, aux, 16) != 0)
+            wrc = -err_fault;
         cur += 16;
     }
     if (dl_objs_ptr)
     {
         aux[0] = AT_TRIESTA_DLOBJS;
         aux[1] = dl_objs_ptr;
-        write_user_virt(pml4, cur, aux, 16);
+        if (write_user_virt(pml4, cur, aux, 16) != 0)
+            wrc = -err_fault;
         cur += 16;
     }
     if (exec_phdr_ptr)
     {
         aux[0] = AT_PHDR;
         aux[1] = exec_phdr_ptr;
-        write_user_virt(pml4, cur, aux, 16);
+        if (write_user_virt(pml4, cur, aux, 16) != 0)
+            wrc = -err_fault;
         cur += 16;
         aux[0] = AT_PHENT;
         aux[1] = sizeof(struct elf64_phdr);
-        write_user_virt(pml4, cur, aux, 16);
+        if (write_user_virt(pml4, cur, aux, 16) != 0)
+            wrc = -err_fault;
         cur += 16;
         aux[0] = AT_PHNUM;
         aux[1] = exec_phnum;
-        write_user_virt(pml4, cur, aux, 16);
+        if (write_user_virt(pml4, cur, aux, 16) != 0)
+            wrc = -err_fault;
         cur += 16;
     }
     aux[0] = AT_UID;
     aux[1] = (u64)(u32)uid;
-    write_user_virt(pml4, cur, aux, 16);
+    if (write_user_virt(pml4, cur, aux, 16) != 0)
+        wrc = -err_fault;
     cur += 16;
     aux[0] = AT_EUID;
     aux[1] = (u64)(u32)euid;
-    write_user_virt(pml4, cur, aux, 16);
+    if (write_user_virt(pml4, cur, aux, 16) != 0)
+        wrc = -err_fault;
     cur += 16;
     aux[0] = AT_GID;
     aux[1] = (u64)(u32)gid;
-    write_user_virt(pml4, cur, aux, 16);
+    if (write_user_virt(pml4, cur, aux, 16) != 0)
+        wrc = -err_fault;
     cur += 16;
     aux[0] = AT_EGID;
     aux[1] = (u64)(u32)egid;
-    write_user_virt(pml4, cur, aux, 16);
+    if (write_user_virt(pml4, cur, aux, 16) != 0)
+        wrc = -err_fault;
     cur += 16;
     aux[0] = AT_SECURE;
     aux[1] = (u64)(is_secure ? 1 : 0);
-    write_user_virt(pml4, cur, aux, 16);
+    if (write_user_virt(pml4, cur, aux, 16) != 0)
+        wrc = -err_fault;
     cur += 16;
     aux[0] = AT_PAGESZ;
     aux[1] = 4096;
-    write_user_virt(pml4, cur, aux, 16);
+    if (write_user_virt(pml4, cur, aux, 16) != 0)
+        wrc = -err_fault;
     cur += 16;
     aux[0] = 25;
     aux[1] = rand_ptr;
-    write_user_virt(pml4, cur, aux, 16);
+    if (write_user_virt(pml4, cur, aux, 16) != 0)
+        wrc = -err_fault;
     cur += 16;
     if (base_addr != 0)
     {
         aux[0] = AT_BASE;
         aux[1] = base_addr;
-        write_user_virt(pml4, cur, aux, 16);
+        if (write_user_virt(pml4, cur, aux, 16) != 0)
+            wrc = -err_fault;
         cur += 16;
     }
     aux[0] = AT_NULL;
     aux[1] = 0;
-    write_user_virt(pml4, cur, aux, 16);
+    if (write_user_virt(pml4, cur, aux, 16) != 0)
+        wrc = -err_fault;
     if (arg_ptrs)
         mfree_kern(arg_ptrs);
     if (env_ptrs)
         mfree_kern(env_ptrs);
-    return sp;
+    if (wrc != 0)
+        return wrc;
+    *out_sp = sp;
+    return 0;
 }
 static int alloc_scrubbed_envp(bool is_secure, int envc, char *const envp[], char ***out_clean, char *const **out_eff, int *out_effc)
 {
@@ -773,7 +815,13 @@ struct task *elf__load_exec(const char *path, const char *args)
     int sp_suid = cur_task ? cur_task->suid_ : 0;
     bool sp_secure = false;
     elf__check_setuid_stat(path, &exec_st, has_stat, cur_task, &sp_euid, &sp_suid, &sp_secure);
-    u64 initial_rsp = build_initial_stack(new_pml4, stack_top, 0, 0, 0, 0, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, cur_task ? cur_task->egid_ : 0, sp_secure);
+    u64 initial_rsp = 0;
+    if (build_initial_stack(new_pml4, stack_top, 0, 0, 0, 0, initfini, cur_task ? cur_task->uid_ : 0, sp_euid, cur_task ? cur_task->gid_ : 0, cur_task ? cur_task->egid_ : 0, sp_secure, &initial_rsp) != 0)
+    {
+        mfree_kern(initfini);
+        rm_pml4(new_pml4);
+        return 0;
+    }
     bool has_note = initfini->has_note_profile_;
     u32 note_prof = initfini->note_profile_;
     mfree_kern(initfini);
@@ -868,9 +916,7 @@ int elf__load_exec_from_node_ex(struct vfs_node *exe_node, const char *label, in
     if (allow_node_setuid)
     {
         struct stat path_st;
-        if (vfs__lstat(eff_label, &path_st) != 0 ||
-            path_st.st_dev_ != exec_st.st_dev_ ||
-            path_st.st_ino_ != exec_st.st_ino_)
+        if (vfs__lstat(eff_label, &path_st) != 0 || path_st.st_dev_ != exec_st.st_dev_ || path_st.st_ino_ != exec_st.st_ino_)
             allow_node_setuid = false;
     }
     int sp_uid = (cred && cred->set_cred_) ? (int)cred->uid_ : (cur_task ? cur_task->uid_ : 0);
@@ -890,9 +936,16 @@ int elf__load_exec_from_node_ex(struct vfs_node *exe_node, const char *label, in
         rm_pml4(new_pml4);
         return -err_nomem;
     }
-    u64 initial_rsp = build_initial_stack(new_pml4, stack_top, argc, argv, eff_envc, eff_envp, initfini, sp_uid, sp_euid, sp_gid, sp_egid, sp_secure);
+    u64 initial_rsp = 0;
+    int sres = build_initial_stack(new_pml4, stack_top, argc, argv, eff_envc, eff_envp, initfini, sp_uid, sp_euid, sp_gid, sp_egid, sp_secure, &initial_rsp);
     if (clean_envp)
         mfree_kern(clean_envp);
+    if (sres != 0)
+    {
+        mfree_kern(initfini);
+        rm_pml4(new_pml4);
+        return sres;
+    }
     bool has_note = initfini->has_note_profile_;
     u32 note_prof = initfini->note_profile_;
     mfree_kern(initfini);
@@ -1049,6 +1102,9 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     char *const *eff_argv = argv;
     if (probe_shebang(path, sb_interp, sizeof(sb_interp), sb_arg, sizeof(sb_arg)))
     {
+        int uerr = -err_acces;
+        if (!is_unveil_canon_ok(cur_task, sb_interp, true, UNVEIL_READ | UNVEIL_EXEC, &uerr))
+            return uerr;
         int extra = sb_arg[0] ? 2 : 1;
         int new_argc = extra + argc;
         sb_argv = (char **)malloc_kern((usize)(new_argc + 1) * sizeof(char *));
@@ -1103,14 +1159,22 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         rm_pml4(new_pml4);
         return -err_nomem;
     }
-    u64 initial_rsp = build_initial_stack(
+    u64 initial_rsp = 0;
+    int sres = build_initial_stack(
         new_pml4, stack_top, eff_argc, eff_argv, eff_envc, eff_envp, initfini,
-        cur_task->uid_, new_euid, cur_task->gid_, cur_task->egid_, is_secure);
+        cur_task->uid_, new_euid, cur_task->gid_, cur_task->egid_, is_secure, &initial_rsp);
     if (clean_envp)
         mfree_kern(clean_envp);
     if (sb_argv)
         mfree_kern(sb_argv);
+    bool has_note = initfini->has_note_profile_;
+    u32 note_prof = initfini->note_profile_;
     mfree_kern(initfini);
+    if (sres != 0)
+    {
+        rm_pml4(new_pml4);
+        return sres;
+    }
     struct vfs_node **cur_fds = task__fds(cur_task);
     u8 *cur_fd_flags = task__fd_flags(cur_task);
     for (int i = 0; cur_fds && i < MAX_FD; i++)
@@ -1135,6 +1199,7 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
     cur_task->mmap_end_ = 0x1000000000ULL;
     if (cur_task->vm_)
     {
+        mmap__flush_vm_range(cur_task->vm_, old_pml4, 0, 0, true);
         tin_mem__release_vm(cur_task->vm_);
         if (cur_task->vm_->handles_)
         {
@@ -1161,6 +1226,11 @@ int elf__execve_cur(const char *path, int argc, char *const argv[], int envc, ch
         cur_task->exe_path_[sizeof(cur_task->exe_path_) - 1] = '\0';
     }
     elf__apply_setuid_and_posix_stat(cur_task, cur_task, exec_path, &exec_st, has_stat);
+    if (has_note)
+    {
+        cur_task->pledge_flags_ = cur_task->is_pledge_active_ ? (cur_task->pledge_flags_ & note_prof) : note_prof;
+        cur_task->is_pledge_active_ = true;
+    }
     cur_task->cr3_ = (u64)new_pml4;
     vmm__set_pml4(new_pml4);
     if (old_pml4)
