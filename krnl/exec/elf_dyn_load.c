@@ -1,5 +1,5 @@
 // elf_dyn_load.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
@@ -57,21 +57,27 @@ static int open_shared_lib(const char *lib_name, char *out_path, usize found_cap
         strcat(out_path, entries[i].name_);
         strcat(out_path, "/");
         strcat(out_path, lib_name);
-        int fd = vfs__open(out_path, 0);
-        if (fd >= 0)
+        if (is_unveil_ok(cur_task, out_path, UNVEIL_READ))
         {
-            mfree_kern(entries);
-            return fd;
+            int fd = vfs__open(out_path, 0);
+            if (fd >= 0)
+            {
+                mfree_kern(entries);
+                return fd;
+            }
         }
         strcpy(out_path, "/System/Libraries/");
         strcat(out_path, entries[i].name_);
         strcat(out_path, "/lib/");
         strcat(out_path, lib_name);
-        fd = vfs__open(out_path, 0);
-        if (fd >= 0)
+        if (is_unveil_ok(cur_task, out_path, UNVEIL_READ))
         {
-            mfree_kern(entries);
-            return fd;
+            int fd = vfs__open(out_path, 0);
+            if (fd >= 0)
+            {
+                mfree_kern(entries);
+                return fd;
+            }
         }
     }
     mfree_kern(entries);
@@ -220,6 +226,14 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, st
             vfs__close(fd);
             return -err_noexec;
         }
+        if ((phdr->p_flags_ & 3U) == 3U)
+        {
+            if (heap_chunk)
+                mfree_kern(heap_chunk);
+            mfree_kern(phdrs);
+            vfs__close(fd);
+            return -err_noexec;
+        }
         u32 pages = (u32)((total_size + 4095ULL) / 4096ULL);
         u64 page_flags = PAGE_PRESENT | PAGE_USER;
         if (phdr->p_flags_ & 2U)
@@ -232,6 +246,14 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, st
             u64 *existing_pte = vmm__fetch_pte(pml4, curr_vaddr);
             if (existing_pte && (*existing_pte & PAGE_PRESENT))
             {
+                if ((page_flags & PAGE_WRITE) && !(*existing_pte & PAGE_NX))
+                {
+                    if (heap_chunk)
+                        mfree_kern(heap_chunk);
+                    mfree_kern(phdrs);
+                    vfs__close(fd);
+                    return -err_noexec;
+                }
                 if (page_flags & PAGE_WRITE)
                     *existing_pte |= PAGE_WRITE;
             }
@@ -255,7 +277,15 @@ static int load_one_shared_lib(u64 *pml4, const char *lib_name, u64 lib_base, st
         }
         if (file_size > 0)
         {
-            vfs__seek(fd, (int)phdr->p_offset_);
+            if (phdr->p_offset_ > 0x7FFFFFFFULL ||
+                vfs__seek2(fd, (i64)phdr->p_offset_, SEEK_SET) < 0)
+            {
+                if (heap_chunk)
+                    mfree_kern(heap_chunk);
+                mfree_kern(phdrs);
+                vfs__close(fd);
+                return -err_noexec;
+            }
             u64 remaining = file_size;
             u64 cur_dest = seg_vaddr;
             while (remaining > 0)
