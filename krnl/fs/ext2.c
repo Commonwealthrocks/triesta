@@ -10,6 +10,10 @@
 #include "mm/heap.h"
 #include "security/sandbox.h"
 smp_spinlock_t ext2_lock__ = SMP_SPINLOCK_INIT;
+static inline smp_spinlock_t *ext2__mnt_lock(struct vfs_mount *mount)
+{
+    return (mount && mount->fs_data_) ? &((struct ext2_fs_info *)mount->fs_data_)->lock_ : &ext2_lock__;
+}
 static bool is_ext2_write_blocked(u32 i_flags, bool is_append_write)
 {
     if (i_flags & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_READONLY))
@@ -22,23 +26,25 @@ static int ext2__node_read(struct vfs_node *node, u64 off, u32 sz, u8 *out_buf)
 {
     if (!node || !node->ptr_)
         return -err_inval;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ext2_lock__, &flags);
     struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    smp_spinlock_t *lk = fh->fs_ ? &fh->fs_->lock_ : &ext2_lock__;
+    irq_flags_t flags;
+    spin_lock_irqsave(lk, &flags);
     int res = ext2__inode_read_data(fh->fs_, &fh->ic_->inode_, off, sz, out_buf);
-    spin_unlock_irqrestore(&ext2_lock__, flags);
+    spin_unlock_irqrestore(lk, flags);
     return res;
 }
 static int ext2__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *buf)
 {
     if (!node || !node->ptr_)
         return -err_inval;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ext2_lock__, &flags);
     struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    smp_spinlock_t *lk = fh->fs_ ? &fh->fs_->lock_ : &ext2_lock__;
+    irq_flags_t flags;
+    spin_lock_irqsave(lk, &flags);
     if (is_ext2_write_blocked(fh->ic_->inode_.i_flags_, (node->flags_ & O_APPEND) != 0))
     {
-        spin_unlock_irqrestore(&ext2_lock__, flags);
+        spin_unlock_irqrestore(lk, flags);
         return -err_perm;
     }
     if (node->flags_ & O_APPEND)
@@ -52,30 +58,31 @@ static int ext2__node_write(struct vfs_node *node, u64 off, u32 sz, const u8 *bu
         fh->ic_->is_dirty_ = true;
         node->size_ = fh->ic_->inode_.i_size_;
     }
-    spin_unlock_irqrestore(&ext2_lock__, flags);
+    spin_unlock_irqrestore(lk, flags);
     return written;
 }
 static int ext2__node_truncate(struct vfs_node *node, u32 new_sz)
 {
     if (!node || !node->ptr_)
         return -err_badf;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ext2_lock__, &flags);
     struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    smp_spinlock_t *lk = fh->fs_ ? &fh->fs_->lock_ : &ext2_lock__;
+    irq_flags_t flags;
+    spin_lock_irqsave(lk, &flags);
     struct ext2_incore_inode *ic = fh->ic_;
     if (!ic)
     {
-        spin_unlock_irqrestore(&ext2_lock__, flags);
+        spin_unlock_irqrestore(lk, flags);
         return -err_badf;
     }
     if ((ic->inode_.i_mode_ & 0170000U) == EXT2_S_IFDIR)
     {
-        spin_unlock_irqrestore(&ext2_lock__, flags);
+        spin_unlock_irqrestore(lk, flags);
         return -err_isdir;
     }
     if (is_ext2_write_blocked(ic->inode_.i_flags_, false))
     {
-        spin_unlock_irqrestore(&ext2_lock__, flags);
+        spin_unlock_irqrestore(lk, flags);
         return -err_perm;
     }
     if (new_sz == 0)
@@ -99,7 +106,7 @@ static int ext2__node_truncate(struct vfs_node *node, u32 new_sz)
             int w = ext2__inode_write_data(fh->fs_, fh->ino_, &ic->inode_, cur, chunk, zeros);
             if (w <= 0)
             {
-                spin_unlock_irqrestore(&ext2_lock__, flags);
+                spin_unlock_irqrestore(lk, flags);
                 return -err_nospc;
             }
             cur += (u32)w;
@@ -109,16 +116,17 @@ static int ext2__node_truncate(struct vfs_node *node, u32 new_sz)
     node->size_ = ic->inode_.i_size_;
     if (node->position_ > node->size_)
         node->position_ = node->size_;
-    spin_unlock_irqrestore(&ext2_lock__, flags);
+    spin_unlock_irqrestore(lk, flags);
     return 0;
 }
 static void ext2__node_close(struct vfs_node *node)
 {
     if (!node || !node->ptr_)
         return;
-    irq_flags_t flags;
-    spin_lock_irqsave(&ext2_lock__, &flags);
     struct ext2_file_handle *fh = (struct ext2_file_handle *)node->ptr_;
+    smp_spinlock_t *lk = fh->fs_ ? &fh->fs_->lock_ : &ext2_lock__;
+    irq_flags_t flags;
+    spin_lock_irqsave(lk, &flags);
     struct ext2_incore_inode *ic = fh->ic_;
     if (ic)
     {
@@ -129,20 +137,26 @@ static void ext2__node_close(struct vfs_node *node)
         }
         if (fh->path_[0] != '\0' && !ic->is_unlinked_)
             custody__insert(fh->fs_, fh->path_, fh->ino_, &ic->inode_);
+        irq_flags_t iflags;
+        spin_lock_irqsave(&ext2_icache_lock__, &iflags);
         ic->refcount_--;
-        if (ic->refcount_ <= 0)
-        {
-            if (ic->is_unlinked_ && ic->inode_.i_links_count_ == 0)
-            {
-                ext2__inode_trunc(fh->fs_, fh->ino_, &ic->inode_);
-                ext2__free_inode(fh->fs_, fh->ino_, (ic->inode_.i_mode_ & EXT2_S_IFDIR) != 0);
-            }
+        bool should_drop = (ic->refcount_ <= 0);
+        bool should_free = (should_drop && ic->is_unlinked_ && ic->inode_.i_links_count_ == 0);
+        if (should_drop && !should_free)
             ic->is_used_ = false;
+        spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
+        if (should_free)
+        {
+            ext2__inode_trunc(fh->fs_, fh->ino_, &ic->inode_);
+            ext2__free_inode(fh->fs_, fh->ino_, (ic->inode_.i_mode_ & EXT2_S_IFDIR) != 0);
+            spin_lock_irqsave(&ext2_icache_lock__, &iflags);
+            ic->is_used_ = false;
+            spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
         }
     }
     mfree_kern(node->ptr_);
     node->ptr_ = 0;
-    spin_unlock_irqrestore(&ext2_lock__, flags);
+    spin_unlock_irqrestore(lk, flags);
 }
 static int ext2__mount(int drive, struct vfs_mount *mount)
 {
@@ -164,6 +178,7 @@ static int ext2__mount(int drive, struct vfs_mount *mount)
     struct ext2_fs_info *fs = (struct ext2_fs_info *)malloc_kern(sizeof(struct ext2_fs_info));
     if (!fs)
         return -err_nomem;
+    memset(fs, 0, sizeof(*fs));
     memcpy(&fs->sb_, sb, sizeof(struct ext2_superblock));
     fs->drive_ = drive;
     fs->blk_sz_ = blk_sz;
@@ -359,10 +374,11 @@ static int ext2__open_node__(struct vfs_mount *mount, const char *path, int flag
 }
 static int ext2__open_node(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__open_node__(mount, path, flags, out_node);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 // locked ->
@@ -510,10 +526,11 @@ static int ext2__mkdir__(struct vfs_mount *mount, const char *path, u32 mode)
 }
 static int ext2__mkdir_mode(struct vfs_mount *mount, const char *path, u32 mode)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__mkdir__(mount, path, mode);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 static int ext2__mkdir(struct vfs_mount *mount, const char *path)
@@ -594,10 +611,11 @@ static int ext2__unlink__(struct vfs_mount *mount, const char *path)
 }
 static int ext2__unlink(struct vfs_mount *mount, const char *path)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__unlink__(mount, path);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 // locked ->
@@ -805,10 +823,11 @@ static int ext2__rename__(struct vfs_mount *mount, const char *old_path, const c
 }
 static int ext2__rename(struct vfs_mount *mount, const char *old_path, const char *new_path)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__rename__(mount, old_path, new_path);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 // locked ->
@@ -825,26 +844,26 @@ static int ext2__chmod(struct vfs_mount *mount, const char *path, u32 mode)
 {
     if (!mount || !mount->fs_data_)
         return -err_inval;
-    irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&fs->lock_, &lflags);
     u32 ino = 0;
     struct ext2_inode inode;
     int rres = ext2__resolve_path(fs, path, &ino, &inode);
     if (rres != 0)
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return rres;
     }
     if (inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return -err_perm;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
         cur_task->euid_ != inode.i_uid_)
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return -err_perm;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
@@ -852,32 +871,32 @@ static int ext2__chmod(struct vfs_mount *mount, const char *path, u32 mode)
     inode.i_mode_ = (u16)((inode.i_mode_ & ~07777U) | (mode & 07777U));
     inode.i_mtime_ = ext2__fetch_unix_time();
     ext2__commit_inode__(fs, path, ino, &inode);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(&fs->lock_, lflags);
     return 0;
 }
 static int ext2__chown(struct vfs_mount *mount, const char *path, u32 uid, u32 gid)
 {
     if (!mount || !mount->fs_data_)
         return -err_inval;
-    irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&fs->lock_, &lflags);
     u32 ino = 0;
     struct ext2_inode inode;
     int rres = ext2__resolve_path(fs, path, &ino, &inode);
     if (rres != 0)
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return rres;
     }
     if (inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND))
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return -err_perm;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return -err_perm;
     }
     if (uid != (u32)-1)
@@ -886,90 +905,90 @@ static int ext2__chown(struct vfs_mount *mount, const char *path, u32 uid, u32 g
         inode.i_gid_ = (u16)gid;
     inode.i_mtime_ = ext2__fetch_unix_time();
     ext2__commit_inode__(fs, path, ino, &inode);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(&fs->lock_, lflags);
     return 0;
 }
 static int ext2__get_flags(struct vfs_mount *mount, const char *path, u32 *out_flags)
 {
     if (!mount || !mount->fs_data_ || !out_flags)
         return -err_inval;
-    irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&fs->lock_, &lflags);
     u32 ino = 0;
     struct ext2_inode inode;
     int rres = ext2__resolve_path(fs, path, &ino, &inode);
     if (rres == 0)
         *out_flags = inode.i_flags_;
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(&fs->lock_, lflags);
     return rres;
 }
 static int ext2__set_flags(struct vfs_mount *mount, const char *path, u32 new_flags)
 {
     if (!mount || !mount->fs_data_)
         return -err_inval;
-    irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&fs->lock_, &lflags);
     u32 ino = 0;
     struct ext2_inode inode;
     int rres = ext2__resolve_path(fs, path, &ino, &inode);
     if (rres != 0)
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return rres;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
     {
         if (cur_task->euid_ != inode.i_uid_)
         {
-            spin_unlock_irqrestore(&ext2_lock__, lflags);
+            spin_unlock_irqrestore(&fs->lock_, lflags);
             return -err_perm;
         }
         u32 root_only = TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND;
         if (((inode.i_flags_ ^ new_flags) & root_only) != 0)
         {
-            spin_unlock_irqrestore(&ext2_lock__, lflags);
+            spin_unlock_irqrestore(&fs->lock_, lflags);
             return -err_perm;
         }
     }
     u32 allowed = TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_NODUMP | TRIESTA_FL_HIDDEN | TRIESTA_FL_SYSTEM | TRIESTA_FL_READONLY;
     inode.i_flags_ = (inode.i_flags_ & ~allowed) | (new_flags & allowed);
     ext2__commit_inode__(fs, path, ino, &inode);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(&fs->lock_, lflags);
     return 0;
 }
 static int ext2__utime(struct vfs_mount *mount, const char *path, u32 atime, u32 mtime)
 {
     if (!mount || !mount->fs_data_)
         return -err_inval;
-    irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&fs->lock_, &lflags);
     u32 ino = 0;
     struct ext2_inode inode;
     int rres = ext2__resolve_path(fs, path, &ino, &inode);
     if (rres != 0)
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return rres;
     }
     if (inode.i_flags_ & (TRIESTA_FL_IMMUTABLE | TRIESTA_FL_APPEND | TRIESTA_FL_READONLY))
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return -err_perm;
     }
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0 &&
         cur_task->euid_ != inode.i_uid_ && ext2__check_perm(&inode, O_WRONLY, cur_task) != 0)
     {
-        spin_unlock_irqrestore(&ext2_lock__, lflags);
+        spin_unlock_irqrestore(&fs->lock_, lflags);
         return -err_acces;
     }
     u32 now = ext2__fetch_unix_time();
     inode.i_atime_ = atime ? atime : now;
     inode.i_mtime_ = mtime ? mtime : now;
     ext2__commit_inode__(fs, path, ino, &inode);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(&fs->lock_, lflags);
     return 0;
 }
 // locked ->
@@ -1154,78 +1173,84 @@ static int ext2__readlink__(struct vfs_mount *mount, const char *path, char *out
 }
 static int ext2__readdir(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__readdir__(mount, path, entries, max_entries);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 static int ext2__stat(struct vfs_mount *mount, const char *path, struct stat *out_st)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__stat__(mount, path, out_st);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 static int ext2__lstat(struct vfs_mount *mount, const char *path, struct stat *out_st)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__lstat__(mount, path, out_st);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 static int ext2__link(struct vfs_mount *mount, const char *old_path, const char *new_path)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__link__(mount, old_path, new_path);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 static int ext2__symlink(struct vfs_mount *mount, const char *target, const char *link_path)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__symlink__(mount, target, link_path);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 static int ext2__readlink(struct vfs_mount *mount, const char *path, char *out_buf, int max_len)
 {
+    smp_spinlock_t *lk = ext2__mnt_lock(mount);
     irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
+    spin_lock_irqsave(lk, &lflags);
     int res = ext2__readlink__(mount, path, out_buf, max_len);
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(lk, lflags);
     return res;
 }
 static void ext2__unmount(struct vfs_mount *mount)
 {
     if (!mount || !mount->fs_data_)
         return;
-    irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    mount->fs_data_ = 0;
     custody__inval_prefix(fs, "/");
+    irq_flags_t iflags;
+    spin_lock_irqsave(&ext2_icache_lock__, &iflags);
     for (int i = 0; i < EXT2_INCORE_MAX; i++)
     {
         if (ext2_icache__[i].is_used_ && ext2_icache__[i].fs_ == fs)
             ext2_icache__[i].is_used_ = false;
     }
+    spin_unlock_irqrestore(&ext2_icache_lock__, iflags);
     if (fs->bgd_)
         mfree_kern(fs->bgd_);
     mfree_kern(fs);
-    mount->fs_data_ = 0;
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
 }
 static int ext2__statvfs(struct vfs_mount *mount, u64 *out_bsize, u64 *out_blocks, u64 *out_bfree, u64 *out_bavail, u64 *out_files, u64 *out_ffree)
 {
     if (!mount || !mount->fs_data_)
         return -err_nodev;
-    irq_flags_t lflags;
-    spin_lock_irqsave(&ext2_lock__, &lflags);
     struct ext2_fs_info *fs = (struct ext2_fs_info *)mount->fs_data_;
+    irq_flags_t lflags;
+    spin_lock_irqsave(&fs->lock_, &lflags);
     u64 bfree = fs->sb_.s_free_blocks_count_;
     u64 rblks = fs->sb_.s_r_blocks_count_;
     u64 bavail = (bfree > rblks) ? (bfree - rblks) : 0;
@@ -1241,7 +1266,7 @@ static int ext2__statvfs(struct vfs_mount *mount, u64 *out_bsize, u64 *out_block
         *out_files = fs->sb_.s_inodes_count_;
     if (out_ffree)
         *out_ffree = fs->sb_.s_free_inodes_count_;
-    spin_unlock_irqrestore(&ext2_lock__, lflags);
+    spin_unlock_irqrestore(&fs->lock_, lflags);
     return 0;
 }
 struct vfs_fs_ops ext2_fs_ops__ =
