@@ -1,6 +1,7 @@
 // jobs.h
-// last updated: 01/12/2026
+// last updated: 07/12/2026
 #pragma once
+#include <termios.h>
 #include <triesta_types.h>
 #define MAX_JOBS 32
 enum job_state
@@ -18,6 +19,8 @@ struct shell_job
     int state_;
     int exit_code_;
     bool is_notified_;
+    bool has_saved_term_;
+    struct termios saved_term_;
 };
 void jobs__init(void);
 int jobs__add(int pid, const char *cmd);
