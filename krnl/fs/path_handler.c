@@ -601,7 +601,6 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
         }
         else
         {
-            // drive-relative (e.g. D:foo): use cwd if already on D:
             char cwd_label[12] = {0};
             const char *base = drv_mp;
             if (cwd && cwd[0] && vfs__match_drive_for_path(cwd, cwd_label, (int)sizeof(cwd_label), 0) == 0 &&
@@ -613,7 +612,6 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
     }
     else if (in_path[0] == '\\')
     {
-        // DOS root backslash maps to current drive's root
         char cwd_label[12] = {0};
         char drv_mp[64] = "/";
         if (cwd && cwd[0] && vfs__match_drive_for_path(cwd, cwd_label, (int)sizeof(cwd_label), 0) == 0)
@@ -632,8 +630,15 @@ void path__norm_full(const char *in_path, const char *cwd, char *out_path, int o
         path_to_norm = combined;
     }
     path__norm(path_to_norm, out_path, out_sz);
-    path__apply_posix_aliases(out_path, out_sz);
-    path__rewrite_c_drive_alias(out_path, out_sz);
+    for (int pass = 0; pass < 128; pass++)
+    {
+        char before[512];
+        path__copy(before, out_path, (int)sizeof(before));
+        path__apply_posix_aliases(out_path, out_sz);
+        path__rewrite_c_drive_alias(out_path, out_sz);
+        if (is_str_case_eq(before, out_path))
+            break;
+    }
 }
 
 // end
