@@ -1,5 +1,5 @@
 // chkdsk.c
-// last updated: 06/12/2026
+// last updated: 12/12/2026
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -173,11 +173,11 @@ int main(int argc, char **argv)
     const char *target_arg = NULL;
     for (int i = 1; i < argc; i++)
     {
-        if (cmd__match_slash_ci(argv[i], "f") || strcmp(argv[i], "-f") == 0)
+        if (strcmp(argv[i], "-f") == 0)
             is_fix = true;
-        else if (cmd__match_slash_ci(argv[i], "v") || strcmp(argv[i], "-v") == 0)
+        else if (strcmp(argv[i], "-v") == 0)
             is_verbose__ = true;
-        else if (cmd__match_slash_ci(argv[i], "r") || strcmp(argv[i], "-r") == 0)
+        else if (strcmp(argv[i], "-r") == 0)
         {
             is_surface = true;
             is_fix = true;
@@ -186,10 +186,10 @@ int main(int argc, char **argv)
         {
             static const char *const usage[] = {"chkdsk [drive: | path] [options]"};
             static const struct cmd_opt_doc opts[] = {
-                {"-f, /f", "verify filesystem (read-only check; online repair unsupported)"},
-                {"-v, /v", "verbose file list"},
-                {"-r, /r", "surface scan"},
-                {"-h, --help, /?, /h", "display this help and exit"}};
+                {"-f", "verify filesystem (read-only check; online repair unsupported)"},
+                {"-v", "verbose file list"},
+                {"-r", "surface scan"},
+                {"-h, --help", "display this help and exit"}};
             static const struct cmd_help_spec spec = {"chkdsk", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
