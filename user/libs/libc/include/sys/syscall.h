@@ -148,6 +148,8 @@ struct sys_mmap_args
 #define SYS_DUP3 143
 #define SYS_PIPE2 144
 #define SYS_ACCEPT4 145
+#define SYS_SETITIMER 146
+#define SYS_GETITIMER 147
 #define POSIX_CTRL_CHECK 1
 #define POSIX_CTRL_RELOAD 2
 #define POSIX_CTRL_STATUS 3
