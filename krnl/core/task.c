@@ -1,5 +1,5 @@
 // task.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -655,12 +655,91 @@ int task__kill(struct task *task)
 {
     return task__send_sig(task, 2);
 }
+static int send_sig_pgrp_internal(int pgid, int signum, bool check_uid)
+{
+    if (pgid <= 1 || signum < 0 || signum >= 32)
+        return -err_inval;
+    int caller_uid = (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0) ? cur_task->uid_ : -1;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    int matched = 0;
+    int denied = 0;
+    bool hit_cur = false;
+    if (task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr->pid_ > 1 && curr->pgid_ == pgid && curr->state_ != _task_dead)
+            {
+                if (check_uid && caller_uid >= 0 && curr->uid_ != caller_uid)
+                {
+                    denied++;
+                }
+                else
+                {
+                    matched++;
+                    if (signum != 0)
+                    {
+                        if (curr == cur_task)
+                            hit_cur = true;
+                        else
+                            task__send_sig(curr, signum);
+                    }
+                }
+            }
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+    }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    if (hit_cur && signum != 0)
+        task__send_sig(cur_task, signum);
+    if (matched > 0)
+        return 0;
+    return (denied > 0) ? -err_acces : -err_srch;
+}
+int task__send_sig_pgrp(int pgid, int signum)
+{
+    return send_sig_pgrp_internal(pgid, signum, false);
+}
+bool task__pgrp_accepts_sig(int pgid, int signum)
+{
+    if (pgid <= 1 || signum <= 0 || signum >= 32)
+        return false;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    bool accepts = false;
+    if (task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr->pid_ > 1 && curr->pgid_ == pgid && curr->state_ != _task_dead &&
+                curr->sig_handlers_[signum] != (void (*)(int))1)
+            {
+                accepts = true;
+                break;
+            }
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+    }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    return accepts;
+}
 int task__send_sig_pid(int pid, int signum)
 {
-    if (pid < 0 || signum < 0 || signum >= 32)
+    if (signum < 0 || signum >= 32)
         return -err_inval;
+    if (pid < -1)
+        return send_sig_pgrp_internal(-pid, signum, true);
+    if (pid == -1)
+        return -err_perm;
     if (pid == 0)
+    {
+        if (cur_task && cur_task->pgid_ > 1)
+            return send_sig_pgrp_internal(cur_task->pgid_, signum, true);
         return (signum == 0) ? 0 : task__send_sig(cur_task, signum);
+    }
     if (pid == 1)
     {
         if (signum == 9 || signum == 15 || signum == 2 || signum == 3)
