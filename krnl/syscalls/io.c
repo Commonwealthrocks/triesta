@@ -1,5 +1,5 @@
 // io.c
-// last updated: 20/12/2026
+// last updated: 21/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -445,7 +445,10 @@ u64 sys_chdir_handler(u64 arg1, u64 arg2, u64 arg3)
     int uerr = -err_acces;
     if (!is_io_unveil_ok(kpath, true, UNVEIL_READ, &uerr))
         return (u64)uerr;
-    return (u64)vfs__chdir(kpath);
+    int res = vfs__chdir(kpath);
+    if (res == 0 && cur_task)
+        task__sync_tgid_fs(cur_task);
+    return (u64)res;
 }
 u64 sys_getcwd_handler(u64 arg1, u64 arg2, u64 arg3)
 {
@@ -905,7 +908,10 @@ u64 sys_umask_handler(u64 arg1, u64 arg2, u64 arg3)
         return 022ULL;
     u32 prev = cur_task->umask_ & 0777U;
     if (arg1 != ~0ULL)
+    {
         cur_task->umask_ = (u32)arg1 & 0777U;
+        task__sync_tgid_fs(cur_task);
+    }
     return (u64)prev;
 }
 u64 sys_fchmod_handler(u64 arg1, u64 arg2, u64 arg3)
