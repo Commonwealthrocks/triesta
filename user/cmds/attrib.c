@@ -1,5 +1,5 @@
 // attrib.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,18 +9,19 @@
 #include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: attrib [options] [+attr|-attr ...] [file...]\n");
-    printf("Display or modify TriestaOS/Ext2 file attribute flags.\n\n");
-    printf("Attributes:\n");
-    printf("  +R / -R   Set or clear read-only flag (blocks writes and deletion)\n");
-    printf("  +I / -I   Set or clear immutable flag (root only; locks data & metadata)\n");
-    printf("  +A / -A   Set or clear append-only flag (root only; append writes only)\n");
-    printf("  +H / -H   Set or clear hidden flag\n");
-    printf("  +S / -S   Set or clear system flag\n");
-    printf("  +D / -D   Set or clear no-dump flag\n\n");
-    printf("Options (supports both UNIX; and DOS / switches):\n");
-    printf("  -r, /s, /S        Process subdirectories recursively\n");
-    printf("  /?, --help        Display this help and exit\n\n");
+    static const char *const usage[] = {"attrib [options] [+R|-R +I|-I +A|-A +H|-H +S|-S +D|-D] [file...]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"+R / -R", "set or clear read-only flag"},
+        {"+I / -I", "set or clear immutable flag (root only)"},
+        {"+A / -A", "set or clear append-only flag (root only)"},
+        {"+H / -H", "set or clear hidden flag"},
+        {"+S / -S", "set or clear system flag"},
+        {"+D / -D", "set or clear no-dump flag"},
+        {"-r, /s, /S", "process subdirectories recursively"},
+        {"--help, /?, /h", "display this help and exit"}
+    };
+    static const struct cmd_help_spec spec = {"attrib", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static u32 fetch_flag_bit(char ch)
 {
@@ -53,7 +54,7 @@ static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_
     struct stat st;
     if (stat(path, &st) != 0)
     {
-        printf("\033[31mattrib:\033[0m cannot access '%s': %s\n\n", path, strerror(errno));
+        cmd__err_errno_line("attrib", errno, "cannot access '%s'", path);
         return 1;
     }
     int err = 0;
@@ -62,7 +63,7 @@ static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_
         u32 cur = 0;
         if (getflags(path, &cur) != 0)
         {
-            printf("\033[31mattrib:\033[0m cannot read flags for '%s': %s\n\n", path, strerror(errno));
+            cmd__err_errno_line("attrib", errno, "cannot read flags for '%s'", path);
             err = 1;
         }
         else
@@ -70,7 +71,7 @@ static int apply_attrib(const char *path, u32 add_mask, u32 clear_mask, bool is_
             u32 next = (cur | add_mask) & ~clear_mask;
             if (setflags(path, next) != 0)
             {
-                printf("\033[31mattrib:\033[0m cannot update flags for '%s': %s\n\n", path, strerror(errno));
+                cmd__err_errno_line("attrib", errno, "cannot update flags for '%s'", path);
                 err = 1;
             }
         }
@@ -160,7 +161,7 @@ int main(int argc, char **argv)
         int count = triesta_readdir(".", entries, 128);
         if (count < 0)
         {
-            printf("\033[31mattrib:\033[0m cannot list current directory: %s\n\n", strerror(errno));
+            cmd__err_errno("attrib", errno, "cannot list current directory");
             return 1;
         }
         int ret = 0;
@@ -171,6 +172,10 @@ int main(int argc, char **argv)
             if (apply_attrib(entries[i].name, add_mask, clear_mask, is_modifying, is_recursive) != 0)
                 ret = 1;
         }
+        if (!is_modifying && count > 0)
+            printf("\n");
+        if (ret != 0)
+            fprintf(stderr, "\n");
         return ret;
     }
     int ret = 0;
@@ -179,6 +184,10 @@ int main(int argc, char **argv)
         if (apply_attrib(targets[i], add_mask, clear_mask, is_modifying, is_recursive) != 0)
             ret = 1;
     }
+    if (!is_modifying && ret == 0)
+        printf("\n");
+    if (ret != 0)
+        fprintf(stderr, "\n");
     return ret;
 }
 
