@@ -1,5 +1,5 @@
 // chmod.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,17 +10,19 @@
 #include "cmd_common.h"
 static void print_help(void)
 {
-    printf("Usage: chmod [options] <mode> <file...>\n");
-    printf("Change file permissions (octal or symbolic) and optionally TriestaOS flags.\n\n");
-    printf("Options (supports both UNIX; and DOS / flags):\n");
-    printf("  -R, -r, /s, /S, /r, /R  Change files and directories recursively\n");
-    printf("  -v, /v, /V              Output a diagnostic for every file processed\n");
-    printf("  -c, /c                  Report only when a change is made\n");
-    printf("  --flags=<spec>          Also update inode flags (ex. +r,-h,+i)\n");
-    printf("  -h, --help, /?, /h      Display this help message and exit\n\n");
-    printf("Mode formats supported:\n");
-    printf("  Octal:     644, 755, 600, 700, 4755 (SetUID), 1777 (Sticky)\n");
-    printf("  Symbolic:  +x, a+rx, u+rwx,go-w, u=rw,g=r,o=, a+X\n\n");
+    static const char *const usage[] = {
+        "chmod [options] <octal | symbolic> <file...>",
+        "chmod [options] --flags=<spec> [mode] <file...>"
+    };
+    static const struct cmd_opt_doc opts[] = {
+        {"-R, -r, /s, /r", "change files and directories recursively"},
+        {"-v, /v, /V", "output a diagnostic for every file processed"},
+        {"-c, /c", "report only when a change is made"},
+        {"--flags=<spec>", "also update inode flags (ex +r,-h,+i)"},
+        {"-h, --help, /?, /h", "display this help and exit"}
+    };
+    static const struct cmd_help_spec spec = {"chmod", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static int parse_octal_mode(const char *str, u32 *out_mode)
 {
@@ -201,7 +203,7 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
     struct stat st;
     if (stat(path, &st) != 0)
     {
-        printf("\033[31mchmod:\033[0m cannot access '%s': %s\n\n", path, strerror(errno));
+        cmd__err_errno_line("chmod", errno, "cannot access '%s'", path);
         return 1;
     }
     int ret = 0;
@@ -213,7 +215,7 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
     {
         if (apply_sym_mode(sym_spec, old_mode, st.is_dir != 0, &target_mode) != 0)
         {
-            printf("\033[31mchmod:\033[0m invalid mode '%s'\n\n", sym_spec);
+            cmd__err_line("chmod", "invalid mode '%s'", sym_spec);
             return 1;
         }
     }
@@ -221,7 +223,7 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
     {
         if (chmod(path, (mode_t)target_mode) < 0)
         {
-            printf("\033[31mchmod:\033[0m changing permissions of '%s': %s\n\n", path, strerror(errno));
+            cmd__err_errno_line("chmod", errno, "changing permissions of '%s'", path);
             ret = 1;
         }
         else
@@ -232,10 +234,10 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
             if (old_mode != target_mode)
             {
                 if (is_verbose || is_changes)
-                    printf("mode of '%s' changed from %04o (%s) to %04o (%s)\n", path, old_mode, cur_str, target_mode, new_str);
+                    cmd__info_line("chmod", "mode of '%s' changed from %04o (%s) to %04o (%s)", path, old_mode, cur_str, target_mode, new_str);
             }
             else if (is_verbose)
-                printf("mode of '%s' retained as %04o (%s)\n", path, old_mode, cur_str);
+                cmd__info_line("chmod", "mode of '%s' retained as %04o (%s)", path, old_mode, cur_str);
         }
     }
     if (has_flags)
@@ -243,7 +245,7 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
         u32 cur_fl = 0;
         if (getflags(path, &cur_fl) != 0)
         {
-            printf("\033[31mchmod:\033[0m reading flags of '%s': %s\n", path, strerror(errno));
+            cmd__err_errno_line("chmod", errno, "reading flags of '%s'", path);
             ret = 1;
         }
         else
@@ -251,14 +253,14 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
             u32 next_fl = (cur_fl | add_fl) & ~clr_fl;
             if (setflags(path, next_fl) != 0)
             {
-                printf("\033[31mchmod:\033[0m updating flags of '%s': %s\n", path, strerror(errno));
+                cmd__err_errno_line("chmod", errno, "updating flags of '%s'", path);
                 ret = 1;
             }
             else if (is_verbose || (is_changes && next_fl != cur_fl))
             {
                 char fbuf[16];
                 cmd__fmt_flags_short(next_fl, fbuf, sizeof(fbuf));
-                printf("flags of '%s' set to [%s]\n", path, fbuf);
+                cmd__info_line("chmod", "flags of '%s' set to [%s]", path, fbuf);
             }
         }
     }
@@ -326,7 +328,7 @@ int main(int argc, char **argv)
             {
                 if (parse_flag_spec(arg + 8, &add_fl, &clr_fl) != 0)
                 {
-                    printf("\033[31mchmod:\033[0m invalid flags '%s'\n\n", arg + 8);
+                    cmd__err("chmod", "invalid flags '%s'", arg + 8);
                     return 1;
                 }
                 has_flags = true;
@@ -348,8 +350,7 @@ int main(int argc, char **argv)
     }
     if ((!mode_str && !has_flags) || num_files == 0)
     {
-        printf("chmod: missing operand\n");
-        printf("Try 'chmod --help' or 'chmod /?' for more information.\n\n");
+        cmd__usage_err("chmod", "missing operand");
         return 1;
     }
     bool is_octal = false;
@@ -363,7 +364,7 @@ int main(int argc, char **argv)
             u32 test_m = 0;
             if (apply_sym_mode(mode_str, 0644U, false, &test_m) != 0)
             {
-                printf("\033[31mchmod:\033[0m invalid mode '%s'\n\n", mode_str);
+                cmd__err("chmod", "invalid mode '%s'", mode_str);
                 return 1;
             }
         }
@@ -374,6 +375,10 @@ int main(int argc, char **argv)
         if (apply_chmod(files[i], is_octal, octal_mode, is_octal ? NULL : mode_str, has_flags, add_fl, clr_fl, is_recursive, is_verbose, is_changes) != 0)
             ret = 1;
     }
+    if (ret == 0 && is_verbose)
+        printf("\n");
+    if (ret != 0)
+        fprintf(stderr, "\n");
     return ret;
 }
 
