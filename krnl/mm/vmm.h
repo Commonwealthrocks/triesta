@@ -1,0 +1,29 @@
+// vmm.h
+// last updated: 17/11/2026
+#pragma once
+#include "types.h"
+#define PAGE_PRESENT (1ULL << 0)
+#define PAGE_WRITE (1ULL << 1)
+#define PAGE_USER (1ULL << 2)
+#define PAGE_COW (1ULL << 9)
+#define PAGE_MMIO (1ULL << 10)
+#define PAGE_SHARED (1ULL << 11)
+#define PAGE_NX (1ULL << 63)
+#define PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
+#ifndef PAGE_SIZE
+#define PAGE_SIZE 4096
+#endif
+extern u64 *kern_pml4__;
+void vmm__init(void);
+bool vmm__map_page(u64 *pml4, u64 vaddr, u64 paddr, u64 flags);
+bool vmm__unmap_page(u64 *pml4, u64 vaddr);
+void vmm__set_pml4(u64 *pml4);
+u64 *mk_pml4(void);
+u64 *mk_pml4_cow(u64 *parent_pml4);
+u64 *vmm__fetch_pte(u64 *pml4, u64 vaddr);
+bool vmm__handle_cow(u64 *pml4, u64 fault_addr);
+u64 *vmm__fetch_pml4(void);
+void rm_pml4(u64 *pml4);
+bool is_user_mem_ok(u64 *pml4, u64 vaddr, u64 len, bool is_write);
+
+// end
