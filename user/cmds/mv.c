@@ -1,5 +1,5 @@
 // mv.c
-// last updated: 12/12/2026
+// last updated: 22/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -91,6 +91,11 @@ static int copy_reg_file(const char *src, const char *dst, u32 mode)
         if (rc < 0)
             break;
     }
+    u32 dst_mode = mode & 07777U;
+    if (geteuid() != 0)
+        dst_mode &= 0777U;
+    if (rc == 0)
+        (void)fchmod(dfd, dst_mode);
     int se = errno;
     free(buf);
     close(sfd);
@@ -101,7 +106,6 @@ static int copy_reg_file(const char *src, const char *dst, u32 mode)
         errno = se;
         return -1;
     }
-    chmod(dst, mode & 07777U);
     return 0;
 }
 static int move_cross_fs(const char *src, const char *dst, int depth)
