@@ -1,5 +1,5 @@
 // pci.c
-// last updated: 15/12/2026
+// last updated: 21/12/2026
 #include "pci.h"
 #include "ahci.h"
 #include "ata.h"
@@ -27,6 +27,7 @@
 static struct pci_dev_info pci_devs__[PCI_MAX_CACHED_DEVS];
 static int pci_dev_cnt__ = 0;
 static smp_spinlock_t pci_cfg_lock__ = SMP_SPINLOCK_INIT;
+static smp_spinlock_t pci_ecam_lock__ = SMP_SPINLOCK_INIT;
 static volatile u8 *ecam_bus_va__[256];
 static bool has_ecam_cfg__ = false;
 static bool pci__bus_has_mcfg(u8 bus, u64 *out_bus_phys)
@@ -57,13 +58,17 @@ static volatile u8 *pci__ecam_bus_va(u8 bus)
     u64 bus_phys = 0;
     if (!pci__bus_has_mcfg(bus, &bus_phys))
         return 0;
-    volatile u8 *mapped = (volatile u8 *)vmm__map_mmio(bus_phys, 0x100000ULL);
-    if (!mapped)
-        return 0;
-    volatile u8 *expected = 0;
-    if (!__atomic_compare_exchange_n(&ecam_bus_va__[bus], &expected, mapped, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
-        return expected;
-    return mapped;
+    irq_flags_t flags;
+    spin_lock_irqsave(&pci_ecam_lock__, &flags);
+    va = ecam_bus_va__[bus];
+    if (!va)
+    {
+        va = (volatile u8 *)vmm__map_mmio(bus_phys, 0x100000ULL);
+        if (va)
+            __atomic_store_n(&ecam_bus_va__[bus], va, __ATOMIC_RELEASE);
+    }
+    spin_unlock_irqrestore(&pci_ecam_lock__, flags);
+    return va;
 }
 bool is_pci_ecam_active(void)
 {
@@ -177,8 +182,25 @@ void pci__write_cfg16(u8 bus, u8 slot, u8 func, u8 off, u16 val)
 }
 void pci__enable_bus_master(u8 bus, u8 slot, u8 func)
 {
-    u16 cmd = pci__fetch_cfg16(bus, slot, func, 0x04);
-    pci__write_cfg16(bus, slot, func, 0x04, (u16)(cmd | 0x07U));
+    volatile u8 *bus_va = pci__ecam_bus_va(bus);
+    irq_flags_t flags;
+    spin_lock_irqsave(&pci_cfg_lock__, &flags);
+    u32 d = 0;
+    if (bus_va)
+    {
+        u64 dev_off = ((u64)slot << 15) | ((u64)func << 12) | 0x04ULL;
+        u16 cmd = *(const volatile u16 *)(bus_va + dev_off);
+        *(volatile u16 *)(bus_va + dev_off) = (u16)(cmd | 0x07U);
+    }
+    else
+    {
+        u32 addr = ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | 0x04U | 0x80000000U;
+        outl(PCI_CFG_ADDRESS, addr);
+        d = inl(PCI_CFG_DATA);
+        outl(PCI_CFG_ADDRESS, addr);
+        outw(PCI_CFG_DATA, (u16)((d & 0xFFFFU) | 0x07U));
+    }
+    spin_unlock_irqrestore(&pci_cfg_lock__, flags);
 }
 bool pci__fetch_bar(u8 bus, u8 slot, u8 func, int bar_idx, u64 *out_phys, bool *out_is_io)
 {
