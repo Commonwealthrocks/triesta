@@ -1,5 +1,5 @@
 // sock_core.c
-// last updated: 17/11/2026
+// last updated: 19/11/2026
 #include "sock_internal.h"
 #include "net/tcp.h"
 #include "net/udp.h"
@@ -329,60 +329,101 @@ u64 sys_sendmsg_handler(u64 arg1, u64 arg2, u64 arg3)
     struct sys_sendmsg_args kargs;
     if (uaccess__from_user(&kargs, (const void *)arg1, sizeof(kargs)) != 0)
         return (u64)-err_fault;
-    struct vfs_node **fds = vfs__fetch_cur_fds();
-    if (!fds || kargs.fd_ < 0 || kargs.fd_ >= MAX_FD || !fds[kargs.fd_] || !fds[kargs.fd_]->is_socket_)
+    struct vfs_node *sock_node = vfs__get_fd(kargs.fd_);
+    if (!sock_node || !sock_node->is_socket_)
+    {
+        if (sock_node)
+            vfs__rel_node(sock_node);
         return (u64)-err_notsock;
-    struct krnl_socket *ks = (struct krnl_socket *)fds[kargs.fd_]->ptr_;
+    }
+    struct krnl_socket *ks = (struct krnl_socket *)sock_node->ptr_;
     if (!ks)
+    {
+        vfs__rel_node(sock_node);
         return (u64)-err_notsock;
+    }
     if (kargs.num_fds_ < 0 || kargs.num_fds_ > UNIX_MAX_PASS_FDS)
+    {
+        vfs__rel_node(sock_node);
         return (u64)-err_inval;
+    }
     if (kargs.num_fds_ > 0 && ks->domain_ != KRNL_AF_UNIX)
+    {
+        vfs__rel_node(sock_node);
         return (u64)-err_opnotsupp;
+    }
     struct vfs_node *pass_nodes[UNIX_MAX_PASS_FDS];
     memset(pass_nodes, 0, sizeof(pass_nodes));
+    int retained_cnt = 0;
     if (kargs.num_fds_ > 0)
     {
         if (!kargs.pass_fds_)
+        {
+            vfs__rel_node(sock_node);
             return (u64)-err_fault;
+        }
         int user_fds[UNIX_MAX_PASS_FDS];
         if (uaccess__from_user(user_fds, kargs.pass_fds_, (u64)kargs.num_fds_ * sizeof(int)) != 0)
+        {
+            vfs__rel_node(sock_node);
             return (u64)-err_fault;
+        }
         for (int i = 0; i < kargs.num_fds_; i++)
         {
-            int ufd = user_fds[i];
-            if (ufd < 0 || ufd >= MAX_FD || !fds[ufd])
+            pass_nodes[i] = vfs__get_fd(user_fds[i]);
+            if (!pass_nodes[i])
+            {
+                for (int r = 0; r < retained_cnt; r++)
+                    vfs__rel_node(pass_nodes[r]);
+                vfs__rel_node(sock_node);
                 return (u64)-err_badf;
-            pass_nodes[i] = fds[ufd];
+            }
+            retained_cnt++;
         }
     }
     if (kargs.len_ > 65535ULL)
         kargs.len_ = 65535ULL;
     if (kargs.len_ > 0 && !is_user_ptr_valid(kargs.buf_, kargs.len_))
+    {
+        for (int r = 0; r < retained_cnt; r++)
+            vfs__rel_node(pass_nodes[r]);
+        vfs__rel_node(sock_node);
         return (u64)-err_fault;
+    }
     u8 *kbuf = 0;
     if (kargs.len_ > 0)
     {
         kbuf = (u8 *)malloc_kern(kargs.len_);
         if (!kbuf)
+        {
+            for (int r = 0; r < retained_cnt; r++)
+                vfs__rel_node(pass_nodes[r]);
+            vfs__rel_node(sock_node);
             return (u64)-err_nomem;
+        }
         if (uaccess__from_user(kbuf, kargs.buf_, kargs.len_) != 0)
         {
             mfree_kern(kbuf);
+            for (int r = 0; r < retained_cnt; r++)
+                vfs__rel_node(pass_nodes[r]);
+            vfs__rel_node(sock_node);
             return (u64)-err_fault;
         }
     }
     int res;
     if (ks->domain_ == KRNL_AF_UNIX)
     {
-        bool is_nonblock = (fds[kargs.fd_]->flags_ & O_NONBLOCK) || (kargs.flags_ & KRNL_MSG_DONTWAIT);
+        bool is_nonblock = (sock_node->flags_ & O_NONBLOCK) || (kargs.flags_ & KRNL_MSG_DONTWAIT);
         bool is_nosig = (kargs.flags_ & KRNL_MSG_NOSIGNAL) != 0;
         res = unix__write(ks, kbuf ? kbuf : (const u8 *)"", (int)kargs.len_, is_nonblock, is_nosig, pass_nodes, kargs.num_fds_);
     }
     else
-        res = sock__send_core(fds[kargs.fd_], kbuf ? kbuf : (const u8 *)"", (int)kargs.len_, kargs.flags_, false, 0, 0);
+        res = sock__send_core(sock_node, kbuf ? kbuf : (const u8 *)"", (int)kargs.len_, kargs.flags_, false, 0, 0);
     if (kbuf)
         mfree_kern(kbuf);
+    for (int r = 0; r < retained_cnt; r++)
+        vfs__rel_node(pass_nodes[r]);
+    vfs__rel_node(sock_node);
     return (u64)res;
 }
 u64 sys_recvmsg_handler(u64 arg1, u64 arg2, u64 arg3)
@@ -550,34 +591,34 @@ u64 sys_getsockopt_handler(u64 arg1, u64 arg2, u64 arg3)
         }
         switch (kargs.optname_)
         {
-            case KRNL_SO_TYPE:
-                val = ks->type_;
-                break;
-            case KRNL_SO_REUSEADDR:
-                val = ks->is_reuseaddr_ ? 1 : 0;
-                break;
-            case KRNL_SO_KEEPALIVE:
-                val = ks->is_keepalive_ ? 1 : 0;
-                break;
-            case KRNL_SO_SNDBUF:
-            case KRNL_SO_RCVBUF:
-                val = 16384;
-                break;
-            case KRNL_SO_ERROR:
-                if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM && ks->net_idx_ >= 0)
-                {
-                    net__poll();
-                    val = tcp__sock_fetch_so_error(ks->net_idx_, true);
-                }
-                else
-                {
-                    val = ks->last_error_;
-                    ks->last_error_ = 0;
-                }
-                break;
-            default:
-                val = 0;
-                break;
+        case KRNL_SO_TYPE:
+            val = ks->type_;
+            break;
+        case KRNL_SO_REUSEADDR:
+            val = ks->is_reuseaddr_ ? 1 : 0;
+            break;
+        case KRNL_SO_KEEPALIVE:
+            val = ks->is_keepalive_ ? 1 : 0;
+            break;
+        case KRNL_SO_SNDBUF:
+        case KRNL_SO_RCVBUF:
+            val = 16384;
+            break;
+        case KRNL_SO_ERROR:
+            if (ks->domain_ == KRNL_AF_INET && ks->type_ == KRNL_SOCK_STREAM && ks->net_idx_ >= 0)
+            {
+                net__poll();
+                val = tcp__sock_fetch_so_error(ks->net_idx_, true);
+            }
+            else
+            {
+                val = ks->last_error_;
+                ks->last_error_ = 0;
+            }
+            break;
+        default:
+            val = 0;
+            break;
         }
     }
     else if (kargs.level_ == KRNL_IPPROTO_TCP && kargs.optname_ == KRNL_TCP_NODELAY)
