@@ -1,5 +1,5 @@
 // ata.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "ata.h"
 #include "core/io.h"
 #include "core/lock.h"
@@ -26,26 +26,48 @@ static inline u16 ata__ctrl_port(int drive)
 {
     return (drive >= 2) ? 0x376 : 0x3F6;
 }
-static void ata__wait(u16 base)
+static int ata__wait(u16 base)
 {
     for (int i = 0; i < 4; i++)
         inb(base + 7);
-    while ((inb(base + 7) & 0x80) == 0x80)
-        ;
-    while ((inb(base + 7) & 0x08) != 0x08)
-        ;
+    for (u32 spin = 0; spin < 2000000U; spin++)
+    {
+        u8 st = inb(base + 7);
+        if (st & 0x21U)
+            return -err_io;
+        if (!(st & 0x80U) && (st & 0x08U))
+            return 0;
+        __asm__ __volatile__("pause");
+    }
+    return -err_io;
 }
-static void ata__wait_bsy(u16 base)
+static int ata__wait_bsy(u16 base)
 {
     for (int i = 0; i < 4; i++)
         inb(base + 7);
-    while ((inb(base + 7) & 0x80) == 0x80)
-        ;
+    for (u32 spin = 0; spin < 2000000U; spin++)
+    {
+        u8 st = inb(base + 7);
+        if (st & 0x21U)
+            return -err_io;
+        if (!(st & 0x80U))
+            return 0;
+        __asm__ __volatile__("pause");
+    }
+    return -err_io;
 }
-static void ata__wait_drq(u16 base)
+static int ata__wait_drq(u16 base)
 {
-    while ((inb(base + 7) & 0x08) != 0x08)
-        ;
+    for (u32 spin = 0; spin < 2000000U; spin++)
+    {
+        u8 st = inb(base + 7);
+        if (st & 0x21U)
+            return -err_io;
+        if (st & 0x08U)
+            return 0;
+        __asm__ __volatile__("pause");
+    }
+    return -err_io;
 }
 void ata__init_bmide(u16 bm_base)
 {
@@ -168,7 +190,11 @@ int ata__read_sects(int drive, u32 lba, u8 sec_cnt, u8 *buf)
     u16 *ptr = (u16 *)buf;
     for (int i = 0; i < sec_cnt; i++)
     {
-        ata__wait(base);
+        if (ata__wait(base) != 0)
+        {
+            spin_unlock_irqrestore(&ata_lock__, flags);
+            return -err_io;
+        }
         unsigned long words = 256;
         __asm__ __volatile__("cld; rep insw" : "+D"(ptr), "+c"(words) : "d"(base) : "memory");
     }
@@ -201,8 +227,11 @@ int ata__write_sects(int drive, u32 lba, u8 sec_cnt, const u8 *buf)
     const u16 *ptr = (const u16 *)buf;
     for (int i = 0; i < sec_cnt; i++)
     {
-        ata__wait_bsy(base);
-        ata__wait_drq(base);
+        if (ata__wait_bsy(base) != 0 || ata__wait_drq(base) != 0)
+        {
+            spin_unlock_irqrestore(&ata_lock__, flags);
+            return -err_io;
+        }
         unsigned long words = 256;
         __asm__ __volatile__("cld; rep outsw" : "+S"(ptr), "+c"(words) : "d"(base) : "memory");
     }
