@@ -399,6 +399,8 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_TIMERFD_CREATE:
     case SYS_TIMERFD_SETTIME:
     case SYS_TIMERFD_GETTIME:
+    case SYS_SETITIMER:
+    case SYS_GETITIMER:
     case SYS_EPOLL_CREATE:
     case SYS_EPOLL_CTL:
     case SYS_EPOLL_WAIT:
