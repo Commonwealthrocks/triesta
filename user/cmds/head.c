@@ -1,5 +1,5 @@
 // head.c
-// last updated: 25/11/2026
+// last updated: 29/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,9 +18,19 @@ static void print_help(void)
     static const struct cmd_help_spec spec = {"head", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
     cmd__print_help(&spec);
 }
-static void head_stream(int fd, int max_lines)
+static void head_stream(int fd, int max_lines, int max_bytes)
 {
     u8 ch = 0;
+    if (max_bytes >= 0)
+    {
+        int n = 0;
+        while (n < max_bytes && read(fd, &ch, 1) == 1)
+        {
+            putchar((int)ch);
+            n++;
+        }
+        return;
+    }
     int lines = 0;
     while (lines < max_lines && read(fd, &ch, 1) == 1)
     {
@@ -32,10 +42,17 @@ static void head_stream(int fd, int max_lines)
 int main(int argc, char **argv)
 {
     int max_lines = 10;
+    int max_bytes = -1;
     int files_start = 0;
     for (int i = 1; i < argc; i++)
     {
         char *arg = argv[i];
+        if (strcmp(arg, "--") == 0)
+        {
+            if (i + 1 < argc)
+                files_start = i + 1;
+            break;
+        }
         if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0 || strcmp(arg, "/?") == 0 || strcmp(arg, "/h") == 0 || strcmp(arg, "/help") == 0)
         {
             print_help();
@@ -44,14 +61,25 @@ int main(int argc, char **argv)
         if ((strcmp(arg, "-n") == 0 || strcmp(arg, "/n") == 0 || strcmp(arg, "/lines") == 0) && i + 1 < argc)
         {
             max_lines = atoi(argv[++i]);
-            if (max_lines <= 0)
-                max_lines = 10;
+            max_bytes = -1;
+        }
+        else if (arg[0] == '-' && arg[1] == 'n' && arg[2] >= '0' && arg[2] <= '9')
+        {
+            max_lines = atoi(arg + 2);
+            max_bytes = -1;
+        }
+        else if (strcmp(arg, "-c") == 0 && i + 1 < argc)
+        {
+            max_bytes = atoi(argv[++i]);
+        }
+        else if (arg[0] == '-' && arg[1] == 'c' && arg[2] >= '0' && arg[2] <= '9')
+        {
+            max_bytes = atoi(arg + 2);
         }
         else if ((arg[0] == '-' || arg[0] == '/') && arg[1] >= '0' && arg[1] <= '9')
         {
             max_lines = atoi(arg + 1);
-            if (max_lines <= 0)
-                max_lines = 10;
+            max_bytes = -1;
         }
         else
         {
@@ -61,7 +89,7 @@ int main(int argc, char **argv)
     }
     if (files_start == 0)
     {
-        head_stream(0, max_lines);
+        head_stream(0, max_lines, max_bytes);
         return 0;
     }
     bool is_multi = (argc - files_start > 1);
@@ -90,7 +118,7 @@ int main(int argc, char **argv)
         }
         if (is_multi)
             printf("==> %s <==\n", path);
-        head_stream(fd, max_lines);
+        head_stream(fd, max_lines, max_bytes);
         if (fd != 0)
             close(fd);
         if (is_multi && i < argc - 1)
