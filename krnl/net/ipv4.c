@@ -1,5 +1,5 @@
 // ipv4.c
-// last updated: 25/11/2026
+// last updated: 22/12/2026
 #include "ipv4.h"
 #include "net.h"
 #include "arp.h"
@@ -64,8 +64,6 @@ void ipv4__send(u32 target_ip, u8 proto, const void *payload, u16 payload_len)
 {
     if ((!payload && payload_len > 0) || payload_len > 1480)
         return;
-    irq_flags_t flags;
-    net__lock(&flags);
     u8 target_mac[6];
     u32 my_ip = net__fetch_ip();
     u32 my_netmask = net__fetch_subnet();
@@ -81,20 +79,15 @@ void ipv4__send(u32 target_ip, u8 proto, const void *payload, u16 payload_len)
             if ((target_ip & my_netmask) != (my_ip & my_netmask))
                 arp_target = gw_ip;
             if (arp__resolve(arp_target, target_mac) != 0)
-            {
-                net__unlock(flags);
-                term__print("[ ERR ] destination host unreachable\n");
                 return;
-            }
         }
     }
     u16 total_len = (u16)(sizeof(struct ipv4_hdr) + payload_len);
     u8 *packet = (u8 *)malloc_kern(total_len);
     if (!packet)
-    {
-        net__unlock(flags);
         return;
-    }
+    irq_flags_t flags;
+    net__lock(&flags);
     struct ipv4_hdr *ip = (struct ipv4_hdr *)packet;
     ip->ihl_ = 5;
     ip->version_ = 4;
@@ -114,8 +107,8 @@ void ipv4__send(u32 target_ip, u8 proto, const void *payload, u16 payload_len)
         net__loopback_enq(packet, total_len);
     else
         net__send_eth(target_mac, ETH_TYPE_IPV4, packet, total_len);
-    mfree_kern(packet);
     net__unlock(flags);
+    mfree_kern(packet);
 }
 
 // end
