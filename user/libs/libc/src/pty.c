@@ -1,5 +1,5 @@
 // pty.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -11,18 +11,31 @@
 int tcgetattr(int fd, struct termios *termios_p)
 {
     if (!termios_p)
+    {
+        errno = EINVAL;
         return -1;
+    }
     return ioctl(fd, TCGETS, termios_p);
 }
 int tcsetattr(int fd, int optional_actions, const struct termios *termios_p)
 {
     if (!termios_p)
+    {
+        errno = EINVAL;
         return -1;
+    }
     unsigned long req = TCSETS;
-    if (optional_actions == TCSADRAIN)
+    if (optional_actions == TCSANOW)
+        req = TCSETS;
+    else if (optional_actions == TCSADRAIN)
         req = TCSETSW;
     else if (optional_actions == TCSAFLUSH)
         req = TCSETSF;
+    else
+    {
+        errno = EINVAL;
+        return -1;
+    }
     return ioctl(fd, req, (void *)termios_p);
 }
 speed_t cfgetispeed(const struct termios *termios_p)
@@ -42,14 +55,20 @@ speed_t cfgetospeed(const struct termios *termios_p)
 int cfsetispeed(struct termios *termios_p, speed_t speed)
 {
     if (!termios_p)
+    {
+        errno = EINVAL;
         return -1;
+    }
     termios_p->c_cflag = (termios_p->c_cflag & ~CBAUD) | (speed & CBAUD);
     return 0;
 }
 int cfsetospeed(struct termios *termios_p, speed_t speed)
 {
     if (!termios_p)
+    {
+        errno = EINVAL;
         return -1;
+    }
     termios_p->c_cflag = (termios_p->c_cflag & ~CBAUD) | (speed & CBAUD);
     return 0;
 }
