@@ -1,9 +1,10 @@
 // hwfs_blk.c
-// last updated: 01/12/2026
+// last updated: 06/12/2026
 #include "hwfs_internal.h"
 #include "posix/errno.h"
+#include "drivers/bcache.h"
 #include "drivers/blkdev.h"
-static const char *const blk_leaves__[] = {"size", "sector_size", "controller", "partition", "drive_num", "flush"};
+static const char *const blk_leaves__[] = {"size", "sector_size", "controller", "partition", "efi_esp", "drive_num", "flush"};
 static int find_blk_by_name(const char *name)
 {
     for (int d = 0; d < BLKDEV_MAX; d++)
@@ -75,6 +76,11 @@ int hwfs__blk_read(const char *sub, struct hw_buf *out)
         hw__buf_app(out, bd->is_part_ ? "1\n" : "0\n");
         return 0;
     }
+    if (hw__strcasecmp(leaf, "efi_esp") == 0)
+    {
+        hw__buf_app(out, bd->is_efi_esp_ ? "1\n" : "0\n");
+        return 0;
+    }
     if (hw__strcasecmp(leaf, "drive_num") == 0)
     {
         hw__buf_u64(out, (u64)d, 10, 0, false);
@@ -100,6 +106,7 @@ int hwfs__blk_write(const char *sub, const u8 *buf, u32 sz)
         return -err_noent;
     if (hw__strcasecmp(leaf, "flush") != 0)
         return -err_acces;
+    bcache__flush_drive(d);
     blk__flush(d);
     return (int)sz;
 }
