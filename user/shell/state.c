@@ -1,51 +1,22 @@
 // state.c
-// last updated: 07/12/2026
+// last updated: 12/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
 #define SHELL_MAX_READONLY 128
 #define SHELL_MAX_TRAPS 32
-enum cmd_path_divisor shell_path_div__ = CMD_DIV_HYBRID;
 enum cmd_path_display shell_path_disp__ = CMD_DISP_DOS;
-static const char *div_to_str(enum cmd_path_divisor div)
-{
-    if (div == CMD_DIV_SLASH)
-        return "slash";
-    if (div == CMD_DIV_BACKSLASH)
-        return "backslash";
-    return "hybrid";
-}
 static const char *disp_to_str(enum cmd_path_display disp)
 {
     return (disp == CMD_DISP_POSIX) ? "posix-like" : "dos-like";
 }
 enum cmd_path_display shell__eff_path_display(void)
 {
-    if (shell_posix_mode__ || shell_path_div__ == CMD_DIV_SLASH)
-        return CMD_DISP_POSIX;
-    if (shell_path_div__ == CMD_DIV_BACKSLASH)
-        return CMD_DISP_DOS;
     return shell_path_disp__;
 }
 void shell__sync_path_policy_env(void)
 {
-    const char *ds = div_to_str(shell_path_div__);
-    const char *ps = disp_to_str(shell__eff_path_display());
-    setenv("TRIESTA_PATH_DIVISOR", ds, 1);
-    setenv("TRIESTA_PATH_DISPLAY", ps, 1);
-}
-bool shell__set_path_divisor(const char *val)
-{
-    enum cmd_path_divisor parsed = CMD_DIV_HYBRID;
-    if (!cmd__parse_path_divisor(val, &parsed))
-    {
-        fprintf(stderr, "shell: invalid path_divisor '%s' (expected slash, backslash or hybrid)\n", val ? val : "");
-        return false;
-    }
-    shell_path_div__ = parsed;
-    setenv("path_divisor", div_to_str(parsed), 1);
-    shell__sync_path_policy_env();
-    return true;
+    setenv("TRIESTA_PATH_DISPLAY", disp_to_str(shell_path_disp__), 1);
 }
 bool shell__set_path_display(const char *val)
 {
@@ -66,12 +37,6 @@ bool shell__apply_policy_var(const char *name, const char *val, bool *out_handle
         *out_handled = false;
     if (!name)
         return true;
-    if (strcmp(name, "path_divisor") == 0 || strcmp(name, "TRIESTA_PATH_DIVISOR") == 0)
-    {
-        if (out_handled)
-            *out_handled = true;
-        return shell__set_path_divisor(val);
-    }
     if (strcmp(name, "path_display") == 0 || strcmp(name, "TRIESTA_PATH_DISPLAY") == 0)
     {
         if (out_handled)
@@ -95,7 +60,7 @@ void shell__fmt_prompt(char *out_buf, usize cap)
     else
     {
         if (!__triesta_getcwd_win(cwd, sizeof(cwd)) || cwd[0] == '\0')
-            snprintf(cwd, sizeof(cwd), "C:\\");
+            snprintf(cwd, sizeof(cwd), "C:/");
         snprintf(out_buf, cap, "%s%s", is_root ? "#" : "", cwd);
     }
 }
@@ -398,7 +363,7 @@ void shell__source_rc(bool is_include_user)
     {
         char rc_path[256];
         usize hl = strlen(home);
-        const char *sep = (hl > 0 && (home[hl - 1] == '/' || home[hl - 1] == '\\')) ? "" : "/";
+        const char *sep = (hl > 0 && home[hl - 1] == '/') ? "" : "/";
         snprintf(rc_path, sizeof(rc_path), "%s%s.shellrc", home, sep);
         rc__try_source(rc_path);
     }
