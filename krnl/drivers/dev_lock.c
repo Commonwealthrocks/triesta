@@ -1,5 +1,5 @@
 // dev_lock.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "drivers/dev_lock.h"
 #include "core/task.h"
 #include "posix/errno.h"
@@ -35,7 +35,7 @@ int dev_lock__acq(struct dev_lock *lock)
             lock->owner_pid_ = my_pid;
             lock->rec_depth_ = 1;
             lock->saved_flags_ = flags;
-            smp__unlock(&lock->meta_lock__);
+            spin_unlock_irqrestore(&lock->meta_lock__, flags);
             return 0;
         }
         spin_unlock_irqrestore(&lock->meta_lock__, flags);
@@ -61,7 +61,7 @@ int dev_lock__try_acq(struct dev_lock *lock)
         lock->owner_pid_ = my_pid;
         lock->rec_depth_ = 1;
         lock->saved_flags_ = flags;
-        smp__unlock(&lock->meta_lock__);
+        spin_unlock_irqrestore(&lock->meta_lock__, flags);
         return 0;
     }
     spin_unlock_irqrestore(&lock->meta_lock__, flags);
@@ -85,12 +85,10 @@ void dev_lock__rel(struct dev_lock *lock)
         spin_unlock_irqrestore(&lock->meta_lock__, flags);
         return;
     }
-    irq_flags_t saved = lock->saved_flags_;
     lock->rec_depth_ = 0;
     lock->owner_pid_ = -1;
     lock->is_locked__ = 0;
-    spin_unlock_irqrestore(&lock->meta_lock__, saved);
-    (void)flags;
+    spin_unlock_irqrestore(&lock->meta_lock__, flags);
 }
 void dev_lock__force_unlock(struct dev_lock *lock, int pid)
 {
