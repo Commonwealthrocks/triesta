@@ -1,10 +1,63 @@
 // elf_dyn_cache.c
-// last updated: 24/11/2026
+// last updated: 29/11/2026
 #include "elf_internal.h"
 #include "mm/heap.h"
 #include "dlib/string.h"
 static struct shared_lib_cache_entry *shared_lib_cache__[MAX_CACHED_SHARED_LIBS];
 static smp_spinlock_t shared_lib_cache_lock__ = SMP_SPINLOCK_INIT;
+static u64 shared_lib_use_seq__ = 0;
+static void copy_parent_dir(const char *path, char *out_dir, usize cap)
+{
+    if (!out_dir || cap < 2)
+        return;
+    if (!path || !path[0])
+    {
+        out_dir[0] = '/';
+        out_dir[1] = '\0';
+        return;
+    }
+    const char *last = 0;
+    for (const char *p = path; *p; p++)
+    {
+        if (*p == '/')
+            last = p;
+    }
+    if (!last || last == path)
+    {
+        out_dir[0] = '/';
+        out_dir[1] = '\0';
+        return;
+    }
+    usize len = (usize)(last - path);
+    if (len >= cap)
+        len = cap - 1;
+    memcpy(out_dir, path, len);
+    out_dir[len] = '\0';
+}
+static void fetch_cached_dyn_str(const struct shared_lib_cache_entry *entry, u64 off, char *out_buf, usize cap)
+{
+    if (!out_buf || cap == 0)
+        return;
+    out_buf[0] = '\0';
+    if (!entry->lib_tmpl_.dt_strtab_)
+        return;
+    if (entry->sym_cache_.strtab_ && off < entry->sym_cache_.strsz_)
+    {
+        strncpy(out_buf, entry->sym_cache_.strtab_ + off, cap - 1);
+        out_buf[cap - 1] = '\0';
+        return;
+    }
+    usize k = 0;
+    while (k + 1 < cap && (!entry->lib_tmpl_.dt_strsz_ || off + k < entry->lib_tmpl_.dt_strsz_))
+    {
+        char ch = 0;
+        if (elf__read_cached_pages(entry->pages_, entry->num_pages_, entry->lib_tmpl_.dt_strtab_ + off + k, &ch, 1) != 0 ||
+            ch == '\0')
+            break;
+        out_buf[k++] = ch;
+    }
+    out_buf[k] = '\0';
+}
 void mfree_shared_cache_entry(struct shared_lib_cache_entry *entry)
 {
     if (!entry)
@@ -256,6 +309,7 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_p
     entry->num_pages_ = num_pages;
     entry->rel_end_vaddr_ = rel_max_vaddr;
     strncpy(entry->path_, found_path, sizeof(entry->path_) - 1);
+    entry->st_dev_ = st->st_dev_;
     entry->ino_ = st->st_ino_;
     entry->size_ = st->size_;
     entry->mtime_ = st->mtime_;
@@ -263,8 +317,17 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_p
     u16 dl_cnt = (ehdr->e_phnum_ > MAX_DL_OBJ_PHDRS) ? MAX_DL_OBJ_PHDRS : ehdr->e_phnum_;
     memcpy(entry->dl_phdrs_, phdrs, dl_cnt * sizeof(struct elf64_phdr));
     entry->lib_tmpl_ = *lib_tmpl;
+    entry->lib_tmpl_.st_dev_ = st->st_dev_;
+    entry->lib_tmpl_.st_ino_ = st->st_ino_;
+    copy_parent_dir(found_path, entry->lib_tmpl_.dir_, sizeof(entry->lib_tmpl_.dir_));
     entry->lib_tmpl_.sym_count_ = elf__fetch_sym_count(0, entry->pages_, entry->num_pages_, 0, lib_tmpl->dt_hash_, lib_tmpl->dt_gnu_hash_);
     elf__mk_dynsym_cache(0, entry->pages_, entry->num_pages_, 0, lib_tmpl->dt_symtab_, lib_tmpl->dt_syment_, lib_tmpl->dt_strtab_, lib_tmpl->dt_strsz_, lib_tmpl->dt_hash_, lib_tmpl->dt_gnu_hash_, entry->lib_tmpl_.sym_count_, &entry->sym_cache_);
+    if (entry->lib_tmpl_.has_soname_)
+        fetch_cached_dyn_str(entry, entry->lib_tmpl_.dt_soname_, entry->lib_tmpl_.soname_, sizeof(entry->lib_tmpl_.soname_));
+    if (entry->lib_tmpl_.has_rpath_)
+        fetch_cached_dyn_str(entry, entry->lib_tmpl_.dt_rpath_, entry->lib_tmpl_.rpath_, sizeof(entry->lib_tmpl_.rpath_));
+    if (entry->lib_tmpl_.has_runpath_)
+        fetch_cached_dyn_str(entry, entry->lib_tmpl_.dt_runpath_, entry->lib_tmpl_.runpath_, sizeof(entry->lib_tmpl_.runpath_));
     if (lib_tmpl->dt_strtab_ && num_needed > 0)
     {
         for (int n = 0; n < num_needed && entry->num_needed_ < 32; n++)
@@ -330,7 +393,7 @@ struct shared_lib_cache_entry *mk_shared_cache_entry(int fd, const char *found_p
     entry->is_valid_ = true;
     return entry;
 }
-int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *entry, const char *lib_name, u64 lib_base, struct loaded_shared_lib *out_lib, char needed_queue[][256], int *queue_len, int queue_cap, struct elf_init_fini_info *out_initfini)
+int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *entry, const char *lib_name, int slot_idx, u64 lib_base, struct loaded_shared_lib *out_lib, struct needed_req *needed_queue, int *queue_len, int queue_cap, struct elf_init_fini_info *out_initfini)
 {
     for (int p = 0; p < entry->num_pages_; p++)
     {
@@ -388,9 +451,10 @@ int elf__map_cached_shared_lib(u64 *pml4, const struct shared_lib_cache_entry *e
     {
         for (int n = 0; n < entry->num_needed_ && *queue_len < queue_cap; n++)
         {
-            strncpy(needed_queue[*queue_len], entry->needed_names_[n], 255);
-            needed_queue[*queue_len][255] = '\0';
-            if (needed_queue[*queue_len][0])
+            strncpy(needed_queue[*queue_len].name_, entry->needed_names_[n], 255);
+            needed_queue[*queue_len].name_[255] = '\0';
+            needed_queue[*queue_len].req_idx_ = slot_idx;
+            if (needed_queue[*queue_len].name_[0])
                 (*queue_len)++;
         }
     }
@@ -415,11 +479,14 @@ struct shared_lib_cache_entry *elf__grp_shared_cache(const char *path, const str
     {
         struct shared_lib_cache_entry *e = shared_lib_cache__[i];
         if (e && e->is_valid_ &&
+            e->st_dev_ == st->st_dev_ &&
             e->ino_ == st->st_ino_ &&
             e->size_ == st->size_ &&
             e->mtime_ == st->mtime_ &&
             strcmp(e->path_, path) == 0)
         {
+            e->pin_count_++;
+            e->last_use_ = ++shared_lib_use_seq__;
             hit = e;
             break;
         }
@@ -429,33 +496,121 @@ struct shared_lib_cache_entry *elf__grp_shared_cache(const char *path, const str
 }
 struct shared_lib_cache_entry *elf__add_shared_cache(struct shared_lib_cache_entry *cand, const struct stat *st)
 {
+    struct shared_lib_cache_entry *evicted = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&shared_lib_cache_lock__, &flags);
     for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
     {
         struct shared_lib_cache_entry *e = shared_lib_cache__[i];
         if (e && e->is_valid_ &&
+            e->st_dev_ == st->st_dev_ &&
             e->ino_ == st->st_ino_ &&
             e->size_ == st->size_ &&
             e->mtime_ == st->mtime_ &&
             strcmp(e->path_, cand->path_) == 0)
         {
+            e->pin_count_++;
+            e->last_use_ = ++shared_lib_use_seq__;
             spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
             mfree_shared_cache_entry(cand);
             return e;
         }
     }
+    int slot = -1;
     for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
     {
         if (!shared_lib_cache__[i])
         {
-            shared_lib_cache__[i] = cand;
-            spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
-            return cand;
+            slot = i;
+            break;
         }
+    }
+    if (slot < 0)
+    {
+        u64 best_use = ~0ULL;
+        for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+        {
+            struct shared_lib_cache_entry *e = shared_lib_cache__[i];
+            if (e && e->pin_count_ == 0)
+            {
+                if (!e->is_valid_)
+                {
+                    slot = i;
+                    break;
+                }
+                if (e->last_use_ < best_use)
+                {
+                    best_use = e->last_use_;
+                    slot = i;
+                }
+            }
+        }
+        if (slot >= 0)
+        {
+            evicted = shared_lib_cache__[slot];
+            shared_lib_cache__[slot] = 0;
+        }
+    }
+    if (slot >= 0)
+    {
+        cand->pin_count_ = 1;
+        cand->last_use_ = ++shared_lib_use_seq__;
+        shared_lib_cache__[slot] = cand;
+        spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+        if (evicted)
+            mfree_shared_cache_entry(evicted);
+        return cand;
     }
     spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
     return 0;
+}
+void elf__unpin_shared_cache(const struct shared_lib_cache_entry *entry)
+{
+    if (!entry)
+        return;
+    struct shared_lib_cache_entry *to_free = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&shared_lib_cache_lock__, &flags);
+    struct shared_lib_cache_entry *mut = (struct shared_lib_cache_entry *)entry;
+    if (mut->pin_count_ > 0)
+        mut->pin_count_--;
+    if (!mut->is_valid_ && mut->pin_count_ == 0)
+    {
+        for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+        {
+            if (shared_lib_cache__[i] == mut)
+                shared_lib_cache__[i] = 0;
+        }
+        to_free = mut;
+    }
+    spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+    if (to_free)
+        mfree_shared_cache_entry(to_free);
+}
+void elf__dyn_cache_inval_path(const char *path)
+{
+    if (!path || !path[0])
+        return;
+    struct shared_lib_cache_entry *to_free[MAX_CACHED_SHARED_LIBS];
+    int free_cnt = 0;
+    irq_flags_t flags;
+    spin_lock_irqsave(&shared_lib_cache_lock__, &flags);
+    for (int i = 0; i < MAX_CACHED_SHARED_LIBS; i++)
+    {
+        struct shared_lib_cache_entry *e = shared_lib_cache__[i];
+        if (!e)
+            continue;
+        if (strcmp(e->path_, path) == 0)
+        {
+            e->is_valid_ = false;
+            shared_lib_cache__[i] = 0;
+            if (e->pin_count_ == 0 && free_cnt < MAX_CACHED_SHARED_LIBS)
+                to_free[free_cnt++] = e;
+        }
+    }
+    spin_unlock_irqrestore(&shared_lib_cache_lock__, flags);
+    for (int i = 0; i < free_cnt; i++)
+        mfree_shared_cache_entry(to_free[i]);
 }
 
 // end
