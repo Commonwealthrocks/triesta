@@ -9,7 +9,7 @@ DESCRIPTION
     of the current shell session.
 
 OPTIONS
-    -h, /?, --help  Show help information
+    -h, --help      Show help information
 
 EXAMPLES
     jobs
