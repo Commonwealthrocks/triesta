@@ -1,5 +1,5 @@
 // asi_ini.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "asi.h"
 static void set_asi_err(char *err_buf, usize cap, int line, const char *a, const char *b)
 {
@@ -267,7 +267,7 @@ static bool validate_ini(const char *ini_text, const char *users_text, struct as
     while (*p)
     {
         line_no++;
-        char line[320];
+        char line[1280];
         usize li = 0;
         bool overflow = false;
         while (*p && *p != '\n')
@@ -396,7 +396,7 @@ static bool validate_ini(const char *ini_text, const char *users_text, struct as
         {
             if (asi__is_case_eq(key, "description"))
             {
-                strncpy(cur_svc->desc_, val, 63);
+                strncpy(cur_svc->desc_, val, sizeof(cur_svc->desc_) - 1);
             }
             else if (asi__is_case_eq(key, "command"))
             {
@@ -405,7 +405,7 @@ static bool validate_ini(const char *ini_text, const char *users_text, struct as
                     set_asi_err(err_buf, err_cap, line_no, "empty command value", (const char *)0);
                     return false;
                 }
-                strncpy(cur_svc->cmd_, val, 255);
+                strncpy(cur_svc->cmd_, val, sizeof(cur_svc->cmd_) - 1);
             }
             else if (asi__is_case_eq(key, "type"))
             {
@@ -486,7 +486,7 @@ static bool validate_ini(const char *ini_text, const char *users_text, struct as
             set_asi_err(err_buf, err_cap, 0, "service missing command=: ", e->name_);
             return false;
         }
-        char exe_rel[128];
+        char exe_rel[1024];
         asi__split_cmd_exe(e->cmd_, exe_rel, sizeof(exe_rel));
         const char *rel = exe_rel[0] == '/' ? exe_rel + 1 : exe_rel;
         if (e->is_enabled_ && (!exe_rel[0] || !asi__has_rel_file(rel)))
@@ -602,7 +602,7 @@ bool asi__set_ini_key(const char *section, const char *key, const char *val)
     bool in_target = false;
     bool replaced = false;
     const char *p = text;
-    while (*p && oi + 260U < ASI_MAX_CFG_BYTES)
+    while (*p && oi + 1280U < ASI_MAX_CFG_BYTES)
     {
         const char *ls = p;
         while (*p && *p != '\n')
@@ -610,7 +610,7 @@ bool asi__set_ini_key(const char *section, const char *key, const char *val)
         usize raw_len = (usize)(p - ls);
         if (*p == '\n')
             p++;
-        char line[256];
+        char line[1280];
         usize cp = raw_len < sizeof(line) - 1 ? raw_len : sizeof(line) - 1;
         memcpy(line, ls, cp);
         line[cp] = '\0';
