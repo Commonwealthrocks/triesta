@@ -1,5 +1,5 @@
 // keyboard.c
-// last updated: 25/12/2026
+// last updated: 26/12/2026
 #include "keyboard.h"
 #include "fs/vfs.h"
 #include "arch/acpi.h"
@@ -163,6 +163,8 @@ static bool kbd__try_console_sig(int sig, const char *echo_str, bool flush_video
     }
     if (task__send_sig_pgrp_async(target_pgid, sig) < 0)
         task__send_sig_fg_async(sig);
+    wq__wake_all(&kbd_wait__);
+    poll__notify();
     return true;
 }
 // locked: caller holds kbd_lock__ ->
@@ -588,63 +590,71 @@ void console__poll_serial(void)
         return;
     static bool last_ser_cr__ = false;
     static u64 last_ser_cr_tick__ = 0;
-    irq_flags_t rx_flags;
-    spin_lock_irqsave(&serial_rx_lock__, &rx_flags);
-    int trig_sig = 0;
-    const char *trig_echo = 0;
-    char batch[128];
-    int batch_len = 0;
-    while (has_serial_rx() && batch_len < (int)sizeof(batch))
+    for (int pass = 0; pass < 16; pass++)
     {
-        char sc = serial__read_byte();
-        is_serial_active__ = 1;
-        is_kbd_active__ = 0;
-        if (sc == '\r')
+        irq_flags_t rx_flags;
+        spin_lock_irqsave(&serial_rx_lock__, &rx_flags);
+        int trig_sig = 0;
+        const char *trig_echo = 0;
+        char batch[128];
+        int batch_len = 0;
+        while (has_serial_rx() && batch_len < (int)sizeof(batch))
         {
-            last_ser_cr__ = true;
-            last_ser_cr_tick__ = timer_ticks__;
-        }
-        else if (sc == '\n')
-        {
-            if (last_ser_cr__ && (timer_ticks__ - last_ser_cr_tick__) <= 4ULL)
+            char sc = serial__read_byte();
+            is_serial_active__ = 1;
+            is_kbd_active__ = 0;
+            if (sc == '\r')
+            {
+                last_ser_cr__ = true;
+                last_ser_cr_tick__ = timer_ticks__;
+            }
+            else if (sc == '\n')
+            {
+                if (last_ser_cr__ && (timer_ticks__ - last_ser_cr_tick__) <= 4ULL)
+                {
+                    last_ser_cr__ = false;
+                    continue;
+                }
+                last_ser_cr__ = false;
+            }
+            else
             {
                 last_ser_cr__ = false;
-                continue;
             }
-            last_ser_cr__ = false;
+            bool drop = false;
+            sc = kbd__filter_in_char__(sc, &drop);
+            if (drop)
+                continue;
+            if (is_kbd_flow_ctl((u8)sc))
+                continue;
+            const char *sig_echo = 0;
+            int tty_sig = match_console_tty_sig((u8)sc, &sig_echo);
+            if (tty_sig != 0)
+            {
+                trig_sig = tty_sig;
+                trig_echo = sig_echo;
+                if (!is_console_noflsh())
+                    batch_len = 0;
+                break;
+            }
+            batch[batch_len++] = sc;
         }
-        else
+        if (batch_len > 0)
         {
-            last_ser_cr__ = false;
+            irq_flags_t kflags;
+            spin_lock_irqsave(&kbd_lock__, &kflags);
+            for (int i = 0; i < batch_len; i++)
+                kbd__push__(batch[i]);
+            kbd__wake_waiter__();
+            spin_unlock_irqrestore(&kbd_lock__, kflags);
         }
-        bool drop = false;
-        sc = kbd__filter_in_char__(sc, &drop);
-        if (drop)
-            continue;
-        if (is_kbd_flow_ctl((u8)sc))
-            continue;
-        const char *sig_echo = 0;
-        int tty_sig = match_console_tty_sig((u8)sc, &sig_echo);
-        if (tty_sig != 0)
-        {
-            trig_sig = tty_sig;
-            trig_echo = sig_echo;
-            continue;
-        }
-        batch[batch_len++] = sc;
+        bool has_more = has_serial_rx();
+        spin_unlock_irqrestore(&serial_rx_lock__, rx_flags);
+        if (trig_sig != 0)
+            kbd__try_console_sig(trig_sig, trig_echo, false);
+        if (!has_more)
+            break;
     }
-    if (batch_len > 0)
-    {
-        irq_flags_t kflags;
-        spin_lock_irqsave(&kbd_lock__, &kflags);
-        for (int i = 0; i < batch_len; i++)
-            kbd__push__(batch[i]);
-        kbd__wake_waiter__();
-        spin_unlock_irqrestore(&kbd_lock__, kflags);
-    }
-    spin_unlock_irqrestore(&serial_rx_lock__, rx_flags);
-    if (trig_sig != 0)
-        kbd__try_console_sig(trig_sig, trig_echo, false);
 }
 void serial__irq4(void)
 {
