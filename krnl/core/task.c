@@ -1,5 +1,5 @@
 // task.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -339,6 +339,10 @@ void task_vm__release(struct task *t)
         t->cr3_ = 0;
         if (__sync_sub_and_fetch(&vm->refcount_, 1) <= 0)
         {
+            if (t->is_ring3_ && vm->cr3_)
+                mmap__flush_vm_range(vm, (u64 *)vm->cr3_, 0, 0, true);
+            else
+                mmap__release_shared_regions(vm);
             tin_mem__release_vm(vm);
             if (vm->handles_)
             {
@@ -389,7 +393,7 @@ void task__reap_dead_threads(void)
             int total_cpus = smp__fetch_total_cpus();
             do
             {
-                bool auto_reap = curr->is_thread_ || curr->is_tin_proc_ || (pid1_is_tin && curr->ppid_ == 1 && curr->pid_ > 1);
+                bool auto_reap = curr->is_thread_ || curr->is_tin_proc_ || curr->is_auto_reap_ || (pid1_is_tin && curr->ppid_ == 1 && curr->pid_ > 1);
                 if (auto_reap && curr->state_ == _task_dead)
                 {
                     bool on_cpu = (__atomic_load_n(&curr->on_cpu_, __ATOMIC_ACQUIRE) != 0);
@@ -591,7 +595,13 @@ void task__terminate_cur(int exit_code, int exit_signal)
     if (!is_thread)
         parent = reparent_find_parent__(cur_task);
     if (!is_thread && parent && parent != cur_task)
-        task__send_sig(parent, 17);
+    {
+        bool nocldwait = (parent->sig_handlers_[17] == (void (*)(int))1) || ((parent->sig_action_flags_[17] & 0x00000002) != 0);
+        if (nocldwait)
+            cur_task->is_auto_reap_ = true;
+        if (parent->sig_handlers_[17] != (void (*)(int))1)
+            task__send_sig(parent, 17);
+    }
     spin_unlock_irqrestore(&global_task_lock__, pflags);
     if (!is_thread)
     {
@@ -614,6 +624,43 @@ int task__send_sig(struct task *task, int signum)
         return 0;
     }
     void (*h)(int) = task->sig_handlers_[signum];
+    if (signum == 19 || ((signum == 20 || signum == 21 || signum == 22) && h == 0))
+    {
+        if (task->pid_ > 1)
+        {
+            task->is_stopped_ = true;
+            task->stop_sig_ = signum;
+            task->stop_reported_ = false;
+            if (task->assigned_cpu_ != smp__fetch_cpu_id())
+                smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
+            irq_restore(flags);
+            extern struct wait_queue waitpid_wq;
+            wq__wake_all(&waitpid_wq);
+            task__unblock_all();
+            if (task == cur_task)
+            {
+                smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
+                while (cur_task->is_stopped_ && cur_task->state_ != _task_dead)
+                    __asm__ __volatile__("sti\n\thlt\n\tcli");
+            }
+            return 0;
+        }
+        irq_restore(flags);
+        return 0;
+    }
+    if (signum == 18)
+    {
+        task->is_stopped_ = false;
+        if (task->state_ == _task_blocked || task->state_ == _task_sleeping || task->state_ == _task_waiting)
+            task->state_ = _task_running;
+        if (task->assigned_cpu_ != smp__fetch_cpu_id())
+            smp__send_ipi(task->assigned_cpu_, IPI_RESCHEDULE);
+        if (h == 0 || h == (void (*)(int))1)
+        {
+            irq_restore(flags);
+            return 0;
+        }
+    }
     if (task->pid_ == 1 && h == 0)
     {
         __atomic_add_fetch(&task->wake_seq_, 1U, __ATOMIC_RELEASE);
