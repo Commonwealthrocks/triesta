@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -40,9 +40,9 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
     u64 h_addr = (u64)handler;
     if (h_addr < 0x400000000ULL || h_addr >= 0x0000800000000000ULL)
         return 0;
-    u64 old_rip = is_irq ? frame[15] : frame[13];
-    u64 old_rflags = is_irq ? frame[17] : frame[14];
-    u64 old_rsp = is_irq ? frame[18] : frame[15];
+    u64 old_rip = (is_irq == 2) ? frame[17] : (is_irq ? frame[15] : frame[13]);
+    u64 old_rflags = (is_irq == 2) ? frame[19] : (is_irq ? frame[17] : frame[14]);
+    u64 old_rsp = (is_irq == 2) ? frame[20] : (is_irq ? frame[18] : frame[15]);
     if (old_rsp < (0x400000008ULL + 128ULL + sizeof(struct sig_ucontext)) ||
         old_rsp > 0x8000000000ULL)
         return 0;
@@ -98,7 +98,14 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
         task->blocked_signals_ |=
             (task->sig_action_masks_[sig] | (1U << sig)) &
             ~((1U << 9) | (1U << 19));
-        if (is_irq)
+        if (is_irq == 2)
+        {
+            frame[20] = new_sp;
+            frame[17] = h_addr;
+            frame[9] = (u64)sig;
+            frame[12] = (u64)sig;
+        }
+        else if (is_irq)
         {
             frame[18] = new_sp;
             frame[15] = h_addr;
@@ -116,7 +123,14 @@ int sig__deliver_frame(struct task *task, u64 *frame, int is_irq, int sig, void 
     u64 new_sp = old_rsp - sizeof(u64);
     if (uaccess__to_user((void *)new_sp, &old_rip, sizeof(u64)) == 0)
     {
-        if (is_irq)
+        if (is_irq == 2)
+        {
+            frame[20] = new_sp;
+            frame[17] = h_addr;
+            frame[9] = (u64)sig;
+            frame[12] = (u64)sig;
+        }
+        else if (is_irq)
         {
             frame[18] = new_sp;
             frame[15] = h_addr;
@@ -275,62 +289,8 @@ void syscall__check_sigs(u64 *rbp)
         cur_task->pending_signals_ &= ~(1U << s);
         if (handler == (void (*)(int))1)
             continue;
-        if (handler == 0)
-        {
-            bool is_fatal = (s == 1 || s == 2 || s == 3 || s == 4 || s == 6 || s == 7 || s == 8 || s == 11 || s == 13 || s == 14 || s == 15);
-            if (!is_fatal)
-                continue;
-            cur_task->exit_code_ = 128 + s;
-            cur_task->exit_signal_ = s;
-            cur_task->state_ = _task_dead;
-            for (int i = 0; i < MAX_FD; i++)
-            {
-                if (cur_task->fds_[i])
-                {
-                    struct vfs_node *node = cur_task->fds_[i];
-                    cur_task->fds_[i] = 0;
-                    if (__sync_sub_and_fetch(&node->refcount_, 1) <= 0)
-                    {
-                        if (node->close_)
-                        {
-                            vfs_close_fn cl = node->close_;
-                            node->close_ = 0;
-                            cl(node);
-                        }
-                        mfree_kern(node);
-                    }
-                }
-            }
-            struct task *parent = 0;
-            irq_flags_t pflags = irq_save();
-            if (task_queue__)
-            {
-                struct task *curr = task_queue__;
-                do
-                {
-                    if (curr->ppid_ == cur_task->pid_)
-                        curr->ppid_ = 1;
-                    if (cur_task->ppid_ > 0 && curr->pid_ == cur_task->ppid_)
-                        parent = curr;
-                    curr = curr->global_next_;
-                } while (curr != task_queue__);
-            }
-            irq_restore(pflags);
-            if (fg_task__ == cur_task)
-                fg_task__ = 0;
-            if (kbd_wait_task__ == cur_task)
-                kbd_wait_task__ = 0;
-            loop__cleanup_task(cur_task->pid_);
-            vmm__set_pml4(kern_pml4__);
-            extern struct wait_queue waitpid_wq;
-            if (parent && parent != cur_task)
-                task__send_sig(parent, 17);
-            wq__wake_all(&waitpid_wq);
-            task__unblock_all();
-            smp__send_ipi(smp__fetch_cpu_id(), IPI_RESCHEDULE);
-            while (1)
-                __asm__ __volatile__("sti\n\thlt\n\tcli");
-        }
+        if (s == 9 || (handler == 0 && is_sig_fatal_default(s)))
+            task__terminate_cur(128 + s, s);
         if ((u64)handler < 0x400000000ULL || (u64)handler >= 0x0000800000000000ULL)
             continue;
         sig__deliver_frame(cur_task, rbp, 0, s, handler);
