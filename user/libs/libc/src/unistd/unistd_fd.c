@@ -474,11 +474,9 @@ char *ttyname(int fd)
 }
 int fsync(int fd)
 {
-    if (fd < 0)
-    {
-        errno = EBADF;
+    struct stat st;
+    if (fstat(fd, &st) != 0)
         return -1;
-    }
     syscall0(SYS_SYNC);
     return 0;
 }
