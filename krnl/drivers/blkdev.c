@@ -1,5 +1,5 @@
 // blkdev.c
-// last updated: 19/11/2026
+// last updated: 20/11/2026
 #include "blkdev.h"
 #include "ata.h"
 #include "core/lock.h"
@@ -132,9 +132,23 @@ static void mk_part_name(const char *parent, int part_num, char *out_name, int c
         out_name[i++] = (char)('0' + (part_num % 10));
     out_name[i] = '\0';
 }
+static bool has_partition(int raw_drive, u64 start_lba, u64 sect_cnt)
+{
+    for (int i = 0; i < BLKDEV_MAX; i++)
+    {
+        if (!blk_devs__[i].is_used_ || !blk_devs__[i].is_part_ || !blk_devs__[i].ctx_)
+            continue;
+        const struct blk_part_ctx *p = (const struct blk_part_ctx *)blk_devs__[i].ctx_;
+        if (p->parent_drive_ == raw_drive && p->start_lba_ == start_lba && p->sect_cnt_ == sect_cnt)
+            return true;
+    }
+    return false;
+}
 static void add_partition(int raw_drive, const char *raw_name, const char *ctrl, u64 raw_sects, int part_num, u64 start_lba, u64 sect_cnt)
 {
     if (start_lba == 0 || sect_cnt == 0 || start_lba + sect_cnt < start_lba || start_lba + sect_cnt > raw_sects)
+        return;
+    if (has_partition(raw_drive, start_lba, sect_cnt))
         return;
     struct blk_part_ctx *pctx = (struct blk_part_ctx *)malloc_kern(sizeof(*pctx));
     if (!pctx)
@@ -267,6 +281,16 @@ int blk__write_sects(int drive, u64 lba, u8 cnt, const u8 *buf)
         blk_devs__[drive].is_used_ && blk_devs__[drive].write_fn_)
         return blk_devs__[drive].write_fn_(blk_devs__[drive].ctx_, lba, (u32)cnt, buf);
     return ata__write_sects(drive, (u32)lba, cnt, buf);
+}
+int blk__rescan(int raw_drive)
+{
+    const struct blk_dev *bd = blk__fetch_dev(raw_drive);
+    if (!bd)
+        return -err_badf;
+    if (bd->is_part_)
+        return -err_inval;
+    blk__scan_partitions(raw_drive);
+    return 0;
 }
 void blk__flush(int drive)
 {
