@@ -1,6 +1,6 @@
 #!/bin/sh
 ## images.sh
-## last updated: 18/11/2026
+## last updated: 19/11/2026
 set -eu
 mode="${1:?usage: images.sh <ext2|fat32>}"
 obj_dir="${OBJ_DIR:-binary_files}"
@@ -145,7 +145,9 @@ stamp_posix_ini() {
     [ -f "$ini_file" ] || return 0
     python3 - "$stg_root" "$ini_file" <<'PYEOF'
 import hashlib, os, sys
+
 stg, ini_path = sys.argv[1], sys.argv[2]
+
 def resolve_case(root, vpath):
     cur = root
     for part in [p for p in vpath.strip('/').split('/') if p]:
@@ -164,6 +166,7 @@ def resolve_case(root, vpath):
             return None
         cur = hit
     return cur
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, 'rb') as f:
@@ -173,6 +176,7 @@ def sha256_file(path):
                 break
             h.update(chunk)
     return h.hexdigest()
+
 def is_elf(path):
     try:
         with open(path, 'rb') as f:
@@ -269,10 +273,91 @@ mk_fat32() {
        pkgs/mbedtls/include/mbedtls pkgs/mbedtls/include/psa ::/System/POSIX/Include/
     mcopy -i fat32.img $CURL_PUB_HDRS ::/System/POSIX/Include/curl/
 }
+mk_uefi() {
+    [ -f "$obj_dir/BOOTX64.EFI" ] || { echo "missing $obj_dir/BOOTX64.EFI"; exit 1; }
+    [ -f "$obj_dir/kernel.bin" ] || { echo "missing $obj_dir/kernel.bin"; exit 1; }
+    [ -f "rootfs.ext2" ] || mk_ext2
+    esp=$(mktemp /tmp/triesta_esp.XXXXXX.img)
+    trap 'rm -f "$esp"' EXIT
+    dd if=/dev/zero of="$esp" bs=1M count=40 status=none
+    mformat -i "$esp" -F -v TRIESTA_EFI ::
+    mmd -i "$esp" ::/EFI ::/EFI/BOOT ::/EFI/TRIESTA
+    mcopy -i "$esp" "$obj_dir/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+    mcopy -i "$esp" "$obj_dir/kernel.bin" ::/EFI/TRIESTA/kernel.bin
+    mcopy -i "$esp" "$obj_dir/kernel.bin" ::/kernel.bin
+    python3 - "$esp" rootfs.ext2 uefi.img <<'PYEOF'
+import os, struct, sys, uuid, zlib
+
+esp_path, rootfs_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+esp_sects = os.path.getsize(esp_path) // 512
+rfs_sects = os.path.getsize(rootfs_path) // 512
+esp_lba = 2048
+rfs_lba = esp_lba + esp_sects
+lu_ = rfs_lba + rfs_sects - 1
+_tot_s = lu_ + 34
+
+def guid_bytes(s):
+    return uuid.UUID(s).bytes_le
+
+esp_type = guid_bytes("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
+rfs_type = guid_bytes("0FC63DAF-8483-4772-8E79-3D69D8477DE4")
+disk_guid = uuid.uuid4().bytes_le
+
+entries = bytearray(128 * 128)
+struct.pack_into("<16s16sQQQ", entries, 0, esp_type, uuid.uuid4().bytes_le, esp_lba, esp_lba + esp_sects - 1, 0)
+entries[56:56 + 14] = "TRIESTA-EFI".encode("utf-16le")[:14].ljust(14, b"\x00")
+struct.pack_into("<16s16sQQQ", entries, 128, rfs_type, uuid.uuid4().bytes_le, rfs_lba, rfs_lba + rfs_sects - 1, 0)
+entries[128 + 56:128 + 56 + 22] = "TRIESTA-ROOT".encode("utf-16le")[:22].ljust(22, b"\x00")
+ent_crc = zlib.crc32(entries) & 0xFFFFFFFF
+
+def mk_gpt_hdr(cur_lba, alt_lba, part_lba):
+    hdr = bytearray(512)
+    struct.pack_into("<8sIIIIQQQQ16sQIII", hdr, 0,
+        b"EFI PART", 0x00010000, 92, 0, 0,
+        cur_lba, alt_lba, 34, lu_, disk_guid,
+        part_lba, 128, 128, ent_crc)
+    crc = zlib.crc32(hdr[:92]) & 0xFFFFFFFF
+    struct.pack_into("<I", hdr, 16, crc)
+    return hdr
+
+mbr = bytearray(512)
+struct.pack_into("<16s", mbr, 446, struct.pack("<BBBBBBBBII", 0x00, 0x00, 0x02, 0x00, 0xEE, 0xFF, 0xFF, 0xFF, 1, min(_tot_s - 1, 0xFFFFFFFF)))
+mbr[510] = 0x55
+mbr[511] = 0xAA
+
+with open(out_path, "wb") as f:
+    f.truncate(_tot_s * 512)
+    f.seek(0)
+    f.write(mbr)
+    f.seek(512)
+    f.write(mk_gpt_hdr(1, _tot_s - 1, 2))
+    f.seek(2 * 512)
+    f.write(entries)
+    f.seek(esp_lba * 512)
+    with open(esp_path, "rb") as ef:
+        while True:
+            b = ef.read(1048576)
+            if not b:
+                break
+            f.write(b)
+    f.seek(rfs_lba * 512)
+    with open(rootfs_path, "rb") as rf:
+        while True:
+            b = rf.read(1048576)
+            if not b:
+                break
+            f.write(b)
+    f.seek((_tot_s - 33) * 512)
+    f.write(entries)
+    f.seek((_tot_s - 1) * 512)
+    f.write(mk_gpt_hdr(_tot_s - 1, 1, _tot_s - 33))
+PYEOF
+}
 case "$mode" in
     ext2) fakeroot sh "$0" _do_ext2 ;;
     _do_ext2) mk_ext2 ;;
     fat32) mk_fat32 ;;
+    uefi) mk_uefi ;;
     *) echo "images.sh: unknown mode '$mode'" >&2; exit 1 ;;
 esac
 
