@@ -1,12 +1,13 @@
 // elf_dynamic.h
-// last updated: 13/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "exec/elf.h"
 #include "mm/vmm.h"
-#define MAX_LOADED_SHARED_LIBS 32
-#define MAX_INIT_FINI_FNS 2048
-#define MAX_DL_OBJS 36
+#define MAX_LOADED_SHARED_LIBS 128
+#define MAX_INIT_FINI_FNS 4096
+#define MAX_DL_OBJS 132
 #define MAX_DL_OBJ_PHDRS 16
+#define MAX_NEEDED_DEPS 128
 struct elf_dl_obj_info
 {
     char name_[64];
