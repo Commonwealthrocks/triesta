@@ -1,5 +1,5 @@
 // random.c
-// last updated: 02/12/2026
+// last updated: 14/12/2026
 #include "random.h"
 #include "arch/acpi.h"
 #include "arch/cpu.h"
@@ -8,6 +8,7 @@
 #include "core/lock.h"
 #include "core/serial.h"
 #include "dlib/string.h"
+#include "drivers/hpet.h"
 #define CHACHA20_KEY_SIZE 32
 #define CHACHA20_BLOCK_SIZE 64
 #define ENTROPY_RING_SIZE 64
@@ -293,13 +294,6 @@ static inline u64 fetch_rdtsc(void)
     __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
     return ((u64)hi << 32) | lo;
 }
-static inline u16 fetch_pit_ch0(void)
-{
-    outb(0x43, 0x00);
-    u16 lo = inb(0x40);
-    u16 hi = inb(0x40);
-    return (u16)(lo | (hi << 8));
-}
 static bool hw_rct_check__(u64 val, u64 *last, u32 *rep, bool *dead)
 {
     if (val == 0ULL || val == ~0ULL || val == *last)
@@ -474,12 +468,12 @@ static void reseed_csprng__(bool is_full_collect)
     for (int i = 0; i < rounds; i++)
     {
         u64 tsc = fetch_rdtsc();
-        u16 pit = fetch_pit_ch0();
+        u64 hpet_cnt = hpet__fetch_counter();
         u64 hw_seed = 0, hw_rand = 0;
         bool has_seed = is_rdseed64(&hw_seed);
         bool has_rand = is_rdrand64(&hw_rand);
         blake2s256__update(&csprng__.pool_, &tsc, sizeof(tsc));
-        blake2s256__update(&csprng__.pool_, &pit, sizeof(pit));
+        blake2s256__update(&csprng__.pool_, &hpet_cnt, sizeof(hpet_cnt));
         if (has_seed)
         {
             blake2s256__update(&csprng__.pool_, &hw_seed, sizeof(hw_seed));
