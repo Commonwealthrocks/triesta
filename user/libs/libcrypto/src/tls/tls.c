@@ -24,7 +24,7 @@ struct tls_ctx
 static int bio_send_cb(void *ctx, const u8 *buf, size_t len)
 {
     int fd = *(int *)ctx;
-    i64 ret = send(fd, buf, (unsigned long)len, 0);
+    i64 ret = send(fd, buf, (unsigned long)len, MSG_NOSIGNAL);
     if (ret < 0)
     {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
@@ -78,9 +78,9 @@ tls_ctx *tls_connect_ex(int sockfd, const char *hostname, const char *ca_file, i
     {
         const char *bundle = ca_file ? ca_file : TRIESTA_DEFAULT_CA_BUNDLE;
         ret = mbedtls_x509_crt_parse_file(&ctx->cacert_, bundle);
-        if (ret < 0)
+        if (ret != 0)
         {
-            fprintf(stderr, "tls: failed to load CA bundle '%s' (-0x%04x)\n", bundle, (u32)(-ret));
+            fprintf(stderr, "tls: failed to load CA bundle '%s' (%d)\n", bundle, ret);
             goto fail;
         }
         mbedtls_ssl_conf_ca_chain(&ctx->conf_, &ctx->cacert_, NULL);
@@ -154,8 +154,10 @@ i64 tls_recv(tls_ctx *ctx, void *buf, unsigned long len)
         int ret = mbedtls_ssl_read(&ctx->ssl_, (u8 *)buf, (usize)len);
         if (ret > 0)
             return (i64)ret;
-        if (ret == 0 || ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
+        if (ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
             return 0;
+        if (ret == 0 || ret == MBEDTLS_ERR_SSL_CONN_EOF)
+            return -err_connaborted;
         if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE)
             continue;
         return -err_io;
