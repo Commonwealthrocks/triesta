@@ -1,7 +1,8 @@
 // udp.c
-// last updated: 18/11/2026
+// last updated: 19/11/2026
 #include "udp.h"
 #include "net.h"
+#include "net/dhcp.h"
 #include "posix/errno.h"
 #include "crypto/random.h"
 #include "core/task.h"
@@ -199,6 +200,8 @@ void udp__recv(const struct ipv4_hdr *ip, const void *payload, u16 len)
         return;
     u16 data_len = (u16)(udp_len - (u16)sizeof(struct udp_hdr));
     const u8 *data = (const u8 *)payload + sizeof(struct udp_hdr);
+    if (dest_port == 68 && net__ntohs(udp->src_port_) == 67 && dhcp__rx_hook(data, data_len))
+        return;
     irq_flags_t flags;
     net__lock(&flags);
     for (int i = 0; i < MAX_UDP_SOCKETS; i++)
