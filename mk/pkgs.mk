@@ -1,5 +1,5 @@
 ## pkgs.mk
-## last updated: 21/12/2026
+## last updated: 26/12/2026
 PKG_LIBC_ISYSTEM = -isystem user/libs/libc/include -isystem user/libs/libcrypto/include -Ipkgs/argon2id/include -Ipkgs/blake2b/ref -Ipkgs/mbedtls/include -Ipkgs/mbedtls -DMBEDTLS_USER_CONFIG_FILE=\"triesta_mbedtls_config.h\"
 PKG_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -mcmodel=large -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-pie $(PKG_LIBC_ISYSTEM)
 PKG_PIC_CFLAGS = $(COMMON_FLAGS) $(STACK_PROT_FLAGS) -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables $(PKG_LIBC_ISYSTEM)
@@ -315,6 +315,14 @@ CMAKE_STAMP = $(OBJ_DIR)/pkgs/cmake.stamp
 PERL_STAMP = $(OBJ_DIR)/pkgs/perl.stamp
 GIT_STAMP = $(OBJ_DIR)/pkgs/git.stamp
 NASM_STAMP = $(OBJ_DIR)/pkgs/nasm.stamp
+DASH_STAMP = $(OBJ_DIR)/pkgs/dash.stamp
+M4_STAMP = $(OBJ_DIR)/pkgs/m4.stamp
+AUTOCONF_STAMP = $(OBJ_DIR)/pkgs/autoconf.stamp
+AUTOMAKE_STAMP = $(OBJ_DIR)/pkgs/automake.stamp
+PKGCONF_STAMP = $(OBJ_DIR)/pkgs/pkgconf.stamp
+PATCH_STAMP = $(OBJ_DIR)/pkgs/patch.stamp
+BISON_STAMP = $(OBJ_DIR)/pkgs/bison.stamp
+FLEX_STAMP = $(OBJ_DIR)/pkgs/flex.stamp
 $(MAKE_STAMP): pkgs/make/VERSION pkgs/make/build.sh
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/make/build.sh
@@ -354,6 +362,38 @@ $(GIT_STAMP): pkgs/git/VERSION pkgs/git/SHA256 pkgs/git/build.sh | $(LIBZ_SO) $(
 $(NASM_STAMP): pkgs/nasm/VERSION pkgs/nasm/SHA256 pkgs/nasm/build.sh | $(LIBC_SO)
 	@mkdir -p $(dir $@)
 	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/nasm/build.sh
+	@touch $@
+$(DASH_STAMP): pkgs/dash/VERSION pkgs/dash/SHA256 pkgs/dash/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/dash/build.sh
+	@touch $@
+$(M4_STAMP): pkgs/m4/VERSION pkgs/m4/SHA256 pkgs/m4/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/m4/build.sh
+	@touch $@
+$(AUTOCONF_STAMP): pkgs/autoconf/VERSION pkgs/autoconf/SHA256 pkgs/autoconf/build.sh
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/autoconf/build.sh
+	@touch $@
+$(AUTOMAKE_STAMP): pkgs/automake/VERSION pkgs/automake/SHA256 pkgs/automake/build.sh $(AUTOCONF_STAMP)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/automake/build.sh
+	@touch $@
+$(PKGCONF_STAMP): pkgs/pkgconf/VERSION pkgs/pkgconf/SHA256 pkgs/pkgconf/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/pkgconf/build.sh
+	@touch $@
+$(PATCH_STAMP): pkgs/patch/VERSION pkgs/patch/SHA256 pkgs/patch/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/patch/build.sh
+	@touch $@
+$(BISON_STAMP): pkgs/bison/VERSION pkgs/bison/SHA256 pkgs/bison/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/bison/build.sh
+	@touch $@
+$(FLEX_STAMP): pkgs/flex/VERSION pkgs/flex/SHA256 pkgs/flex/build.sh | $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	OBJ_DIR=$(CURDIR)/$(OBJ_DIR) sh pkgs/flex/build.sh
 	@touch $@
 
 ## end
