@@ -1,5 +1,5 @@
 // ipconfig.c
-// last updated: 04/12/2026
+// last updated: 12/12/2026
 #include <stdio.h>
 #include <string.h>
 #include <triesta_types.h>
@@ -13,7 +13,7 @@ int main(int argc, char **argv)
     if (argv[0])
     {
         const char *p = argv[0] + strlen(argv[0]);
-        while (p > argv[0] && *(p - 1) != '/' && *(p - 1) != '\\')
+        while (p > argv[0] && *(p - 1) != '/')
         {
             p--;
         }
@@ -24,7 +24,7 @@ int main(int argc, char **argv)
     }
     for (int i = 1; i < argc; i++)
     {
-        if (cmd__match_slash_ci(argv[i], "all") || strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "--all") == 0)
+        if (strcmp(argv[i], "-a") == 0 || strcmp(argv[i], "--all") == 0)
         {
             is_show_all = true;
         }
@@ -33,8 +33,8 @@ int main(int argc, char **argv)
             const char *name = is_ifconfig ? "ifconfig" : "ipconfig";
             const char *usage[1] = {is_ifconfig ? "ifconfig [options]" : "ipconfig [options]"};
             struct cmd_opt_doc opts[] = {
-                {"-a, --all, /all", is_ifconfig ? "display all interfaces" : "display full network configuration"},
-                {"-h, --help, /?, /h", "display this help and exit"}};
+                {"-a, --all", is_ifconfig ? "display all interfaces" : "display full network configuration"},
+                {"-h, --help", "display this help and exit"}};
             struct cmd_help_spec spec = {name, usage, 1, opts, CMD_ARRAY_LEN(opts)};
             cmd__print_help(&spec);
             return 0;
