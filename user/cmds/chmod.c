@@ -1,5 +1,5 @@
 // chmod.c
-// last updated: 29/11/2026
+// last updated: 30/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -196,14 +196,18 @@ static int parse_flag_spec(const char *spec, u32 *out_add, u32 *out_clr)
     }
     return 0;
 }
+static struct cmd_dir_guard chmod_guard__;
 static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const char *sym_spec, bool has_flags, u32 add_fl, u32 clr_fl, bool is_recursive, bool is_verbose, bool is_changes)
 {
     struct stat st;
-    if (stat(path, &st) != 0)
+    int sres = is_recursive ? lstat(path, &st) : stat(path, &st);
+    if (sres != 0)
     {
         cmd__err_errno_line("chmod", errno, "cannot access '%s'", path);
         return 1;
     }
+    if (is_recursive && S_ISLNK(st.mode))
+        return 0;
     int ret = 0;
     u32 old_mode = st.mode & 07777U;
     u32 target_mode = old_mode;
@@ -262,7 +266,8 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
             }
         }
     }
-    if (is_recursive && st.is_dir)
+    if (is_recursive && st.is_dir && !cmd__is_drives_root_dir(path) &&
+        cmd__walk_enter(&chmod_guard__, path, false))
     {
         struct tin_dirent *entries = (struct tin_dirent *)malloc(sizeof(struct tin_dirent) * 1024);
         if (entries)
@@ -279,6 +284,7 @@ static int apply_chmod(const char *path, bool is_octal, u32 octal_mode, const ch
             }
             free(entries);
         }
+        cmd__walk_leave(&chmod_guard__);
     }
     return ret;
 }
