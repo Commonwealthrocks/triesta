@@ -1,5 +1,5 @@
 // state.c
-// last updated: 06/12/2026
+// last updated: 07/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -191,14 +191,34 @@ int shell__parse_trap_sig(const char *s)
         return -1;
     if (cmd__ascii_eq_ci(s, "EXIT") || strcmp(s, "0") == 0)
         return 0;
-    if (cmd__ascii_eq_ci(s, "HUP") || cmd__ascii_eq_ci(s, "SIGHUP") || strcmp(s, "1") == 0)
-        return 1;
-    if (cmd__ascii_eq_ci(s, "INT") || cmd__ascii_eq_ci(s, "SIGINT") || strcmp(s, "2") == 0)
-        return 2;
-    if (cmd__ascii_eq_ci(s, "QUIT") || cmd__ascii_eq_ci(s, "SIGQUIT") || strcmp(s, "3") == 0)
-        return 3;
-    if (cmd__ascii_eq_ci(s, "TERM") || cmd__ascii_eq_ci(s, "SIGTERM") || strcmp(s, "15") == 0)
-        return 15;
+    const char *p = s;
+    if (cmd__ascii_eq_ci(p, "SIG") == false &&
+        (p[0] == 'S' || p[0] == 's') &&
+        (p[1] == 'I' || p[1] == 'i') &&
+        (p[2] == 'G' || p[2] == 'g'))
+        p += 3;
+    static const struct
+    {
+        const char *name_;
+        int num_;
+    } sigs[] = {
+        {"HUP", 1}, {"INT", 2}, {"QUIT", 3}, {"ILL", 4}, {"TRAP", 5},
+        {"ABRT", 6}, {"BUS", 7}, {"FPE", 8}, {"KILL", 9}, {"USR1", 10},
+        {"SEGV", 11}, {"USR2", 12}, {"PIPE", 13}, {"ALRM", 14}, {"TERM", 15},
+        {"CHLD", 17}, {"CONT", 18}, {"STOP", 19}, {"TSTP", 20}, {"TTIN", 21},
+        {"TTOU", 22}, {"WINCH", 28}};
+    for (usize i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++)
+    {
+        if (cmd__ascii_eq_ci(p, sigs[i].name_))
+            return sigs[i].num_;
+    }
+    if (s[0] >= '0' && s[0] <= '9')
+    {
+        char *end = NULL;
+        long n = strtol(s, &end, 10);
+        if (end && *end == '\0' && n >= 0 && n < 32)
+            return (int)n;
+    }
     return -1;
 }
 static const char *trap__sig_name(int sig)
