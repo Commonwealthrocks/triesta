@@ -1,5 +1,5 @@
 // vfs_perm.c
-// last updated: 21/12/2026
+// last updated: 26/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -41,7 +41,7 @@ static bool has_stat_perm_ex(const struct stat *st, u32 req, bool is_real_id)
         return (((st->mode_ >> 6) & req) == req);
     if (gid == (int)st->gid_ || (!is_real_id && cur_task->gid_ == (int)st->gid_))
         return (((st->mode_ >> 3) & req) == req);
-    for (int gi = 0; gi < cur_task->ngroups_ && gi < 16; gi++)
+    for (int gi = 0; gi < cur_task->ngroups_ && gi < TASK_MAX_GROUPS; gi++)
     {
         if (cur_task->groups_[gi] == st->gid_)
             return (((st->mode_ >> 3) & req) == req);
