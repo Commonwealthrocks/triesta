@@ -1,5 +1,5 @@
 // ext4.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "ext4_internal.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -100,6 +100,8 @@ static int ext4__node_truncate(struct vfs_node *node, u64 new_sz)
 {
     if (!node || !node->ptr_)
         return -err_badf;
+    if ((i64)new_sz < 0 || new_sz > 0x7FFFFFFFULL)
+        return -err_inval;
     struct ext4_file_handle *fh = (struct ext4_file_handle *)node->ptr_;
     if (fh->fs_ && fh->fs_->is_ro_forced_)
         return -err_rofs;
@@ -167,6 +169,8 @@ static int ext4__node_fchmod(struct vfs_node *node, u32 mode)
     ic->is_dirty_ = true;
     ext4__write_inode_raw(fh->fs_, fh->ino_, &ic->inode_, ic->raw_tail_);
     node->mode_ = ic->inode_.i_mode_;
+    if ((ic->inode_.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR)
+        ext4__pcache_inval_fs(fh->fs_);
     spin_unlock_irqrestore(lk, flags);
     return 0;
 }
@@ -207,6 +211,8 @@ static int ext4__node_fchown(struct vfs_node *node, u32 uid, u32 gid)
     node->uid_ = ext4__inode_uid(&ic->inode_);
     node->gid_ = ext4__inode_gid(&ic->inode_);
     node->mode_ = ic->inode_.i_mode_;
+    if ((ic->inode_.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR)
+        ext4__pcache_inval_fs(fh->fs_);
     spin_unlock_irqrestore(lk, flags);
     return 0;
 }
@@ -530,18 +536,20 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
     struct ext4_inode in;
     u8 raw_tail[EXT4_INODE_RAW_CAP];
     memset(raw_tail, 0, sizeof(raw_tail));
-    bool follow = (flags & O_NOFOLLOW) == 0;
+    bool is_excl = ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL));
+    bool follow = ((flags & O_NOFOLLOW) == 0) && !is_excl;
     int rres = ext4__resolve_path(fs, path, follow, &ino, &in, &parent_ino, last_comp);
+    if (rres == 0 && is_excl)
+    {
+        spin_unlock_irqrestore(lk, ifl);
+        return -err_exist;
+    }
     if (rres == 0 && !follow && (in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFLNK)
     {
         spin_unlock_irqrestore(lk, ifl);
         return -err_loop;
     }
-    if (rres == 0 && (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
-    {
-        spin_unlock_irqrestore(lk, ifl);
-        return -err_exist;
-    }
+    bool was_created = false;
     if (rres == -err_noent && (flags & O_CREAT))
     {
         if (!last_comp[0])
@@ -567,7 +575,7 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
             spin_unlock_irqrestore(lk, ifl);
             return -err_nospc;
         }
-        u32 cmode = (cur_task && cur_task->is_ring3_) ? (0666U & ~cur_task->umask_) : 0644U;
+        u32 cmode = (flags & 0x20000000) ? (((u32)flags >> 20) & 0777U) : ((cur_task && cur_task->is_ring3_) ? (0666U & ~cur_task->umask_) : 0644U);
         ext4_init_new_inode(fs, &in, ino, (u16)(EXT4_S_IFREG | (cmode & 0777U)), true);
         in.i_links_count_ = 1U;
         if (ext4__write_inode_raw(fs, ino, &in, 0) != 0 ||
@@ -579,6 +587,7 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
         }
         ext4__flush_meta_locked(fs);
         ext4__pcache_inval_prefix(fs, path);
+        was_created = true;
         rres = 0;
     }
     if (rres != 0)
@@ -607,7 +616,7 @@ static int ext4__open_node(struct vfs_mount *mount, const char *path, int flags,
         acc |= 4U;
     if ((flags & 3) == O_WRONLY || (flags & 3) == O_RDWR || (flags & O_TRUNC))
         acc |= 2U;
-    if (acc && !is_ext4_perm_ok(&in, acc))
+    if (!was_created && acc && !is_ext4_perm_ok(&in, acc))
     {
         spin_unlock_irqrestore(lk, ifl);
         return -err_acces;
@@ -1009,23 +1018,31 @@ static int ext4__rename(struct vfs_mount *mount, const char *old_path, const cha
         return -err_perm;
     }
     bool is_old_dir = (old_in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFDIR;
-    if (is_old_dir && old_ino != new_pino)
+    if (is_old_dir)
     {
-        u32 walk_ino = new_pino;
-        for (int hops = 0; hops < 64 && walk_ino != EXT4_ROOT_INO; hops++)
+        if (old_ino == new_pino)
         {
-            if (walk_ino == old_ino)
+            spin_unlock_irqrestore(lk, ifl);
+            return -err_inval;
+        }
+        if (old_pino != new_pino)
+        {
+            u32 walk_ino = new_pino;
+            for (int hops = 0; hops < 64 && walk_ino != EXT4_ROOT_INO; hops++)
             {
-                spin_unlock_irqrestore(lk, ifl);
-                return -err_inval;
+                if (walk_ino == old_ino)
+                {
+                    spin_unlock_irqrestore(lk, ifl);
+                    return -err_inval;
+                }
+                struct ext4_inode walk_in;
+                if (ext4__read_inode(fs, walk_ino, &walk_in) != 0)
+                    break;
+                u32 next_up = ext4__dir_lookup(fs, walk_ino, &walk_in, "..", 0);
+                if (next_up == 0 || next_up == walk_ino)
+                    break;
+                walk_ino = next_up;
             }
-            struct ext4_inode walk_in;
-            if (ext4__read_inode(fs, walk_ino, &walk_in) != 0)
-                break;
-            u32 next_up = ext4__dir_lookup(fs, walk_ino, &walk_in, "..", 0);
-            if (next_up == 0 || next_up == walk_ino)
-                break;
-            walk_ino = next_up;
         }
     }
     u8 ft = is_old_dir ? EXT4_FT_DIR : ((old_in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFLNK ? EXT4_FT_SYMLINK : EXT4_FT_REG_FILE);
@@ -1059,7 +1076,14 @@ static int ext4__rename(struct vfs_mount *mount, const char *old_path, const cha
             return -err_io;
         }
         if (is_new_dir)
+        {
             new_in.i_links_count_ = 0;
+            if (old_pino == new_pino && new_pin.i_links_count_ > 2U)
+            {
+                new_pin.i_links_count_--;
+                ext4__write_inode(fs, new_pino, &new_pin);
+            }
+        }
         else if (new_in.i_links_count_ > 0)
             new_in.i_links_count_--;
         bool is_open = false;
