@@ -417,15 +417,56 @@ struct ext4_path_work
 };
 int ext4__resolve_path(struct ext4_fs_info *fs, const char *path, bool follow_last, u32 *out_ino, struct ext4_inode *out_in, u32 *out_parent_ino, char *out_last_comp)
 {
+    if (!fs || !path)
+        return -err_inval;
+    bool is_req_pub = (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0);
+    if (path[0] == '/' && path[1] != '\0')
+    {
+        u32 c_ino = 0;
+        u32 c_pino = EXT4_ROOT_INO;
+        struct ext4_inode c_in;
+        int cr = ext4__pcache_lookup(fs, path, is_req_pub, &c_ino, &c_pino, &c_in);
+        if (cr == 0)
+        {
+            bool is_sym = (c_in.i_mode_ & EXT4_S_IFMT) == EXT4_S_IFLNK;
+            if (!is_sym || !follow_last)
+            {
+                if (out_ino)
+                    *out_ino = c_ino;
+                if (out_in)
+                    *out_in = c_in;
+                if (out_parent_ino)
+                    *out_parent_ino = c_pino;
+                if (out_last_comp)
+                {
+                    const char *slash = path;
+                    for (const char *q = path; *q; q++)
+                    {
+                        if (*q == '/')
+                            slash = q + 1;
+                    }
+                    strncpy(out_last_comp, slash, 255);
+                    out_last_comp[255] = '\0';
+                }
+                return 0;
+            }
+        }
+        else if (cr == 1 && !out_parent_ino && !out_last_comp)
+        {
+            return -err_noent;
+        }
+    }
     struct ext4_path_work *wk = (struct ext4_path_work *)malloc_kern(sizeof(*wk));
     if (!wk)
         return -err_nomem;
-    strncpy(wk->cur_path_, path ? path : "", sizeof(wk->cur_path_) - 1);
+    strncpy(wk->cur_path_, path, sizeof(wk->cur_path_) - 1);
     wk->cur_path_[sizeof(wk->cur_path_) - 1] = '\0';
     int rc = 0;
     for (int depth = 0; depth <= EXT4_MAX_SYMLINK_DEPTH; depth++)
     {
         u32 cur_ino = EXT4_ROOT_INO;
+        u32 last_pino = EXT4_ROOT_INO;
+        bool is_pub_walk = true;
         struct ext4_inode cur_in;
         if (ext4__read_inode(fs, cur_ino, &cur_in) != 0)
         {
@@ -457,6 +498,8 @@ int ext4__resolve_path(struct ext4_fs_info *fs, const char *path, bool follow_la
                 rc = -err_notdir;
                 goto done;
             }
+            if ((cur_in.i_mode_ & 01U) == 0)
+                is_pub_walk = false;
             if (!is_ext4_perm_ok(&cur_in, 1U))
             {
                 rc = -err_acces;
@@ -478,6 +521,7 @@ int ext4__resolve_path(struct ext4_fs_info *fs, const char *path, bool follow_la
             bool is_last = (*p == '\0');
             if (is_last)
             {
+                last_pino = cur_ino;
                 if (out_parent_ino)
                     *out_parent_ino = cur_ino;
                 if (out_last_comp)
@@ -486,6 +530,8 @@ int ext4__resolve_path(struct ext4_fs_info *fs, const char *path, bool follow_la
             u32 next_ino = ext4__dir_lookup(fs, cur_ino, &cur_in, wk->comp_, 0);
             if (next_ino == 0)
             {
+                if (depth == 0 && is_last)
+                    ext4__pcache_insert_neg(fs, path, is_pub_walk);
                 rc = -err_noent;
                 goto done;
             }
@@ -562,6 +608,8 @@ int ext4__resolve_path(struct ext4_fs_info *fs, const char *path, bool follow_la
         }
         if (!is_restarting)
         {
+            if (depth == 0)
+                ext4__pcache_insert(fs, path, cur_ino, last_pino, &cur_in, is_pub_walk);
             if (out_ino)
                 *out_ino = cur_ino;
             if (out_in)
