@@ -1,5 +1,5 @@
 // kernel.c
-// last updated: 15/12/2026
+// last updated: 25/12/2026
 #include "drivers/blkdev.h"
 #include "drivers/video.h"
 #include "mm/pmm.h"
@@ -210,6 +210,7 @@ __attribute__((section(".text.entry"), no_stack_protector)) void kernel_main(voi
             else
                 serial__puts("kernel: headless\n");
         }
+        term__load_config("/System/Configuration/console.ini");
         kernel__init_os_info();
         extern void posix__init_policy(void);
         posix__init_policy();
