@@ -1,0 +1,12 @@
+# ===========================================================================
+# TriestaOS System GNU nano 8.3 Configuration
+# File: C:\System\Configuration\nanorc
+# ===========================================================================
+
+set autoindent
+set tabsize 4
+set indicator
+set linenumbers
+
+# Enable syntax definitions bundled in /System/Libraries/nano/nano/
+include /System/Libraries/nano/nano/*.nanorc
