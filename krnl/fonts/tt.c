@@ -1,5 +1,5 @@
 // tt.c
-// last updated: 25/12/2026
+// last updated: 26/12/2026
 #include "tt.h"
 #include "mdos_font.h"
 #include "psf.h"
@@ -17,9 +17,10 @@ enum font_kind
 static enum font_kind active_kind__ = FONT_KIND_VGA;
 static struct psf_font psf_active__;
 static char active_name__[64] = "vga";
+static bool is_auto_font__ = false;
 static int scale_mode__ = 0;
 static int eff_scale__ = 1;
-static int pad_x__ = 1;
+static int pad_x_mode__ = -1;
 static int compute_auto_scale(int base_w, int base_h)
 {
     int sw = SCREEN_W;
@@ -58,8 +59,9 @@ int font__init(u8 *ttf_buf)
     mdos_init();
     active_kind__ = FONT_KIND_VGA;
     strcpy(active_name__, "vga");
+    is_auto_font__ = false;
     scale_mode__ = 0;
-    pad_x__ = 1;
+    pad_x_mode__ = -1;
     refresh_eff_scale();
     return 1;
 }
@@ -103,24 +105,8 @@ static bool try_load_psf_path(const char *path, const char *label)
     mfree_kern(buf);
     return is_ok;
 }
-bool font__load_file(const char *name_or_path)
+static bool load_named_psf(const char *name_or_path)
 {
-    if (!name_or_path || !name_or_path[0])
-        return false;
-    if (strcmp(name_or_path, "vga") == 0 || strcmp(name_or_path, "default") == 0)
-    {
-        active_kind__ = FONT_KIND_VGA;
-        strcpy(active_name__, "vga");
-        refresh_eff_scale();
-        return true;
-    }
-    if (strcmp(name_or_path, "mdos") == 0)
-    {
-        active_kind__ = FONT_KIND_MDOS;
-        strcpy(active_name__, "mdos");
-        refresh_eff_scale();
-        return true;
-    }
     if (name_or_path[0] == '/')
         return try_load_psf_path(name_or_path, name_or_path);
     char full[192];
@@ -141,6 +127,75 @@ bool font__load_file(const char *name_or_path)
     }
     return false;
 }
+static bool load_auto_font(void)
+{
+    int sw = SCREEN_W;
+    int sh = SCREEN_H;
+    const char *cands[4];
+    int n = 0;
+    if (sw >= 3600 && sh >= 2000)
+    {
+        cands[n++] = "spleen-32x64.psfu";
+        cands[n++] = "spleen-16x32.psfu";
+    }
+    else if (sw >= 2400 && sh >= 1350)
+    {
+        cands[n++] = "spleen-16x32.psfu";
+        cands[n++] = "spleen-12x24.psfu";
+    }
+    else if (sw >= 1600 && sh >= 900)
+    {
+        cands[n++] = "spleen-12x24.psfu";
+        cands[n++] = "spleen-8x16.psfu";
+    }
+    else
+    {
+        cands[n++] = "spleen-8x16.psfu";
+        cands[n++] = "triesta-8x16.psf";
+    }
+    for (int i = 0; i < n; i++)
+    {
+        if (load_named_psf(cands[i]))
+        {
+            is_auto_font__ = true;
+            return true;
+        }
+    }
+    active_kind__ = FONT_KIND_VGA;
+    strcpy(active_name__, "vga");
+    is_auto_font__ = true;
+    refresh_eff_scale();
+    return true;
+}
+bool font__load_file(const char *name_or_path)
+{
+    if (!name_or_path || !name_or_path[0])
+        return false;
+    if (strcmp(name_or_path, "auto") == 0)
+        return load_auto_font();
+    if (strcmp(name_or_path, "vga") == 0 || strcmp(name_or_path, "default") == 0)
+    {
+        active_kind__ = FONT_KIND_VGA;
+        strcpy(active_name__, "vga");
+        is_auto_font__ = false;
+        refresh_eff_scale();
+        return true;
+    }
+    if (strcmp(name_or_path, "mdos") == 0)
+    {
+        active_kind__ = FONT_KIND_MDOS;
+        strcpy(active_name__, "mdos");
+        is_auto_font__ = false;
+        refresh_eff_scale();
+        return true;
+    }
+    if (load_named_psf(name_or_path))
+    {
+        is_auto_font__ = false;
+        return true;
+    }
+    return false;
+}
 void font__set_scale(int scale)
 {
     if (scale < 0)
@@ -153,10 +208,13 @@ void font__set_scale(int scale)
 void font__set_pad_x(int pad_x)
 {
     if (pad_x < 0)
-        pad_x = 0;
+    {
+        pad_x_mode__ = -1;
+        return;
+    }
     if (pad_x > 2)
         pad_x = 2;
-    pad_x__ = pad_x;
+    pad_x_mode__ = pad_x;
 }
 int font__scale(void)
 {
@@ -166,9 +224,21 @@ int font__scale_mode(void)
 {
     return scale_mode__;
 }
+int font__pad_x_mode(void)
+{
+    return pad_x_mode__;
+}
 int font__pad_x(void)
 {
-    return pad_x__;
+    if (pad_x_mode__ >= 0)
+        return pad_x_mode__;
+    if (active_kind__ == FONT_KIND_MDOS)
+        return 0;
+    return (font__base_w() <= 8) ? 1 : 0;
+}
+bool font__is_auto(void)
+{
+    return is_auto_font__;
 }
 int font__base_w(void)
 {
@@ -189,7 +259,7 @@ int font__base_h(void)
 int font__cell_w(void)
 {
     int bw = font__base_w();
-    int px = (active_kind__ == FONT_KIND_MDOS) ? 0 : pad_x__;
+    int px = (active_kind__ == FONT_KIND_MDOS) ? 0 : font__pad_x();
     return (bw + px) * eff_scale__;
 }
 int font__cell_h(void)
