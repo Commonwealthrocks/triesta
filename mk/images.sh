@@ -176,6 +176,18 @@ mk_rootfs() {
             cp -alf "$stg/System/Libraries/perl/lib/perl5" "$stg/System/POSIX/Lib/"
         fi
     fi
+    git_pkg="$OBJ_DIR/pkgs/git/usr"
+    if [ -f "$git_pkg/bin/git" ]; then
+        mkdir -p "$stg/System/Libraries/git" "$stg/System/POSIX/Libexec" "$stg/System/POSIX/Share"
+        cp -a "$git_pkg/"* "$stg/System/Libraries/git/"
+        cp -alf "$stg/System/Libraries/git/bin/"* "$stg/System/Commands/"
+        if [ -d "$stg/System/Libraries/git/libexec/git-core" ]; then
+            cp -alf "$stg/System/Libraries/git/libexec/git-core" "$stg/System/POSIX/Libexec/"
+        fi
+        if [ -d "$stg/System/Libraries/git/share" ]; then
+            cp -alf "$stg/System/Libraries/git/share/"* "$stg/System/POSIX/Share/"
+        fi
+    fi
     cmake_pkg="$OBJ_DIR/pkgs/cmake/usr"
     if [ -d "$cmake_pkg/bin" ]; then
         mkdir -p "$stg/System/Libraries/cmake/bin" "$stg/System/Libraries/cmake/share" "$stg/System/POSIX/Share"
