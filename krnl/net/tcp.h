@@ -1,5 +1,5 @@
 // tcp.h
-// last updated: 18/11/2026
+// last updated: 15/12/2026
 #pragma once
 #include "types.h"
 #include "net/ipv4.h"
@@ -40,17 +40,17 @@ i64 tcp__sys_recv(i64 sock, void *out_buf, u16 max_len);
 i64 tcp__sys_close(i64 sock);
 i64 tcp__sys_status(i64 sock);
 i64 tcp__sys_rx_avail(i64 sock);
-int tcp__sock_connect(u32 dest_ip, u16 dest_port, u16 local_port);
-int tcp__sock_listen(u16 port);
-int tcp__sock_accept_nb(int listen_idx, u32 *out_client_ip, u16 *out_client_port);
-int tcp__sock_send_nb(int idx, const void *data, u16 len, bool is_nonblock);
-int tcp__sock_recv_nb(int idx, void *out_buf, u16 max_len, bool is_peek);
-int tcp__sock_shutdown(int idx, int how);
-void tcp__sock_close(int idx);
-int tcp__sock_poll_state(int idx);
-int tcp__sock_fetch_addr(int idx, bool is_peer, u32 *out_ip, u16 *out_port);
-int tcp__sock_fetch_so_error(int idx, bool should_clear);
-int tcp__sock_rx_avail(int idx);
+int tcp__sock_connect(u32 dest_ip, u16 dest_port, u16 local_port, u32 *out_gen);
+int tcp__sock_listen(u16 port, u32 *out_gen);
+int tcp__sock_accept_nb(int listen_idx, u32 listen_gen, u32 *out_client_ip, u16 *out_client_port, u32 *out_gen);
+int tcp__sock_send_nb(int idx, u32 gen, const void *data, u16 len, bool is_nonblock);
+int tcp__sock_recv_nb(int idx, u32 gen, void *out_buf, u16 max_len, bool is_peek);
+int tcp__sock_shutdown(int idx, u32 gen, int how);
+void tcp__sock_close(int idx, u32 gen);
+int tcp__sock_poll_state(int idx, u32 gen);
+int tcp__sock_fetch_addr(int idx, u32 gen, bool is_peer, u32 *out_ip, u16 *out_port);
+int tcp__sock_fetch_so_error(int idx, u32 gen, bool should_clear);
+int tcp__sock_rx_avail(int idx, u32 gen);
 bool is_tcp_port_busy(u16 port);
 
 // end
