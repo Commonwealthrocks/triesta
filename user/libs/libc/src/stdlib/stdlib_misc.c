@@ -1,0 +1,359 @@
+// stdlib_misc.c
+// last updated: 17/11/2026
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <triesta_types.h>
+#include <unistd.h>
+#include <wchar.h>
+static u64 mk_temp_seed(const char *tmpl)
+{
+    static u64 mktemp_seq__ = 1;
+    u64 entropy = 0;
+    if (getentropy(&entropy, sizeof(entropy)) != 0)
+        entropy = (u64)(uintptr_t)&entropy;
+    return entropy ^ ((u64)(uintptr_t)tmpl) ^ ((u64)getpid() << 16) ^ (mktemp_seq__++ * 0x9E3779B97F4A7C15ULL);
+}
+static void fill_temp_suffix(char *out_suffix, u64 rng, int attempt)
+{
+    static const char charset__[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    u64 v = rng ^ (u64)(attempt * 0xBF58476D1CE4E5B9ULL);
+    for (int i = 0; i < 6; i++)
+    {
+        v ^= v << 13;
+        v ^= v >> 7;
+        v ^= v << 17;
+        out_suffix[i] = charset__[v % 62];
+    }
+}
+int mkstemp(char *tmpl)
+{
+    if (!tmpl)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    usize len = strlen(tmpl);
+    if (len < 6 || strcmp(tmpl + len - 6, "XXXXXX") != 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    u64 rng = mk_temp_seed(tmpl);
+    for (int attempt = 0; attempt < 256; attempt++)
+    {
+        fill_temp_suffix(tmpl + len - 6, rng, attempt);
+        int fd = open(tmpl, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0)
+            return fd;
+        if (errno != EEXIST)
+            return -1;
+    }
+    memcpy(tmpl + len - 6, "XXXXXX", 6);
+    errno = EEXIST;
+    return -1;
+}
+char *mktemp(char *tmpl)
+{
+    if (!tmpl)
+    {
+        errno = EINVAL;
+        return 0;
+    }
+    usize len = strlen(tmpl);
+    if (len < 6 || strcmp(tmpl + len - 6, "XXXXXX") != 0)
+    {
+        errno = EINVAL;
+        tmpl[0] = '\0';
+        return tmpl;
+    }
+    u64 rng = mk_temp_seed(tmpl);
+    struct stat st;
+    for (int attempt = 0; attempt < 256; attempt++)
+    {
+        fill_temp_suffix(tmpl + len - 6, rng, attempt);
+        if (stat(tmpl, &st) != 0)
+            return tmpl;
+    }
+    tmpl[0] = '\0';
+    errno = EEXIST;
+    return tmpl;
+}
+char *realpath(const char *path, char *resolved_path)
+{
+    if (!path)
+    {
+        errno = EINVAL;
+        return 0;
+    }
+    if (path[0] == '\0')
+    {
+        errno = ENOENT;
+        return 0;
+    }
+    char combined[512];
+    usize pos = 0;
+    if (path[0] != '/' && !(((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':'))
+    {
+        char cwd[256];
+        if (!getcwd(cwd, sizeof(cwd)))
+            return 0;
+        const char *c = cwd;
+        if (((c[0] >= 'A' && c[0] <= 'Z') || (c[0] >= 'a' && c[0] <= 'z')) && c[1] == ':')
+            c += 2;
+        while (*c && pos + 2 < sizeof(combined))
+        {
+            combined[pos++] = (*c == '\\') ? '/' : *c;
+            c++;
+        }
+        if (pos == 0 || combined[pos - 1] != '/')
+            combined[pos++] = '/';
+    }
+    const char *p = path;
+    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
+        p += 2;
+    while (*p && pos + 1 < sizeof(combined))
+    {
+        combined[pos++] = (*p == '\\') ? '/' : *p;
+        p++;
+    }
+    if (*p != '\0')
+    {
+        errno = ERANGE;
+        return 0;
+    }
+    combined[pos] = '\0';
+    // normalize '.' and '..' segments into stack
+    const char *segs[64];
+    int seglens[64];
+    int depth = 0;
+    usize i = 0;
+    while (combined[i])
+    {
+        while (combined[i] == '/')
+            i++;
+        if (!combined[i])
+            break;
+        usize start = i;
+        while (combined[i] && combined[i] != '/')
+            i++;
+        usize slen = i - start;
+        if (slen == 1 && combined[start] == '.')
+            continue;
+        if (slen == 2 && combined[start] == '.' && combined[start + 1] == '.')
+        {
+            if (depth > 0)
+                depth--;
+            continue;
+        }
+        if (depth >= 64)
+        {
+            errno = ERANGE;
+            return 0;
+        }
+        segs[depth] = combined + start;
+        seglens[depth] = (int)slen;
+        depth++;
+    }
+    char out[256];
+    usize olen = 0;
+    if (depth == 0)
+        out[olen++] = '/';
+    else
+    {
+        for (int d = 0; d < depth; d++)
+        {
+            if (olen + 1 + (usize)seglens[d] >= sizeof(out))
+            {
+                errno = ERANGE;
+                return 0;
+            }
+            out[olen++] = '/';
+            memcpy(out + olen, segs[d], (usize)seglens[d]);
+            olen += (usize)seglens[d];
+        }
+    }
+    out[olen] = '\0';
+    struct stat st;
+    if (stat(out, &st) != 0)
+        return 0;
+    char *dst = resolved_path ? resolved_path : (char *)malloc(256);
+    if (!dst)
+    {
+        errno = ENOMEM;
+        return 0;
+    }
+    memcpy(dst, out, olen + 1);
+    return dst;
+}
+static void swap_mem(u8 *a, u8 *b, usize size)
+{
+    while (size--)
+    {
+        u8 tmp = *a;
+        *a++ = *b;
+        *b++ = tmp;
+    }
+}
+static void qsort_range(u8 *base, usize lo, usize hi, usize size, int (*compar)(const void *, const void *))
+{
+    while (lo < hi)
+    {
+        if (hi - lo < 16)
+        {
+            for (usize i = lo + 1; i <= hi; i++)
+            {
+                for (usize j = i; j > lo; j--)
+                {
+                    u8 *a = base + (j - 1) * size;
+                    u8 *b = base + j * size;
+                    if (compar(a, b) <= 0)
+                        break;
+                    swap_mem(a, b, size);
+                }
+            }
+            return;
+        }
+        usize mid = lo + ((hi - lo) / 2);
+        swap_mem(base + mid * size, base + hi * size, size);
+        u8 *pivot = base + hi * size;
+        usize i = lo;
+        for (usize j = lo; j < hi; j++)
+        {
+            if (compar(base + j * size, pivot) < 0)
+            {
+                if (i != j)
+                    swap_mem(base + i * size, base + j * size, size);
+                i++;
+            }
+        }
+        swap_mem(base + i * size, base + hi * size, size);
+        if (i - lo < hi - i)
+        {
+            if (i > 0 && lo < i - 1)
+                qsort_range(base, lo, i - 1, size, compar);
+            lo = i + 1;
+        }
+        else
+        {
+            if (i + 1 < hi)
+                qsort_range(base, i + 1, hi, size, compar);
+            if (i == 0)
+                break;
+            hi = i - 1;
+        }
+    }
+}
+void qsort(void *base, unsigned long nmemb, unsigned long size, int (*compar)(const void *, const void *))
+{
+    if (!base || nmemb < 2 || size == 0 || !compar)
+        return;
+    qsort_range((u8 *)base, 0, nmemb - 1, size, compar);
+}
+void *bsearch(const void *key, const void *base, unsigned long nmemb, unsigned long size, int (*compar)(const void *, const void *))
+{
+    if (!key || !base || nmemb == 0 || size == 0 || !compar)
+        return 0;
+    usize lo = 0;
+    usize hi = nmemb;
+    while (lo < hi)
+    {
+        usize mid = lo + (hi - lo) / 2;
+        const void *elem = (const u8 *)base + mid * size;
+        int cmp = compar(key, elem);
+        if (cmp == 0)
+            return (void *)elem;
+        if (cmp < 0)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return 0;
+}
+int abs(int j)
+{
+    return j < 0 ? -j : j;
+}
+long labs(long j)
+{
+    return j < 0 ? -j : j;
+}
+long long llabs(long long j)
+{
+    return j < 0 ? -j : j;
+}
+intmax_t imaxabs(intmax_t j)
+{
+    return j < 0 ? -j : j;
+}
+div_t div(int numer, int denom)
+{
+    div_t r = {numer / denom, numer % denom};
+    return r;
+}
+ldiv_t ldiv(long numer, long denom)
+{
+    ldiv_t r = {numer / denom, numer % denom};
+    return r;
+}
+lldiv_t lldiv(long long numer, long long denom)
+{
+    lldiv_t r = {numer / denom, numer % denom};
+    return r;
+}
+imaxdiv_t imaxdiv(intmax_t numer, intmax_t denom)
+{
+    imaxdiv_t r = {numer / denom, numer % denom};
+    return r;
+}
+static u32 next_rand__ = 1;
+int rand(void)
+{
+    next_rand__ = next_rand__ * 1103515245U + 12345U;
+    return (int)((next_rand__ / 65536U) % 32768U);
+}
+void srand(unsigned int seed)
+{
+    next_rand__ = seed;
+}
+int mblen(const char *s, size_t n)
+{
+    if (!s)
+        return 0;
+    if (n == 0 || *s == '\0')
+        return 0;
+    usize r = mbrlen(s, n, 0);
+    return (r == (usize)-1 || r == (usize)-2) ? -1 : (int)r;
+}
+int mbtowc(wchar_t *pwc, const char *s, size_t n)
+{
+    if (!s)
+        return 0;
+    usize r = mbrtowc(pwc, s, n, 0);
+    if (r == (usize)-1 || r == (usize)-2)
+        return -1;
+    return (int)r;
+}
+int wctomb(char *s, wchar_t wc)
+{
+    if (!s)
+        return 0;
+    usize r = wcrtomb(s, wc, 0);
+    return (r == (usize)-1) ? -1 : (int)r;
+}
+size_t mbstowcs(wchar_t *pwcs, const char *s, size_t n)
+{
+    const char *src = s;
+    return mbsrtowcs(pwcs, &src, n, 0);
+}
+size_t wcstombs(char *s, const wchar_t *pwcs, size_t n)
+{
+    const wchar_t *src = pwcs;
+    return wcsrtombs(s, &src, n, 0);
+}
+
+// end
