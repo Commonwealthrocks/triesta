@@ -1,5 +1,5 @@
 // e1000.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "e1000.h"
 #include "netdev.h"
 #include "pci.h"
@@ -92,13 +92,24 @@ static void e1000__read_mac(void)
     mac__[4] = (u8)(tmp & 0xFF);
     mac__[5] = (u8)(tmp >> 8);
 }
-static void e1000__init_rx(void)
+static bool e1000__init_rx(void)
 {
-    rx_descs__ = (struct e1000_rx_desc *)malloc_kern(sizeof(struct e1000_rx_desc) * E1000_NUM_RX_DESC + 16);
-    rx_descs__ = (struct e1000_rx_desc *)(((u64)rx_descs__ + 15ULL) & ~15ULL);
+    void *raw = malloc_kern(sizeof(struct e1000_rx_desc) * E1000_NUM_RX_DESC + 16);
+    if (!raw)
+        return false;
+    rx_descs__ = (struct e1000_rx_desc *)(((u64)raw + 15ULL) & ~15ULL);
     for (int i = 0; i < E1000_NUM_RX_DESC; i++)
     {
-        rx_descs__[i].addr_ = (u64)malloc_kern(8192);
+        void *rb = malloc_kern(8192);
+        if (!rb)
+        {
+            for (int j = 0; j < i; j++)
+                mfree_kern((void *)rx_descs__[j].addr_);
+            mfree_kern(raw);
+            rx_descs__ = 0;
+            return false;
+        }
+        rx_descs__[i].addr_ = (u64)rb;
         rx_descs__[i].status_ = 0;
     }
     u64 phys_addr = (u64)rx_descs__;
@@ -109,14 +120,28 @@ static void e1000__init_rx(void)
     mmio_write_32(E1000_REG_RDT, E1000_NUM_RX_DESC - 1);
     // enable RX, multicast promisc, broadcast accept and strip CRC
     mmio_write_32(E1000_REG_RCTL, (1U << 1) | (1U << 4) | (1U << 15) | (1U << 26));
+    return true;
 }
-static void e1000__init_tx(void)
+static bool e1000__init_tx(void)
 {
-    tx_descs__ = (struct e1000_tx_desc *)malloc_kern(sizeof(struct e1000_tx_desc) * E1000_NUM_TX_DESC + 16);
-    tx_descs__ = (struct e1000_tx_desc *)(((u64)tx_descs__ + 15ULL) & ~15ULL);
+    void *raw = malloc_kern(sizeof(struct e1000_tx_desc) * E1000_NUM_TX_DESC + 16);
+    if (!raw)
+        return false;
+    tx_descs__ = (struct e1000_tx_desc *)(((u64)raw + 15ULL) & ~15ULL);
     for (int i = 0; i < E1000_NUM_TX_DESC; i++)
     {
         tx_bufs__[i] = (u8 *)malloc_kern(E1000_MAX_PKT_SIZE);
+        if (!tx_bufs__[i])
+        {
+            for (int j = 0; j < i; j++)
+            {
+                mfree_kern(tx_bufs__[j]);
+                tx_bufs__[j] = 0;
+            }
+            mfree_kern(raw);
+            tx_descs__ = 0;
+            return false;
+        }
         tx_descs__[i].addr_ = (u64)tx_bufs__[i];
         tx_descs__[i].cmd_ = 0;
         tx_descs__[i].status_ = 1;
@@ -128,6 +153,7 @@ static void e1000__init_tx(void)
     mmio_write_32(E1000_REG_TDH, 0);
     mmio_write_32(E1000_REG_TDT, 0);
     mmio_write_32(E1000_REG_TCTL, (1U << 1) | (1U << 3));
+    return true;
 }
 static int e1000__nd_send(void *ctx, const void *data, u16 len)
 {
@@ -171,8 +197,11 @@ void e1000__init_dev(u8 bus, u8 slot, u8 func)
     csprng__add_entropy(mac__, 6);
     for (int i = 0; i < 128; i++)
         mmio_write_32(E1000_REG_MTA + (u32)(i * 4), 0);
-    e1000__init_rx();
-    e1000__init_tx();
+    if (!e1000__init_rx() || !e1000__init_tx())
+    {
+        mmio_base__ = 0;
+        return;
+    }
     u8 vec = 0;
     bool is_msi = false;
     if (pci__setup_irq(bus, slot, func, e1000__irq_fn, 0, &vec, &is_msi))
