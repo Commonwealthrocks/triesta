@@ -1,5 +1,5 @@
 // mmap.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -132,7 +132,7 @@ u64 sys_munmap_handler(u64 arg1, u64 arg2, u64 arg3)
         return (u64)-err_inval;
     if ((addr & 0xFFFULL) != 0)
         return (u64)-err_inval;
-    if (addr < MMAP_MIN_ADDR || (addr + length) > MMAP_MAX_ADDR)
+    if (addr < MMAP_MIN_ADDR || length > (MMAP_MAX_ADDR - addr))
         return (u64)-err_inval;
     if (!cur_task)
         return (u64)-err_perm;
@@ -163,15 +163,32 @@ u64 sys_mprotect_handler(u64 arg1, u64 arg2, u64 arg3)
         u64 *pte = vmm__fetch_pte(pml4, page_vaddr);
         if (!pte || !(*pte & PAGE_PRESENT) || !(*pte & PAGE_USER))
             return (u64)-err_nomem;
+    }
+    for (u64 i = 0; i < num_pages; i++)
+    {
+        u64 page_vaddr = addr + i * 4096ULL;
+        u64 *pte = vmm__fetch_pte(pml4, page_vaddr);
+        if (!pte || !(*pte & PAGE_PRESENT))
+            return (u64)-err_nomem;
         u64 val = *pte;
+        u64 paddr = val & PTE_ADDR_MASK;
         if (prot & PROT_WRITE)
         {
-            if (!(val & PAGE_COW))
-                val |= PAGE_WRITE;
+            if ((val & PAGE_COW) || (!(val & PAGE_SHARED) && pmm__fetch_ref(paddr) > 1))
+            {
+                void *new_page = pmm__malloc_page();
+                if (!new_page)
+                    return (u64)-err_nomem;
+                memcpy(new_page, (const void *)paddr, 4096);
+                pmm__dec_ref(paddr);
+                val = ((u64)new_page & PTE_ADDR_MASK) | (val & ~PTE_ADDR_MASK);
+            }
+            val &= ~PAGE_COW;
+            val |= PAGE_WRITE;
         }
         else
         {
-            val &= ~PAGE_WRITE;
+            val &= ~(PAGE_WRITE | PAGE_COW);
         }
         if (prot & PROT_EXEC)
             val &= ~PAGE_NX;
