@@ -1,5 +1,5 @@
 // custody.c
-// last updated: 18/11/2026
+// last updated: 25/11/2026
 #include "custody.h"
 #include "posix/errno.h"
 #include "arch/smp.h"
@@ -203,8 +203,15 @@ void custody__inval_prefix(const void *fs, const char *prefix)
 }
 void custody__clear(void)
 {
+    if (!is_custody_init__ || !custody_table__)
+        return;
     irq_flags_t flags;
     spin_lock_irqsave(&custody_lock__, &flags);
+    if (!is_custody_init__ || !custody_table__)
+    {
+        spin_unlock_irqrestore(&custody_lock__, flags);
+        return;
+    }
     for (int i = 0; i < CUSTODY_TOTAL; i++)
     {
         custody_table__[i].is_valid_ = false;
