@@ -643,11 +643,11 @@ static int drv__open_node(struct vfs_mount *mount, const char *path, int flags, 
     strncpy(node->name_, name, 255);
     node->size_ = len;
     if (kind == _drv_zero || kind == _drv_null || kind == _drv_random)
-        node->mode_ = 0666;
+        node->mode_ = 0020666U;
     else if (kind == _drv_text)
-        node->mode_ = 0444;
+        node->mode_ = 0100444U;
     else
-        node->mode_ = 0644;
+        node->mode_ = 0020644U;
     node->refcount_ = 1;
     node->read_ = drv__node_read;
     node->write_ = drv__node_write;
@@ -688,7 +688,7 @@ static int drv__stat(struct vfs_mount *mount, const char *path, struct stat *out
     if (name[0] == '\0')
     {
         out_st->is_dir_ = 1;
-        out_st->mode_ = 0555;
+        out_st->mode_ = 0040555U;
         return 0;
     }
     for (int i = 0; i < DRV_NODE_CNT; i++)
@@ -697,11 +697,11 @@ static int drv__stat(struct vfs_mount *mount, const char *path, struct stat *out
         {
             out_st->is_dir_ = 0;
             if (strcmp(name, "zero") == 0 || strcmp(name, "null") == 0 || strcmp(name, "random") == 0)
-                out_st->mode_ = 0666;
+                out_st->mode_ = 0020666U;
             else if (strcmp(name, "rtc") == 0 || strcmp(name, "sound") == 0)
-                out_st->mode_ = 0644;
+                out_st->mode_ = 0020644U;
             else
-                out_st->mode_ = 0444;
+                out_st->mode_ = 0100444U;
             return 0;
         }
     }
