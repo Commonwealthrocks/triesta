@@ -1,5 +1,5 @@
 // syscall.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "syscalls/syscall.h"
 #include "tin/tin_obj.h"
 #include "posix/errno.h"
@@ -440,27 +440,31 @@ u64 syscall__dispatch(u64 sys_num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 *
              sys_num == SYS_SENDTO || sys_num == SYS_SENDMSG ||
              sys_num == SYS_RECVMSG);
     }
+    __asm__ __volatile__("sti" ::: "memory");
+    u64 ret = (u64)-err_nosys;
     if (!is_pledge_ok(cur_task, sys_num) ||
         (sys_num == SYS_IOCTL && !is_ioctl_pledge_ok(cur_task, arg2)))
     {
         if (cur_task && cur_task->state_ == _task_dead)
             task__terminate_cur(128 + 9, 9);
-        return (u64)-err_perm;
+        ret = (u64)-err_perm;
     }
-    if (is_posix_subsys_syscall(sys_num) && posix__check_perm(cur_task) != 0)
+    else if (is_posix_subsys_syscall(sys_num) && posix__check_perm(cur_task) != 0)
     {
         if (cur_task)
             posix__abort_disallowed(cur_task, sys_num);
-        return (u64)-err_perm;
+        ret = (u64)-err_perm;
     }
-    if (sys_num < 256 && syscall_handlers__[sys_num])
+    else if (sys_num < 256 && syscall_handlers__[sys_num])
     {
-        u64 ret = syscall_handlers__[sys_num](arg1, arg2, arg3);
+        ret = syscall_handlers__[sys_num](arg1, arg2, arg3);
         if (cur_task && cur_task->state_ == _task_dead)
             task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
-        return ret;
     }
-    return (u64)-err_nosys;
+    __asm__ __volatile__("cli" ::: "memory");
+    if (cur_task)
+        cur_task->syscall_frame_ = 0;
+    return ret;
 }
 
 // end
