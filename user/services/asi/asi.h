@@ -1,11 +1,12 @@
 // asi.h
-// last updated: 24/11/2026
+// last updated: 01/12/2026
 #pragma once
 #include <triesta/fs.h>
 #include <triesta/handle.h>
 #include <triesta/io.h>
 #include <triesta/path.h>
 #include <triesta/proc.h>
+#include <triesta/raw.h>
 #include <triesta/sys.h>
 #include <triesta/wait.h>
 extern void *memcpy(void *dst, const void *src, usize n);
@@ -94,6 +95,8 @@ extern struct service asi_svcs__[ASI_MAX_SERVICES];
 extern int asi_num_svcs__;
 extern bool asi_quiet_boot__;
 extern bool asi_shutting_down__;
+extern bool asi_shutdown_reboot__;
+extern u64 asi_shutdown_deadline_ns__;
 extern const tin_startinfo *asi_si__;
 extern tin_handle asi_root_h__;
 void asi__print(const char *s);
@@ -127,5 +130,6 @@ void asi__write_status(void);
 bool asi__load_config(bool is_initial, char *out_err, usize err_cap);
 void asi__init_ctrl(void);
 void asi__poll_ctrl(u64 now_ns);
+void asi__complete_power_transition(bool is_reboot);
 
 // end
