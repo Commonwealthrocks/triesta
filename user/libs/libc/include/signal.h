@@ -1,5 +1,5 @@
 // signal.h
-// last updated: 27/11/2026
+// last updated: 16/12/2026
 #pragma once
 #define _SIGNAL_H 1
 #define SIGHUP 1
@@ -82,6 +82,7 @@ extern "C"
     sighandler_t signal(int signum, sighandler_t handler);
     int raise(int sig);
     int kill(int pid, int sig);
+    int killpg(int pgrp, int sig);
     int sigemptyset(sigset_t *set);
     int sigfillset(sigset_t *set);
     int sigaddset(sigset_t *set, int signum);
