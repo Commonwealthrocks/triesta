@@ -1,5 +1,5 @@
 // posix_policy.c
-// last updated: 13/12/2026
+// last updated: 21/12/2026
 #include "exec/elf_internal.h"
 #include "core/serial.h"
 #include "crypto/random.h"
@@ -385,7 +385,7 @@ void posix__hash_cache_inval_dev(u32 dev)
     }
     spin_unlock_irqrestore(&oz_hash_lock__, hflags);
 }
-static bool is_oz_sha256_verified(const char *safe_exec_path, const struct stat *bst, const u8 expected[32])
+static bool is_oz_sha256_verified(struct vfs_node *exe_node, const char *safe_exec_path, const struct stat *bst, const u8 expected[32])
 {
     u8 digest[32];
     bool is_cached = false;
@@ -408,9 +408,15 @@ static bool is_oz_sha256_verified(const char *safe_exec_path, const struct stat 
         if (is_cached)
             return is_oz_hash_eq(digest, expected);
     }
-    struct vfs_node *node = vfs__open_node_abs(safe_exec_path, 0);
+    bool is_owned = false;
+    struct vfs_node *node = exe_node;
     if (!node)
-        return false;
+    {
+        node = vfs__open_node_abs(safe_exec_path, 0);
+        if (!node)
+            return false;
+        is_owned = true;
+    }
     u8 stack_buf[1024];
     usize io_cap = 65536;
     u8 *heap_buf = (u8 *)malloc_kern(io_cap);
@@ -425,7 +431,8 @@ static bool is_oz_sha256_verified(const char *safe_exec_path, const struct stat 
         int r = vfs__node_pread(node, (u64)hashed, io_buf, (int)io_cap);
         if (r < 0)
         {
-            vfs__rel_node(node);
+            if (is_owned)
+                vfs__rel_node(node);
             if (heap_buf)
                 mfree_kern(heap_buf);
             return false;
@@ -435,7 +442,8 @@ static bool is_oz_sha256_verified(const char *safe_exec_path, const struct stat 
         sha256__update(&ctx, io_buf, (u32)r);
         hashed += (u32)r;
     }
-    vfs__rel_node(node);
+    if (is_owned)
+        vfs__rel_node(node);
     if (heap_buf)
         mfree_kern(heap_buf);
     if (hashed != bst->size_)
@@ -487,16 +495,18 @@ static bool is_oz_custom_bin_safe(const char *safe_exec_path, struct stat *out_s
         return false;
     if (cur_task && cur_task->root_dir_[0] == '/' && cur_task->root_dir_[1] != '\0')
         return false;
+    if (!is_elf_ancestors_trusted(safe_exec_path))
+        return false;
     struct stat lst;
     if (vfs__lstat(safe_exec_path, &lst) != 0 || (lst.mode_ & 0xF000U) == 0xA000U)
         return false;
-    if (lst.is_dir_ || (lst.mode_ & 022U) != 0)
+    if (lst.is_dir_ || lst.uid_ != 0 || (lst.mode_ & 022U) != 0)
         return false;
     if (out_st)
         *out_st = lst;
     return true;
 }
-void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, const char *path, const struct stat *st_opt, bool has_stat)
+void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, const char *path, struct vfs_node *exe_node, const struct stat *st_opt, bool has_stat)
 {
     if (cred_src && t != cred_src)
     {
@@ -516,28 +526,7 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
         strncpy(t->username_, cred_src->username_, 31);
         t->username_[31] = '\0';
         t->umask_ = cred_src->umask_;
-        t->is_unveil_active_ = cred_src->is_unveil_active_;
-        t->is_unveil_locked_ = cred_src->is_unveil_locked_;
-        t->unveil_count_ = cred_src->unveil_count_;
-        if (cred_src->unveil_paths_)
-        {
-            if (!t->unveil_paths_)
-                t->unveil_paths_ = (char (*)[256])malloc_kern(16 * 256);
-            if (t->unveil_paths_)
-            {
-                for (int i = 0; i < 16; i++)
-                {
-                    strncpy(t->unveil_paths_[i], cred_src->unveil_paths_[i], 255);
-                    t->unveil_paths_[i][255] = '\0';
-                    t->unveil_perms_[i] = cred_src->unveil_perms_[i];
-                }
-            }
-        }
-        else
-        {
-            for (int i = 0; i < 16; i++)
-                t->unveil_perms_[i] = cred_src->unveil_perms_[i];
-        }
+        (void)task__clone_unveil(t, cred_src);
     }
     // OpenBSD-like pledge names but the pledges are not OpenBSD t_true
     // which will fail on certain software like BSD-tar and OpenSSH
@@ -624,7 +613,7 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
         {
             bool is_hash_ok = true;
             if (match.has_hash_)
-                is_hash_ok = is_oz_sha256_verified(safe_exec_path, &bst, match.sha256_);
+                is_hash_ok = is_oz_sha256_verified(exe_node, safe_exec_path, &bst, match.sha256_);
             else if (is_req_hash)
                 is_hash_ok = false;
             if (match.has_hash_ && !is_hash_ok)
@@ -635,6 +624,8 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
                 is_allowed = false;
                 t->is_pledge_active_ = 1;
                 t->pledge_flags_ = 0;
+                t->has_exec_pledge_ = true;
+                t->exec_pledge_flags_ = 0;
             }
             else if (!is_hash_ok)
             {
@@ -654,6 +645,15 @@ void elf__apply_setuid_and_posix_stat(struct task *t, struct task *cred_src, con
                     else
                     {
                         t->pledge_flags_ &= match.pledge_mask_;
+                    }
+                    if (!t->has_exec_pledge_)
+                    {
+                        t->has_exec_pledge_ = true;
+                        t->exec_pledge_flags_ = t->pledge_flags_;
+                    }
+                    else
+                    {
+                        t->exec_pledge_flags_ &= t->pledge_flags_;
                     }
                 }
             }
