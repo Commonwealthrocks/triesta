@@ -1,0 +1,7 @@
+NAME
+    kill, taskkill - send signal to process by PID
+
+SYNOPSIS
+    kill [-sig] <pid>
+    kill /pid <pid> [/f]
+
