@@ -1,5 +1,5 @@
 // unistd_proc.c
-// last updated: 20/12/2026
+// last updated: 26/12/2026
 #include "unistd_internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -72,7 +72,7 @@ int execvp(const char *file, char *const argv[])
         path_env = getenv("PATH");
     if (!path_env || !path_env[0])
         path_env = "/System/Commands";
-    char buf[512];
+    char buf[4096];
     const char *p = path_env;
     while (*p)
     {
