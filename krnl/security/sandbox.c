@@ -1,5 +1,5 @@
 // sandbox.c
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #include "sandbox.h"
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
@@ -472,6 +472,7 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_FUTEX:
     case SYS_GETTID:
     case SYS_SET_TLS:
+    case SYS_FDPATH:
     case SYS_TIN_HANDLE_CLOSE:
     case SYS_TIN_HANDLE_DUP:
     case SYS_TIN_HANDLE_INFO:
