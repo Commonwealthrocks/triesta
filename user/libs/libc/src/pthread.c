@@ -1,5 +1,5 @@
 // pthread.c
-// last updated: 09/12/2026
+// last updated: 12/12/2026
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -846,6 +846,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start_
         munmap(map, total_len);
         return (int)(-rc);
     }
+    __atomic_store_n(&tcb->tid_, (int)rc, __ATOMIC_RELEASE);
     *thread = (pthread_t)(uintptr_t)tcb;
     return 0;
 }
@@ -911,8 +912,11 @@ int pthread_kill(pthread_t thread, int sig)
     struct __triesta_tcb *tcb = (struct __triesta_tcb *)(uintptr_t)thread;
     if (sig == 0)
         return (tcb->stack_map_base_ && __atomic_load_n(&tcb->join_futex_, __ATOMIC_ACQUIRE) == 0) ? ESRCH : 0;
-    int target = (tcb->tid_ > 0) ? tcb->tid_ : (int)syscall0(SYS_GETPID);
-    i64 rc = syscall2(SYS_KILL, (i64)target, (i64)sig);
+    int tid = __atomic_load_n(&tcb->tid_, __ATOMIC_ACQUIRE);
+    int tgid = (int)syscall0(SYS_GETPID);
+    if (tid <= 0)
+        tid = tgid;
+    i64 rc = syscall3(SYS_TGKILL, (i64)tgid, (i64)tid, (i64)sig);
     return (rc < 0) ? (int)(-rc) : 0;
 }
 int pthread_setcancelstate(int state, int *oldstate)
