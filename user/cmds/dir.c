@@ -45,6 +45,18 @@ static const char *fetch_classify_suffix(bool is_dir, u32 mode, bool is_classify
         return "*";
     return "";
 }
+static const char *fetch_entry_color(bool is_dir, u32 mode, bool use_color)
+{
+    if (!use_color)
+        return "";
+    if (S_ISLNK(mode))
+        return "\033[36m";
+    if (is_dir || S_ISDIR(mode))
+        return "\033[1;34m";
+    if (mode & 0111U)
+        return "\033[32m";
+    return "";
+}
 static int cmp_dirent_name(const void *a, const void *b)
 {
     const struct tin_dirent *da = (const struct tin_dirent *)a;
@@ -54,10 +66,11 @@ static int cmp_dirent_name(const void *a, const void *b)
 static void print_entry(const char *dir_path, const char *name, u32 size, bool is_dir, const struct dir_opts *opts, int *out_files, int *out_dirs, u32 *out_size)
 {
     bool has_space = (strchr(name, ' ') != NULL);
+    bool use_color = (isatty(1) != 0);
     if (opts->is_bare_ && !opts->is_long_)
     {
         u32 mode = is_dir ? 0755U : 0644U;
-        if (opts->is_classify_ && !is_dir)
+        if ((opts->is_classify_ || use_color) && !is_dir)
         {
             char full_path[256];
             struct stat st;
@@ -68,8 +81,10 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
             if (lstat(full_path, &st) == 0 && st.mode)
                 mode = st.mode;
         }
+        const char *col = fetch_entry_color(is_dir, mode, use_color);
+        const char *rst = (col[0] != '\0') ? "\033[0m" : "";
         const char *suf = fetch_classify_suffix(is_dir, mode, opts->is_classify_);
-        printf("%s%s\n", name, suf);
+        printf("%s%s%s%s\n", col, name, rst, suf);
         if (is_dir && out_dirs)
             (*out_dirs)++;
         if (!is_dir)
@@ -122,6 +137,8 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
             cmd__uid_to_name(uid, owner_str, sizeof(owner_str));
             cmd__gid_to_name(gid, group_str, sizeof(group_str));
         }
+        const char *col = fetch_entry_color(entry_is_dir, mode, use_color);
+        const char *rst = (col[0] != '\0') ? "\033[0m" : "";
         const char *suf = fetch_classify_suffix(entry_is_dir, mode, opts->is_classify_);
         if (S_ISLNK(mode))
         {
@@ -130,7 +147,7 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
             if (tlen < 0)
                 tlen = 0;
             target[tlen] = '\0';
-            printf("%s %s %2d %-8s %-8s %8u %s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, size, name, suf, target);
+            printf("%s %s %2d %-8s %-8s %8u %s%s%s%s -> %s\n", mode_str, flags_str, 1, owner_str, group_str, size, col, name, rst, suf, target);
             if (out_files)
                 (*out_files)++;
             if (out_size)
@@ -138,13 +155,13 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
         }
         else if (entry_is_dir)
         {
-            printf("%s %s %2d %-8s %-8s %8u %s%s\n", mode_str, flags_str, 2, owner_str, group_str, size, name, suf);
+            printf("%s %s %2d %-8s %-8s %8u %s%s%s%s\n", mode_str, flags_str, 2, owner_str, group_str, size, col, name, rst, suf);
             if (out_dirs)
                 (*out_dirs)++;
         }
         else
         {
-            printf("%s %s %2d %-8s %-8s %8u %s%s\n", mode_str, flags_str, 1, owner_str, group_str, size, name, suf);
+            printf("%s %s %2d %-8s %-8s %8u %s%s%s%s\n", mode_str, flags_str, 1, owner_str, group_str, size, col, name, rst, suf);
             if (out_files)
                 (*out_files)++;
             if (out_size)
@@ -152,32 +169,30 @@ static void print_entry(const char *dir_path, const char *name, u32 size, bool i
         }
         return;
     }
-    const char *suf = "";
-    if (opts->is_classify_)
+    u32 mode = is_dir ? 0755U : 0644U;
+    if ((opts->is_classify_ || use_color) && !is_dir)
     {
-        u32 mode = is_dir ? 0755U : 0644U;
-        if (!is_dir)
-        {
-            char full_path[256];
-            struct stat st;
-            if (dir_path[0] != '\0')
-                cmd__join_path(full_path, sizeof(full_path), dir_path, name);
-            else
-                snprintf(full_path, sizeof(full_path), "%s", name);
-            if (lstat(full_path, &st) == 0 && st.mode)
-                mode = st.mode;
-        }
-        suf = fetch_classify_suffix(is_dir, mode, true);
+        char full_path[256];
+        struct stat st;
+        if (dir_path[0] != '\0')
+            cmd__join_path(full_path, sizeof(full_path), dir_path, name);
+        else
+            snprintf(full_path, sizeof(full_path), "%s", name);
+        if (lstat(full_path, &st) == 0 && st.mode)
+            mode = st.mode;
     }
+    const char *suf = fetch_classify_suffix(is_dir, mode, opts->is_classify_);
+    const char *col = fetch_entry_color(is_dir, mode, use_color);
+    const char *rst = (col[0] != '\0') ? "\033[0m" : "";
     if (is_dir)
     {
-        printf(has_space ? "<DIR>          \"%s\"%s\n" : "<DIR>          %s%s\n", name, suf);
+        printf(has_space ? "%s<DIR>%s          %s\"%s\"%s%s\n" : "%s<DIR>%s          %s%s%s%s\n", col, rst, col, name, rst, suf);
         if (out_dirs)
             (*out_dirs)++;
     }
     else
     {
-        printf(has_space ? "     %9u \"%s\"%s\n" : "     %9u %s%s\n", size, name, suf);
+        printf(has_space ? "     %9u %s\"%s\"%s%s\n" : "     %9u %s%s%s%s\n", size, col, name, rst, suf);
         if (out_files)
             (*out_files)++;
         if (out_size)
@@ -188,6 +203,7 @@ static void print_wide_entries(struct tin_dirent *shown, int shown_cnt, int *out
 {
     if (shown_cnt <= 0)
         return;
+    bool use_color = (isatty(1) != 0);
     usize max_w = 0;
     for (int i = 0; i < shown_cnt; i++)
     {
@@ -203,9 +219,12 @@ static void print_wide_entries(struct tin_dirent *shown, int shown_cnt, int *out
     for (int i = 0; i < shown_cnt; i++)
     {
         char item[272];
+        const char *col = "";
         if (shown[i].is_dir)
         {
             snprintf(item, sizeof(item), "[%s]", shown[i].name);
+            if (use_color)
+                col = "\033[1;34m";
             if (out_dirs)
                 (*out_dirs)++;
         }
@@ -217,11 +236,17 @@ static void print_wide_entries(struct tin_dirent *shown, int shown_cnt, int *out
             if (out_size)
                 (*out_size) += shown[i].size;
         }
+        const char *rst = (col[0] != '\0') ? "\033[0m" : "";
         bool is_row_end = (((i + 1) % ncols) == 0) || (i + 1 == shown_cnt);
+        printf("%s%s%s", col, item, rst);
         if (is_row_end)
-            printf("%s\n", item);
+            putchar('\n');
         else
-            printf("%-*s", (int)cell_w, item);
+        {
+            usize vis_len = strlen(item);
+            for (usize s = vis_len; s < cell_w; s++)
+                putchar(' ');
+        }
     }
 }
 static void list_dir(const char *path, const struct dir_opts *opts, bool *out_first, int *out_files, int *out_dirs, u32 *out_size, int *out_err)
