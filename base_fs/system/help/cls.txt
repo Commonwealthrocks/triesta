@@ -1,0 +1,12 @@
+NAME
+    cls, clear - clear terminal viewport and scrollback buffer
+
+SYNOPSIS
+    cls
+    clear
+
+DESCRIPTION
+    cls transmits VT100 / ANSI escape codes (\033[H\033[2J\033[3J) to reposition
+    the cursor at the top-left home position, clear the entire screen, and
+    purge the terminal emulator's saved scrollback history buffer.
+
