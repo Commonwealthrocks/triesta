@@ -1,5 +1,5 @@
 // devfs.c
-// last updated: 13/12/2026
+// last updated: 14/12/2026
 #include "devfs_internal.h"
 #include "posix/errno.h"
 #include "posix/fcntl.h"
@@ -15,6 +15,7 @@
 #include "drivers/terminal.h"
 #include "drivers/video.h"
 #include "fs/ext2.h"
+#include "fs/ext4.h"
 #include "fs/fat32.h"
 #include "mm/heap.h"
 enum dev_type
@@ -217,8 +218,9 @@ static char *gen_storage_text(u32 *out_len)
         if (!m || !m->ops_ || !m->ops_->name_)
             continue;
         bool is_ext2 = (strcmp(m->ops_->name_, "ext2") == 0 && m->fs_data_);
+        bool is_ext4 = (strcmp(m->ops_->name_, "ext4") == 0 && m->fs_data_);
         bool is_fat32 = (strcmp(m->ops_->name_, "fat32") == 0 && m->fs_data_);
-        if (!is_ext2 && !is_fat32)
+        if (!is_ext2 && !is_ext4 && !is_fat32)
             continue;
         const struct blk_dev *bd = blk__fetch_dev(m->drive_);
         db_append(&db, "\n[drive: ");
@@ -264,6 +266,35 @@ static char *gen_storage_text(u32 *out_len)
             u64 total_bytes = (u64)tot_blks * blk_sz;
             u32 used_blks = (tot_blks >= free_blks) ? (tot_blks - free_blks) : 0;
             u32 used_inodes = (tot_inos >= free_inos) ? (tot_inos - free_inos) : 0;
+            db_append_kv_u64(&db, "blk_sz:       ", blk_sz);
+            db_append_kv_u64(&db, "total_blks:   ", tot_blks);
+            db_append_kv_u64(&db, "free_blks:    ", free_blks);
+            db_append_kv_u64(&db, "used_blks:    ", used_blks);
+            db_append_kv_u64(&db, "total_inodes: ", tot_inos);
+            db_append_kv_u64(&db, "free_inodes:  ", free_inos);
+            db_append_kv_u64(&db, "used_inodes:  ", used_inodes);
+            db_append_kv_u64(&db, "total_mb:     ", total_bytes / (1024ULL * 1024ULL));
+            db_append(&db, "label:        ");
+            db_append(&db, label[0] ? label : "(none)");
+            db_append(&db, "\n");
+        }
+        else if (is_ext4)
+        {
+            struct ext4_fs_info *fs = (struct ext4_fs_info *)m->fs_data_;
+            irq_flags_t lf;
+            spin_lock_irqsave(&fs->lock_, &lf);
+            u32 blk_sz = fs->blk_sz_;
+            u64 tot_blks = fs->blocks_count_;
+            u64 free_blks = fs->free_blocks_count_;
+            u32 tot_inos = fs->sb_.s_inodes_count_;
+            u32 free_inos = fs->sb_.s_free_inodes_count_;
+            char label[17];
+            memcpy(label, fs->sb_.s_volume_name_, 16);
+            label[16] = '\0';
+            spin_unlock_irqrestore(&fs->lock_, lf);
+            u64 total_bytes = tot_blks * (u64)blk_sz;
+            u64 used_blks = (tot_blks >= free_blks) ? (tot_blks - free_blks) : 0ULL;
+            u32 used_inodes = (tot_inos >= free_inos) ? (tot_inos - free_inos) : 0U;
             db_append_kv_u64(&db, "blk_sz:       ", blk_sz);
             db_append_kv_u64(&db, "total_blks:   ", tot_blks);
             db_append_kv_u64(&db, "free_blks:    ", free_blks);
