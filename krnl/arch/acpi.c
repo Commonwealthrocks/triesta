@@ -2,10 +2,12 @@
 // last updated: 15/12/2026
 #include "acpi.h"
 #include "apic.h"
+#include "uacpi_bridge.h"
 #include "core/serial.h"
 #include "dlib/string.h"
 #include "mm/vmm.h"
 static const struct acpi_rsdp *rsdp__ = 0;
+static u64 rsdp_phys__ = 0;
 static const struct acpi_madt *madt__ = 0;
 static struct smp_cpu_info smp_cpus__[MAX_CPUS];
 static i32 smp_cpu_cnt__ = 0;
@@ -90,7 +92,10 @@ static const struct acpi_rsdp *grp_rsdp_range(u64 start, u64 end)
         {
             const struct acpi_rsdp *cand = (const struct acpi_rsdp *)addr;
             if (is_checksum_ok((const u8 *)cand, 20))
+            {
+                rsdp_phys__ = addr;
                 return cand;
+            }
         }
     }
     return 0;
@@ -102,7 +107,10 @@ static const struct acpi_rsdp *grp_rsdp(void)
         u64 uefi_rsdp = *(const volatile u64 *)0x0910;
         const struct acpi_rsdp *cand = (const struct acpi_rsdp *)acpi_map_phys(uefi_rsdp, sizeof(struct acpi_rsdp));
         if (cand && memcmp(cand, "RSD PTR ", 8) == 0 && is_checksum_ok((const u8 *)cand, 20))
+        {
+            rsdp_phys__ = uefi_rsdp;
             return cand;
+        }
     }
     u16 ebda_seg = *(const u16 *)0x040E;
     if (ebda_seg)
@@ -315,6 +323,10 @@ struct smp_cpu_info *acpi__fetch_cpu(int idx)
         return 0;
     return &smp_cpus__[idx];
 }
+u64 acpi__fetch_rsdp_phys(void)
+{
+    return rsdp_phys__;
+}
 u64 acpi__fetch_lapic_addr(void)
 {
     return lapic_phys_base__;
@@ -467,6 +479,8 @@ u32 acpi__map_isa_irq_flags(u8 isa_irq, u16 *out_flags)
 }
 bool acpi__shutdown(void)
 {
+    if (uacpi_bridge__shutdown())
+        return true;
     if (!acpi_has_s5__ || acpi_pm1a_cnt__ == 0)
         return false;
     if (acpi_smi_cmd__ != 0 && acpi_enable_cmd__ != 0)
@@ -487,6 +501,8 @@ bool acpi__shutdown(void)
 }
 bool acpi__reboot(void)
 {
+    if (uacpi_bridge__reboot())
+        return true;
     if (!acpi_has_reset__ || acpi_reset_port__ == 0)
         return false;
     __asm__ __volatile__("outb %0, %1" : : "a"(acpi_reset_val__), "Nd"(acpi_reset_port__));
