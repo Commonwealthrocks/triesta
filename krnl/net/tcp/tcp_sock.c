@@ -1,8 +1,12 @@
 // tcp_sock.c
-// last updated: 20/12/2026
+// last updated: 22/12/2026
 #include "tcp_internal.h"
 #include "dlib/string.h"
-bool is_tcp_port_busy(u16 port)
+static bool is_tcp_ip_conflict(u32 a, u32 b)
+{
+    return (a == 0 || b == 0 || a == b);
+}
+bool is_tcp_port_busy_ip(u32 local_ip, u16 port)
 {
     if (!tcp_sockets__ || port == 0)
         return false;
@@ -11,7 +15,11 @@ bool is_tcp_port_busy(u16 port)
     bool is_busy = false;
     for (int i = 0; i < MAX_TCP_SOCKETS; i++)
     {
-        if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].state_ == _tcp_listen && tcp_sockets__[i].local_port_ == port)
+        if (tcp_sockets__[i].is_in_use_ &&
+            tcp_sockets__[i].state_ != _tcp_closed &&
+            tcp_sockets__[i].state_ != _tcp_time_wait &&
+            tcp_sockets__[i].local_port_ == port &&
+            is_tcp_ip_conflict(tcp_sockets__[i].local_ip_, local_ip))
         {
             is_busy = true;
             break;
@@ -19,6 +27,10 @@ bool is_tcp_port_busy(u16 port)
     }
     net__unlock(flags);
     return is_busy;
+}
+bool is_tcp_port_busy(u16 port)
+{
+    return is_tcp_port_busy_ip(0, port);
 }
 int tcp__sock_connect(u32 dest_ip, u16 dest_port, u16 local_port, u32 *out_gen)
 {
@@ -106,7 +118,11 @@ int tcp__sock_listen_ip(u32 local_ip, u16 port, u32 *out_gen)
     {
         for (int i = 0; i < MAX_TCP_SOCKETS; i++)
         {
-            if (tcp_sockets__[i].is_in_use_ && tcp_sockets__[i].local_port_ == port && tcp_sockets__[i].state_ == _tcp_listen)
+            if (tcp_sockets__[i].is_in_use_ &&
+                tcp_sockets__[i].state_ != _tcp_closed &&
+                tcp_sockets__[i].state_ != _tcp_time_wait &&
+                tcp_sockets__[i].local_port_ == port &&
+                is_tcp_ip_conflict(tcp_sockets__[i].local_ip_, local_ip))
             {
                 net__unlock(flags);
                 return -err_addrinuse;
@@ -136,7 +152,7 @@ int tcp__sock_listen_ip(u32 local_ip, u16 port, u32 *out_gen)
     sock->gen_ = gen;
     sock->state_ = _tcp_listen;
     sock->owner_uid_ = caller_uid;
-    sock->local_ip_ = local_ip ? local_ip : net__fetch_ip();
+    sock->local_ip_ = local_ip;
     sock->local_port_ = port;
     sock->parent_listener_ = -1;
     net__unlock(flags);
@@ -277,7 +293,7 @@ int tcp__sock_recv_nb(int idx, u32 expected_gen, void *out_buf, u16 max_len, boo
             net__unlock(flags);
             return e;
         }
-        if (sock->state_ == _tcp_close_wait || sock->state_ == _tcp_closed || sock->state_ == _tcp_time_wait || sock->state_ == _tcp_last_ack)
+        if (sock->state_ == _tcp_close_wait || sock->state_ == _tcp_closed || sock->state_ == _tcp_time_wait || sock->state_ == _tcp_last_ack || sock->state_ == _tcp_closing)
         {
             net__unlock(flags);
             return 0;
@@ -428,7 +444,7 @@ int tcp__sock_poll_state(int idx, u32 expected_gen)
         if (sock->is_shut_wr_)
             ev |= 0x010;
     }
-    else if (sock->state_ == _tcp_closed || sock->state_ == _tcp_time_wait || sock->state_ == _tcp_last_ack)
+    else if (sock->state_ == _tcp_closed || sock->state_ == _tcp_time_wait || sock->state_ == _tcp_last_ack || sock->state_ == _tcp_closing)
     {
         ev |= 0x001 | 0x010 | 0x2000;
     }
