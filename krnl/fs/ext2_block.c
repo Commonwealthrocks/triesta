@@ -1,5 +1,5 @@
 // ext2_block.c
-// last updated: 06/12/2026
+// last updated: 09/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "core/io.h"
@@ -131,23 +131,48 @@ int ext2__write_blk(struct ext2_fs_info *fs, u32 blk_num, const u8 *buf)
     u32 lba = blk_num * fs->sects_per_blk_;
     return bcache__write_sects(fs->drive_, lba, (u8)fs->sects_per_blk_, buf);
 }
-static void ext2__sync_meta(struct ext2_fs_info *fs)
+static void ext2__mark_meta_dirty(struct ext2_fs_info *fs, u32 group)
 {
-    u8 sb_buf[1024];
-    memset(sb_buf, 0, 1024);
-    memcpy(sb_buf, &fs->sb_, sizeof(struct ext2_superblock));
-    bcache__write_sects(fs->drive_, 2, 2, sb_buf);
+    fs->is_sb_dirty_ = true;
+    u32 bgd_blk_idx = (group * (u32)sizeof(struct ext2_bgd)) / fs->blk_sz_;
+    if (fs->bgd_dirty_ && bgd_blk_idx < fs->bgd_blocks_cnt_)
+        fs->bgd_dirty_[bgd_blk_idx] = 1;
+}
+void ext2__flush_meta_locked(struct ext2_fs_info *fs)
+{
+    if (!fs)
+        return;
+    if (fs->is_sb_dirty_)
+    {
+        u8 sb_buf[1024];
+        memset(sb_buf, 0, 1024);
+        memcpy(sb_buf, &fs->sb_, sizeof(struct ext2_superblock));
+        bcache__write_sects(fs->drive_, 2, 2, sb_buf);
+        fs->is_sb_dirty_ = false;
+    }
+    if (!fs->bgd_ || !fs->bgd_dirty_)
+        return;
     u32 bgd_block = (fs->blk_sz_ == 1024) ? 2 : 1;
-    u32 bgd_bytes = fs->num_groups_ * (u32)sizeof(struct ext2_bgd);
-    u32 bgd_blocks_cnt = (bgd_bytes + fs->blk_sz_ - 1) / fs->blk_sz_;
     u8 *bgd_ptr = (u8 *)fs->bgd_;
-    for (u32 b = 0; b < bgd_blocks_cnt; b++)
-        ext2__write_blk(fs, bgd_block + b, bgd_ptr + (b * fs->blk_sz_));
+    for (u32 b = 0; b < fs->bgd_blocks_cnt_; b++)
+    {
+        if (fs->bgd_dirty_[b])
+        {
+            ext2__write_blk(fs, bgd_block + b, bgd_ptr + (b * fs->blk_sz_));
+            fs->bgd_dirty_[b] = 0;
+        }
+    }
 }
 int ext2__read_inode(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *out_inode)
 {
     if (!fs || fs->sb_.s_inodes_per_group_ == 0 || ino < 1 || ino > fs->sb_.s_inodes_count_)
         return -err_inval;
+    struct ext2_incore_inode *ic = ext2__find_incore__(fs, ino);
+    if (ic)
+    {
+        *out_inode = ic->inode_;
+        return 0;
+    }
     u32 group = (ino - 1) / fs->sb_.s_inodes_per_group_;
     u32 index = (ino - 1) % fs->sb_.s_inodes_per_group_;
     if (group >= fs->num_groups_)
@@ -245,13 +270,15 @@ u32 ext2__fetch_blk_lba(struct ext2_fs_info *fs, struct ext2_inode *inode, u32 b
     }
     return 0;
 }
-u32 ext2__alloc_blk(struct ext2_fs_info *fs)
+u32 ext2__alloc_blk_ex(struct ext2_fs_info *fs, bool should_zero)
 {
     u8 *bitmap = (u8 *)malloc_kern(fs->blk_sz_);
     if (!bitmap)
         return 0;
-    for (u32 g = 0; g < fs->num_groups_; g++)
+    u32 start_g = (fs->num_groups_ > 0) ? (fs->last_alloc_grp_ % fs->num_groups_) : 0;
+    for (u32 step = 0; step < fs->num_groups_; step++)
     {
+        u32 g = (start_g + step) % fs->num_groups_;
         if (fs->bgd_[g].bg_free_blocks_count_ == 0)
             continue;
         if (ext2__read_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap) != 0)
@@ -286,10 +313,14 @@ u32 ext2__alloc_blk(struct ext2_fs_info *fs)
                 ext2__write_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap);
                 fs->bgd_[g].bg_free_blocks_count_--;
                 fs->sb_.s_free_blocks_count_--;
-                ext2__sync_meta(fs);
+                fs->last_alloc_grp_ = g;
+                ext2__mark_meta_dirty(fs, g);
                 u32 phys_blk = g * fs->sb_.s_blocks_per_group_ + i + fs->sb_.s_first_data_block_;
-                memset(bitmap, 0, fs->blk_sz_);
-                ext2__write_blk(fs, phys_blk, bitmap);
+                if (should_zero)
+                {
+                    memset(bitmap, 0, fs->blk_sz_);
+                    ext2__write_blk(fs, phys_blk, bitmap);
+                }
                 mfree_kern(bitmap);
                 return phys_blk;
             }
@@ -297,6 +328,10 @@ u32 ext2__alloc_blk(struct ext2_fs_info *fs)
     }
     mfree_kern(bitmap);
     return 0;
+}
+u32 ext2__alloc_blk(struct ext2_fs_info *fs)
+{
+    return ext2__alloc_blk_ex(fs, true);
 }
 void ext2__free_blk(struct ext2_fs_info *fs, u32 blk_num)
 {
@@ -316,7 +351,7 @@ void ext2__free_blk(struct ext2_fs_info *fs, u32 blk_num)
         ext2__write_blk(fs, fs->bgd_[g].bg_block_bitmap_, bitmap);
         fs->bgd_[g].bg_free_blocks_count_++;
         fs->sb_.s_free_blocks_count_++;
-        ext2__sync_meta(fs);
+        ext2__mark_meta_dirty(fs, g);
     }
     mfree_kern(bitmap);
 }
@@ -347,7 +382,7 @@ u32 ext2__alloc_inode(struct ext2_fs_info *fs, bool is_dir)
                 if (is_dir)
                     fs->bgd_[g].bg_used_dirs_count_++;
                 fs->sb_.s_free_inodes_count_--;
-                ext2__sync_meta(fs);
+                ext2__mark_meta_dirty(fs, g);
                 u32 ino = g * fs->sb_.s_inodes_per_group_ + i + 1;
                 mfree_kern(bitmap);
                 return ino;
@@ -376,7 +411,7 @@ void ext2__free_inode(struct ext2_fs_info *fs, u32 ino, bool is_dir)
         if (is_dir && fs->bgd_[g].bg_used_dirs_count_ > 0)
             fs->bgd_[g].bg_used_dirs_count_--;
         fs->sb_.s_free_inodes_count_++;
-        ext2__sync_meta(fs);
+        ext2__mark_meta_dirty(fs, g);
     }
     mfree_kern(bitmap);
 }
@@ -586,18 +621,19 @@ void ext2__inode_trunc_to(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *i
     inode->i_mtime_ = ext2__fetch_unix_time();
     ext2__write_inode(fs, ino, inode);
 }
-u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u32 blk_idx)
+u32 ext2__inode_fetch_or_alloc_blk_ex(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u32 blk_idx, bool should_zero_data, bool should_write_inode)
 {
     if (blk_idx < 12)
     {
         if (inode->i_block_[blk_idx] == 0)
         {
-            u32 new_block = ext2__alloc_blk(fs);
+            u32 new_block = ext2__alloc_blk_ex(fs, should_zero_data);
             if (new_block == 0)
                 return 0;
             inode->i_block_[blk_idx] = new_block;
             inode->i_blocks_ += (fs->blk_sz_ / 512U);
-            ext2__write_inode(fs, ino, inode);
+            if (should_write_inode)
+                ext2__write_inode(fs, ino, inode);
         }
         return inode->i_block_[blk_idx];
     }
@@ -607,12 +643,13 @@ u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2
     {
         if (inode->i_block_[12] == 0)
         {
-            u32 ind_block = ext2__alloc_blk(fs);
+            u32 ind_block = ext2__alloc_blk_ex(fs, true);
             if (ind_block == 0)
                 return 0;
             inode->i_block_[12] = ind_block;
             inode->i_blocks_ += (fs->blk_sz_ / 512U);
-            ext2__write_inode(fs, ino, inode);
+            if (should_write_inode)
+                ext2__write_inode(fs, ino, inode);
         }
         u32 *ind_buf = (u32 *)malloc_kern(fs->blk_sz_);
         if (!ind_buf)
@@ -624,7 +661,7 @@ u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2
         }
         if (ind_buf[blk_idx] == 0)
         {
-            u32 new_data_blk = ext2__alloc_blk(fs);
+            u32 new_data_blk = ext2__alloc_blk_ex(fs, should_zero_data);
             if (new_data_blk == 0)
             {
                 mfree_kern(ind_buf);
@@ -633,7 +670,8 @@ u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2
             ind_buf[blk_idx] = new_data_blk;
             ext2__write_blk(fs, inode->i_block_[12], (u8 *)ind_buf);
             inode->i_blocks_ += (fs->blk_sz_ / 512U);
-            ext2__write_inode(fs, ino, inode);
+            if (should_write_inode)
+                ext2__write_inode(fs, ino, inode);
         }
         u32 ret = ind_buf[blk_idx];
         mfree_kern(ind_buf);
@@ -644,12 +682,13 @@ u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2
     {
         if (inode->i_block_[13] == 0)
         {
-            u32 dbl_ind = ext2__alloc_blk(fs);
+            u32 dbl_ind = ext2__alloc_blk_ex(fs, true);
             if (dbl_ind == 0)
                 return 0;
             inode->i_block_[13] = dbl_ind;
             inode->i_blocks_ += (fs->blk_sz_ / 512U);
-            ext2__write_inode(fs, ino, inode);
+            if (should_write_inode)
+                ext2__write_inode(fs, ino, inode);
         }
         u32 dbl_ind1 = blk_idx / ptrs_per_blk;
         u32 dbl_ind2 = blk_idx % ptrs_per_blk;
@@ -663,7 +702,7 @@ u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2
         }
         if (ind_buf1[dbl_ind1] == 0)
         {
-            u32 sec_blk = ext2__alloc_blk(fs);
+            u32 sec_blk = ext2__alloc_blk_ex(fs, true);
             if (sec_blk == 0)
             {
                 mfree_kern(ind_buf1);
@@ -672,7 +711,8 @@ u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2
             ind_buf1[dbl_ind1] = sec_blk;
             ext2__write_blk(fs, inode->i_block_[13], (u8 *)ind_buf1);
             inode->i_blocks_ += (fs->blk_sz_ / 512U);
-            ext2__write_inode(fs, ino, inode);
+            if (should_write_inode)
+                ext2__write_inode(fs, ino, inode);
         }
         u32 sec_ind_blk = ind_buf1[dbl_ind1];
         mfree_kern(ind_buf1);
@@ -686,7 +726,7 @@ u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2
         }
         if (ind_buf2[dbl_ind2] == 0)
         {
-            u32 data_blk = ext2__alloc_blk(fs);
+            u32 data_blk = ext2__alloc_blk_ex(fs, should_zero_data);
             if (data_blk == 0)
             {
                 mfree_kern(ind_buf2);
@@ -695,13 +735,18 @@ u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2
             ind_buf2[dbl_ind2] = data_blk;
             ext2__write_blk(fs, sec_ind_blk, (u8 *)ind_buf2);
             inode->i_blocks_ += (fs->blk_sz_ / 512U);
-            ext2__write_inode(fs, ino, inode);
+            if (should_write_inode)
+                ext2__write_inode(fs, ino, inode);
         }
         u32 ret = ind_buf2[dbl_ind2];
         mfree_kern(ind_buf2);
         return ret;
     }
     return 0;
+}
+u32 ext2__inode_fetch_or_alloc_blk(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *inode, u32 blk_idx)
+{
+    return ext2__inode_fetch_or_alloc_blk_ex(fs, ino, inode, blk_idx, true, true);
 }
 static u32 ext2__fetch_blk_lba_cached(struct ext2_fs_info *fs, struct ext2_inode *inode, u32 blk_idx, u32 *l1_blk, u32 **l1_buf, u32 *l2_blk, u32 **l2_buf)
 {
@@ -857,9 +902,7 @@ int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *
         return 0;
     if (off > 0x7FFFFFFFULL || count > 0x7FFFFFFFU || off + count > 0x7FFFFFFFULL)
         return -err_fbig;
-    u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
-    if (!block_buf)
-        return -err_nomem;
+    u8 *block_buf = 0;
     u32 bytes_written = 0;
     u32 block_idx = (u32)(off / fs->blk_sz_);
     u32 block_off = (u32)(off % fs->blk_sz_);
@@ -868,31 +911,63 @@ int ext2__inode_write_data(struct ext2_fs_info *fs, u32 ino, struct ext2_inode *
         u32 chunk = fs->blk_sz_ - block_off;
         if (chunk > count - bytes_written)
             chunk = count - bytes_written;
-        u32 phys_blk = ext2__inode_fetch_or_alloc_blk(fs, ino, inode, block_idx);
+        bool is_full_blk = (block_off == 0 && chunk == fs->blk_sz_);
+        u32 phys_blk = ext2__inode_fetch_or_alloc_blk_ex(fs, ino, inode, block_idx, !is_full_blk, false);
         if (phys_blk == 0)
         {
-            mfree_kern(block_buf);
-            return bytes_written > 0 ? (int)bytes_written : -err_nospc;
+            if (block_buf)
+                mfree_kern(block_buf);
+            break;
         }
-        if (chunk < fs->blk_sz_)
-            ext2__read_blk(fs, phys_blk, block_buf);
-        memcpy(block_buf + block_off, buf + bytes_written, chunk);
-        if (ext2__write_blk(fs, phys_blk, block_buf) != 0)
+        if (is_full_blk)
         {
-            mfree_kern(block_buf);
-            return bytes_written > 0 ? (int)bytes_written : -err_io;
+            if (ext2__write_blk(fs, phys_blk, buf + bytes_written) != 0)
+            {
+                if (block_buf)
+                    mfree_kern(block_buf);
+                return bytes_written > 0 ? (int)bytes_written : -err_io;
+            }
+        }
+        else
+        {
+            if (!block_buf)
+            {
+                block_buf = (u8 *)malloc_kern(fs->blk_sz_);
+                if (!block_buf)
+                    return bytes_written > 0 ? (int)bytes_written : -err_nomem;
+            }
+            ext2__read_blk(fs, phys_blk, block_buf);
+            memcpy(block_buf + block_off, buf + bytes_written, chunk);
+            if (ext2__write_blk(fs, phys_blk, block_buf) != 0)
+            {
+                mfree_kern(block_buf);
+                return bytes_written > 0 ? (int)bytes_written : -err_io;
+            }
         }
         bytes_written += chunk;
         block_idx++;
         block_off = 0;
     }
-    mfree_kern(block_buf);
+    if (block_buf)
+        mfree_kern(block_buf);
+    if (bytes_written == 0)
+        return -err_nospc;
     if (off + bytes_written > inode->i_size_)
         inode->i_size_ = (u32)(off + bytes_written);
     inode->i_mtime_ = ext2__fetch_unix_time();
     if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
         inode->i_mode_ &= (u16)~06000U;
-    ext2__write_inode(fs, ino, inode);
+    struct ext2_incore_inode *ic = ext2__find_incore__(fs, ino);
+    if (ic)
+    {
+        if (&ic->inode_ != inode)
+            ic->inode_ = *inode;
+        ic->is_dirty_ = true;
+    }
+    else
+    {
+        ext2__write_inode(fs, ino, inode);
+    }
     return (int)bytes_written;
 }
 
