@@ -1,6 +1,7 @@
 // tcb.h
-// last updated: 20/11/2026
+// last updated: 25/11/2026
 #pragma once
+#include <netdb.h>
 #include <triesta_types.h>
 #define TRIESTA_MAX_PTHREAD_KEYS 64
 struct __triesta_tcb
@@ -18,6 +19,11 @@ struct __triesta_tcb
     void *tls_keys_[TRIESTA_MAX_PTHREAD_KEYS];
     char dlerror_buf_[128];
     bool has_dlerror_;
+    struct hostent dns_hostent_;
+    char *dns_addr_list_[2];
+    u32 dns_ipv4_addr_;
+    char dns_name_[256];
+    char inet_ntoa_buf_[16];
 };
 struct __triesta_tcb *__libc_cur_tcb(void);
 void __libc_init_main_tcb(const void *phdrs, u16 phnum);
