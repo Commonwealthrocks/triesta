@@ -1,5 +1,5 @@
 // pipeline.c
-// last updated: 04/12/2026
+// last updated: 06/12/2026
 #include "shell.h"
 #include <errno.h>
 #include <sys/wait.h>
@@ -181,7 +181,7 @@ static void pipe__report_open_err(const char *file, const char *mode, int err)
 }
 static int pipe__save_fd(int target_fd)
 {
-    return fcntl(target_fd, F_DUPFD_CLOEXEC, 32);
+    return fcntl(target_fd, F_DUPFD_CLOEXEC, 64);
 }
 static void pipe__restore_fd(int saved_fd, int target_fd)
 {
@@ -289,6 +289,7 @@ static bool pipe__find_next_redir(char *input, struct pipe_redir *out)
     char quote = 0;
     bool is_in_bt = false;
     int paren_depth = 0;
+    int brace_depth = 0;
     while (*p)
     {
         if (*p == '\\' && p[1] &&
@@ -341,7 +342,21 @@ static bool pipe__find_next_redir(char *input, struct pipe_redir *out)
             p++;
             continue;
         }
-        if (paren_depth > 0)
+        if (*p == '{' &&
+            (p == input || p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n' || p[-1] == ';' || p[-1] == '|' || p[-1] == '&' || p[-1] == '(') &&
+            (p[1] == ' ' || p[1] == '\t' || p[1] == '\n' || p[1] == ';'))
+        {
+            brace_depth++;
+            p++;
+            continue;
+        }
+        if (*p == '}' && brace_depth > 0)
+        {
+            brace_depth--;
+            p++;
+            continue;
+        }
+        if (paren_depth > 0 || brace_depth > 0)
         {
             p++;
             continue;
@@ -372,7 +387,7 @@ static bool pipe__find_next_redir(char *input, struct pipe_redir *out)
                 char *ns = p - 1;
                 while (ns > input && ns[-1] >= '0' && ns[-1] <= '9')
                     ns--;
-                if (ns == input || ns[-1] == ' ' || ns[-1] == '\t' || ns[-1] == ';' || ns[-1] == '(' || ns[-1] == ')')
+                if (ns == input || ns[-1] == ' ' || ns[-1] == '\t' || ns[-1] == ';' || ns[-1] == '(' || ns[-1] == ')' || ns[-1] == '{' || ns[-1] == '}')
                 {
                     int parsed = 0;
                     for (char *d = ns; d < p; d++)
@@ -450,6 +465,8 @@ static bool pipe__find_next_redir(char *input, struct pipe_redir *out)
 }
 static int pipe__apply_redir(const struct pipe_redir *r, int *out_saved1, int *out_saved2)
 {
+    fflush(stdout);
+    fflush(stderr);
     if (out_saved1)
         *out_saved1 = -1;
     if (out_saved2)
@@ -679,6 +696,8 @@ int shell__apply_tail_redirs(char *tail_str, int saved_fds[16], int target_fds[1
 }
 void shell__restore_tail_redirs(const int saved_fds[16], const int target_fds[16], int cnt)
 {
+    fflush(stdout);
+    fflush(stderr);
     for (int i = cnt - 1; i >= 0; i--)
         pipe__restore_fd(saved_fds[i], target_fds[i]);
 }
@@ -732,7 +751,7 @@ static int pipe__exec_builtin(char *rest)
     char *var_exp = (char *)malloc(SHELL_LINE_MAX);
     char *glob_exp = (char *)malloc(SHELL_LINE_MAX);
     char *arg_buf = (char *)malloc(SHELL_LINE_MAX);
-    char **argv = (char **)malloc(512 * sizeof(char *));
+    char **argv = (char **)malloc(SHELL_MAX_ARGS * sizeof(char *));
     if (!cmd_exp || !var_exp || !glob_exp || !arg_buf || !argv)
     {
         free(cmd_exp);
@@ -745,7 +764,7 @@ static int pipe__exec_builtin(char *rest)
     shell__expand_cmdsub(rest, cmd_exp, SHELL_LINE_MAX);
     shell__expand_vars(cmd_exp, var_exp, SHELL_LINE_MAX);
     shell__expand_globs(var_exp, glob_exp, SHELL_LINE_MAX);
-    int argc = shell__split_argv(glob_exp, arg_buf, SHELL_LINE_MAX, argv, 512);
+    int argc = shell__split_argv(glob_exp, arg_buf, SHELL_LINE_MAX, argv, SHELL_MAX_ARGS);
     int rc = (argc > 0) ? shell__exec_replace(argc, argv) : 0;
     free(cmd_exp);
     free(var_exp);
@@ -868,12 +887,22 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
         }
         else
         {
+            bool was_errexit = shell_errexit__;
+            if (op == 2 || op == 3)
+                shell_errexit__ = false;
             ret = shell__exec_cmd(cmd1);
+            if (op == 2 || op == 3)
+                shell_errexit__ = was_errexit;
             shell_last_exit__ = shell__normalize_exit(ret);
             if (has_shell_exit__ || shell_loop_ctrl__ != 0)
                 return ret;
-            if (op == 1 && *cmd2)
-                ret = shell__exec_cmd(cmd2);
+            if (op == 1)
+            {
+                if (shell_errexit__ && shell_last_exit__ != 0)
+                    return ret;
+                if (*cmd2)
+                    ret = shell__exec_cmd(cmd2);
+            }
             else if (op == 2 && shell_last_exit__ == 0 && *cmd2)
                 ret = shell__exec_cmd(cmd2);
             else if (op == 3 && shell_last_exit__ != 0 && *cmd2)
@@ -907,11 +936,27 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
             dup2(pipefd[0], 0);
             close(pipefd[0]);
             int err = shell__exec_cmd(cmd2);
+            fflush(stdout);
+            fflush(stderr);
             pipe__restore_fd(saved_stdin, 0);
+            int left_rc = 0;
             if (pid1 > 0)
             {
                 int st = 0;
                 waitpid(pid1, &st, 0);
+                if (WIFEXITED(st))
+                    left_rc = WEXITSTATUS(st);
+                else if (WIFSIGNALED(st))
+                    left_rc = 128 + WTERMSIG(st);
+            }
+            if (is_shell_pipefail__)
+            {
+                int right_rc = shell__normalize_exit(err);
+                if (right_rc != 0)
+                    return right_rc;
+                if (left_rc != 0)
+                    return left_rc;
+                return 0;
             }
             return err;
         }
@@ -938,6 +983,8 @@ static int pipe__exec_cmd_core(char *input, bool should_try_ctrl)
             return arc;
         }
         int err = pipe__exec_cmd_core(input, should_try_ctrl);
+        fflush(stdout);
+        fflush(stderr);
         if (r.kind_ == REDIR_OUT_ERR_TRUNC || r.kind_ == REDIR_OUT_ERR_APPEND)
         {
             pipe__restore_fd(saved1, 1);
