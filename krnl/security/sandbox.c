@@ -510,6 +510,7 @@ bool is_pledge_ok(struct task *task, u64 sys_num)
     case SYS_BIND:
     case SYS_LISTEN:
     case SYS_ACCEPT:
+    case SYS_ACCEPT4:
     case SYS_CONNECT:
     case SYS_SOCKETPAIR:
     case SYS_SENDTO:
