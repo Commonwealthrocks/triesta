@@ -1,5 +1,5 @@
 // io.c
-// last updated: 13/12/2026
+// last updated: 20/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -855,6 +855,8 @@ u64 sys_rmdir_handler(u64 arg1, u64 arg2, u64 arg3)
 u64 sys_ftruncate_handler(u64 arg1, u64 arg2, u64 arg3)
 {
     (void)arg3;
+    if ((i64)arg2 < 0)
+        return (u64)-err_inval;
     return (u64)vfs__ftruncate((int)arg1, arg2);
 }
 u64 sys_sync_handler(u64 arg1, u64 arg2, u64 arg3)
