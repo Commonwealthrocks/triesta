@@ -864,6 +864,24 @@ int vfs__fetch_mounts(struct vfs_mount **out_mounts, int max_count)
     spin_unlock_irqrestore(&vfs_mount_lock__, f);
     return n;
 }
+int vfs__fetch_mounts_ref(struct vfs_mount **out_mounts, int max_count)
+{
+    if (!out_mounts || max_count <= 0)
+        return 0;
+    irq_flags_t f;
+    spin_lock_irqsave(&vfs_mount_lock__, &f);
+    int n = 0;
+    for (int i = 0; i < MAX_MOUNTS && n < max_count; i++)
+    {
+        if (mount_table__[i].is_used_)
+        {
+            mount_table__[i].active_refs_++;
+            out_mounts[n++] = &mount_table__[i];
+        }
+    }
+    spin_unlock_irqrestore(&vfs_mount_lock__, f);
+    return n;
+}
 struct vfs_mount *vfs__fetch_root_mount(void)
 {
     return vfs__fetch_mount_by_path("/");
