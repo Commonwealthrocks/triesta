@@ -1,5 +1,5 @@
 // syscall.h
-// last updated: 22/12/2026
+// last updated: 23/12/2026
 #pragma once
 #define SYS_PRINT 1
 #define SYS_EXIT 2
@@ -153,6 +153,7 @@ struct sys_mmap_args
 #define SYS_PREAD 148
 #define SYS_PWRITE 149
 #define SYS_LCHOWN 150
+#define SYS_FDPATH 151
 #define POSIX_CTRL_CHECK 1
 #define POSIX_CTRL_RELOAD 2
 #define POSIX_CTRL_STATUS 3
