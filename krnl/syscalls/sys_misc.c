@@ -1,0 +1,211 @@
+// sys_misc.c
+// last updated: 17/11/2026
+#include "syscalls/syscall.h"
+#include "syscalls/uaccess.h"
+#include "posix/errno.h"
+#include "crypto/random.h"
+#include "drivers/terminal.h"
+#include "drivers/video.h"
+#include "core/io.h"
+#include "core/task.h"
+#include "core/serial.h"
+#include "core/panic.h"
+#include "mm/pmm.h"
+#include "mm/shm.h"
+#include "fs/vfs.h"
+#include "dlib/string.h"
+#include "version.h"
+extern volatile u64 timer_ticks__;
+static char os_hostname__[65] = TRIESTA_DEFAULT_HOSTNAME;
+u64 sys_print_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    const char *user_str = (const char *)arg1;
+    if (!user_str)
+        return (u64)-err_fault;
+    char kbuf[512];
+    if (uaccess__str_from_user(kbuf, user_str, sizeof(kbuf)) < 0)
+        return (u64)-err_fault;
+    term__print(kbuf);
+    for (int i = 0; kbuf[i]; i++)
+        outb(0x3F8, (u8)kbuf[i]);
+    video__flush();
+    return 0;
+}
+u64 sys_getrandom_handler(u64 buf_ptr, u64 len, u64 arg3)
+{
+    (void)arg3;
+    if (len > 16ULL * 1024ULL * 1024ULL)
+        return (u64)-err_inval;
+    u8 *user_buf = (u8 *)buf_ptr;
+    if (!user_buf)
+        return (u64)-err_fault;
+    if (len == 0)
+        return 0;
+    u8 kbuf[256];
+    u64 total = 0;
+    while (total < len)
+    {
+        u64 chunk = len - total;
+        if (chunk > sizeof(kbuf))
+            chunk = sizeof(kbuf);
+        csprng__fetch_bytes(kbuf, chunk);
+        if (uaccess__to_user(user_buf + total, kbuf, chunk) != 0)
+        {
+            volatile u8 *vk = kbuf;
+            for (u64 i = 0; i < sizeof(kbuf); i++)
+                vk[i] = 0;
+            return total > 0 ? total : (u64)-err_fault;
+        }
+        total += chunk;
+    }
+    volatile u8 *vk = kbuf;
+    for (u64 i = 0; i < sizeof(kbuf); i++)
+        vk[i] = 0;
+    return len;
+}
+u64 sys_yield_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    task__yield();
+    return 0;
+}
+u64 sys_sysinfo_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    u32 *user_info = (u32 *)arg1;
+    if (!user_info)
+        return (u64)-err_fault;
+    u32 kinfo[5];
+    kinfo[0] = (u32)(timer_ticks__ * 4ULL);
+    kinfo[1] = (u32)(pmm__fetch_total_mem() / 1024ULL / 1024ULL);
+    kinfo[2] = (u32)((pmm__fetch_total_pages() - pmm__fetch_used_pages()) * 4096ULL / 1024ULL / 1024ULL);
+    kinfo[3] = 0;
+    struct vfs_mount *root = vfs__fetch_root_mount();
+    if (root && root->ops_ && root->ops_->name_)
+    {
+        if (strcmp(root->ops_->name_, "ext2") == 0)
+            kinfo[3] = 2;
+        else if (strcmp(root->ops_->name_, "fat32") == 0)
+            kinfo[3] = 1;
+    }
+    u64 cr4_val = 0;
+    __asm__ __volatile__("mov %%cr4, %0" : "=r"(cr4_val));
+    u32 sec_flags = 0;
+    if (cr4_val & (1ULL << 20))
+        sec_flags |= 1U;
+    u32 efer_lo = 0, efer_hi = 0;
+    __asm__ __volatile__("rdmsr" : "=a"(efer_lo), "=d"(efer_hi) : "c"(0xC0000080U));
+    if (efer_lo & (1U << 11))
+        sec_flags |= 2U;
+    if (cr4_val & (1ULL << 21))
+        sec_flags |= 4U;
+    kinfo[4] = sec_flags;
+    if (uaccess__to_user(user_info, kinfo, 5 * sizeof(u32)) == 0)
+        return 0;
+    if (uaccess__to_user(user_info, kinfo, 4 * sizeof(u32)) == 0)
+        return 0;
+    return (u64)-err_fault;
+}
+u64 sys_shm_create_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    return (u64)mk_shm(arg1);
+}
+u64 sys_shm_map_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    return (u64)shm__map((int)arg1);
+}
+u64 sys_shm_destroy_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    return (u64)rm_shm((int)arg1);
+}
+u64 sys_poweroff_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    if (cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
+        return (u64)-err_acces;
+    if (arg1 == 1)
+    {
+        serial__puts("\nkernel: rebooting via 8042 reset...\n");
+        kern__reboot();
+    }
+    serial__puts("\nkernel: powering off via ACPI...\n");
+    outw(0x604, 0x2000);
+    outw(0xB004, 0x2000);
+    outw(0x4004, 0x3400);
+    outb(0x501, 0);
+    __asm__ __volatile__("cli");
+    while (1)
+        __asm__ __volatile__("hlt");
+    return 0;
+}
+const char *kernel__fetch_hostname(void)
+{
+    return os_hostname__;
+}
+void kernel__init_os_info(void)
+{
+    int fd = vfs__open("/System/Configuration/system.ini", 0);
+    if (fd < 0)
+        return;
+    char buf[512];
+    int n = vfs__read(fd, (u8 *)buf, (int)sizeof(buf) - 1);
+    vfs__close(fd);
+    if (n <= 0)
+        return;
+    buf[n] = '\0';
+    char *p = strstr(buf, "hostname=");
+    if (!p)
+        return;
+    p += 9;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    int i = 0;
+    while (p[i] && p[i] != '\r' && p[i] != '\n' &&
+           p[i] != ' ' && p[i] != '\t' && i < 64)
+    {
+        os_hostname__[i] = p[i];
+        i++;
+    }
+    if (i > 0)
+        os_hostname__[i] = '\0';
+}
+u64 sys_uname_handler(u64 arg1, u64 arg2, u64 arg3)
+{
+    (void)arg2;
+    (void)arg3;
+    struct utsname_abi
+    {
+        char sysname_[65];
+        char nodename_[65];
+        char release_[65];
+        char version_[65];
+        char machine_[65];
+    };
+    struct utsname_abi *dst = (struct utsname_abi *)arg1;
+    if (!dst)
+        return (u64)-err_fault;
+    struct utsname_abi kbuf;
+    memset(&kbuf, 0, sizeof(kbuf));
+    strncpy(kbuf.sysname_, _OS_NAME, 64);
+    strncpy(kbuf.nodename_, kernel__fetch_hostname(), 64);
+    strncpy(kbuf.release_, KERNEL_REL, 64);
+    strncpy(kbuf.version_, TRIESTA_BUILD_STRING, 64);
+    strncpy(kbuf.machine_, TRIESTA_ARCH, 64);
+    if (uaccess__to_user(dst, &kbuf, sizeof(kbuf)) != 0)
+        return (u64)-err_fault;
+    return 0;
+}
+
+// end
