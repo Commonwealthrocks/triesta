@@ -1,5 +1,5 @@
 // scheduler.c
-// last updated: 15/12/2026
+// last updated: 20/12/2026
 #include "core/task_internal.h"
 #include "arch/apic.h"
 #include "arch/cpu.h"
@@ -65,6 +65,11 @@ void sched__finish(u64 *reg_stack)
             void (*handler)(int) = handlers[s];
             if (s != 9 && handler == (void (*)(int))1)
                 continue;
+            if (s == 19 || ((s == 20 || s == 21 || s == 22) && handler == 0))
+            {
+                task__stop_cur(s);
+                continue;
+            }
             if (s == 9 || (handler == 0 && is_sig_fatal_default(s)))
                 task__fatal_sig(s);
             u64 h_addr = (u64)handler;
