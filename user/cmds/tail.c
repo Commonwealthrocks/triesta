@@ -1,5 +1,5 @@
 // tail.c
-// last updated: 17/11/2026
+// last updated: 25/11/2026
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,18 +7,18 @@
 #include <sys/stat.h>
 #include <triesta_types.h>
 #include <unistd.h>
+#include "cmd_common.h"
 #define MAX_TAIL_LINES 512
-#define MAX_LINE_LEN   512
+#define MAX_LINE_LEN 512
 static void print_help(void)
 {
-    printf("Usage: tail [options] [file...]\n");
-    printf("Print the last 10 lines of each FILE to standard output.\n");
-    printf("With more than one FILE, precede each with a header giving the file name.\n");
-    printf("With no FILE, or when FILE is -, read standard input.\n\n");
-    printf("Options (supports both UNIX; and DOS / flags):\n");
-    printf("  -n, /n <lines>       output the last <lines> lines instead of the last 10\n");
-    printf("  -<lines>, /<lines>   output the last <lines> lines (e.g. -5, /20)\n");
-    printf("  -h, --help, /?       display this help and exit\n\n");
+    static const char *const usage[] = {"tail [options] [file...]"};
+    static const struct cmd_opt_doc opts[] = {
+        {"-n, /n <lines>", "output the last <lines> lines instead of 10"},
+        {"-<lines>, /<lines>", "output the last <lines> lines (e.g. -5, /20)"},
+        {"-h, --help, /?, /h", "display this help and exit"}};
+    static const struct cmd_help_spec spec = {"tail", usage, CMD_ARRAY_LEN(usage), opts, CMD_ARRAY_LEN(opts)};
+    cmd__print_help(&spec);
 }
 static void tail_stream(int fd, int max_lines)
 {
@@ -99,6 +99,7 @@ int main(int argc, char **argv)
         return 0;
     }
     bool is_multi = (argc - files_start > 1);
+    bool had_err = false;
     for (int i = files_start; i < argc; i++)
     {
         const char *path = argv[i];
@@ -108,13 +109,15 @@ int main(int argc, char **argv)
             fd = open(path, 0);
             if (fd < 0)
             {
-                printf("tail: cannot open '%s' for reading: %s\n\n", path, strerror(errno));
+                cmd__err_errno_line("tail", errno, "cannot open '%s' for reading", path);
+                had_err = true;
                 continue;
             }
             struct stat st;
             if (fstat(fd, &st) == 0 && (st.is_dir || S_ISDIR(st.st_mode)))
             {
-                printf("tail: error reading '%s': %s\n\n", path, strerror(EISDIR));
+                cmd__err_errno_line("tail", EISDIR, "error reading '%s'", path);
+                had_err = true;
                 close(fd);
                 continue;
             }
@@ -127,7 +130,9 @@ int main(int argc, char **argv)
         if (is_multi && i < argc - 1)
             printf("\n");
     }
-    return 0;
+    if (had_err)
+        fprintf(stderr, "\n");
+    return had_err ? 1 : 0;
 }
 
 // end
