@@ -1,5 +1,5 @@
 // e1000.c
-// last updated: 19/11/2026
+// last updated: 24/11/2026
 #include "e1000.h"
 #include "netdev.h"
 #include "pci.h"
@@ -216,6 +216,7 @@ int e1000__send_pkt(const void *data, u16 len)
     tx_descs__[old_cur].cmd_ = (1 << 0) | (1 << 1) | (1 << 3);
     tx_descs__[old_cur].status_ = 0;
     tx_cur__ = (u16)((tx_cur__ + 1) % E1000_NUM_TX_DESC);
+    __asm__ __volatile__("mfence" ::: "memory");
     mmio_write_32(E1000_REG_TDT, tx_cur__);
     u32 timeout = 1000000;
     while (!(tx_descs__[old_cur].status_ & 0x01) && timeout > 0)
@@ -244,6 +245,7 @@ int e1000__poll_pkt(void *buf)
     }
     if (rx_descs__[rx_cur__].status_ & 0x01)
     {
+        __asm__ __volatile__("lfence" ::: "memory");
         u16 len = rx_descs__[rx_cur__].len_;
         u8 errs = rx_descs__[rx_cur__].errs_;
         int ret = 0;
