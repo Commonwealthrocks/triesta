@@ -1,5 +1,5 @@
 // vfs.h
-// last updated: 06/12/2026
+// last updated: 09/12/2026
 #pragma once
 #include "types.h"
 #define O_RDONLY 0x0000
@@ -94,6 +94,7 @@ struct vfs_fs_ops
     const char *name_;
     int (*mount_)(int drive, struct vfs_mount *mount);
     void (*unmount_)(struct vfs_mount *mount);
+    void (*sync_)(struct vfs_mount *mount);
     int (*open_node_)(struct vfs_mount *mount, const char *path, int flags, struct vfs_node **out_node);
     int (*readdir_)(struct vfs_mount *mount, const char *path, struct vfs_dirent *entries, int max_entries);
     int (*mkdir_)(struct vfs_mount *mount, const char *path);
