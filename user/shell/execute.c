@@ -1,5 +1,5 @@
 // execute.c
-// last updated: 07/12/2026
+// last updated: 09/12/2026
 #include "shell.h"
 #include <ctype.h>
 #include <errno.h>
@@ -181,13 +181,13 @@ static int exec__run_binary(const char *path, const char *input, bool is_bg)
             setpgid(0, 0);
         if (is_jobctl)
         {
+            if (!is_bg && isatty(0))
+                tcsetpgrp(0, getpid());
             signal(SIGINT, SIG_DFL);
             signal(SIGQUIT, SIG_DFL);
             signal(SIGTSTP, SIG_DFL);
             signal(SIGTTIN, SIG_DFL);
             signal(SIGTTOU, SIG_DFL);
-            if (!is_bg && isatty(0))
-                tcsetpgrp(0, getpid());
         }
         execve(path, argv, environ);
         int saved_err = errno;
