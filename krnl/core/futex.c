@@ -1,5 +1,5 @@
 // futex.c
-// last updated: 24/11/2026
+// last updated: 25/11/2026
 #include "core/futex.h"
 #include "core/lock.h"
 #include "core/task.h"
@@ -55,6 +55,11 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
         return -err_inval;
     if (!is_futex_addr_valid(uaddr))
         return -err_fault;
+    i32 cur_val = 0;
+    if (uaccess__from_user(&cur_val, (const void *)uaddr, sizeof(i32)) != 0)
+        return -err_fault;
+    if (cur_val != expected)
+        return -err_again;
     u64 cr3 = cur_task->cr3_;
     u64 key_space = 0;
     u64 key_off = 0;
@@ -68,12 +73,14 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
     waiter.next_ = 0;
     irq_flags_t flags;
     spin_lock_irqsave(&b->lock__, &flags);
-    i32 cur_val = 0;
-    if (uaccess__from_user(&cur_val, (const void *)uaddr, sizeof(i32)) != 0)
+    u64 *pte = vmm__fetch_pte((u64 *)cr3, uaddr & ~0xFFFULL);
+    if (!pte || !(*pte & PAGE_PRESENT) || !(*pte & PAGE_USER))
     {
         spin_unlock_irqrestore(&b->lock__, flags);
         return -err_fault;
     }
+    u64 phys_addr = (*pte & PTE_ADDR_MASK) | (uaddr & 0xFFFULL);
+    cur_val = *(const volatile i32 *)phys_addr;
     if (cur_val != expected)
     {
         spin_unlock_irqrestore(&b->lock__, flags);
@@ -149,8 +156,9 @@ int futex__wait(u64 uaddr, i32 expected, u64 timeout_ns)
         pp = &(*pp)->next_;
     }
     bool was_woken = __atomic_load_n(&waiter.woken_, __ATOMIC_ACQUIRE);
-    cur_task->state_ = _task_running;
-    spin_unlock_irqrestore(&b->lock__, flags);
+    if (cur_task->state_ != _task_dead)
+        cur_task->state_ = _task_running;
+    spin_unlock_irqrestore(&b->lock__, end_flags);
     if (was_woken)
         return 0;
     if (timed_out)
