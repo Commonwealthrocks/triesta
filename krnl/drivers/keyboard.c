@@ -1,6 +1,7 @@
 // keyboard.c
-// last updated: 16/12/2026
+// last updated: 23/12/2026
 #include "keyboard.h"
+#include "fs/vfs.h"
 #include "arch/acpi.h"
 #include "arch/apic.h"
 #include "arch/ioapic.h"
@@ -178,6 +179,7 @@ static void kbd__push__(char c)
 static void kbd__wake_waiter__(void)
 {
     wq__wake_all(&kbd_wait__);
+    poll__notify();
     if (kbd_wait_task__)
     {
         kbd_wait_task__->state_ = _task_running;
