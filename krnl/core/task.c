@@ -1,5 +1,5 @@
 // task.c
-// last updated: 16/12/2026
+// last updated: 20/12/2026
 #include "core/task_internal.h"
 #include "core/futex.h"
 #include "tin/tin_obj.h"
@@ -682,7 +682,7 @@ int task__pop_deliverable_sig(struct task *t)
 }
 void task__fatal_sig(int signum)
 {
-    if (cur_task)
+    if (cur_task && !cur_task->is_exec_killed_)
     {
         if (cur_task->vm_)
             __sync_bool_compare_and_swap(&cur_task->vm_->group_exit_sig_, 0, signum);
@@ -690,10 +690,114 @@ void task__fatal_sig(int signum)
     }
     task__terminate_cur(128 + signum, signum);
 }
+void task__stop_cur(int signum)
+{
+    if (!cur_task || cur_task->pid_ <= 1)
+        return;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    int cur_tgid = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
+    int my_cpu = smp__fetch_cpu_id();
+    if (task_queue__)
+    {
+        struct task *curr = task_queue__;
+        do
+        {
+            if (curr->tgid_ == cur_tgid && curr->state_ != _task_dead)
+            {
+                curr->is_stopped_ = true;
+                curr->stop_sig_ = signum;
+                curr->stop_reported_ = false;
+                curr->is_cont_pending_ = false;
+                __atomic_and_fetch(&curr->pending_signals_, ~(1U << 18), __ATOMIC_RELEASE);
+                if (curr != cur_task && curr->assigned_cpu_ != my_cpu)
+                    smp__send_ipi(curr->assigned_cpu_, IPI_RESCHEDULE);
+            }
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+    }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    extern struct wait_queue waitpid_wq;
+    wq__wake_all(&waitpid_wq);
+    task__unblock_all();
+    irq_flags_t sf = irq_save();
+    while (cur_task->is_stopped_ && cur_task->state_ != _task_dead)
+        __asm__ __volatile__("sti\n\thlt\n\tcli");
+    irq_restore(sf);
+    if (cur_task->state_ == _task_dead)
+        task__terminate_cur(cur_task->exit_code_, cur_task->exit_signal_);
+}
+int task__exec_quiesce_threads(void)
+{
+    if (!cur_task || !cur_task->vm_)
+        return 0;
+    int tgid = cur_task->tgid_ ? cur_task->tgid_ : cur_task->pid_;
+    irq_flags_t flags;
+    spin_lock_irqsave(&global_task_lock__, &flags);
+    if (cur_task->is_exec_killed_)
+    {
+        spin_unlock_irqrestore(&global_task_lock__, flags);
+        task__terminate_cur(128 + 9, 9);
+    }
+    if (task_queue__)
+    {
+        struct task *curr = task_queue__;
+        int cur_cpu = smp__fetch_cpu_id();
+        do
+        {
+            if (curr != cur_task && curr->tgid_ == tgid)
+            {
+                if (cur_task->is_thread_ && !curr->is_thread_)
+                {
+                    int old_tid = cur_task->pid_;
+                    cur_task->pid_ = tgid;
+                    cur_task->is_thread_ = false;
+                    cur_task->ppid_ = curr->ppid_;
+                    cur_task->pgid_ = curr->pgid_;
+                    cur_task->sid_ = curr->sid_;
+                    cur_task->clear_tid_ptr_ = 0;
+                    curr->pid_ = old_tid;
+                    curr->is_thread_ = true;
+                    curr->is_auto_reap_ = true;
+                    if (fg_task__ == curr)
+                        fg_task__ = cur_task;
+                }
+                curr->is_exec_killed_ = true;
+                if (curr->state_ != _task_dead)
+                {
+                    curr->is_stopped_ = false;
+                    curr->pending_signals_ |= (1U << 9);
+                    curr->blocked_signals_ &= ~(1U << 9);
+                    if (curr->state_ == _task_blocked || curr->state_ == _task_sleeping || curr->state_ == _task_waiting)
+                        curr->state_ = _task_running;
+                    if (curr->assigned_cpu_ != cur_cpu)
+                        smp__send_ipi(curr->assigned_cpu_, IPI_RESCHEDULE);
+                }
+            }
+            curr = curr->global_next_;
+        } while (curr && curr != task_queue__);
+    }
+    spin_unlock_irqrestore(&global_task_lock__, flags);
+    for (int iter = 0; iter < 2000; iter++)
+    {
+        if (cur_task->is_exec_killed_ ||
+            (__atomic_load_n(&cur_task->pending_signals_, __ATOMIC_ACQUIRE) & (1U << 9)))
+            task__terminate_cur(128 + 9, 9);
+        task__reap_dead_threads();
+        if (__atomic_load_n(&cur_task->vm_->refcount_, __ATOMIC_ACQUIRE) <= 1)
+            break;
+        if ((iter & 7) == 7)
+            task__kill_thread_group(tgid, cur_task);
+        task__sleep(2);
+    }
+    if (__atomic_load_n(&cur_task->vm_->refcount_, __ATOMIC_ACQUIRE) > 1)
+        return -err_again;
+    return 0;
+}
 static int send_sig_core(struct task *task, int signum, bool is_global_locked, bool is_async)
 {
     if (!task || signum <= 0 || signum >= 32)
-        return -err_perm;
+        return -err_inval;
     irq_flags_t flags = irq_save();
     if (task->state_ == _task_dead)
     {
@@ -969,7 +1073,7 @@ static int send_sig_pgrp_internal(int pgid, int signum, bool is_uid_checked, boo
         send_sig_core(cur_task, signum, false, is_async);
     if (matched > 0)
         return 0;
-    return (denied > 0) ? -err_acces : -err_srch;
+    return (denied > 0) ? -err_perm : -err_srch;
 }
 int task__send_sig_pgrp(int pgid, int signum)
 {
@@ -1098,9 +1202,9 @@ int task__send_sig_pid(int pid, int signum)
     if (pid == 1)
     {
         if (signum == 9 || signum == 15 || signum == 2 || signum == 3)
-            return -err_acces;
+            return -err_perm;
         if (signum != 0 && cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
-            return -err_acces;
+            return -err_perm;
     }
     irq_flags_t flags;
     spin_lock_irqsave(&global_task_lock__, &flags);
@@ -1131,7 +1235,7 @@ int task__send_sig_pid(int pid, int signum)
         cur_task->euid_ != 0 && cur_task->uid_ != target->uid_)
     {
         spin_unlock_irqrestore(&global_task_lock__, flags);
-        return -err_acces;
+        return -err_perm;
     }
     if (signum == 0)
     {
@@ -1167,9 +1271,9 @@ int task__send_sig_tgkill(int tgid, int tid, int signum)
     if (tgid == 1)
     {
         if (signum == 9 || signum == 15 || signum == 2 || signum == 3)
-            return -err_acces;
+            return -err_perm;
         if (signum != 0 && cur_task && cur_task->is_ring3_ && cur_task->euid_ != 0)
-            return -err_acces;
+            return -err_perm;
     }
     irq_flags_t flags;
     spin_lock_irqsave(&global_task_lock__, &flags);
@@ -1196,7 +1300,7 @@ int task__send_sig_tgkill(int tgid, int tid, int signum)
         cur_task->euid_ != 0 && cur_task->uid_ != target->uid_)
     {
         spin_unlock_irqrestore(&global_task_lock__, flags);
-        return -err_acces;
+        return -err_perm;
     }
     if (signum == 0)
     {
