@@ -1,5 +1,5 @@
 // fetch.c
-// last updated: 12/12/2026
+// last updated: 26/12/2026
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <stdio.h>
@@ -135,10 +135,20 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    char req[1024];
-    int req_len = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: TriestaOS-fetch/2.0\r\nConnection: close\r\n\r\n", path, authority);
-    if (req_len <= 0 || (usize)req_len >= sizeof(req))
+    usize req_cap = strlen(path) + strlen(authority) + 128;
+    char *req = (char *)malloc(req_cap);
+    if (!req)
     {
+        cmd__err("fetch", "out of memory");
+        if (tls)
+            tls_close(tls);
+        close(sock);
+        return 1;
+    }
+    int req_len = snprintf(req, req_cap, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: TriestaOS-fetch/2.0\r\nConnection: close\r\n\r\n", path, authority);
+    if (req_len <= 0 || (usize)req_len >= req_cap)
+    {
+        free(req);
         cmd__err("fetch", "HTTP request too large");
         if (tls)
             tls_close(tls);
@@ -146,6 +156,7 @@ int main(int argc, char **argv)
         return 1;
     }
     i64 sent = is_tls ? tls_send(tls, req, (usize)req_len) : send(sock, req, (usize)req_len, 0);
+    free(req);
     if (sent < 0)
     {
         cmd__err("fetch", "failed to send request");
