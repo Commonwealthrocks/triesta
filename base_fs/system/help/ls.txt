@@ -1,15 +1,15 @@
 NAME
-    ls, dir - list directory contents
+    ls - list directory contents
 
 SYNOPSIS
     ls [options] [path...]
 
 OPTIONS
-    -a, /a, --all   Include hidden and dot entries
-    -l, /l          Long format (mode, flags, links, owner, group, size, name)
-    -n, /n          Numeric UID/GID in long format
+    -a, /a, --all   Include entries starting with .
+    -A              Include hidden entries except . and ..
+    -l, /l          Use long listing format
+    -n, /n          Show numeric UID and GID in long format
     -1              Print one filename per line
-    -F, /F          Append / for directories and * for executables
-    -s, /s, -r, -R  Recurse into subdirectories
+    -F, /F          Append / for dirs, * for executables, @ for links
+    -R, -r, /s      List subdirectories recursively
     -h, /?, --help  Show usage information
-
