@@ -9,9 +9,14 @@
 #include "mm/vmm.h"
 #include "core/io.h"
 #include "core/lock.h"
+#include "core/serial.h"
+#include "net/net.h"
 #include "dlib/string.h"
 #include "posix/errno.h"
 #define E1000_REG_CTRL 0x0000
+#define E1000_REG_ICR 0x00C0
+#define E1000_REG_IMS 0x00D0
+#define E1000_REG_IMC 0x00D8
 #define E1000_REG_EERD 0x0014
 #define E1000_REG_RDBAL 0x2800
 #define E1000_REG_RDBAH 0x2804
@@ -134,6 +139,17 @@ static int e1000__nd_poll(void *ctx, void *out_buf)
     (void)ctx;
     return e1000__poll_pkt(out_buf);
 }
+static void e1000__irq_fn(void *ctx)
+{
+    (void)ctx;
+    if (!mmio_base__)
+        return;
+    u32 icr = mmio_read_32(E1000_REG_ICR);
+    if (icr == 0)
+        return;
+    csprng__add_entropy_u64(icr);
+    net__poll_try();
+}
 void e1000__init_dev(u8 bus, u8 slot, u8 func)
 {
     u64 bar0_phys = 0;
@@ -149,12 +165,23 @@ void e1000__init_dev(u8 bus, u8 slot, u8 func)
         return;
     u32 ctrl = mmio_read_32(E1000_REG_CTRL);
     mmio_write_32(E1000_REG_CTRL, ctrl | (1U << 6));
+    mmio_write_32(E1000_REG_IMC, 0xFFFFFFFFU);
+    (void)mmio_read_32(E1000_REG_ICR);
     e1000__read_mac();
     csprng__add_entropy(mac__, 6);
     for (int i = 0; i < 128; i++)
         mmio_write_32(E1000_REG_MTA + (u32)(i * 4), 0);
     e1000__init_rx();
     e1000__init_tx();
+    u8 vec = 0;
+    bool is_msi = false;
+    if (pci__setup_irq(bus, slot, func, e1000__irq_fn, 0, &vec, &is_msi))
+    {
+        mmio_write_32(E1000_REG_IMS, 0x9FU);
+        serial__puts(is_msi ? "e1000: enabled MSI IRQ vector " : "e1000: enabled IOAPIC IRQ vector ");
+        serial__put_dec(vec);
+        serial__puts("\n");
+    }
     netdev__register("e1000", "intel pro/1000 gbe", mac__, e1000__nd_send, e1000__nd_poll, 0, 0);
 }
 int e1000__fetch_mac(u8 *out_mac)
@@ -209,8 +236,12 @@ int e1000__poll_pkt(void *buf)
 {
     if (!mmio_base__ || !buf)
         return 0;
-    irq_flags_t flags;
-    spin_lock_irqsave(&e1000_lock__, &flags);
+    irq_flags_t flags = irq_save();
+    if (!smp__trylock(&e1000_lock__))
+    {
+        irq_restore(flags);
+        return 0;
+    }
     if (rx_descs__[rx_cur__].status_ & 0x01)
     {
         u16 len = rx_descs__[rx_cur__].len_;
