@@ -441,7 +441,8 @@ static int fgetc_unlocked__(struct _FILE *f)
             flush_write_buf(&__stdio_stdout);
             funlockfile(&__stdio_stdout);
         }
-        int n = read(f->fd_, (char *)f->buf_, sizeof(f->buf_));
+        int req = (f->flags_ & _F_UNBUF) ? 1 : (int)sizeof(f->buf_);
+        int n = read(f->fd_, (char *)f->buf_, req);
         if (n == 0)
         {
             f->flags_ |= _F_EOF;
@@ -651,7 +652,7 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream)
             f->buf_pos_ += (int)take;
             done += take;
         }
-        else if (total - done >= sizeof(f->buf_))
+        else if ((f->flags_ & _F_UNBUF) || total - done >= sizeof(f->buf_))
         {
             size_t chunk = total - done;
             if (chunk > 0x7FFF0000U)
