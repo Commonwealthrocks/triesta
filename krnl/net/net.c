@@ -1,5 +1,5 @@
 // net.c
-// last updated: 01/12/2026
+// last updated: 15/12/2026
 #include "net.h"
 #include "arp.h"
 #include "dhcp.h"
@@ -182,9 +182,13 @@ static void net__poll_locked__(void)
     if (poll_depth__ >= NET_POLL_DEPTH_MAX)
         return;
     u8 *buf = poll_buffers__[poll_depth__++];
+    int rx_budget = 32;
     int len;
-    while ((len = netdev__poll_pkt(buf)) > 0)
-        recv_eth_frame(buf, (u16)len);
+    while (rx_budget-- > 0 && (len = netdev__poll_pkt(buf, 2048U)) > 0)
+    {
+        if (len <= 2048)
+            recv_eth_frame(buf, (u16)len);
+    }
     int lb_limit = LOOPBACK_Q_SIZE;
     while (loopback_head__ != loopback_tail__ && lb_limit-- > 0)
     {
