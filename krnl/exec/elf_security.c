@@ -30,10 +30,15 @@ bool is_elf_unsafe_env(const char *kv)
     }
     return false;
 }
+static bool is_elf_case_prefix(const char *s, const char *prefix);
+
 static bool is_elf_nosuid_path(const char *safe_exec_path)
 {
-    struct vfs_mount *mnt = vfs__fetch_mount_by_path(safe_exec_path);
-    return (mnt && (mnt->flags_ & MNT_NOSUID)) || (strncmp(safe_exec_path, "/tmp/", 5) == 0) || (strncmp(safe_exec_path, "/temp/", 6) == 0);
+    const char *rel = 0;
+    struct vfs_mount *mnt = vfs__resolve_mount(safe_exec_path, &rel);
+    return (mnt && (mnt->flags_ & MNT_NOSUID)) ||
+           is_elf_case_prefix(safe_exec_path, "/tmp/") ||
+           is_elf_case_prefix(safe_exec_path, "/temp/");
 }
 static bool can_elf_honor_setuid(const struct task *cred, const char *safe_exec_path, const struct stat *st)
 {
@@ -62,6 +67,10 @@ void elf__check_setuid(const char *path, const struct task *cred, int *out_euid,
     {
         euid = (int)st.uid_;
         suid = (int)st.uid_;
+    }
+    else if (cred)
+    {
+        suid = euid;
     }
     int cur_euid = cred ? cred->euid_ : 0;
     bool is_sec = (euid != uid || euid != cur_euid);
@@ -193,6 +202,11 @@ void elf__apply_setuid_and_posix(struct task *t, struct task *cred_src, const ch
     {
         t->euid_ = (int)st.uid_;
         t->suid_ = (int)st.uid_;
+    }
+    else
+    {
+        t->suid_ = t->euid_;
+        t->sgid_ = t->egid_;
     }
     if (t->pid_ == 1)
     {
