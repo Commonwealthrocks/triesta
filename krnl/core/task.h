@@ -39,6 +39,7 @@ struct task_vm
     int refcount_;
     int tgid_;
     smp_spinlock_t vm_lock__;
+    smp_spinlock_t sig_lock__;
     u64 cr3_;
     u64 heap_end_;
     u64 mmap_end_;
@@ -49,6 +50,12 @@ struct task_vm
     struct mmap_shared_region *mmap_shared_;
     struct vm_area *vmas_;
     u64 tin_sysinfo_va_;
+    void (*sig_handlers_[32])(int);
+    void (*sig_restorers_[32])(void);
+    u32 sig_action_masks_[32];
+    int sig_action_flags_[32];
+    u32 shared_pending_signals_;
+    int group_exit_sig_;
 };
 struct task
 {
@@ -153,6 +160,40 @@ static inline u64 task__mmap_end(const struct task *t)
 {
     return (t && t->vm_) ? t->vm_->mmap_end_ : (t ? t->mmap_end_ : 0);
 }
+static inline void (**task__sig_handlers(struct task *t))(int)
+{
+    return (t && t->vm_) ? t->vm_->sig_handlers_ : (t ? t->sig_handlers_ : 0);
+}
+static inline void (**task__sig_restorers(struct task *t))(void)
+{
+    return (t && t->vm_) ? t->vm_->sig_restorers_ : (t ? t->sig_restorers_ : 0);
+}
+static inline u32 *task__sig_action_masks(struct task *t)
+{
+    return (t && t->vm_) ? t->vm_->sig_action_masks_ : (t ? t->sig_action_masks_ : 0);
+}
+static inline int *task__sig_action_flags(struct task *t)
+{
+    return (t && t->vm_) ? t->vm_->sig_action_flags_ : (t ? t->sig_action_flags_ : 0);
+}
+static inline u32 task__all_pending_sigs(const struct task *t)
+{
+    if (!t)
+        return 0;
+    u32 p = __atomic_load_n(&t->pending_signals_, __ATOMIC_ACQUIRE);
+    if (t->vm_)
+        p |= __atomic_load_n(&t->vm_->shared_pending_signals_, __ATOMIC_ACQUIRE);
+    return p;
+}
+static inline u32 task__pending_unblocked(const struct task *t)
+{
+    if (!t)
+        return 0;
+    return task__all_pending_sigs(t) & ~t->blocked_signals_;
+}
+int task__pop_deliverable_sig(struct task *t);
+void task__fatal_sig(int signum);
+int task__send_sig_tgkill(int tgid, int tid, int signum);
 struct task_vm *task_vm__create(u64 cr3, int tgid, u64 heap_end, u64 mmap_end);
 void task_vm__release(struct task *t);
 void task__reap_dead_threads(void);
