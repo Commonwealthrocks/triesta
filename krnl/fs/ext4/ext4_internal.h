@@ -1,13 +1,13 @@
 // ext4_internal.h
-// last updated: 23/12/2026
+// last updated: 26/12/2026
 #pragma once
 #include "fs/ext4.h"
 #include "core/task.h"
 #include "core/lock.h"
 #define EXT4_EXT_MAGIC 0xF30AU
 #define EXT4_EXT_MAX_LEN 32768U
-#define EXT4_INCORE_MAX 256
-#define EXT4_MAX_SYMLINK_DEPTH 8
+#define EXT4_INCORE_MAX 4096
+#define EXT4_MAX_SYMLINK_DEPTH 40
 #define EXT4_INODE_RAW_CAP 256
 struct ext4_extent_header
 {
@@ -70,7 +70,7 @@ struct ext4_file_handle
 };
 extern struct kmutex ext4_lock__;
 extern smp_spinlock_t ext4_icache_lock__;
-extern struct ext4_incore_inode ext4_icache__[EXT4_INCORE_MAX];
+extern struct ext4_incore_inode *ext4_icache__;
 static inline u64 ext4__inode_size(const struct ext4_inode *in)
 {
     u64 sz = (u64)in->i_size_lo_;
