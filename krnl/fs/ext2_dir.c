@@ -1,5 +1,5 @@
 // ext2_dir.c
-// last updated: 03/12/2026
+// last updated: 04/12/2026
 #include "ext2_internal.h"
 #include "posix/errno.h"
 #include "custody.h"
@@ -157,11 +157,41 @@ static void ext2__norm_symlink_path(const char *raw_path, char *out_buf, int cap
     strncpy(out_buf, norm, (usize)(cap - 1));
     out_buf[cap - 1] = '\0';
 }
+static bool is_ext2_custody_ancestors_ok(struct ext2_fs_info *fs, const char *path)
+{
+    if (!cur_task || !cur_task->is_ring3_ || cur_task->euid_ == 0)
+        return true;
+    if (!path || path[0] != '/')
+        return false;
+    char anc[256];
+    int len = 0;
+    anc[len++] = '/';
+    for (int i = 1; path[i] && len < (int)sizeof(anc) - 1; i++)
+    {
+        if (path[i] == '/')
+        {
+            anc[len] = '\0';
+            u32 anc_ino = 0;
+            struct ext2_inode anc_inode;
+            if (custody__grp(fs, anc, &anc_ino, &anc_inode) != 0)
+                return false;
+            struct ext2_incore_inode *ic = ext2__find_incore__(fs, anc_ino);
+            if (ic)
+                anc_inode = ic->inode_;
+            if ((anc_inode.i_mode_ & EXT2_S_IFMT) != EXT2_S_IFDIR)
+                return false;
+            if (ext2__check_dir_exec(&anc_inode, cur_task) != 0)
+                return false;
+        }
+        anc[len++] = path[i];
+    }
+    return true;
+}
 int ext2__resolve_path_ex(struct ext2_fs_info *fs, const char *path, bool follow_last, int depth, u32 *out_ino, struct ext2_inode *out_inode, char *out_resolved, int resolved_cap)
 {
     if (depth > EXT2_MAX_SYMLINK_DEPTH)
         return -err_loop;
-    if (follow_last && depth == 0 && !out_resolved && path)
+    if (follow_last && depth == 0 && !out_resolved && path && is_ext2_custody_ancestors_ok(fs, path))
     {
         int cres = custody__grp(fs, path, out_ino, out_inode);
         if (cres == 0)
@@ -401,6 +431,70 @@ int ext2__dir_add_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode 
     custody__update_ino(fs, dir_ino, dir_inode);
     mfree_kern(block_buf);
     return 0;
+}
+int ext2__dir_replace_entry(struct ext2_fs_info *fs, struct ext2_inode *dir_inode, const char *name, u32 target_ino, u8 file_type)
+{
+    usize target_len = strlen(name);
+    u8 *block_buf = (u8 *)malloc_kern(fs->blk_sz_);
+    if (!block_buf)
+        return -err_nomem;
+    u32 dir_sz = dir_inode->i_size_;
+    u32 num_blocks = (dir_sz + fs->blk_sz_ - 1) / fs->blk_sz_;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        for (u32 b = 0; b < num_blocks; b++)
+        {
+            u32 phys_blk = ext2__fetch_blk_lba(fs, dir_inode, b);
+            if (phys_blk == 0)
+                continue;
+            if (ext2__read_blk(fs, phys_blk, block_buf) != 0)
+                continue;
+            u32 in_block = 0;
+            while (in_block + 8 <= fs->blk_sz_)
+            {
+                struct ext2_dir_entry_2 *entry = (struct ext2_dir_entry_2 *)(block_buf + in_block);
+                if (entry->rec_len_ < 8 || in_block + entry->rec_len_ > fs->blk_sz_)
+                    break;
+                bool is_match = false;
+                if (entry->inode_ != 0 && entry->name_len_ == target_len)
+                {
+                    if (pass == 0)
+                    {
+                        is_match = (strncmp(entry->name_, name, target_len) == 0);
+                    }
+                    else
+                    {
+                        is_match = true;
+                        for (usize k = 0; k < target_len; k++)
+                        {
+                            char c1 = entry->name_[k];
+                            char c2 = name[k];
+                            if (c1 >= 'A' && c1 <= 'Z')
+                                c1 += 32;
+                            if (c2 >= 'A' && c2 <= 'Z')
+                                c2 += 32;
+                            if (c1 != c2)
+                            {
+                                is_match = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (is_match)
+                {
+                    entry->inode_ = target_ino;
+                    entry->file_type_ = file_type;
+                    ext2__write_blk(fs, phys_blk, block_buf);
+                    mfree_kern(block_buf);
+                    return 0;
+                }
+                in_block += entry->rec_len_;
+            }
+        }
+    }
+    mfree_kern(block_buf);
+    return -err_noent;
 }
 int ext2__dir_rm_entry(struct ext2_fs_info *fs, u32 dir_ino, struct ext2_inode *dir_inode, const char *name)
 {
