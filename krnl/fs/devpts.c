@@ -1,5 +1,5 @@
 // devpts.c
-// last updated: 17/11/2026
+// last updated: 18/11/2026
 #include "devpts.h"
 #include "posix/errno.h"
 #include "core/task.h"
@@ -92,8 +92,17 @@ static int devpts__readdir(struct vfs_mount *mount, const char *path, struct vfs
     {
         if (is_pty_active(id))
         {
-            entries[count].name_[0] = (char)('0' + id);
-            entries[count].name_[1] = '\0';
+            char num[16];
+            int len = 0;
+            int val = id;
+            do
+            {
+                num[len++] = (char)('0' + (val % 10));
+                val /= 10;
+            } while (val > 0);
+            for (int j = 0; j < len; j++)
+                entries[count].name_[j] = num[len - 1 - j];
+            entries[count].name_[len] = '\0';
             entries[count].is_dir_ = false;
             entries[count].size_ = 0;
             count++;
@@ -153,16 +162,32 @@ static int devpts__rename(struct vfs_mount *mount, const char *old_path, const c
 static int devpts__chmod(struct vfs_mount *mount, const char *path, u32 mode)
 {
     (void)mount;
-    (void)path;
     (void)mode;
+    int id = devpts__parse_id(path);
+    if (id < 0 || !is_pty_active(id))
+        return -err_noent;
+    struct pty_pair *pty = pty__fetch_by_id(id);
+    if (!pty)
+        return -err_noent;
+    if (cur_task && cur_task->is_ring3_ &&
+        cur_task->euid_ != 0 && cur_task->euid_ != (i32)pty->owner_uid_)
+        return -err_perm;
     return 0;
 }
 static int devpts__chown(struct vfs_mount *mount, const char *path, u32 uid, u32 gid)
 {
     (void)mount;
-    (void)path;
-    (void)uid;
     (void)gid;
+    int id = devpts__parse_id(path);
+    if (id < 0 || !is_pty_active(id))
+        return -err_noent;
+    struct pty_pair *pty = pty__fetch_by_id(id);
+    if (!pty)
+        return -err_noent;
+    if (cur_task && cur_task->is_ring3_ &&
+        cur_task->euid_ != 0 && (cur_task->euid_ != (i32)pty->owner_uid_ || uid != (u32)cur_task->euid_))
+        return -err_perm;
+    pty->owner_uid_ = uid;
     return 0;
 }
 struct vfs_fs_ops devpts_fs_ops__ =
