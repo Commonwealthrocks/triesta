@@ -166,8 +166,12 @@ i64 tcp__sys_send(i64 sock_idx, const void *data, u16 len)
         int next_tail = (sock->tx_tail_ + 1) % TCP_TX_BUF_SIZE;
         if (next_tail == sock->tx_head_)
         {
+            net__unlock(flags);
             net__poll();
-            __asm__ volatile("pause");
+            if (cur_task && (cur_task->pending_signals_ & ~cur_task->blocked_signals_))
+                return copied > 0 ? copied : -err_intr;
+            task__yield();
+            net__lock(&flags);
             continue;
         }
         sock->tx_buf_[sock->tx_tail_] = src[copied++];
