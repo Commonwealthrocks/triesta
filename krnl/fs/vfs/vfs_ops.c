@@ -1,5 +1,5 @@
 // vfs_ops.c
-// last updated: 12/12/2026
+// last updated: 13/12/2026
 #include "vfs_internal.h"
 #include "posix/errno.h"
 #include "dlib/string.h"
@@ -7,6 +7,7 @@
 #include "fs/ext2.h"
 #include "fs/path_handler.h"
 #include "mm/heap.h"
+#include "mm/page_cache.h"
 #include "exec/elf.h"
 static char cur_cwd__[256] = "/Users/Common";
 char *vfs__fetch_cur_cwd(void)
@@ -226,6 +227,8 @@ int vfs__open(const char *path, int flags)
     strncpy(node->vfs_path_, safe_path, sizeof(node->vfs_path_) - 1);
     node->vfs_path_[sizeof(node->vfs_path_) - 1] = '\0';
     node->dev_ = m->mount_id_ ? m->mount_id_ : 1U;
+    if ((flags & O_TRUNC) && node->inode_)
+        page_cache__truncate(node->dev_, node->inode_, 0);
     if (flags & O_APPEND)
         node->position_ = node->size_;
     int fd = vfs__install_fd(node, (flags & O_CLOEXEC) ? FD_CLOEXEC : 0);
@@ -259,9 +262,14 @@ int vfs__read_node(struct vfs_node *node, u8 *buf, int count)
         return -err_isdir;
     if (!node->read_)
         return -err_inval;
-    int read_bytes = node->read_(node, node->position_, (u32)count, buf);
+    u64 read_off = node->position_;
+    int read_bytes = node->read_(node, read_off, (u32)count, buf);
     if (read_bytes > 0 && !node->is_socket_ && !node->is_pty_)
+    {
+        if (node->inode_)
+            page_cache__sync_read(node->dev_, node->inode_, read_off, (u32)read_bytes, buf);
         node->position_ += (u64)read_bytes;
+    }
     return read_bytes;
 }
 int vfs__read(int fd, u8 *buf, int count)
@@ -285,7 +293,8 @@ int vfs__write_node(struct vfs_node *node, const u8 *buf, int count)
         return -err_inval;
     if (node->flags_ & O_APPEND)
         node->position_ = node->size_;
-    int written_bytes = node->write_(node, node->position_, (u32)count, buf);
+    u64 write_off = node->position_;
+    int written_bytes = node->write_(node, write_off, (u32)count, buf);
     if (written_bytes > 0 && !node->is_socket_ && !node->is_pty_)
     {
         node->position_ += (u64)written_bytes;
@@ -293,6 +302,7 @@ int vfs__write_node(struct vfs_node *node, const u8 *buf, int count)
             node->size_ = node->position_;
         if (node->inode_)
         {
+            page_cache__sync_write(node->dev_, node->inode_, write_off, (u32)written_bytes, buf);
             elf__exec_cache_inval_ino(node->dev_, node->inode_);
             elf__dyn_cache_inval_ino(node->dev_, node->inode_);
         }
@@ -381,6 +391,7 @@ int vfs__ftruncate(int fd, u64 length)
     int res = node->truncate_(node, (u32)length);
     if (res == 0 && node->inode_)
     {
+        page_cache__truncate(node->dev_, node->inode_, length);
         elf__exec_cache_inval_ino(node->dev_, node->inode_);
         elf__dyn_cache_inval_ino(node->dev_, node->inode_);
     }
