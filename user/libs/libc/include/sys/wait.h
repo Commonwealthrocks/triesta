@@ -1,6 +1,8 @@
 // wait.h
-// last updated: 01/12/2026
+// last updated: 26/12/2026
 #pragma once
+#include <sys/types.h>
+struct rusage;
 #define WNOHANG    1
 #define WUNTRACED  2
 #define WCONTINUED 8
@@ -12,10 +14,13 @@
 #define WSTOPSIG(s)     WEXITSTATUS(s)
 #define WIFCONTINUED(s) ((s) == 0xffff)
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
-int waitpid(int pid, int* status, int options);
-int wait(int* status);
+    int waitpid(int pid, int *status, int options);
+    int wait(int *status);
+    pid_t wait3(int *status, int options, struct rusage *rusage);
+    pid_t wait4(pid_t pid, int *status, int options, struct rusage *rusage);
 #ifdef __cplusplus
 }
 #endif
