@@ -1,5 +1,5 @@
 // signal.c
-// last updated: 13/12/2026
+// last updated: 20/12/2026
 #include "syscalls/syscall.h"
 #include "syscalls/uaccess.h"
 #include "posix/errno.h"
@@ -442,6 +442,11 @@ void syscall__check_sigs(u64 *rbp)
             spin_unlock_irqrestore(&cur_task->vm_->sig_lock__, sf);
         if (s != 9 && handler == (void (*)(int))1)
             continue;
+        if (s == 19 || ((s == 20 || s == 21 || s == 22) && handler == 0))
+        {
+            task__stop_cur(s);
+            continue;
+        }
         if (s == 9 || (handler == 0 && is_sig_fatal_default(s)))
             task__fatal_sig(s);
         if ((u64)handler < 0x400000000ULL || (u64)handler >= 0x8000000000ULL)
