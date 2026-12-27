@@ -14,7 +14,7 @@ static void print_help(void)
         "kill [-s sig | -sig] <pid | -pgid> ...",
         "kill -l [sig]"};
     static const struct cmd_opt_doc opts[] = {
-        {"-<sig>, -s <sig>", "signal number or name (e.g. -9, -TERM, -INT, -STOP, -CONT)"},
+        {"-<sig>, -s <sig>", "signal number or name (ex. -9, -TERM, -INT, -STOP, -CONT)"},
         {"-l [sig]", "list signal names or translate a signal number/name"},
         {"-f, -9", "force kill with SIGKILL (9)"},
         {"-h, --help", "display this help and exit"}};
